@@ -1,11 +1,11 @@
 # Core maintainer review required for CI, supply-chain, build, and packaging surfaces.
-/.github/CODEOWNERS @PasitTum
-/.github/workflows/ @PasitTum
-/Dockerfile* @PasitTum
-/Directory.Build.props @PasitTum
-/global.json @PasitTum
-/Tum.Socs.sln @PasitTum
-*.csproj @PasitTum
-/Tum.Siem.Web/package*.json @PasitTum
-/scripts/ @PasitTum
-/build-all-platforms.ps1 @PasitTum
+/.github/CODEOWNERS @tumoon555
+/.github/workflows/ @tumoon555
+/Dockerfile* @tumoon555
+/Directory.Build.props @tumoon555
+/global.json @tumoon555
+/Tum.Socs.sln @tumoon555
+*.csproj @tumoon555
+/Tum.Siem.Web/package*.json @tumoon555
+/scripts/ @tumoon555
+/build-all-platforms.ps1 @tumoon555
