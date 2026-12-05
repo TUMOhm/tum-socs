@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+import { authorizedFetch } from './oidcApi';
+
 export interface SystemCapabilities {
   edition: string;
   features: string[];
@@ -16,7 +18,7 @@ const OSS_FALLBACK: SystemCapabilities = {
 
 export async function fetchSystemCapabilities(signal?: AbortSignal): Promise<SystemCapabilities> {
   try {
-    const res = await fetch('/api/system/capabilities', { signal });
+    const res = await authorizedFetch('/api/system/capabilities', { signal });
     if (!res.ok) {
       return OSS_FALLBACK;
     }
