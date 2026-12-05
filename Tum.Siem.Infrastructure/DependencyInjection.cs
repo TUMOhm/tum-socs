@@ -18,6 +18,7 @@ using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
+using Tum.Siem.Application.Ports.System;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Audit;
 using Tum.Siem.Infrastructure.Detection;
@@ -27,6 +28,7 @@ using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Infrastructure.Persistence;
+using Tum.Siem.Infrastructure.Extensibility;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
@@ -499,6 +501,13 @@ public static class DependencyInjection
             services.AddHostedService(sp => new AlertStormFlusher(
                 sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<ILogger<AlertStormFlusher>>()));
         }
+
+        // Open-Core extension port defaults (downstream hosts may override via DI before or after).
+        services.TryAddSingleton<ISystemCapabilitiesProvider, OssSystemCapabilitiesProvider>();
+        services.TryAddSingleton<IRetentionFreezePolicy, AllowAllRetentionFreezePolicy>();
+        services.TryAddSingleton<IStoragePolicyProvider, OssStoragePolicyProvider>();
+        services.TryAddSingleton<ICompliancePackProvider, EmptyCompliancePackProvider>();
+        services.TryAddSingleton<ICustomReportProvider, EmptyCustomReportProvider>();
 
         return services;
     }

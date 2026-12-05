@@ -1,0 +1,28 @@
+export interface SystemCapabilities {
+  edition: string;
+  features: string[];
+  licensedOrganization?: string | null;
+}
+
+const OSS_FALLBACK: SystemCapabilities = {
+  edition: 'oss',
+  features: [],
+  licensedOrganization: null,
+};
+
+export async function fetchSystemCapabilities(signal?: AbortSignal): Promise<SystemCapabilities> {
+  try {
+    const res = await fetch('/api/system/capabilities', { signal });
+    if (!res.ok) {
+      return OSS_FALLBACK;
+    }
+    const data = (await res.json()) as Partial<SystemCapabilities>;
+    return {
+      edition: typeof data.edition === 'string' && data.edition.length > 0 ? data.edition : 'oss',
+      features: Array.isArray(data.features) ? data.features.filter((f): f is string => typeof f === 'string') : [],
+      licensedOrganization: typeof data.licensedOrganization === 'string' ? data.licensedOrganization : null,
+    };
+  } catch {
+    return OSS_FALLBACK;
+  }
+}
