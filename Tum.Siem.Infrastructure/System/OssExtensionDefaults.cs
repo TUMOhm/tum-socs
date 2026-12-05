@@ -27,15 +27,15 @@ public sealed class AllowAllRetentionFreezePolicy : IRetentionFreezePolicy
 
 public sealed class OssStoragePolicyProvider : IStoragePolicyProvider
 {
-    private readonly int _retentionDays;
+    private readonly TumLogOptions? _options;
 
     public OssStoragePolicyProvider(TumLogOptions? options = null)
     {
-        _retentionDays = Math.Max(options?.WormRetentionDays ?? 90, 90);
+        _options = options;
     }
 
     public StorageRetentionProfile GetProfile(string tenantId)
-        => new("daily", _retentionDays, "jsonl.zst");
+        => new("daily", Math.Max(_options?.WormRetentionDays ?? 90, 90), "jsonl.zst");
 }
 
 public sealed class EmptyCompliancePackProvider : ICompliancePackProvider

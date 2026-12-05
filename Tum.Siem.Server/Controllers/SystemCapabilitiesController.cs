@@ -25,5 +25,11 @@ public sealed class SystemCapabilitiesController : ControllerBase
     [AllowAnonymous]
     [ProducesResponseType(typeof(SystemCapabilitiesResult), StatusCodes.Status200OK)]
     public ActionResult<SystemCapabilitiesResult> Get()
-        => Ok(_capabilities.GetCapabilities());
+    {
+        SystemCapabilitiesResult caps = _capabilities.GetCapabilities();
+        bool isAuthenticated = User?.Identity?.IsAuthenticated == true;
+        return Ok(isAuthenticated
+            ? caps
+            : caps with { LicensedOrganization = null });
+    }
 }
