@@ -192,4 +192,38 @@ public sealed class CleanArchitectureTests
                 $"Prohibited Clean Architecture violation: C# file(s) found under Tum.Siem.Server/{folder}: {string.Join(", ", csFiles)}");
         }
     }
+
+    [Fact]
+    public void Core_Assemblies_Reference_Only_Allowed_Tum_Projects()
+    {
+        var allowedTumAssemblies = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "Tum.Log",
+            "Tum.Siem.Domain",
+            "Tum.Siem.Application",
+            "Tum.Siem.Infrastructure",
+            "Tum.Siem.Server",
+            "Tum.Siem.Agent",
+        };
+
+        Assembly[] coreAssemblies =
+        [
+            typeof(Tum.Trust.Security.Core.Models.Logging.TumLogOptions).Assembly,
+            typeof(Tum.Siem.Domain.Authorization.SiemPermissions).Assembly,
+            typeof(Tum.Siem.Application.Ports.System.ISystemCapabilitiesProvider).Assembly,
+            InfrastructureAssembly,
+            ServerAssembly,
+        ];
+
+        foreach (Assembly assembly in coreAssemblies)
+        {
+            string[] unexpected = assembly.GetReferencedAssemblies()
+                .Select(a => a.Name)
+                .Where(name => !string.IsNullOrEmpty(name) && name!.StartsWith("Tum.", StringComparison.Ordinal))
+                .Where(name => !allowedTumAssemblies.Contains(name!))
+                .ToArray()!;
+
+            Assert.Empty(unexpected);
+        }
+    }
 }
