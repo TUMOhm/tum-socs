@@ -269,6 +269,9 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             }
         }
 
+        /// <summary>Maximum number of events accepted in a single <see cref="IngestBatchAsync"/> call.</summary>
+        public const int MaxBatchSize = 100_000;
+
         /// <inheritdoc />
         public async Task<int> IngestBatchAsync(IReadOnlyList<TumLogEntry> batch, CancellationToken cancellationToken = default)
         {
@@ -277,14 +280,21 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 return 0;
             }
 
+            int count = batch.Count;
+            if (count > MaxBatchSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(batch), count,
+                    $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
+            }
+
             // ClickHouse rejects a single INSERT spanning > max_partitions_per_insert_block (default 100)
             // when PARTITION BY toYYYYMMDD(timestamp) is active. Split into chunks of <= 50 distinct UTC days
             // only when needed so normal single-day/multi-day batches still execute as one INSERT.
             const int maxDaysPerInsert = 50;
             var distinctDays = new HashSet<DateTime>();
-            var chunk = new List<TumLogEntry>(batch.Count);
+            var chunk = new List<TumLogEntry>(count);
 
-            for (int i = 0; i < batch.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 var entry = batch[i];
                 var day = entry.TimestampUtc.UtcDateTime.Date;
@@ -304,7 +314,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
             }
 
-            return batch.Count;
+            return count;
         }
 
         /// <summary>The configured database (tables beside the log table live here).</summary>

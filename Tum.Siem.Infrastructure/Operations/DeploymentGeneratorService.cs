@@ -18,7 +18,7 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
         // Sanitize and validate domain name against regex to prevent YAML injection
         if (!string.IsNullOrWhiteSpace(config.DomainName))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(config.DomainName, @"^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,253}[a-zA-Z0-9]$"))
+            if (!System.Text.RegularExpressions.Regex.IsMatch(config.DomainName, @"^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,253}[a-zA-Z0-9]$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
             {
                 throw new ArgumentException($"Invalid domain name: '{config.DomainName}'. Domain must contain only alphanumeric characters, dots, and hyphens.");
             }

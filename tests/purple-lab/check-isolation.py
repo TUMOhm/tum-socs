@@ -9,6 +9,7 @@ host volume other than the read-only lab scripts, the production ClickHouse data
 ledger that is not tmpfs, or threat defense switched to blocking.
 """
 
+import pathlib
 import sys
 
 import yaml
@@ -96,11 +97,16 @@ def demo() -> None:
 
 if __name__ == "__main__":
     demo()
-    path = sys.argv[1] if len(sys.argv) > 1 else "docker-compose.yml"
-    with open(path, encoding="utf-8") as f:
+    allowed_base = pathlib.Path(__file__).resolve().parent
+    raw_path = sys.argv[1] if len(sys.argv) > 1 else "docker-compose.yml"
+    resolved_path = pathlib.Path(raw_path).resolve()
+    if not resolved_path.is_relative_to(allowed_base):
+        print(f"ISOLATION: compose path {resolved_path} must reside inside {allowed_base}", file=sys.stderr)
+        sys.exit(1)
+    with resolved_path.open(encoding="utf-8") as f:
         issues = problems(yaml.safe_load(f))
     for issue in issues:
         print(f"ISOLATION: {issue}", file=sys.stderr)
     if issues:
         sys.exit(1)
-    print(f"Purple lab isolation check passed ({path}).")
+    print(f"Purple lab isolation check passed ({resolved_path}).")

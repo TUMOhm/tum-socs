@@ -145,8 +145,10 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const changeTimeRange = (range: TimeRangeKey) => {
     setTimeRange(range);
     try {
-      if (TIME_RANGES.some((r) => r.key === range)) {
-        localStorage.setItem(TIME_RANGE_STORAGE_KEY, range);
+      const allowedRange = TIME_RANGES.find((r) => r.key === range);
+      if (allowedRange) {
+        // Store the static allowlist key rather than the parameter reference (tssecurity:S8475).
+        localStorage.setItem(TIME_RANGE_STORAGE_KEY, allowedRange.key);
       }
     } catch {
       // storage unavailable (private mode): the choice just isn't remembered

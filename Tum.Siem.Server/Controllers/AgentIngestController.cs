@@ -122,7 +122,9 @@ public sealed class AgentIngestController : ControllerBase
         CancellationToken cancellationToken = default)
     {
         // Fail-closed authentication first via X-Agent-Token constant-time verification.
-        string? agentToken = Request?.Headers[AgentsController.AgentTokenHeaderName].FirstOrDefault();
+        string? agentToken = Request?.Headers.TryGetValue(AgentsController.AgentTokenHeaderName, out var tokenValues) == true
+            ? tokenValues.FirstOrDefault()
+            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             return Unauthorized(new ProblemDetails
