@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Maximize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
+import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { AttackGraphData, AttackGraphNode } from '../../types/siem';
 import { translations, type Language } from '../../i18n/translations';
 import {
@@ -12,6 +12,7 @@ import {
   filterGraph,
   layoutGraph,
   neighbourhood,
+  selectDisplayEdges,
   type GraphLayoutMode,
 } from './attackGraphLayout';
 
@@ -70,8 +71,18 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   const [search, setSearch] = useState('');
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragFrom = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
 
   const allNodes = useMemo(() => data?.nodes ?? [], [data]);
   const allEdges = useMemo(() => data?.edges ?? [], [data]);
@@ -82,6 +93,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   );
   const layout = useMemo(() => layoutGraph(shown.nodes, mode), [shown.nodes, mode]);
   const focusId = hoveredId ?? selectedId;
+  const displayEdges = useMemo(() => selectDisplayEdges(shown.edges, focusId), [shown.edges, focusId]);
   const near = useMemo(() => (focusId ? neighbourhood(focusId, shown.edges) : null), [focusId, shown.edges]);
   const selected: AttackGraphNode | undefined = allNodes.find((n) => n.id === selectedId);
   const fit = () => setView({ scale: 1, x: 0, y: 0 });
@@ -140,16 +152,27 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   return (
     <section
       data-tour="attack-graph"
-      className={`dispatch-surface flex flex-col relative overflow-hidden ${
-        compact ? 'h-[320px] sm:h-[400px]' : 'h-[480px] sm:h-[640px]'
+      className={`dispatch-surface flex flex-col overflow-hidden ${
+        isFullscreen
+          ? 'fixed inset-0 z-50 h-screen w-screen rounded-none'
+          : compact
+            ? 'relative h-[320px] sm:h-[400px]'
+            : 'relative h-[480px] sm:h-[640px]'
       }`}
     >
       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.graphTitle}</h2>
           <span className="font-tabular text-xs text-[var(--ink-muted)]">
-            {shown.nodes.length}/{allNodes.length} nodes · {shown.edges.length}/{allEdges.length} edges
+            {shown.nodes.length}/{allNodes.length} nodes · {displayEdges.edges.length}/{allEdges.length} edges
           </span>
+          {displayEdges.isCapped && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
+              {isTh
+                ? `แสดง ${displayEdges.edges.length} เส้นสำคัญ (คลิกโหนดเพื่อดูทั้งหมด)`
+                : `Top ${displayEdges.edges.length} edges (click node for all)`}
+            </span>
+          )}
         </div>
 
         {onRefresh && (
@@ -224,8 +247,17 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             <button type="button" onClick={() => zoomBy(1.25)} aria-label={isTh ? 'ขยาย' : 'Zoom in'} className={iconButton}>
               <Plus className="w-3.5 h-3.5" />
             </button>
-            <button type="button" onClick={fit} aria-label={isTh ? 'พอดีจอ' : 'Fit to screen'} className={iconButton}>
-              <Maximize2 className="w-3.5 h-3.5" />
+            <button type="button" onClick={fit} aria-label={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} title={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} className={iconButton}>
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsFullscreen((v) => !v)}
+              aria-label={isFullscreen ? (isTh ? 'ย่อหน้าต่าง' : 'Exit fullscreen') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
+              title={isFullscreen ? (isTh ? 'ย่อหน้าต่าง (Esc)' : 'Exit fullscreen (Esc)') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
+              className={iconButton}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
@@ -288,7 +320,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
 
             {/* Zoom about the centre of the graph, then pan. */}
             <g transform={`translate(${view.x} ${view.y}) translate(${cx} ${cy}) scale(${view.scale}) translate(${-cx} ${-cy})`}>
-              {shown.edges.map((edge, idx) => {
+              {displayEdges.edges.map((edge, idx) => {
                 const s = layout.positions.get(edge.source);
                 const d = layout.positions.get(edge.target);
                 if (!s || !d) return null;
@@ -297,8 +329,8 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
                 const dimmed = near !== null && !inFocus;
                 // Kill chain: leave and enter beside the node boxes on a horizontal curve; radial: a gentle arc.
                 const dir = Math.sign(d.x - s.x) || 1;
-                const sx = s.x + dir * 19;
-                const ex = d.x - dir * 21;
+                const sx = s.x + dir * 66;
+                const ex = d.x - dir * 68;
                 const bend = Math.max(40, Math.abs(ex - sx) / 2);
                 const path =
                   mode === 'killchain' && Math.abs(d.x - s.x) > 1
@@ -360,15 +392,22 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
                     className="cursor-pointer"
                   >
                     <title>{node.label}</title>
-                    <rect x="-17" y="-17" width="34" height="34" rx="3" strokeWidth={isSelected ? 2.5 : 1.25} style={{ fill: 'var(--bg-surface)', stroke: isSelected ? 'var(--accent-dispatch)' : color }} />
-                    <rect x="-4" y="-4" width="8" height="8" rx="1" style={{ fill: color }} />
-                    <text y="29" style={{ fill: 'var(--ink-primary)' }} fontSize="10" fontWeight="600" textAnchor="middle" fontFamily="JetBrains Mono, monospace" className="select-none">
+                    <rect
+                      x="-64"
+                      y="-20"
+                      width="128"
+                      height="40"
+                      rx="6"
+                      strokeWidth={isSelected ? 2.5 : 1.25}
+                      style={{ fill: 'var(--bg-surface)', stroke: isSelected ? 'var(--accent-dispatch)' : color }}
+                    />
+                    <rect x="-64" y="-20" width="5" height="40" rx="2" style={{ fill: color }} />
+                    <text x="-52" y="-3" style={{ fill: 'var(--ink-primary)' }} fontSize="10.5" fontWeight="700" textAnchor="start" fontFamily="JetBrains Mono, monospace" className="select-none">
                       {shortLabel(node.label)}
                     </text>
-                    {/* Keeps the two lines apart in the visible text, so it matches the aria-label. */}
                     {' '}
-                    <text y="41" style={{ fill: color }} fontSize="8.5" textAnchor="middle" fontFamily="JetBrains Mono, monospace" className="select-none">
-                      {node.value}/100 {node.riskLevel}
+                    <text x="-52" y="12" style={{ fill: color }} fontSize="9.5" fontWeight="600" textAnchor="start" fontFamily="JetBrains Mono, monospace" className="select-none">
+                      {node.value}/100 · {node.riskLevel}
                     </text>
                   </g>
                 );
