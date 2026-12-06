@@ -1028,7 +1028,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return;
             }
 
-            var collected = new List<TumLogEntry>(maxEntries);
+            var collected = new List<TumLogEntry>();
             for (int idx = upToIndex; idx >= 0 && collected.Count < maxEntries; idx--)
             {
                 int remaining = maxEntries - collected.Count;
@@ -1054,7 +1054,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             long fileLength = new FileInfo(filePath).Length;
-            long windowBytes = Math.Max(65_536L, (long)maxEntries * 2048L);
+            long windowBytes = Math.Max(65_536L, Math.Min((long)maxEntries, 4096L) * 2048L);
 
             while (true)
             {
