@@ -24,17 +24,31 @@ public sealed class AgentRedirectGuardTests : IDisposable
     /// <summary>Minimal local HTTP server that records the agent-token header of every request.</summary>
     private sealed class RecordingServer : IDisposable
     {
-        private readonly HttpListener _listener = new();
+        private readonly HttpListener _listener;
         private readonly Func<HttpListenerContext, Task> _respond;
         private readonly CancellationTokenSource _stop = new();
 
         public RecordingServer(Func<HttpListenerContext, Task> respond)
         {
             _respond = respond;
-            int port = FreePort();
-            BaseUrl = $"http://localhost:{port}";
-            _listener.Prefixes.Add(BaseUrl + "/");
-            _listener.Start();
+            for (int attempt = 0; ; attempt++)
+            {
+                int port = FreePort();
+                var candidate = new HttpListener();
+                string url = $"http://localhost:{port}";
+                candidate.Prefixes.Add(url + "/");
+                try
+                {
+                    candidate.Start();
+                    _listener = candidate;
+                    BaseUrl = url;
+                    break;
+                }
+                catch (HttpListenerException) when (attempt < 5)
+                {
+                    candidate.Close();
+                }
+            }
             _ = Task.Run(LoopAsync);
         }
 
@@ -155,7 +169,7 @@ public sealed class AgentRedirectGuardTests : IDisposable
             ctx.Response.ContentLength64 = 1000;
             await ctx.Response.OutputStream.WriteAsync(new byte[10]);   // headers flushed, body never finished
             await ctx.Response.OutputStream.FlushAsync();
-            await Task.Delay(TimeSpan.FromSeconds(6));
+            await Task.Delay(TimeSpan.FromSeconds(10));
         });
 
         var options = Options(configured.BaseUrl);
@@ -167,7 +181,7 @@ public sealed class AgentRedirectGuardTests : IDisposable
         Assert.Equal(307, result.StatusCode);
         Assert.Contains("redirect", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
         Assert.Single(configured.TokensSeen);
-        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(3), "must not wait for the body or retry");
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(5), "must not wait for the 10s body or retry");
     }
 
     [Fact]

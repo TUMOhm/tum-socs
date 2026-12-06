@@ -253,6 +253,8 @@ public static class DependencyInjection
                     AiNetworkPolicy.FromConfiguration(sp.GetRequiredService<IConfiguration>()).IsAllowed,
                     AiThreatAnalyzerService.AllowsConnection));
         }
+        var otActuationLock = OtActuationLock.FromConfiguration(configuration);   // read now: a bad CIDR stops start-up
+        services.AddSingleton(otActuationLock);
         services.AddHttpClient(SoarPlaybookService.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         services.AddSingleton<SoarPlaybookService>();
@@ -302,7 +304,6 @@ public static class DependencyInjection
         {
             services.AddSingleton<IInfraOrchestratorService>(_ => new InfraOrchestratorService());
         }
-        var otActuationLock = OtActuationLock.FromConfiguration(configuration);   // read now: a bad CIDR stops start-up
         services.AddSingleton<IResidencyGuardService>(sp => new ResidencyGuardService(
             sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<IAiThreatAnalyzerService>(),
             sp.GetRequiredService<IAlertChannelManagerService>(), sp.GetRequiredService<ITamperProofLogStorage>(),

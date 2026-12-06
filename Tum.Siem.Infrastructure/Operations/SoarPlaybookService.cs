@@ -14,6 +14,7 @@ using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Detection;
 using Tum.Siem.Infrastructure.Serialization;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Alerts;
@@ -67,16 +68,18 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private readonly IHttpClientFactory _http;
     private readonly ILogger<SoarPlaybookService> _logger;
     private readonly TimeProvider _time;
+    private readonly OtActuationLock _otLock;
     private IAlertDispatcher? _notifier;
     private readonly string? _signingKey;
 
     public SoarPlaybookService(ITamperProofLogStorage ledger, IHttpClientFactory http, IOptions<SiemServerOptions> options,
-        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null)
+        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null, OtActuationLock? otLock = null)
     {
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _time = timeProvider ?? TimeProvider.System;
+        _otLock = otLock ?? new OtActuationLock();
         var opts = options?.Value ?? new SiemServerOptions();
         _signingKey = string.IsNullOrWhiteSpace(opts.SoarWebhookSigningKey) ? null : opts.SoarWebhookSigningKey;
         if (_signingKey is { Length: < MinSigningKeyLength })
@@ -291,6 +294,11 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private async Task<SoarRunDto> ExecuteAsync(SoarRunDto run, SoarPlaybookDto playbook, CancellationToken cancellationToken)
     {
         var results = new List<SoarStepResultDto>();
+        bool hasContainment = playbook.Steps.Any(s => s.Action != SoarActionKinds.Notify);
+        IReadOnlyList<TumLogEntry>? recent = hasContainment
+            ? await _ledger.GetRecentEntriesAsync(250, cancellationToken).ConfigureAwait(false)
+            : null;
+
         for (int stepIndex = 0; stepIndex < playbook.Steps.Count; stepIndex++)
         {
             var step = playbook.Steps[stepIndex];
@@ -317,6 +325,13 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                     StandardAction = "SOAR_NOTIFY"
                 }, cancellationToken).ConfigureAwait(false);
                 result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = delivered > 0, Detail = $"Delivered to {delivered} channel(s)." };
+            }
+            else if (_otLock.Protects(target, recent))
+            {
+                result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = OtActuationLock.HandoffNotice };
+                results.Add(result);
+                Audit("SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
+                break;
             }
             else
             {
@@ -601,9 +616,10 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
         if (needsWebhook)
         {
             if (!Uri.TryCreate(p.WebhookUrl, UriKind.Absolute, out var uri) ||
-                !(uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)))
+                !(uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) ||
+                OutboundHttpSecurity.IsBlockedMetadataOrLinkLocalHost(uri.Host))
             {
-                throw new ArgumentException("Containment steps need an https webhook URL (http only on loopback).");
+                throw new ArgumentException("Containment steps need an https webhook URL (http only on loopback; metadata/link-local hosts are forbidden).");
             }
         }
 

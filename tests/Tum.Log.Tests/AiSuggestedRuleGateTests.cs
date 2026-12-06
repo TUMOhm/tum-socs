@@ -245,5 +245,28 @@ detection:
             var falsePositives = corpus.SelectMany(e => engine.Evaluate(e).Select(m => $"{e.EventName}: {m.RuleTitle}")).ToList();
             Assert.True(falsePositives.Count == 0, string.Join(Environment.NewLine, falsePositives));
         }
+
+        [Fact]
+        public void Direct_Yaml_And_Upload_Reject_Ai_And_Purple_Provenance_Tags()
+        {
+            string aiTaggedYaml = $"""
+                title: Bypassed AI Rule
+                id: 99999999-1111-2222-3333-444444444444
+                tags:
+                  - {SigmaRuleLoaderService.AiSuggestedTag}
+                detection:
+                  selection:
+                    EventName: 'AUTH.FAILED'
+                  condition: selection
+                """;
+            var ex = Assert.Throws<InvalidOperationException>(() => _loader.RegisterFromYaml(aiTaggedYaml));
+            Assert.Contains("AI rule gate", ex.Message, StringComparison.Ordinal);
+
+            string purpleTaggedYaml = aiTaggedYaml.Replace(SigmaRuleLoaderService.AiSuggestedTag, PurpleRuleSynthesisService.SynthesizedTag, StringComparison.Ordinal);
+            using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(purpleTaggedYaml));
+            var upload = _loader.ImportFromFiles([("purple.yml", stream)]);
+            Assert.Equal(0, upload.ImportedCount);
+            Assert.Equal(1, upload.FailedCount);
+        }
     }
 }
