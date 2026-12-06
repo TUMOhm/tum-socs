@@ -40,8 +40,11 @@ const getNodeColor = (type: string, risk: string) => {
 const MIN_SCALE = 0.3;
 const MAX_SCALE = 4;
 const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
-// The card leaves 116 px for text (x -52 to +64); 18 monospace glyphs at 10.5 px (0.6 em each) take 113 px.
-const shortLabel = (label: string) => (label.length > 18 ? label.substring(0, 17) + '…' : label);
+// The card leaves 116 px for text (x -52 to +64); 16 Unicode code points fit cleanly without splitting surrogate pairs or overflowing.
+const shortLabel = (label: string) => {
+  const chars = Array.from(label);
+  return chars.length > 16 ? chars.slice(0, 15).join('') + '…' : label;
+};
 const typeRank = (type: string) => {
   const i = (COLUMN_ORDER as readonly string[]).indexOf(type);
   return i >= 0 ? i : COLUMN_ORDER.length;
@@ -93,10 +96,11 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     [allNodes, allEdges, hiddenTypes, minRisk, search]
   );
   const layout = useMemo(() => layoutGraph(shown.nodes, mode), [shown.nodes, mode]);
-  const focusId = hoveredId ?? selectedId;
+  const effectiveSelectedId = selectedId && shown.nodes.some((n) => n.id === selectedId) ? selectedId : null;
+  const focusId = hoveredId ?? effectiveSelectedId;
   const displayEdges = useMemo(() => selectDisplayEdges(shown.edges, focusId), [shown.edges, focusId]);
   const near = useMemo(() => (focusId ? neighbourhood(focusId, shown.edges) : null), [focusId, shown.edges]);
-  const selected: AttackGraphNode | undefined = allNodes.find((n) => n.id === selectedId);
+  const selected: AttackGraphNode | undefined = allNodes.find((n) => n.id === effectiveSelectedId);
   const fit = () => setView({ scale: 1, x: 0, y: 0 });
   // A new layout or filter starts from the whole graph in view.
   const refit = <T,>(set: (value: T) => void) => (value: T) => {
