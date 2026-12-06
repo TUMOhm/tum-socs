@@ -89,8 +89,13 @@ public sealed class SoarController : ControllerBase
 
         try
         {
-            var run = await _soar.RecordCallbackAsync(id,
-                Request.Headers[SoarHeaders.Timestamp].FirstOrDefault(), Request.Headers[SoarHeaders.Signature].FirstOrDefault(), body, cancellationToken);
+            string? timestamp = Request?.Headers.TryGetValue(SoarHeaders.Timestamp, out var tsValues) == true
+                ? tsValues.FirstOrDefault()
+                : null;
+            string? signature = Request?.Headers.TryGetValue(SoarHeaders.Signature, out var sigValues) == true
+                ? sigValues.FirstOrDefault()
+                : null;
+            var run = await _soar.RecordCallbackAsync(id, timestamp, signature, body, cancellationToken);
             return Ok(new { runId = run.Id, status = run.Status });   // the run itself stays behind the analyst API
         }
         catch (UnauthorizedAccessException ex)

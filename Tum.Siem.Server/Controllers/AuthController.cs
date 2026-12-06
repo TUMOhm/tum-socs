@@ -76,7 +76,9 @@ public sealed class AuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public IActionResult GetCurrentUser()
     {
-        string? authHeader = Request.Headers["Authorization"];
+        string? authHeader = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
+            ? (string?)authValues
+            : null;
         var profile = _authService.ValidateToken(authHeader);
 
         if (profile == null && User?.Identity?.IsAuthenticated == true)
@@ -121,7 +123,9 @@ public sealed class AuthController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public IActionResult Logout()
     {
-        string? authHeader = Request.Headers["Authorization"];
+        string? authHeader = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
+            ? (string?)authValues
+            : null;
         bool revoked = _authService.RevokeToken(authHeader);
         if (!revoked && _oidcProvider != null && !string.IsNullOrWhiteSpace(authHeader))
         {

@@ -46,7 +46,7 @@ public sealed class DuckDbStorageOptions
             return;
         }
 
-        if (!Regex.IsMatch(Table, "^[A-Za-z_][A-Za-z0-9_]{0,127}$"))
+        if (!Regex.IsMatch(Table, "^[A-Za-z_][A-Za-z0-9_]{0,127}$", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
         {
             throw new InvalidOperationException($"{SectionName}:Table must match ^[A-Za-z_][A-Za-z0-9_]{{0,127}}$.");
         }
