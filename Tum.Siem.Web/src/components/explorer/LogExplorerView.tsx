@@ -338,7 +338,9 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             )}
           </div>
 
+          {/* App passes each callback only to roles that hold the permission; no callback, no action. */}
           <div className="flex items-center gap-2">
+            {onCreateIncident && (
             <button
               type="button"
               disabled={selectedEntries.length === 0}
@@ -347,10 +349,12 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <ShieldAlert className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
               <span>
-                {isTh ? 'Open Incident' : 'Open Incident'}
+                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
+            )}
+            {onAnalyzeEvent && (
             <button
               type="button"
               disabled={selectedEntries.length === 0}
@@ -359,10 +363,11 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {isTh ? 'Analyze with AI' : 'Analyze with AI'}
+                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
+            )}
           </div>
         </div>
 
@@ -637,6 +642,8 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
         lang={lang}
         onModeChange={setDrawerMode}
         onClose={() => setDrawerMode(null)}
+        canAnalyze={Boolean(onAnalyzeEvent)}
+        canCreateIncident={Boolean(onCreateIncident)}
         onOpenFullAi={onAnalyzeEvent}
         onOpenFullIncident={onCreateIncident}
       />

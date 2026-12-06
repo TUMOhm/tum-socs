@@ -1,3 +1,7 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -29,6 +33,10 @@ interface ExplorerActionDrawerProps {
   lang: Language;
   onModeChange: (mode: ExplorerDrawerMode) => void;
   onClose: () => void;
+  /** RBAC: false hides the AI tab (no ai permission). */
+  canAnalyze: boolean;
+  /** RBAC: false hides the incident tab (no incidents:write permission). */
+  canCreateIncident: boolean;
   onOpenFullAi?: (entry: TumLogEntry) => void;
   onOpenFullIncident?: (entry: TumLogEntry) => void;
 }
@@ -39,6 +47,8 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   lang,
   onModeChange,
   onClose,
+  canAnalyze,
+  canCreateIncident,
   onOpenFullAi,
   onOpenFullIncident,
 }) => {
@@ -126,6 +136,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   };
 
   if (!mode || selectedEntries.length === 0) return null;
+  if ((mode === 'ai' && !canAnalyze) || (mode === 'incident' && !canCreateIncident)) return null;
 
   const primaryEntry = selectedEntries[0];
 
@@ -154,6 +165,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 : `${selectedEntries.length} selected`}
             </span>
             <div role="tablist" className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
+              {canAnalyze && (
               <button
                 type="button"
                 role="tab"
@@ -166,8 +178,10 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <Bot className="w-3.5 h-3.5" />
-                {isTh ? 'Analyze with AI' : 'Analyze with AI'}
+                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
               </button>
+              )}
+              {canCreateIncident && (
               <button
                 type="button"
                 role="tab"
@@ -180,8 +194,9 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                {isTh ? 'Open Incident' : 'Open Incident'}
+                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
               </button>
+              )}
             </div>
           </div>
 
