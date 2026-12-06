@@ -77,15 +77,56 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   const [dragging, setDragging] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragFrom = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!isFullscreen) return undefined;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullscreen(false);
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fsBtn = fullscreenBtnRef.current;
+    fsBtn?.focus();
+
+    const getFocusable = () => {
+      const root = sectionRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
     };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !sectionRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !sectionRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      (prevFocus ?? fsBtn)?.focus();
+    };
   }, [isFullscreen]);
 
   const allNodes = useMemo(() => data?.nodes ?? [], [data]);
@@ -97,7 +138,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   );
   const layout = useMemo(() => layoutGraph(shown.nodes, mode), [shown.nodes, mode]);
   const effectiveSelectedId = selectedId && shown.nodes.some((n) => n.id === selectedId) ? selectedId : null;
-  const focusId = hoveredId ?? effectiveSelectedId;
+  const focusId = effectiveSelectedId ?? hoveredId;
   const displayEdges = useMemo(() => selectDisplayEdges(shown.edges, focusId), [shown.edges, focusId]);
   const near = useMemo(() => (focusId ? neighbourhood(focusId, shown.edges) : null), [focusId, shown.edges]);
   const selected: AttackGraphNode | undefined = allNodes.find((n) => n.id === effectiveSelectedId);
@@ -156,6 +197,11 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
 
   return (
     <section
+      ref={sectionRef}
+      role={isFullscreen ? 'dialog' : undefined}
+      aria-modal={isFullscreen ? true : undefined}
+      aria-label={isFullscreen ? t.graphTitle : undefined}
+      tabIndex={isFullscreen ? -1 : undefined}
       data-tour="attack-graph"
       className={`dispatch-surface flex flex-col overflow-hidden ${
         isFullscreen
@@ -169,7 +215,8 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.graphTitle}</h2>
           <span className="font-tabular text-xs text-[var(--ink-muted)]">
-            {shown.nodes.length}/{allNodes.length} nodes · {displayEdges.edges.length}/{allEdges.length} edges
+            {shown.nodes.length}/{allNodes.length} nodes · {displayEdges.edges.length}/{displayEdges.totalAggregated} edges
+            {allEdges.length !== displayEdges.totalAggregated ? ` (${allEdges.length} raw)` : ''}
           </span>
           {displayEdges.isCapped && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
@@ -256,6 +303,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
+              ref={fullscreenBtnRef}
               type="button"
               onClick={() => setIsFullscreen((v) => !v)}
               aria-label={isFullscreen ? (isTh ? 'ย่อหน้าต่าง' : 'Exit fullscreen') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
