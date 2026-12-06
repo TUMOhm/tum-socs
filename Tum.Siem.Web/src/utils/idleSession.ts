@@ -16,6 +16,15 @@ export function isIdleExpired(lastActivityMs: number, nowMs: number, timeoutMs: 
   return timeoutMs > 0 && nowMs - lastActivityMs >= timeoutMs;
 }
 
+/** Last user activity across every tab: auth lives in localStorage, so one idle tab must not sign out a busy one. */
+export const SHARED_ACTIVITY_STORAGE_KEY = 'tum_siem_last_activity_ms';
+const SHARED_WRITE_INTERVAL_MS = 5_000;
+
+export function latestActivityMs(localMs: number, sharedRaw: string | null): number {
+  const shared = Number(sharedRaw);
+  return Number.isFinite(shared) && shared > localMs ? shared : localMs;
+}
+
 export interface IdleMonitorOptions {
   timeoutMs: number;
   onIdle: () => void;
@@ -38,11 +47,35 @@ export function startIdleSessionMonitor({
   }
 
   let lastActivityMs = now();
+  let lastSharedWriteMs = 0;
   let triggered = false;
+
+  const readShared = (): string | null => {
+    try {
+      return window.localStorage.getItem(SHARED_ACTIVITY_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  };
+  const writeShared = (ms: number) => {
+    if (ms - lastSharedWriteMs < SHARED_WRITE_INTERVAL_MS) return;
+    lastSharedWriteMs = ms;
+    try {
+      window.localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(ms));
+    } catch {
+      // storage unavailable: this tab falls back to its own activity
+    }
+  };
+
+  // True when no tab has seen activity for timeoutMs.
+  const expiredEverywhere = (current: number): boolean => {
+    lastActivityMs = latestActivityMs(lastActivityMs, readShared());
+    return isIdleExpired(lastActivityMs, current, timeoutMs);
+  };
 
   const checkExpired = () => {
     if (triggered) return;
-    if (isIdleExpired(lastActivityMs, now(), timeoutMs)) {
+    if (expiredEverywhere(now())) {
       triggered = true;
       onIdle();
     }
@@ -51,13 +84,16 @@ export function startIdleSessionMonitor({
   const recordActivity = () => {
     if (triggered) return;
     const current = now();
-    if (isIdleExpired(lastActivityMs, current, timeoutMs)) {
+    if (expiredEverywhere(current)) {
       triggered = true;
       onIdle();
       return;
     }
     lastActivityMs = current;
+    writeShared(current);
   };
+
+  writeShared(lastActivityMs);
 
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
