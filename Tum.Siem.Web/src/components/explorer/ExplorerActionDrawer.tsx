@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -21,6 +21,7 @@ import {
 import type { AiThreatAnalysisResult, TumLogEntry } from '../../types/siem';
 import type { Language } from '../../i18n/translations';
 import {
+  MAX_AI_SELECTED_EVENTS,
   buildAnalyzeRequestFromEntries,
   buildIncidentDraftFromEntries,
 } from './explorerState';
@@ -37,8 +38,8 @@ interface ExplorerActionDrawerProps {
   canAnalyze: boolean;
   /** RBAC: false hides the incident tab (no incidents:write permission). */
   canCreateIncident: boolean;
-  onOpenFullAi?: (entry: TumLogEntry) => void;
-  onOpenFullIncident?: (entry: TumLogEntry) => void;
+  onOpenFullAi?: (entries: TumLogEntry[]) => void;
+  onOpenFullIncident?: (entries: TumLogEntry[]) => void;
 }
 
 export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
@@ -53,6 +54,8 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   onOpenFullIncident,
 }) => {
   const isTh = lang === 'th';
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // AI tab state
   const [customQuestion, setCustomQuestion] = useState('');
@@ -73,18 +76,56 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   const [incidentError, setIncidentError] = useState<string | null>(null);
   const [createdIncident, setCreatedIncident] = useState<IncidentItem | null>(null);
 
-  // Close on Escape key
+  // Focus management (trap Tab inside modal drawer, close on Escape, restore focus on close)
+  const isOpen = Boolean(mode && selectedEntries.length > 0);
   useEffect(() => {
-    if (!mode) return;
+    if (!isOpen) return undefined;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeBtnRef.current?.focus();
+
+    const getFocusable = () => {
+      const root = drawerRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        onClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (e.shiftKey) {
+        if (!active || active === first || !drawerRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !drawerRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocus?.focus();
+    };
+  }, [isOpen, onClose]);
 
   const runAiAnalysis = async () => {
-    if (selectedEntries.length === 0) return;
+    if (selectedEntries.length === 0 || selectedEntries.length > MAX_AI_SELECTED_EVENTS) return;
     setAiLoading(true);
     setAiError(null);
     try {
@@ -138,7 +179,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   if (!mode || selectedEntries.length === 0) return null;
   if ((mode === 'ai' && !canAnalyze) || (mode === 'incident' && !canCreateIncident)) return null;
 
-  const primaryEntry = selectedEntries[0];
+  const exceedsAiLimit = selectedEntries.length > MAX_AI_SELECTED_EVENTS;
 
   return (
     <>
@@ -151,6 +192,8 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
       {/* Right-hand Floating Overlay Drawer */}
       <aside
+        ref={drawerRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={isTh ? 'การดำเนินการจาก Log ที่เลือก' : 'Selected Event Actions'}
@@ -201,6 +244,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
           </div>
 
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label={isTh ? 'ปิด Drawer' : 'Close drawer'}
@@ -214,20 +258,20 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-well)] max-h-36 overflow-y-auto">
           <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1.5 flex items-center justify-between">
             <span>{isTh ? 'เหตุการณ์ที่เลือก' : 'Selected Events'}</span>
-            {mode === 'ai' && onOpenFullAi && primaryEntry && (
+            {mode === 'ai' && onOpenFullAi && (
               <button
                 type="button"
-                onClick={() => onOpenFullAi(primaryEntry)}
+                onClick={() => onOpenFullAi(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
                 {isTh ? 'เปิดหน้าเต็ม' : 'Open Full View'}
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
-            {mode === 'incident' && onOpenFullIncident && primaryEntry && (
+            {mode === 'incident' && onOpenFullIncident && (
               <button
                 type="button"
-                onClick={() => onOpenFullIncident(primaryEntry)}
+                onClick={() => onOpenFullIncident(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
                 {isTh ? 'เปิดหน้าเต็ม' : 'Open Full View'}
@@ -263,6 +307,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 <textarea
                   id="explorer-ai-question"
                   rows={2}
+                  maxLength={500}
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
                   placeholder={
@@ -274,9 +319,17 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 />
               </div>
 
+              {exceedsAiLimit && (
+                <div className="p-2.5 rounded-[3px] border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
+                  {isTh
+                    ? `เลือกได้สูงสุด ${MAX_AI_SELECTED_EVENTS} รายการต่อการวิเคราะห์ 1 ครั้ง (ปัจจุบันเลือก ${selectedEntries.length} รายการ)`
+                    : `Select at most ${MAX_AI_SELECTED_EVENTS} events per AI analysis (currently ${selectedEntries.length} selected).`}
+                </div>
+              )}
+
               <button
                 type="button"
-                disabled={aiLoading}
+                disabled={aiLoading || exceedsAiLimit}
                 onClick={runAiAnalysis}
                 className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
               >

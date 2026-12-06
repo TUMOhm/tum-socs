@@ -2,19 +2,17 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-// Copyright (c) 2026 TUM Trust Security. All rights reserved.
-// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
-// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
-
 import type { IncidentSeverity } from '../../api/operationsApi';
-import type { AnalyzeAttackRequest, TumLogEntry } from '../../types/siem';
+import type { AnalyzeAttackEventInput, AnalyzeAttackRequest, TumLogEntry } from '../../types/siem';
 
 export const EXPLORER_STATE_STORAGE_KEY = 'tum_siem_explorer_state_v1';
+export const MAX_AI_SELECTED_EVENTS = 50;
 
 export interface ExplorerSessionSnapshot {
   query: string;
   timeRange: string;
   selectedIds: string[];
+  scrollTop?: number;
 }
 
 export function toggleSelection(selectedIds: string[], logId: string): string[] {
@@ -117,24 +115,32 @@ export function buildIncidentDraftFromEntries(entries: TumLogEntry[]): IncidentD
   };
 }
 
+function toAnalyzeInlineEvent(entry: TumLogEntry): AnalyzeAttackEventInput {
+  return {
+    eventName: entry.eventName,
+    severity: entry.severity,
+    clientIp: entry.clientIp,
+    httpMethod: entry.httpMethod,
+    requestPath: entry.requestPath,
+    payloadSanitized: entry.payloadSanitized,
+    timestampUtc: entry.timestampUtc,
+    category: typeof entry.category === 'number' ? entry.category : undefined,
+    tamperProofHash: entry.tamperProofHash,
+  };
+}
+
 export function buildAnalyzeRequestFromEntries(
   entries: TumLogEntry[],
   language: 'th' | 'en',
   customQuestion?: string,
 ): AnalyzeAttackRequest {
   const primary = entries[0];
-  const baseEvent = primary
-    ? {
-        eventName: primary.eventName,
-        severity: primary.severity,
-        clientIp: primary.clientIp,
-        httpMethod: primary.httpMethod,
-        requestPath: primary.requestPath,
-        payloadSanitized: primary.payloadSanitized,
-        timestampUtc: primary.timestampUtc,
-        category: typeof primary.category === 'number' ? primary.category : undefined,
-        tamperProofHash: primary.tamperProofHash,
-      }
+  const baseEvent = primary ? toAnalyzeInlineEvent(primary) : undefined;
+  const trimmed = customQuestion?.trim();
+  const boundedQuestion = trimmed
+    ? trimmed.length > 500
+      ? trimmed.slice(0, 500)
+      : trimmed
     : undefined;
 
   if (entries.length <= 1) {
@@ -143,28 +149,27 @@ export function buildAnalyzeRequestFromEntries(
       logId: primary?.logId,
       event: baseEvent,
       language,
-      customQuestion: customQuestion?.trim() || undefined,
+      customQuestion: boundedQuestion,
     };
   }
 
-  const correlatedSummary = entries
-    .slice(0, 10)
-    .map(
-      (e, i) =>
-        `#${i + 1} [${e.timestampUtc}] ${e.severity} ${e.eventName} IP=${e.clientIp || '—'}`,
-    )
-    .join('; ');
-
-  const questionPrefix = customQuestion?.trim() ? `${customQuestion.trim()}\n` : '';
-  const combined = `${questionPrefix}Analyze ${entries.length} correlated selected events: ${correlatedSummary}`;
-  const boundedQuestion = combined.length > 490 ? `${combined.slice(0, 487)}...` : combined;
   return {
-    mode: 'event',
+    mode: 'batch',
     logId: primary?.logId,
     event: baseEvent,
+    events: entries.slice(0, MAX_AI_SELECTED_EVENTS).map(toAnalyzeInlineEvent),
     language,
     customQuestion: boundedQuestion,
   };
+}
+
+export function clearExplorerSessionState(): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    window.sessionStorage.removeItem(EXPLORER_STATE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 export function saveExplorerSessionState(snapshot: ExplorerSessionSnapshot): void {
@@ -189,6 +194,9 @@ export function loadExplorerSessionState(): ExplorerSessionSnapshot | null {
       selectedIds: Array.isArray(parsed.selectedIds)
         ? parsed.selectedIds.filter((x): x is string => typeof x === 'string')
         : [],
+      scrollTop: typeof parsed.scrollTop === 'number' && Number.isFinite(parsed.scrollTop) && parsed.scrollTop >= 0
+        ? parsed.scrollTop
+        : undefined,
     };
   } catch {
     return null;

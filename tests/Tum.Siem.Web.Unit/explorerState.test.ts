@@ -89,10 +89,11 @@ describe('explorerState', () => {
     assert.ok(draft.description.includes('mimikatz.exe'));
   });
 
-  it('builds AI analysis request for single and multi-event selection', () => {
+  it('builds AI analysis request for single and multi-event selection with structured events', () => {
     const single = buildAnalyzeRequestFromEntries([makeEntry()], 'en');
     assert.equal(single.mode, 'event');
     assert.equal(single.logId, 'log-1');
+    assert.equal(single.events, undefined);
     assert.equal(single.customQuestion, undefined);
 
     const multi = buildAnalyzeRequestFromEntries(
@@ -100,11 +101,10 @@ describe('explorerState', () => {
       'th',
       'Check lateral movement',
     );
-    assert.equal(multi.mode, 'event');
+    assert.equal(multi.mode, 'batch');
     assert.equal(multi.language, 'th');
-    assert.ok(multi.customQuestion?.includes('Check lateral movement'));
-    assert.ok(multi.customQuestion?.includes('2 correlated selected events'));
-    assert.ok(multi.customQuestion?.includes('PROCESS.ACCESS'));
-    assert.ok((multi.customQuestion?.length ?? 0) <= 500);
+    assert.equal(multi.customQuestion, 'Check lateral movement');
+    assert.equal(multi.events?.length, 2);
+    assert.equal(multi.events?.[1].eventName, 'PROCESS.ACCESS');
   });
 });

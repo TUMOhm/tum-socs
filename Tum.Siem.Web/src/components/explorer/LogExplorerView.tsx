@@ -22,7 +22,9 @@ import {
 interface LogExplorerViewProps {
   lang?: Language;
   onAnalyzeEvent?: (event: TumLogEntry) => void;
+  onAnalyzeEvents?: (events: TumLogEntry[]) => void;
   onCreateIncident?: (event: TumLogEntry) => void;
+  onCreateIncidents?: (events: TumLogEntry[]) => void;
 }
 
 /** Deep link (e.g. from a Sigma backtest sample): ?q=<query>&at=<ISO time>&logid=<id> opens that event, expanded, in a +-1 min window. */
@@ -53,7 +55,9 @@ async function fetchLogs(q: string, fromUtc: string, toUtc: string | undefined, 
 export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   lang = 'th',
   onAnalyzeEvent,
+  onAnalyzeEvents,
   onCreateIncident,
+  onCreateIncidents,
 }) => {
   const isTh = lang === 'th';
   const [deepLink] = useState(readDeepLink);
@@ -87,9 +91,32 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
     return visibleEntries.filter((e) => selectedSet.has(e.logId));
   }, [selectedIds, visibleEntries]);
 
+  const scrollTopRef = useRef<number>(initialSession?.scrollTop ?? 0);
+  const restoredScrollRef = useRef<boolean>(false);
+
   useEffect(() => {
-    saveExplorerSessionState({ query, timeRange, selectedIds });
+    saveExplorerSessionState({ query, timeRange, selectedIds, scrollTop: scrollTopRef.current });
   }, [query, timeRange, selectedIds]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      scrollTopRef.current = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      saveExplorerSessionState({ query, timeRange, selectedIds, scrollTop: scrollTopRef.current });
+    };
+  }, [query, timeRange, selectedIds]);
+
+  useEffect(() => {
+    if (loading || !result || restoredScrollRef.current) return;
+    restoredScrollRef.current = true;
+    if (scrollTopRef.current > 0) {
+      const targetY = scrollTopRef.current;
+      requestAnimationFrame(() => window.scrollTo(0, targetY));
+    }
+  }, [loading, result]);
 
   // Responses can arrive out of order: only the latest search (by generation) may update result, error or loading.
   const searchGeneration = useRef(0);
@@ -636,18 +663,36 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
         </div>
       </section>
 
-      <ExplorerActionDrawer
-        key={selectedEntries.map((e) => e.logId).join(',')}
-        mode={drawerMode}
-        selectedEntries={selectedEntries}
-        lang={lang}
-        onModeChange={setDrawerMode}
-        onClose={() => setDrawerMode(null)}
-        canAnalyze={Boolean(onAnalyzeEvent)}
-        canCreateIncident={Boolean(onCreateIncident)}
-        onOpenFullAi={onAnalyzeEvent}
-        onOpenFullIncident={onCreateIncident}
-      />
+      {drawerMode !== null && selectedEntries.length > 0 && (
+        <ExplorerActionDrawer
+          key={selectedEntries.map((e) => e.logId).join(',')}
+          mode={drawerMode}
+          selectedEntries={selectedEntries}
+          lang={lang}
+          onModeChange={setDrawerMode}
+          onClose={() => setDrawerMode(null)}
+          canAnalyze={Boolean(onAnalyzeEvents || onAnalyzeEvent)}
+          canCreateIncident={Boolean(onCreateIncidents || onCreateIncident)}
+          onOpenFullAi={
+            onAnalyzeEvents
+              ? onAnalyzeEvents
+              : onAnalyzeEvent
+                ? (entries) => {
+                    if (entries[0]) onAnalyzeEvent(entries[0]);
+                  }
+                : undefined
+          }
+          onOpenFullIncident={
+            onCreateIncidents
+              ? onCreateIncidents
+              : onCreateIncident
+                ? (entries) => {
+                    if (entries[0]) onCreateIncident(entries[0]);
+                  }
+                : undefined
+          }
+        />
+      )}
     </div>
   );
 };

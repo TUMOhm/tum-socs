@@ -369,6 +369,7 @@ export interface AnalyzeAttackRequest {
   mode: 'event' | 'batch';
   logId?: string;
   event?: AnalyzeAttackEventInput;
+  events?: AnalyzeAttackEventInput[];
   recentLimit?: number;
   language: 'th' | 'en';
   customQuestion?: string;

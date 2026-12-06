@@ -40,11 +40,13 @@ import type { Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { ContainmentProposalCards } from './ContainmentProposalCards';
+import { buildAnalyzeRequestFromEntries } from '../explorer/explorerState';
 
 interface AiThreatAnalyzerViewProps {
   lang: Language;
   user: UserProfile | null;
   preselectedEvent: TumLogEntry | null;
+  preselectedEvents?: TumLogEntry[];
   onClearPreselectedEvent: () => void;
   liveEvents: TumLogEntry[];
   onRuleRegistered?: () => void;
@@ -169,6 +171,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
   lang,
   user,
   preselectedEvent,
+  preselectedEvents,
   onClearPreselectedEvent,
   liveEvents,
   onRuleRegistered,
@@ -416,6 +419,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
       if (scope === 'batch') {
         request.recentLimit = recentLimit;
+      } else if (preselectedEvents && preselectedEvents.length > 1) {
+        const multiReq = buildAnalyzeRequestFromEntries(preselectedEvents, lang, customQuestion);
+        request.mode = multiReq.mode;
+        request.logId = multiReq.logId;
+        request.event = multiReq.event;
+        request.events = multiReq.events;
       } else if (pickedEvent) {
         request.logId = pickedEvent.logId;
         request.event = mapLogEntryToEventInput(pickedEvent);
@@ -782,7 +791,13 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </span>
                         {preselectedEvent && (
                           <span className="stamp stamp-info">
-                            {isTh ? 'ส่งต่อจาก Log Feed' : 'HANDOFF EVENT'}
+                            {preselectedEvents && preselectedEvents.length > 1
+                              ? isTh
+                                ? `ส่งต่อ ${preselectedEvents.length} รายการ`
+                                : `HANDOFF (${preselectedEvents.length} EVENTS)`
+                              : isTh
+                                ? 'ส่งต่อจาก Log Feed'
+                                : 'HANDOFF EVENT'}
                           </span>
                         )}
                       </div>

@@ -33,11 +33,13 @@ import type { TumLogEntry } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import type { Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
+import { buildIncidentDraftFromEntries } from '../explorer/explorerState';
 
 interface IncidentsViewProps {
   lang: Language;
   user: UserProfile | null;
   prefillEvent: TumLogEntry | null;
+  prefillEvents?: TumLogEntry[];
   onClearPrefillEvent: () => void;
   onAnalyzeEvent?: (event: TumLogEntry) => void;
 }
@@ -154,6 +156,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   lang,
   user,
   prefillEvent,
+  prefillEvents,
   onClearPrefillEvent,
   onAnalyzeEvent,
 }) => {
@@ -174,27 +177,32 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const initialPrefill = (() => {
+    if (prefillEvents && prefillEvents.length > 1) {
+      const draft = buildIncidentDraftFromEntries(prefillEvents);
+      return {
+        title: draft.title,
+        description: draft.description,
+        severity: draft.severity,
+        sourceIp: draft.sourceIp ?? '',
+        mitreCsv: '',
+        relatedLogIdsCsv: draft.relatedLogIds.join(', '),
+        assignee: defaultAssignee,
+      };
+    }
+    if (prefillEvent) return buildPrefillValues(prefillEvent, defaultAssignee);
+    return null;
+  })();
+
   // Create form state
-  const [showCreateForm, setShowCreateForm] = useState<boolean>(() => Boolean(prefillEvent) && canWrite);
-  const [title, setTitle] = useState<string>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).title : ''
-  );
-  const [description, setDescription] = useState<string>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).description : ''
-  );
-  const [severity, setSeverity] = useState<IncidentSeverity>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).severity : 'high'
-  );
+  const [showCreateForm, setShowCreateForm] = useState<boolean>(() => Boolean(initialPrefill) && canWrite);
+  const [title, setTitle] = useState<string>(() => initialPrefill?.title ?? '');
+  const [description, setDescription] = useState<string>(() => initialPrefill?.description ?? '');
+  const [severity, setSeverity] = useState<IncidentSeverity>(() => initialPrefill?.severity ?? 'high');
   const [assignee, setAssignee] = useState<string>(() => defaultAssignee);
-  const [sourceIp, setSourceIp] = useState<string>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).sourceIp : ''
-  );
-  const [mitreCsv, setMitreCsv] = useState<string>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).mitreCsv : ''
-  );
-  const [relatedLogIdsCsv, setRelatedLogIdsCsv] = useState<string>(() =>
-    prefillEvent ? buildPrefillValues(prefillEvent, defaultAssignee).relatedLogIdsCsv : ''
-  );
+  const [sourceIp, setSourceIp] = useState<string>(() => initialPrefill?.sourceIp ?? '');
+  const [mitreCsv, setMitreCsv] = useState<string>(() => initialPrefill?.mitreCsv ?? '');
+  const [relatedLogIdsCsv, setRelatedLogIdsCsv] = useState<string>(() => initialPrefill?.relatedLogIdsCsv ?? '');
   const [creating, setCreating] = useState<boolean>(false);
 
   // Expanded & inline triage draft state
@@ -226,11 +234,25 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     }
   };
 
-  // Sync prefillEvent if passed after mount
+  // Sync prefillEvent / prefillEvents if passed after mount
   useEffect(() => {
-    if (!prefillEvent) return;
+    if (!prefillEvent && !(prefillEvents && prefillEvents.length > 0)) return;
     const timer = setTimeout(() => {
-      const pre = buildPrefillValues(prefillEvent, defaultAssignee);
+      const pre =
+        prefillEvents && prefillEvents.length > 1
+          ? (() => {
+              const draft = buildIncidentDraftFromEntries(prefillEvents);
+              return {
+                title: draft.title,
+                description: draft.description,
+                severity: draft.severity,
+                sourceIp: draft.sourceIp ?? '',
+                mitreCsv: '',
+                relatedLogIdsCsv: draft.relatedLogIds.join(', '),
+                assignee: defaultAssignee,
+              };
+            })()
+          : buildPrefillValues(prefillEvent ?? prefillEvents![0], defaultAssignee);
       setTitle(pre.title);
       setDescription(pre.description);
       setSeverity(pre.severity);
@@ -241,7 +263,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setShowCreateForm(true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [prefillEvent, defaultAssignee]);
+  }, [prefillEvent, prefillEvents, defaultAssignee]);
 
   const loadIncidents = useCallback(async (filter: 'all' | IncidentStatus) => {
     setLoading(true);
