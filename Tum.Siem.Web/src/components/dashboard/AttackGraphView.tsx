@@ -96,6 +96,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const active = document.activeElement as HTMLElement | null;
       const activeModal = active?.closest('[aria-modal="true"]');
       if (activeModal && activeModal !== sectionRef.current) {
