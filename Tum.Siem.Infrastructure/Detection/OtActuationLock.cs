@@ -25,7 +25,7 @@ public sealed class OtActuationLock
     private readonly IReadOnlyList<IPNetwork> _networks;
     private readonly List<string> _hosts;
     private readonly object _recentLock = new();
-    private readonly Dictionary<string, Queue<string>> _recentDevicesByTenant = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _recentDevicesByTenant = new(StringComparer.Ordinal);
 
     public OtActuationLock(IEnumerable<string>? protectedCidrs = null, IEnumerable<string>? protectedHosts = null)
     {
@@ -62,37 +62,37 @@ public sealed class OtActuationLock
 
         lock (_recentLock)
         {
-            if (!_recentDevicesByTenant.TryGetValue(effectiveTenant, out var queue))
+            if (!_recentDevicesByTenant.TryGetValue(effectiveTenant, out var list))
             {
-                queue = new Queue<string>();
-                _recentDevicesByTenant[effectiveTenant] = queue;
+                list = new List<string>();
+                _recentDevicesByTenant[effectiveTenant] = list;
             }
 
             if (!string.IsNullOrEmpty(device))
             {
-                EnqueueBounded(queue, device);
+                EnqueueBounded(list, device);
             }
 
             if (!string.IsNullOrEmpty(dst))
             {
-                EnqueueBounded(queue, dst);
+                EnqueueBounded(list, dst);
             }
         }
     }
 
-    private static void EnqueueBounded(Queue<string> queue, string value)
+    private static void EnqueueBounded(List<string> list, string value)
     {
-        if (queue.Contains(value, StringComparer.OrdinalIgnoreCase))
+        int existingIndex = list.FindIndex(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase));
+        if (existingIndex >= 0)
         {
-            return;
+            list.RemoveAt(existingIndex);
+        }
+        else if (list.Count >= MaxRecentDevicesPerTenant)
+        {
+            list.RemoveAt(0);
         }
 
-        if (queue.Count >= MaxRecentDevicesPerTenant)
-        {
-            queue.Dequeue();
-        }
-
-        queue.Enqueue(value);
+        list.Add(value);
     }
 
     private static string NormalizeTarget(string? raw) => (raw ?? string.Empty).Trim().TrimEnd('.');

@@ -85,12 +85,14 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         ObserveOt(entry);   // every OT event, telemetry samples included, before routing
         if (canary == null && TryRouteTelemetry(entry) is { } routed)
         {
+            _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
             return routed;
         }
 
         // 1. Process log through TUMLog Core first (PII masking, Inbound threat detection, WORM Merkle chaining)
         // ISO-27001 guarantee: 100% of logs are committed to immutable WORM storage before downstream sampling.
         var processed = await _engine.LogAsync(entry);
+        _otLock?.RecordRecentTelemetry(_tenants?.TenantId, processed);
         if (canary != null)
         {
             await _canaries!.ReportTriggerAsync(canary, "telemetry", processed.ClientIp, $"event {processed.LogId} {processed.EventName}", cancellationToken);
@@ -151,6 +153,10 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         {
             if (routed[i] is { } telemetry)
             {
+                if (entries[i] != null)
+                {
+                    _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entries[i]!);
+                }
                 results.Add(new IngestBatchResult(telemetry, null));
                 continue;
             }
@@ -159,6 +165,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             try
             {
                 sealedEntry = await sealing[i]!.ConfigureAwait(false);
+                _otLock?.RecordRecentTelemetry(_tenants?.TenantId, sealedEntry);
                 if (postSealHaltedBy != null)
                 {
                     // An earlier sealed entry in this batch failed post-seal evaluation; defer later sealed entries
@@ -248,7 +255,6 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     /// <summary>OT drift and hygiene: alerts for unauthorized writes, off-shift setpoints and baseline drift.</summary>
     private void ObserveOt(TumLogEntry entry)
     {
-        _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
         var alerts = _otDrift?.Observe(entry);
         if (alerts is not { Count: > 0 })
         {

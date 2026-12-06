@@ -298,7 +298,6 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     {
         var results = new List<SoarStepResultDto>();
         string tenantId = string.IsNullOrWhiteSpace(run.TenantId) ? TenantIds.Default : run.TenantId;
-        ITamperProofLogStorage targetLedger = (_ledger as ILedgerStorageTargetProvider)?.ResolveStorageForTarget(tenantId) ?? _ledger;
 
         for (int stepIndex = 0; stepIndex < playbook.Steps.Count; stepIndex++)
         {
@@ -329,9 +328,11 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
             }
             else
             {
+                ITamperProofLogStorage? targetLedger = null;
                 IReadOnlyList<TumLogEntry> recent;
                 try
                 {
+                    targetLedger = (_ledger as ILedgerStorageTargetProvider)?.ResolveStorageForTarget(tenantId) ?? _ledger;
                     recent = await targetLedger.GetRecentEntriesAsync(250, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -341,7 +342,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                         : $"OT safety verification failed closed: {LogText.Sanitize(ex.Message)}";
                     result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = detail };
                     results.Add(result);
-                    Audit("SOAR.OT_SAFETY_FAILED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{detail}\"");
+                    AuditToLedger(targetLedger ?? _ledger, "SOAR.OT_SAFETY_FAILED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{detail}\"");
                     break;
                 }
 
@@ -349,7 +350,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                 {
                     result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = OtActuationLock.HandoffNotice };
                     results.Add(result);
-                    Audit("SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
+                    AuditToLedger(targetLedger, "SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
                     break;
                 }
 
@@ -677,10 +678,13 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     };
 
     private void Audit(string eventName, string? actor, string payload)
+        => AuditToLedger(_ledger, eventName, actor, payload);
+
+    private void AuditToLedger(ITamperProofLogStorage ledger, string eventName, string? actor, string payload)
     {
         try
         {
-            _ledger.AppendEntryAsync(AuditEntry(eventName, actor, payload), CancellationToken.None).GetAwaiter().GetResult();
+            ledger.AppendEntryAsync(AuditEntry(eventName, actor, payload), CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {
