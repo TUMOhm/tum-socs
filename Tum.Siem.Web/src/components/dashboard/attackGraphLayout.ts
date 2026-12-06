@@ -112,3 +112,46 @@ export function neighbourhood(id: string, edges: AttackGraphEdge[]): Set<string>
   }
   return near;
 }
+
+export const MAX_OVERVIEW_EDGES = 60;
+
+/** Combines parallel edges with identical (source, target, relation) and caps overview clutter when unfocused. */
+export function selectDisplayEdges(
+  edges: AttackGraphEdge[],
+  focusId: string | null,
+  maxOverviewEdges: number = MAX_OVERVIEW_EDGES
+): { edges: AttackGraphEdge[]; totalAggregated: number; isCapped: boolean } {
+  const grouped = new Map<string, AttackGraphEdge>();
+  for (const edge of edges) {
+    const key = `${edge.source}\0${edge.target}\0${edge.relation}`;
+    const existing = grouped.get(key);
+    if (!existing) {
+      grouped.set(key, { ...edge });
+    } else {
+      const mergedSeverity =
+        (RISK_ORDER[edge.severity] ?? 0) > (RISK_ORDER[existing.severity] ?? 0)
+          ? edge.severity
+          : existing.severity;
+      grouped.set(key, { ...existing, count: existing.count + edge.count, severity: mergedSeverity });
+    }
+  }
+
+  const aggregated = [...grouped.values()].sort(
+    (a, b) => (RISK_ORDER[b.severity] ?? 0) - (RISK_ORDER[a.severity] ?? 0) || b.count - a.count
+  );
+
+  if (focusId) {
+    const focused = aggregated.filter((e) => e.source === focusId || e.target === focusId);
+    return { edges: focused, totalAggregated: aggregated.length, isCapped: false };
+  }
+
+  if (aggregated.length <= maxOverviewEdges) {
+    return { edges: aggregated, totalAggregated: aggregated.length, isCapped: false };
+  }
+
+  return {
+    edges: aggregated.slice(0, maxOverviewEdges),
+    totalAggregated: aggregated.length,
+    isCapped: true,
+  };
+}
