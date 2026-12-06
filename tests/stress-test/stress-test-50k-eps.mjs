@@ -18,13 +18,20 @@ function sanitizeLogValue(value) {
   return String(value).replace(/[\r\n\x00-\x1f\x7f]/g, '');
 }
 
+function assertCleanEnvValue(name, raw) {
+  if (/[\r\n\x00-\x1f\x7f]/.test(raw) || raw.length === 0) {
+    throw new Error(`Invalid ${name}: must be non-empty without control characters`);
+  }
+  return raw;
+}
+
 const CONFIG = {
   targetEps: Number.parseInt(process.env.TARGET_EPS || '1000', 10),
   durationSeconds: Number.parseInt(process.env.DURATION_SECONDS || '60', 10),
-  targetHost: sanitizeLogValue(process.env.TARGET_HOST || '127.0.0.1'),
+  targetHost: assertCleanEnvValue('TARGET_HOST', process.env.TARGET_HOST || '127.0.0.1'),
   targetPort: Number.parseInt(process.env.TARGET_PORT || '5200', 10),
   syslogPort: Number.parseInt(process.env.SYSLOG_PORT || '514', 10),
-  protocol: sanitizeLogValue(process.env.TEST_PROTOCOL || 'http-batch'), // 'http-batch' | 'udp-syslog'
+  protocol: assertCleanEnvValue('TEST_PROTOCOL', process.env.TEST_PROTOCOL || 'http-batch'), // 'http-batch' | 'udp-syslog'
   batchSize: Number.parseInt(process.env.BATCH_SIZE || '100', 10),
   maxInFlight: Number.parseInt(process.env.MAX_IN_FLIGHT || '256', 10),
   maxErrorRate: Number.parseFloat(process.env.MAX_ERROR_RATE || '0.05'),
@@ -35,8 +42,8 @@ console.log('=================================================================')
 console.log(' TUM-OpenSIEM Load & Stress Test Harness');
 console.log(` Target Throughput : ${CONFIG.targetEps.toLocaleString()} EPS`);
 console.log(` Test Duration     : ${CONFIG.durationSeconds}s (${(CONFIG.durationSeconds / 3600).toFixed(2)}h)`);
-console.log(` Target Endpoint   : ${CONFIG.targetHost}:${CONFIG.protocol === 'udp-syslog' ? CONFIG.syslogPort : CONFIG.targetPort}`);
-console.log(` Protocol          : ${CONFIG.protocol}`);
+console.log(` Target Endpoint   : ${sanitizeLogValue(CONFIG.targetHost)}:${CONFIG.protocol === 'udp-syslog' ? CONFIG.syslogPort : CONFIG.targetPort}`);
+console.log(` Protocol          : ${sanitizeLogValue(CONFIG.protocol)}`);
 console.log(` Batch Size        : ${CONFIG.batchSize}`);
 console.log('=================================================================\n');
 

@@ -192,6 +192,14 @@ export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null
   return sanitized;
 }
 
+export function persistSanitizedUserProfile(user: unknown): UserProfile | null {
+  const safeUser = sanitizeUserProfileForStorage(user);
+  if (safeUser) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
+  }
+  return safeUser;
+}
+
 export function persistOAuth2Session(
   tokenResponse: OAuth2TokenResponse,
   recordInitialActivity = false
@@ -200,15 +208,24 @@ export function persistOAuth2Session(
   if (!safeAccessToken) {
     throw new OidcApiError(500, 'Invalid access token in OAuth2 response');
   }
+  const hasRefresh = typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token.length > 0;
+  const safeRefreshToken = hasRefresh ? validateStorageToken(tokenResponse.refresh_token) : null;
+  if (hasRefresh && !safeRefreshToken) {
+    throw new OidcApiError(500, 'Invalid refresh token in OAuth2 response');
+  }
+  const hasIdToken = typeof tokenResponse.id_token === 'string' && tokenResponse.id_token.length > 0;
+  const safeIdToken = hasIdToken ? validateStorageToken(tokenResponse.id_token) : null;
+  if (hasIdToken && !safeIdToken) {
+    throw new OidcApiError(500, 'Invalid ID token in OAuth2 response');
+  }
+
   expiryNotified = false;
   localStorage.setItem(TOKEN_STORAGE_KEY, safeAccessToken);
-  const safeRefreshToken = validateStorageToken(tokenResponse.refresh_token);
   if (safeRefreshToken) {
     localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, safeRefreshToken);
   } else {
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   }
-  const safeIdToken = validateStorageToken(tokenResponse.id_token);
   if (safeIdToken) {
     localStorage.setItem(ID_TOKEN_STORAGE_KEY, safeIdToken);
   } else {

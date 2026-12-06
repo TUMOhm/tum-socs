@@ -34,6 +34,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private GateRelease? _pauseLease;   // the live PauseAsync holder; null while a batch (or nobody) owns the gate
         private bool _resetPending;         // a reset started but has not finished: never resume from the old checkpoint
 
+        public const int MaxBatchSize = 100_000;
+
         public ColumnarLedgerReplicator(
             IColumnarSinkAdapter sink,
             LedgerFileReader reader,
@@ -45,7 +47,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             _reader = reader ?? throw new ArgumentNullException(nameof(reader));
             _checkpointPath = checkpointPath ?? throw new ArgumentNullException(nameof(checkpointPath));
             if (batchSize < 1) throw new ArgumentOutOfRangeException(nameof(batchSize));
-            _batchSize = batchSize;
+            _batchSize = Math.Min(batchSize, MaxBatchSize);
             _logger = logger ?? (ILogger)NullLogger<ColumnarLedgerReplicator>.Instance;
             _resetPending = File.Exists(ResetMarkerPath);
             Checkpoint = _resetPending ? null : LoadCheckpoint();

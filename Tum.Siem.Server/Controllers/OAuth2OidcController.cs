@@ -102,11 +102,13 @@ public sealed class OAuth2OidcController : ControllerBase
     [Consumes("application/x-www-form-urlencoded", "application/json")]
     [ProducesResponseType(typeof(OAuth2TokenResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(OAuth2ErrorResponse), StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> Token(CancellationToken cancellationToken)
+    public async Task<IActionResult> Token(
+        CancellationToken cancellationToken = default,
+        [FromHeader(Name = "Authorization")] string? authorizationHeader = null)
     {
         SetNoStoreHeaders();
 
-        OAuth2TokenRequest? tokenRequest = await ReadTokenRequestAsync(cancellationToken).ConfigureAwait(false);
+        OAuth2TokenRequest? tokenRequest = await ReadTokenRequestAsync(authorizationHeader, cancellationToken).ConfigureAwait(false);
         if (tokenRequest == null)
         {
             return BadRequest(new OAuth2ErrorResponse
@@ -215,9 +217,9 @@ public sealed class OAuth2OidcController : ControllerBase
         }
     }
 
-    private async Task<OAuth2TokenRequest?> ReadTokenRequestAsync(CancellationToken cancellationToken)
+    private async Task<OAuth2TokenRequest?> ReadTokenRequestAsync(string? authorizationHeader, CancellationToken cancellationToken)
     {
-        (string? basicClientId, string? basicClientSecret) = TryParseBasicAuthHeader();
+        (string? basicClientId, string? basicClientSecret) = TryParseBasicAuthHeader(authorizationHeader);
 
         if (Request.HasFormContentType)
         {
@@ -289,11 +291,8 @@ public sealed class OAuth2OidcController : ControllerBase
         }
     }
 
-    private (string? ClientId, string? ClientSecret) TryParseBasicAuthHeader()
+    private static (string? ClientId, string? ClientSecret) TryParseBasicAuthHeader(string? auth)
     {
-        string? auth = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
-            ? authValues.FirstOrDefault()
-            : null;
         if (string.IsNullOrWhiteSpace(auth) || !auth.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
         {
             return (null, null);

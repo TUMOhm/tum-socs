@@ -347,19 +347,8 @@ def main() -> int:
     ap.add_argument("--report", type=pathlib.Path)
     args = ap.parse_args()
 
-    if args.mode == "selftest":
-        selftest()
-        return 0
-
     raw_base = args.raw_dir.resolve()
-    args.raw_dir = args.raw_dir / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    lines, raw = {"ingest": run_ingest, "hunt": run_hunt, "detection": run_detection}[args.mode](args)
-    d = disclosure(args)
-    report = [f"# EI-VS Rule 5 benchmark: {args.mode}", "", "## Host disclosure", ""]
-    report += [f"- {k}: {v}" for k, v in d.items()]
-    report += ["", *lines, "## Raw evidence (kept outside Git)", "", "| File | SHA-256 | Written (UTC) | Rows |", "| :--- | :--- | :--- | ---: |"]
-    report += [f"| `{pathlib.Path(r['file']).name}` | `{r['sha256']}` | {r['written_utc']} | {r['rows']} |" for r in raw]
-    text = "\n".join(report) + "\n"
+    report_path: pathlib.Path | None = None
     if args.report:
         report_path = args.report.resolve()
         allowed_bases = (
@@ -370,6 +359,20 @@ def main() -> int:
         )
         if not any(report_path.is_relative_to(base) for base in allowed_bases):
             raise ValueError(f"--report path {report_path} must reside under cwd, --raw-dir, --repo, or temp directory")
+
+    if args.mode == "selftest":
+        selftest()
+        return 0
+
+    args.raw_dir = args.raw_dir / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    lines, raw = {"ingest": run_ingest, "hunt": run_hunt, "detection": run_detection}[args.mode](args)
+    d = disclosure(args)
+    report = [f"# EI-VS Rule 5 benchmark: {args.mode}", "", "## Host disclosure", ""]
+    report += [f"- {k}: {v}" for k, v in d.items()]
+    report += ["", *lines, "## Raw evidence (kept outside Git)", "", "| File | SHA-256 | Written (UTC) | Rows |", "| :--- | :--- | :--- | ---: |"]
+    report += [f"| `{pathlib.Path(r['file']).name}` | `{r['sha256']}` | {r['written_utc']} | {r['rows']} |" for r in raw]
+    text = "\n".join(report) + "\n"
+    if report_path is not None:
         report_path.write_text(text, encoding="utf-8")
     print(text)
     return 0
