@@ -10,9 +10,12 @@ import {
   COLUMN_ORDER,
   RISK_ORDER,
   filterGraph,
+  formatGraphEdgeCounts,
   layoutGraph,
   neighbourhood,
+  resolveEffectiveSelectedId,
   selectDisplayEdges,
+  shortLabel,
   type GraphLayoutMode,
 } from './attackGraphLayout';
 
@@ -40,11 +43,6 @@ const getNodeColor = (type: string, risk: string) => {
 const MIN_SCALE = 0.3;
 const MAX_SCALE = 4;
 const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
-// The card leaves 116 px for text (x -52 to +64); 16 Unicode code points fit cleanly without splitting surrogate pairs or overflowing.
-const shortLabel = (label: string) => {
-  const chars = Array.from(label);
-  return chars.length > 16 ? chars.slice(0, 15).join('') + '…' : label;
-};
 const typeRank = (type: string) => {
   const i = (COLUMN_ORDER as readonly string[]).indexOf(type);
   return i >= 0 ? i : COLUMN_ORDER.length;
@@ -141,7 +139,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     [allNodes, allEdges, hiddenTypes, minRisk, search]
   );
   const layout = useMemo(() => layoutGraph(shown.nodes, mode), [shown.nodes, mode]);
-  const effectiveSelectedId = selectedId && shown.nodes.some((n) => n.id === selectedId) ? selectedId : null;
+  const effectiveSelectedId = resolveEffectiveSelectedId(selectedId, shown.nodes);
   const focusId = effectiveSelectedId ?? hoveredId;
   const displayEdges = useMemo(() => selectDisplayEdges(shown.edges, focusId), [shown.edges, focusId]);
   const near = useMemo(() => (focusId ? neighbourhood(focusId, shown.edges) : null), [focusId, shown.edges]);
@@ -219,8 +217,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.graphTitle}</h2>
           <span className="font-tabular text-xs text-[var(--ink-muted)]">
-            {shown.nodes.length}/{allNodes.length} nodes · {displayEdges.edges.length}/{displayEdges.totalAggregated} edges
-            {allEdges.length !== displayEdges.totalAggregated ? ` (${allEdges.length} raw)` : ''}
+            {shown.nodes.length}/{allNodes.length} nodes · {formatGraphEdgeCounts(displayEdges.edges.length, displayEdges.totalAggregated, allEdges.length)}
           </span>
           {displayEdges.isCapped && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">

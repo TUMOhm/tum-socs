@@ -325,7 +325,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
   return (
     <div className="space-y-5">
       {error && (
-        <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
+        <div role="alert" className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>DEGRADED: {error}</span>
         </div>
@@ -334,7 +334,11 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       <PersonaReportPanel isTh={isTh} />
 
       {/* Top Header + Sub-Tab Navigation */}
-      <section data-tour="compliance-summary" className="dispatch-surface overflow-hidden">
+      <section
+        data-tour="compliance-summary"
+        aria-label={isTh ? 'ศูนย์จัดการพยานหลักฐานดิจิทัล ม.26 และ PDPA' : 'Digital Custody (CCA Sec 26) & PDPA Privacy Center'}
+        className="dispatch-surface overflow-hidden"
+      >
         <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-hairline)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-[var(--ink-primary)]">
@@ -381,9 +385,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         </div>
 
         {/* Sub-Tabs */}
-        <div className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5">
+        <div
+          role="tablist"
+          aria-label={isTh ? 'แท็บการปฏิบัติตามข้อกำหนด' : 'Compliance sections'}
+          className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
             onClick={() => handleTabChange('overview')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'overview'
@@ -397,6 +407,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'policy'}
             onClick={() => handleTabChange('policy')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'policy'
@@ -414,6 +426,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'tester'}
             onClick={() => handleTabChange('tester')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'tester'
@@ -427,6 +441,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
           <button
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'frameworks'}
             onClick={() => handleTabChange('frameworks')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'frameworks'
@@ -445,7 +461,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
         {/* Clear Diagnostic Banner (explains WHY something is UNVERIFIED/DISABLED instead of confusing red labels) */}
         {policy && (!policy.chainIntegrityVerified || !policy.enableAutoPiiMasking) && (
-          <div className="px-4 sm:px-5 py-3 bg-[var(--state-warning-tint)] border-b border-[var(--state-warning-border)] text-xs text-[var(--ink-primary)] flex items-start gap-2.5">
+          <div role="status" className="px-4 sm:px-5 py-3 bg-[var(--state-warning-tint)] border-b border-[var(--state-warning-border)] text-xs text-[var(--ink-primary)] flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-[var(--state-warning)] shrink-0 mt-0.5" />
             <div className="leading-relaxed">
               <strong className="text-[var(--state-warning)]">
@@ -458,6 +474,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
         {wormVerifyResult && (
           <div
+            role={wormVerifyResult.chainIntact ? 'status' : 'alert'}
             className={`px-4 sm:px-5 py-3 border-b text-xs flex items-start gap-2.5 ${
               wormVerifyResult.chainIntact
                 ? 'bg-[var(--state-verified-tint)] border-[var(--state-verified-border)] text-[var(--state-verified)]'
@@ -737,6 +754,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
             {policyNotice && (
               <div
+                role={policyNotice.type === 'success' ? 'status' : 'alert'}
                 className={`p-3 rounded-[3px] border text-xs font-tabular flex items-start gap-2 ${
                   policyNotice.type === 'success'
                     ? 'bg-[var(--state-verified-tint)] border-[var(--state-verified-border)] text-[var(--state-verified)]'
@@ -806,6 +824,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                 value={testInput}
                 onChange={(e) => setTestInput(e.target.value)}
                 rows={4}
+                aria-label={isTh ? 'ข้อความตัวอย่างสำหรับทดสอบตัดกำบัง PII' : 'Sample log text for PII masking test'}
                 placeholder={
                   isTh
                     ? 'วางข้อความ Log ตัวอย่าง เช่น เลขบัตรประชาชน 13 หลัก, บัตรเครดิต, เบอร์มือถือ, อีเมล...'
@@ -835,7 +854,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               </div>
 
               {testError && (
-                <div className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
+                <div role="alert" className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
                   {testError}
                 </div>
               )}
@@ -965,7 +984,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             </div>
 
             {frameworksError && (
-              <div className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-xs text-[var(--state-critical)] mb-4">
+              <div role="alert" className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-xs text-[var(--state-critical)] mb-4">
                 {frameworksError}
               </div>
             )}
@@ -979,6 +998,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                       <button
                         key={fw.frameworkId}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() => setSelectedFrameworkId(fw.frameworkId)}
                         className={`text-left p-3.5 rounded-[3px] border transition-colors cursor-pointer ${
                           isSelected
@@ -1043,7 +1063,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                       </div>
 
                       <div className="overflow-x-auto border border-[var(--border-hairline)] rounded-[3px]">
-                        <table className="w-full text-left border-collapse text-xs">
+                        <table aria-label={`${activeFw.name} controls`} className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[var(--ink-secondary)] font-medium">
                               <th className="py-2 px-3">Requirement</th>

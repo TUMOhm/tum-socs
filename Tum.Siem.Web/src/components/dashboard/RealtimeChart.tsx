@@ -138,12 +138,12 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
   }, [dataPoints, isHighRisk, containerWidth, appliedTheme]);
 
   return (
-    <section className="dispatch-surface overflow-hidden">
+    <section aria-label={t.chartTitle} className="dispatch-surface overflow-hidden">
       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
           {t.chartTitle}
         </h2>
-        <div className="flex items-center gap-2 shrink-0">
+        <div role="status" aria-live="polite" className="flex items-center gap-2 shrink-0">
           <span
             className={`stamp ${
               currentScore === null
@@ -171,7 +171,18 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
 
       <div className="p-4">
         <div ref={containerRef} className="relative w-full h-[168px] overflow-hidden">
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label={
+              hasData
+                ? `${t.chartTitle}: ${currentScore?.toFixed(0)}/100`
+                : lang === 'th'
+                ? 'รอข้อมูลชุดแรกจากระบบ'
+                : 'Awaiting first telemetry sample'
+            }
+            className="block w-full h-full"
+          />
           {!hasData && (
             <div className="absolute inset-0 flex items-center justify-center text-xs text-[var(--ink-muted)] font-tabular text-center px-2">
               {lang === 'th' ? 'รอข้อมูลชุดแรกจากระบบ...' : 'Awaiting first telemetry sample...'}
