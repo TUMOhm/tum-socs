@@ -786,10 +786,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
 
-                    // If we jumped past history right up to the active/last file, warm recent entries from the checkpointed tail.
+                    // Warm recent entries backwards from the checkpointed file and earlier files if needed.
                     if (startIndex >= files.Count - 1)
                     {
-                        WarmRecentWindowFromFileTail(files[i], _recentCapacity);
+                        WarmRecentWindowFromHistory(files, i, _recentCapacity);
                     }
                     break;
                 }
@@ -1021,37 +1021,83 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
         }
 
-        private void WarmRecentWindowFromFileTail(string filePath, int maxEntries)
+        private void WarmRecentWindowFromHistory(IReadOnlyList<string> files, int upToIndex, int maxEntries)
         {
-            if (maxEntries <= 0 || !File.Exists(filePath))
+            if (maxEntries <= 0 || upToIndex < 0)
             {
                 return;
             }
 
-            long tailWindowBytes = Math.Max(65_536L, (long)maxEntries * 2048L);
-            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
-            long offset = Math.Max(0L, fs.Length - tailWindowBytes);
-            fs.Seek(offset, SeekOrigin.Begin);
-            using var reader = new StreamReader(fs, Encoding.UTF8);
-
-            if (offset > 0)
+            var collected = new List<TumLogEntry>(maxEntries);
+            for (int idx = upToIndex; idx >= 0 && collected.Count < maxEntries; idx--)
             {
-                _ = reader.ReadLine(); // discard partial first line after mid-file seek
+                int remaining = maxEntries - collected.Count;
+                var fileTail = ReadLastEntriesFromFile(files[idx], remaining);
+                if (fileTail.Count > 0)
+                {
+                    collected.InsertRange(0, fileTail);
+                }
             }
 
-            string? line;
-            while ((line = reader.ReadLine()) != null)
+            int skip = Math.Max(0, collected.Count - maxEntries);
+            for (int i = skip; i < collected.Count; i++)
             {
-                if (string.IsNullOrWhiteSpace(line))
+                AddToRecentWindow(collected[i]);
+            }
+        }
+
+        private static List<TumLogEntry> ReadLastEntriesFromFile(string filePath, int maxEntries)
+        {
+            if (maxEntries <= 0 || !File.Exists(filePath))
+            {
+                return new List<TumLogEntry>();
+            }
+
+            long fileLength = new FileInfo(filePath).Length;
+            long windowBytes = Math.Max(65_536L, (long)maxEntries * 2048L);
+
+            while (true)
+            {
+                long offset = Math.Max(0L, fileLength - windowBytes);
+                var entries = new List<TumLogEntry>();
+
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
                 {
-                    continue;
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    using var reader = new StreamReader(fs, Encoding.UTF8);
+
+                    if (offset > 0)
+                    {
+                        _ = reader.ReadLine(); // discard partial first line after mid-file seek
+                    }
+
+                    string? line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        var entry = TryParse(line);
+                        if (entry != null)
+                        {
+                            entries.Add(entry);
+                        }
+                    }
                 }
 
-                var entry = TryParse(line);
-                if (entry != null)
+                if (entries.Count >= maxEntries || offset == 0)
                 {
-                    AddToRecentWindow(entry);
+                    if (entries.Count > maxEntries)
+                    {
+                        entries.RemoveRange(0, entries.Count - maxEntries);
+                    }
+                    return entries;
                 }
+
+                // Expand window if fewer than maxEntries fit (e.g. very large payload > 65 KB).
+                windowBytes *= 4;
             }
         }
 

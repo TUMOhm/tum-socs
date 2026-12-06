@@ -1,3 +1,7 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -77,7 +81,7 @@ namespace Tum.Log.Tests
             Assert.Equal(6, fastRestart.TotalEntryCount);
 
             var recent = await fastRestart.GetRecentEntriesAsync(10);
-            Assert.True(recent.Count >= 2);
+            Assert.Equal(6, recent.Count);
 
             // Appending after fast-seek must continue the chain cleanly and pass full verification.
             var receipt = await fastRestart.AppendEntryAsync(CreateEntry("EVT.6", 6));

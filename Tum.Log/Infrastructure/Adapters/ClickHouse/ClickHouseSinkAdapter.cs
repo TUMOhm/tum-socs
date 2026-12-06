@@ -243,6 +243,13 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
                 indexResponse.EnsureSuccessStatusCode();
 
+                if (_options.RetentionDays > 0)
+                {
+                    using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
+                    var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
+                    ttlResponse.EnsureSuccessStatusCode();
+                }
+
                 _isInitialized = true;
                 _logger.LogInformation("ClickHouse table '{Database}.{TableName}' successfully initialized",
                     _options.Database, _options.TableName);
@@ -283,7 +290,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             ValidateIdentifier(table, nameof(table));
             ValidateTransportSecurity(_options);
             string insertQuery = $"INSERT INTO {_options.Database}.{table} FORMAT JSONEachRow";
-            string requestUrl = $"{_options.EndpointUri.TrimEnd('/')}/?query={Uri.EscapeDataString(insertQuery)}" +
+            string requestUrl = $"{_options.EndpointUri.TrimEnd('/')}/?query={Uri.EscapeDataString(insertQuery)}&max_partitions_per_insert_block=1000" +
                 (deduplicationToken == null ? string.Empty : $"&insert_deduplication_token={Uri.EscapeDataString(deduplicationToken)}");
 
             using var content = new StringContent(rows, Encoding.UTF8, "application/json");
@@ -382,6 +389,12 @@ ORDER BY (timestamp, log_id){ttlClause};";
         /// </summary>
         public string GetPayloadIndexMigrationSql()
             => $"ALTER TABLE {_options.Database}.{_options.TableName} ADD INDEX IF NOT EXISTS payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4;";
+
+        /// <summary>Updates the table-level TTL on an existing ClickHouse table to match <see cref="ClickHouseSinkOptions.RetentionDays"/>.</summary>
+        public string GetRetentionMigrationSql()
+            => _options.RetentionDays > 0
+                ? $"ALTER TABLE {_options.Database}.{_options.TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE;"
+                : $"ALTER TABLE {_options.Database}.{_options.TableName} REMOVE TTL;";
 
         /// <summary>
         /// Formats a batch of log entries into newline-delimited ClickHouse JSONEachRow format

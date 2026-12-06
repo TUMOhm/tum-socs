@@ -31,6 +31,12 @@ public sealed class ClickHouseStorageOptions
     /// <summary>Ledger entries written to ClickHouse per insert.</summary>
     public int BatchSize { get; set; } = 5000;
 
+    /// <summary>
+    /// Retention period in days for ClickHouse TTL (default: 90 days per Thai CCA Sec 26 baseline;
+    /// values 1..89 are clamped to 90; 0 disables table-level TTL).
+    /// </summary>
+    public int RetentionDays { get; set; } = 90;
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(Endpoint);
 
     /// <summary>
