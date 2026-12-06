@@ -26,11 +26,12 @@ interface LogExplorerViewProps {
 }
 
 /** Deep link (e.g. from a Sigma backtest sample): ?q=<query>&at=<ISO time>&logid=<id> opens that event, expanded, in a +-1 min window. */
-function readDeepLink(): { q: string; fromUtc?: string; toUtc?: string; logId: string | null } {
+function readDeepLink(): { q: string; hasExplicitQuery: boolean; fromUtc?: string; toUtc?: string; logId: string | null } {
   const params = new URLSearchParams(window.location.search);
   const at = Date.parse(params.get('at') ?? '');
   return {
     q: params.get('q') || '*',
+    hasExplicitQuery: params.has('q'),
     fromUtc: Number.isNaN(at) ? undefined : new Date(at - 60_000).toISOString(),
     toUtc: Number.isNaN(at) ? undefined : new Date(at + 60_000).toISOString(),
     logId: params.get('logid'),
@@ -56,7 +57,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
 }) => {
   const isTh = lang === 'th';
   const [deepLink] = useState(readDeepLink);
-  const hasDeepLink = Boolean(deepLink.logId || deepLink.fromUtc || deepLink.q !== '*');
+  const hasDeepLink = Boolean(deepLink.logId || deepLink.fromUtc || deepLink.hasExplicitQuery);
   const [initialSession] = useState(() => (hasDeepLink ? null : loadExplorerSessionState()));
   const [query, setQuery] = useState<string>(initialSession?.query ?? deepLink.q);
   const [timeRange, setTimeRange] = useState<TimeRangeKey>(

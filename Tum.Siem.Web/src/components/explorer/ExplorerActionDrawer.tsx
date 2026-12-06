@@ -257,10 +257,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
           {mode === 'ai' ? (
             <div className="space-y-3">
               <div>
-                <label className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
+                <label htmlFor="explorer-ai-question" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
                   {isTh ? 'คำถามเพิ่มเติมถึง AI (ไม่บังคับ)' : 'Investigation Question (Optional)'}
                 </label>
                 <textarea
+                  id="explorer-ai-question"
                   rows={2}
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
@@ -382,10 +383,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
               )}
 
               <div>
-                <label className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
+                <label htmlFor="explorer-incident-title" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
                   {isTh ? 'หัวข้อ Incident' : 'Incident Title'}
                 </label>
                 <input
+                  id="explorer-incident-title"
                   type="text"
                   required
                   value={title}
@@ -396,10 +398,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
+                  <label htmlFor="explorer-incident-severity" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
                     {isTh ? 'ระดับความรุนแรง' : 'Severity'}
                   </label>
                   <select
+                    id="explorer-incident-severity"
                     value={severity}
                     onChange={(e) => setSeverity(e.target.value as IncidentSeverity)}
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -412,10 +415,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
+                  <label htmlFor="explorer-incident-source-ip" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
                     {isTh ? 'Source IP' : 'Source IP'}
                   </label>
                   <input
+                    id="explorer-incident-source-ip"
                     type="text"
                     value={sourceIp}
                     onChange={(e) => setSourceIp(e.target.value)}
@@ -426,10 +430,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
+                <label htmlFor="explorer-incident-description" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
                   {isTh ? 'รายละเอียดและหลักฐานจาก Log' : 'Description & Log Evidence'}
                 </label>
                 <textarea
+                  id="explorer-incident-description"
                   rows={6}
                   required
                   value={description}
