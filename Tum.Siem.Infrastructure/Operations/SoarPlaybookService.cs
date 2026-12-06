@@ -13,6 +13,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Detection;
 using Tum.Siem.Infrastructure.Serialization;
@@ -172,6 +173,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
             matching = _playbooks.Values.Where(p => p.Enabled && Matches(p.Trigger, alert)).ToList();
         }
 
+        string originatingTenant = (_ledger as ILedgerStorageTargetProvider)?.CurrentTargetKey ?? TenantIds.Default;
         foreach (var playbook in matching)
         {
             DateTimeOffset now = _time.GetUtcNow();
@@ -185,6 +187,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                 ClientIp = alert.ClientIp,
                 UserId = alert.LogEntry?.UserId,
                 Host = HostOf(alert.LogEntry),
+                TenantId = originatingTenant,
                 Definition = playbook,
                 DefinitionSha256 = DefinitionDigest(playbook),
                 Status = playbook.RequiresApproval ? SoarRunStatuses.AwaitingApproval : SoarRunStatuses.Running,
@@ -294,10 +297,8 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private async Task<SoarRunDto> ExecuteAsync(SoarRunDto run, SoarPlaybookDto playbook, CancellationToken cancellationToken)
     {
         var results = new List<SoarStepResultDto>();
-        bool hasContainment = playbook.Steps.Any(s => s.Action != SoarActionKinds.Notify);
-        IReadOnlyList<TumLogEntry>? recent = hasContainment
-            ? await _ledger.GetRecentEntriesAsync(250, cancellationToken).ConfigureAwait(false)
-            : null;
+        string tenantId = string.IsNullOrWhiteSpace(run.TenantId) ? TenantIds.Default : run.TenantId;
+        ITamperProofLogStorage targetLedger = (_ledger as ILedgerStorageTargetProvider)?.ResolveStorageForTarget(tenantId) ?? _ledger;
 
         for (int stepIndex = 0; stepIndex < playbook.Steps.Count; stepIndex++)
         {
@@ -326,15 +327,32 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                 }, cancellationToken).ConfigureAwait(false);
                 result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = delivered > 0, Detail = $"Delivered to {delivered} channel(s)." };
             }
-            else if (_otLock.Protects(target, recent))
-            {
-                result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = OtActuationLock.HandoffNotice };
-                results.Add(result);
-                Audit("SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
-                break;
-            }
             else
             {
+                IReadOnlyList<TumLogEntry> recent;
+                try
+                {
+                    recent = await targetLedger.GetRecentEntriesAsync(250, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    string detail = ex is OperationCanceledException
+                        ? "OT safety verification cancelled; containment aborted."
+                        : $"OT safety verification failed closed: {LogText.Sanitize(ex.Message)}";
+                    result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = detail };
+                    results.Add(result);
+                    Audit("SOAR.OT_SAFETY_FAILED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{detail}\"");
+                    break;
+                }
+
+                if (_otLock.Protects(target, recent, tenantId))
+                {
+                    result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = OtActuationLock.HandoffNotice };
+                    results.Add(result);
+                    Audit("SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
+                    break;
+                }
+
                 result = await CallWebhookAsync(playbook, run, stepIndex, step.Action, target, cancellationToken).ConfigureAwait(false);
             }
 

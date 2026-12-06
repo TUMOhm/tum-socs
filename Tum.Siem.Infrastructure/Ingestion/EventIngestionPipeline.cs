@@ -37,6 +37,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     private readonly IOtDriftObserver? _otDrift;
     private readonly Tum.Siem.Application.Ports.Identity.ITenantContext? _tenants;
     private readonly IOtTelemetryStore? _otTelemetry;
+    private readonly OtActuationLock? _otLock;
     private readonly Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? _pii;
 
     public EventIngestionPipeline(
@@ -54,9 +55,11 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         IOtDriftObserver? otDrift = null,
         IOtTelemetryStore? otTelemetry = null,
         Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? piiSanitizer = null,
-        Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null)
+        Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null,
+        OtActuationLock? otLock = null)
     {
         _tenants = tenants;
+        _otLock = otLock;
         _otDrift = otDrift;
         _otTelemetry = otTelemetry;
         _pii = piiSanitizer;
@@ -245,6 +248,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     /// <summary>OT drift and hygiene: alerts for unauthorized writes, off-shift setpoints and baseline drift.</summary>
     private void ObserveOt(TumLogEntry entry)
     {
+        _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
         var alerts = _otDrift?.Observe(entry);
         if (alerts is not { Count: > 0 })
         {
