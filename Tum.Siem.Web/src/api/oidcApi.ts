@@ -146,6 +146,7 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
 }
 
 const SAFE_TOKEN_RE = /^[A-Za-z0-9._~+/=:-]{1,8192}$/;
+const SAFE_USERNAME_RE = /^[^\p{Cc}<>]{1,256}$/u;
 const SAFE_PROFILE_FIELD_RE = /^[\p{L}\p{M}\p{N} _.,:@/()[\]+-]{0,256}$/u;
 const SAFE_PROFILE_DISALLOW_RE = /[^\p{L}\p{M}\p{N} _.,:@/()[\]+-]/gu;
 
@@ -180,8 +181,11 @@ export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null
     return null;
   }
   const candidate = user as Record<string, unknown>;
-  const username = sanitizeProfileText(candidate.username, 256).trim();
-  if (!username || !SAFE_PROFILE_FIELD_RE.test(username)) {
+  if (typeof candidate.username !== 'string') {
+    return null;
+  }
+  const username = stripControlChars(candidate.username).trim().slice(0, 256);
+  if (!username || !SAFE_USERNAME_RE.test(username)) {
     return null;
   }
   const sanitized: UserProfile = {
@@ -203,6 +207,8 @@ export function persistSanitizedUserProfile(user: unknown): UserProfile | null {
   const safeUser = sanitizeUserProfileForStorage(user);
   if (safeUser) {
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
+  } else {
+    localStorage.removeItem(USER_STORAGE_KEY);
   }
   return safeUser;
 }
@@ -238,10 +244,7 @@ export function persistOAuth2Session(
   } else {
     localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   }
-  const safeUser = sanitizeUserProfileForStorage(tokenResponse.user);
-  if (safeUser) {
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
-  }
+  persistSanitizedUserProfile(tokenResponse.user);
   if (recordInitialActivity) {
     try {
       localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));

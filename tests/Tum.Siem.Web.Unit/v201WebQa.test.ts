@@ -463,5 +463,23 @@ describe('v2.0.1 Web QA unit suite', () => {
       assert.equal(localStorage.getItem(TOKEN_STORAGE_KEY), 'legacy-tok-123');
       assert.ok(localStorage.getItem(USER_STORAGE_KEY)?.includes('carol'));
     });
+
+    it('preserves federated usernames including emoji and clears stale profile when session user is absent', () => {
+      persistOAuth2Session({
+        access_token: 'tok-emoji',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        user: { username: 'federated🦊+user@corp.example', fullName: 'Fed User', role: 'Viewer', department: 'SOC' },
+      });
+      const stored = JSON.parse(localStorage.getItem(USER_STORAGE_KEY) || '{}') as { username?: string };
+      assert.equal(stored.username, 'federated🦊+user@corp.example');
+
+      persistOAuth2Session({
+        access_token: 'tok-no-user',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      });
+      assert.equal(localStorage.getItem(USER_STORAGE_KEY), null);
+    });
   });
 });
