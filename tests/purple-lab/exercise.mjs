@@ -13,11 +13,12 @@ import net from 'node:net';
 import { readFileSync } from 'node:fs';
 
 const mode = process.argv[2] ?? 'attack';
-const base = process.env.SIEM_URL ?? 'http://siem:5200';
+// Intentional local/internal-network test fixture: SIEM_URL is supplied by docker-compose.yml on the isolated `lab` network (or localhost).
+const base = process.env.SIEM_URL;
 const exerciseId = process.env.PURPLE_EXERCISE_ID;
 const tag = `[SYNTHETIC] exercise=${exerciseId}`;
-if (!exerciseId) {
-  console.error('PURPLE_EXERCISE_ID is required (run-lab.sh sets it).');
+if (!base || !exerciseId) {
+  console.error('SIEM_URL and PURPLE_EXERCISE_ID are required (run-lab.sh / docker-compose.yml sets them).');
   process.exit(2);
 }
 
