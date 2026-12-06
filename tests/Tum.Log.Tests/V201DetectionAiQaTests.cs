@@ -60,6 +60,15 @@ public sealed class V201DetectionAiQaTests
 {
     private static readonly DateTimeOffset T0 = new(2026, 12, 6, 10, 0, 0, TimeSpan.Zero);
 
+    private static WebApplicationBuilder CreateIsolatedWebAppBuilder(Dictionary<string, string?> config)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(config);
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        return builder;
+    }
+
     private static string FindRepoFile(string relativePath)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -157,35 +166,48 @@ public sealed class V201DetectionAiQaTests
     [Fact]
     public void TC_DET_002_TemporalOrdered_Prefix_Cap_MaxPrefixesPerStage_16_Evicts_Oldest()
     {
-        var engine = new SigmaRuleEngine();
-        engine.RegisterRule(DetectionRule("a", "STAGE.A"));
-        engine.RegisterRule(DetectionRule("b", "STAGE.B"));
-        engine.RegisterRule(DetectionRule("c", "STAGE.C"));
-        engine.RegisterRule(new SigmaRule
+        static SigmaRuleEngine CreateOrderedEngine()
         {
-            Id = "ordered-3",
-            Title = "Ordered A->B->C",
-            Correlation = new SigmaCorrelation
+            var e = new SigmaRuleEngine();
+            e.RegisterRule(DetectionRule("a", "STAGE.A"));
+            e.RegisterRule(DetectionRule("b", "STAGE.B"));
+            e.RegisterRule(DetectionRule("c", "STAGE.C"));
+            e.RegisterRule(new SigmaRule
             {
-                Type = SigmaCorrelationType.TemporalOrdered,
-                Rules = ["a", "b", "c"],
-                GroupBy = { "ClientIp" },
-                Timespan = TimeSpan.FromMinutes(10),
-                Generate = true
-            }
-        });
+                Id = "ordered-3",
+                Title = "Ordered A->B->C",
+                Correlation = new SigmaCorrelation
+                {
+                    Type = SigmaCorrelationType.TemporalOrdered,
+                    Rules = ["a", "b", "c"],
+                    GroupBy = { "ClientIp" },
+                    Timespan = TimeSpan.FromMinutes(10),
+                    Generate = true
+                }
+            });
+            return e;
+        }
 
-        // Send 20 A events 1s apart; MaxPrefixesPerStage=16 evicts the oldest 4 (t+0..3s) and retains t+4..19s.
+        // Negative case: 20 A events (t+0..19s) with MaxPrefixesPerStage=16 evict t+0..3s and retain t+4..19s.
+        // A late B at t+3s is earlier than every retained A prefix, so C at t+25s must not correlate.
+        var engine = CreateOrderedEngine();
         for (int i = 0; i < 20; i++)
         {
             Assert.DoesNotContain(engine.Evaluate(Event("STAGE.A", T0.AddSeconds(i))), m => m.IsCorrelation);
         }
 
-        // B at t+25s advances all 16 retained prefixes into stage 2.
-        Assert.DoesNotContain(engine.Evaluate(Event("STAGE.B", T0.AddSeconds(25))), m => m.IsCorrelation);
+        Assert.DoesNotContain(engine.Evaluate(Event("STAGE.B", T0.AddSeconds(3))), m => m.IsCorrelation);
+        Assert.DoesNotContain(engine.Evaluate(Event("STAGE.C", T0.AddSeconds(25))), m => m.IsCorrelation);
 
-        // C at t+10m+2s: oldest 4 prefixes (t+0..3s) would be expired anyway, while retained t+4..19s are within 10m.
-        var matches = engine.Evaluate(Event("STAGE.C", T0.AddMinutes(10).AddSeconds(2)));
+        // Positive case: B at t+25s follows the retained A prefixes (t+4..19s) and C at t+10m+2s completes correlation.
+        var positiveEngine = CreateOrderedEngine();
+        for (int i = 0; i < 20; i++)
+        {
+            Assert.DoesNotContain(positiveEngine.Evaluate(Event("STAGE.A", T0.AddSeconds(i))), m => m.IsCorrelation);
+        }
+
+        Assert.DoesNotContain(positiveEngine.Evaluate(Event("STAGE.B", T0.AddSeconds(25))), m => m.IsCorrelation);
+        var matches = positiveEngine.Evaluate(Event("STAGE.C", T0.AddMinutes(10).AddSeconds(2)));
         Assert.Contains(matches, m => m.IsCorrelation && m.RuleId == "ordered-3");
     }
 
@@ -200,7 +222,8 @@ public sealed class V201DetectionAiQaTests
             await chain.AppendEntryAsync(Event("NET.PORTSCAN", T0));
             await chain.AppendEntryAsync(Event("AUTH.FAILED", T0.AddMinutes(2)));
 
-            // Simulate process restart with a fresh SigmaRuleEngine.
+            // Simulate process restart: reopen with RecentEntryCacheSize=1 and warm from ReadSealedEntries().
+            var reopened = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir, RecentEntryCacheSize = 1 });
             var engine = new SigmaRuleEngine();
             engine.RegisterRule(DetectionRule("scan", "NET.PORTSCAN"));
             engine.RegisterRule(DetectionRule("login", "AUTH.FAILED"));
@@ -219,8 +242,7 @@ public sealed class V201DetectionAiQaTests
                 }
             });
 
-            var history = await chain.GetRecentEntriesAsync(100);
-            int replayed = engine.WarmUpCorrelations(history, T0.AddMinutes(4));
+            int replayed = engine.WarmUpCorrelations(reopened.ReadSealedEntries(), T0.AddMinutes(4));
             Assert.Equal(2, replayed);
 
             // Final step at t=5m fires immediately.
@@ -242,9 +264,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = rulesDir,
@@ -298,6 +318,12 @@ public sealed class V201DetectionAiQaTests
             string stagedRuleId = synthBody.GetProperty("staged")[0].GetProperty("ruleId").GetString()!;
             Assert.False(string.IsNullOrWhiteSpace(stagedRuleId));
 
+            var rulesJson = JsonDocument.Parse(await client.GetStringAsync("/api/sigma/rules")).RootElement;
+            var stagedRule = Assert.Single(
+                rulesJson.GetProperty("rules").EnumerateArray(),
+                r => r.GetProperty("id").GetString() == stagedRuleId);
+            Assert.False(stagedRule.GetProperty("enabled").GetBoolean());
+
             // User without purple:operate cannot enable the staged purple rule -> 403 Forbidden.
             var forbiddenToggle = await client.PatchAsJsonAsync($"/api/sigma/rules/{stagedRuleId}/toggle", new { enabled = true });
             Assert.Equal(HttpStatusCode.Forbidden, forbiddenToggle.StatusCode);
@@ -326,6 +352,18 @@ public sealed class V201DetectionAiQaTests
             var postRuleRes = await client.PostAsync("/api/sigma/rules", new StringContent(taggedYaml, Encoding.UTF8, "text/plain"));
             Assert.Equal(HttpStatusCode.BadRequest, postRuleRes.StatusCode);
 
+            string untaggedYaml = """
+                title: Untagged Control Rule
+                id: untagged-control-001
+                logsource: { product: tumlog, category: webserver }
+                detection:
+                    selection:
+                        PayloadSanitized|contains: 'TEST.CONTROL.EVENT'
+                    condition: selection
+                """;
+            var untaggedPostRes = await client.PostAsync("/api/sigma/rules", new StringContent(untaggedYaml, Encoding.UTF8, "text/plain"));
+            Assert.True(untaggedPostRes.IsSuccessStatusCode, $"Expected untagged YAML control to succeed, got {untaggedPostRes.StatusCode}");
+
             // Multipart upload endpoint also rejects rules carrying restricted provenance tags.
             using var form = new MultipartFormDataContent();
             form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(taggedYaml.Replace("tagged-ai-bypass-001", "tagged-ai-bypass-002", StringComparison.Ordinal))), "files", "ai-tagged.yml");
@@ -333,6 +371,14 @@ public sealed class V201DetectionAiQaTests
             var uploadJson = JsonDocument.Parse(await uploadRes.Content.ReadAsStringAsync()).RootElement;
             Assert.Equal(0, uploadJson.GetProperty("importedCount").GetInt32());
             Assert.True(uploadJson.GetProperty("failedCount").GetInt32() >= 1);
+
+            using var controlForm = new MultipartFormDataContent();
+            controlForm.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(untaggedYaml.Replace("untagged-control-001", "untagged-control-002", StringComparison.Ordinal))), "files", "untagged-control.yml");
+            var controlUploadRes = await client.PostAsync("/api/sigma/rules/upload", controlForm);
+            Assert.Equal(HttpStatusCode.OK, controlUploadRes.StatusCode);
+            var controlUploadJson = JsonDocument.Parse(await controlUploadRes.Content.ReadAsStringAsync()).RootElement;
+            Assert.Equal(1, controlUploadJson.GetProperty("importedCount").GetInt32());
+            Assert.Equal(0, controlUploadJson.GetProperty("failedCount").GetInt32());
         }
         finally
         {
@@ -590,17 +636,27 @@ public sealed class V201DetectionAiQaTests
         Directory.CreateDirectory(dir);
         try
         {
+            var seeded = new TumLogEntry
+            {
+                EventName = "AUTH.SEEDED_FALLBACK",
+                Severity = "High",
+                ClientIp = "198.51.100.77",
+                PayloadSanitized = "seeded-batch-fallback-marker",
+                TimestampUtc = T0
+            };
             var handler = new CapturingHttpMessageHandler((_, _) => OllamaJsonResponse("""{"summary":"ok"}"""));
-            var svc = await BuildAiAnalyzerAsync(dir, handler, storage: new EmptyOrSeededStorage());
+            var svc = await BuildAiAnalyzerAsync(dir, handler, storage: new EmptyOrSeededStorage([seeded]));
 
-            // Mode="event" with all-null Events rejects with AiProviderValidationException.
+            // Mode="event" with all-null Events rejects with AiProviderValidationException without calling the provider.
             await Assert.ThrowsAsync<AiProviderValidationException>(() =>
                 svc.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "event", Events = [null!, null!] }));
-
-            // Mode="batch" with all-null Events falls through to GetRecentEntriesAsync (empty -> validation error).
-            await Assert.ThrowsAsync<AiProviderValidationException>(() =>
-                svc.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "batch", Events = [null!, null!] }));
             Assert.Empty(handler.CapturedBodies);
+
+            // Mode="batch" with all-null Events falls back to GetRecentEntriesAsync and sends the seeded ledger event.
+            var batchResult = await svc.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "batch", Events = [null!, null!] });
+            Assert.Equal("ok", batchResult.Summary);
+            Assert.Single(handler.CapturedBodies);
+            Assert.Contains("AUTH.SEEDED_FALLBACK", handler.CapturedBodies[0], StringComparison.Ordinal);
         }
         finally
         {
@@ -613,13 +669,44 @@ public sealed class V201DetectionAiQaTests
     {
         string dir = Path.Combine(Path.GetTempPath(), "qa_tc_det_012_013_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        WebApplication? app = null;
+        HttpClient? client = null;
         try
         {
             var handler = new CapturingHttpMessageHandler((_, _) => OllamaJsonResponse("""
                 {"summary":"Analyzed","attackClassification":"Injection","severityAssessment":"High","confidence":"High","mitreTechniques":[],"indicatorsOfCompromise":[],"recommendedActions":[]}
                 """));
             var alerts = new SpyAlertDispatcher();
-            var svc = await BuildAiAnalyzerAsync(dir, handler, alertDispatcher: alerts);
+
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = dir,
+                ["Siem:RulesDirectory"] = "nonexistent_rules_ai_analyze_qa",
+                ["Siem:Kev:SyncEnabled"] = "false",
+                ["Siem:Ai:AllowLocalhost"] = "true",
+                ["Auth:SigningKey"] = "qa-epic2-aianalyze-signing-key-32-bytes-min!!",
+                ["Auth:AdminPassword"] = "AiAnalyzeAdmin!2026"
+            });
+            builder.Services.AddSiemInfrastructure(builder.Configuration);
+            builder.Services.AddSingleton<IHttpClientFactory>(new StubHttpClientFactory(handler));
+            builder.Services.AddSingleton<IAlertDispatcher>(alerts);
+            builder.Services.AddMvcCore().AddApplicationPart(typeof(AiController).Assembly);
+            app = builder.Build();
+            app.UseSiemPipeline();
+            await app.StartAsync();
+
+            var aiSvc = app.Services.GetRequiredService<IAiThreatAnalyzerService>();
+            await aiSvc.UpdateConfigAsync(new UpdateAiProviderConfigRequest
+            {
+                Enabled = true,
+                Provider = "ollama",
+                BaseUrl = "http://127.0.0.1:11434",
+                Model = "llama3.2"
+            });
+
+            client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+            string token = await LoginTokenAsync(client, "admin", "AiAnalyzeAdmin!2026");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
             var events = new List<AnalyzeInlineEventDto>
             {
@@ -643,8 +730,11 @@ public sealed class V201DetectionAiQaTests
                 }
             };
 
-            var res = await svc.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "batch", Events = events });
-            Assert.True(res.PiiSanitizedBeforeSend);
+            var httpRes = await client.PostAsJsonAsync("/api/ai/analyze", new AnalyzeAttackRequest { Mode = "batch", Events = events });
+            Assert.Equal(HttpStatusCode.OK, httpRes.StatusCode);
+            var res = await httpRes.Content.ReadFromJsonAsync<AiThreatAnalysisResponse>();
+            Assert.NotNull(res);
+            Assert.True(res!.PiiSanitizedBeforeSend);
             Assert.Single(handler.CapturedBodies);
             string sentPrompt = handler.CapturedBodies[0];
 
@@ -660,6 +750,13 @@ public sealed class V201DetectionAiQaTests
         }
         finally
         {
+            client?.Dispose();
+            if (app != null)
+            {
+                await app.StopAsync();
+                await app.DisposeAsync();
+            }
+
             try { Directory.Delete(dir, true); } catch { }
         }
     }
@@ -771,9 +868,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_eval_qa",
@@ -799,10 +894,26 @@ public sealed class V201DetectionAiQaTests
             // Run eval -> 200 OK, Get last -> 200 OK, Promote baseline -> 200 OK.
             var runRes = await client.PostAsync("/api/ai/evals/run", null);
             Assert.Equal(HttpStatusCode.OK, runRes.StatusCode);
+            var runReport = await runRes.Content.ReadFromJsonAsync<AiEvalReportDto>();
+            Assert.NotNull(runReport);
             var lastRes = await client.GetAsync("/api/ai/evals/last");
             Assert.Equal(HttpStatusCode.OK, lastRes.StatusCode);
             var baseRes = await client.PostAsync("/api/ai/evals/baseline", null);
             Assert.Equal(HttpStatusCode.OK, baseRes.StatusCode);
+
+            // Verify persisted baseline store and subsequent eval run reflect the promoted run.
+            string baselineFile = Path.Combine(dir, "ai_eval_baselines.json");
+            Assert.True(File.Exists(baselineFile));
+            var storedBaselines = JsonSerializer.Deserialize<Dictionary<string, double>>(await File.ReadAllTextAsync(baselineFile));
+            Assert.NotNull(storedBaselines);
+            Assert.Contains(storedBaselines!.Values, v => Math.Abs(v - runReport!.AccuracyPercent) < 0.001);
+
+            var secondRunRes = await client.PostAsync("/api/ai/evals/run", null);
+            Assert.Equal(HttpStatusCode.OK, secondRunRes.StatusCode);
+            var secondRunReport = await secondRunRes.Content.ReadFromJsonAsync<AiEvalReportDto>();
+            Assert.NotNull(secondRunReport);
+            Assert.Equal(runReport!.AccuracyPercent, secondRunReport!.BaselineAccuracyPercent);
+            Assert.Equal(0, secondRunReport.DriftPoints);
         }
         finally
         {
@@ -826,9 +937,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_aiguard_qa",
@@ -859,6 +968,13 @@ public sealed class V201DetectionAiQaTests
             };
             var okRes = await client.PostAsJsonAsync("/api/ai-guard/events", valid);
             Assert.Equal(HttpStatusCode.Accepted, okRes.StatusCode);
+            var okBody = await okRes.Content.ReadFromJsonAsync<IngestLogResponse>();
+            Assert.NotNull(okBody);
+            Assert.False(string.IsNullOrWhiteSpace(okBody!.LogId));
+
+            var guardStorage = app.Services.GetRequiredService<ITamperProofLogStorage>();
+            var guardEntries = await guardStorage.GetRecentEntriesAsync(50);
+            Assert.Contains(guardEntries, e => e.LogId == okBody.LogId && e.EventName == "AI.GUARD.TOOL_CALL");
 
             // Invalid: decision=blocked when mode=monitor -> 400 BadRequest
             var invalid = valid with { Decision = "blocked", Mode = "monitor" };
@@ -904,9 +1020,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_hunt_qa",
@@ -1012,9 +1126,7 @@ public sealed class V201DetectionAiQaTests
                 [],
                 riskScore: 85.0);
 
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_idrisk_qa",
@@ -1149,9 +1261,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_canary_qa",
@@ -1188,6 +1298,8 @@ public sealed class V201DetectionAiQaTests
             Assert.NotNull(svc.FindIn($"SECRET={env!.Value}"));
 
             Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync($"/api/canaries/{oidc.Id}")).StatusCode);
+            Assert.Null(svc.FindIn($"client_id={oidc.Value}"));
+            Assert.NotNull(svc.FindIn($"SECRET={env.Value}"));
         }
         finally
         {
@@ -1211,9 +1323,7 @@ public sealed class V201DetectionAiQaTests
         HttpClient? client = null;
         try
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_persona_qa",
@@ -1251,9 +1361,14 @@ public sealed class V201DetectionAiQaTests
 
             // Auditor has compliance:read -> 200 OK; out-of-range days clamped cleanly
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", auditorToken);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/reports/persona?days=30")).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/reports/persona?days=0")).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/reports/persona?days=9999")).StatusCode);
+            foreach (var (daysParam, expectedWindow) in new[] { (30, 30), (0, 1), (9999, 365) })
+            {
+                var reportRes = await client.GetAsync($"/api/reports/persona?days={daysParam}");
+                Assert.Equal(HttpStatusCode.OK, reportRes.StatusCode);
+                var report = await reportRes.Content.ReadFromJsonAsync<PersonaReportResponse>();
+                Assert.NotNull(report);
+                Assert.Equal(expectedWindow, report!.WindowDays);
+            }
         }
         finally
         {
@@ -1364,22 +1479,41 @@ public sealed class V201DetectionAiQaTests
         }, "analyst")).ContainmentProposals[0];
         await svc.RejectAsync(p2.Id, "admin", "Flushes backlog");
         Assert.Equal(0, svc.PendingAuditRecords);
+        Assert.Single(storage.Entries, e => e.EventName == "CONTAINMENT.OUTCOME" && e.PayloadSanitized.Contains($"proposal={p1.Id}", StringComparison.Ordinal));
 
-        // Fill beyond MaxProposals = 2000.
-        for (int i = 0; i < ContainmentApprovalService.MaxProposals + 5; i++)
+        // Older Pending vs newer Decided competing at MaxProposals when one more proposal is inserted.
+        var evictionClock = new MutableClock(T0);
+        var evictionSvc = new ContainmentApprovalService(storage, executor: executor, timeProvider: evictionClock, otLock: otLock);
+        var pOlderPending = (await evictionSvc.RegisterAsync(new AiThreatAnalysisResponse
         {
-            clock.Now = T0.AddMinutes(i + 1);
-            await svc.RegisterAsync(new AiThreatAnalysisResponse
+            PromptSha256 = new string('e', 64),
+            ContainmentProposals = [new ContainmentProposalDto { Action = ContainmentActionKinds.BlockIndicator, Target = "203.0.113.50", Reason = "older-pending" }]
+        }, "analyst")).ContainmentProposals[0];
+
+        evictionClock.Now = T0.AddSeconds(1);
+        var pNewerDecided = (await evictionSvc.RegisterAsync(new AiThreatAnalysisResponse
+        {
+            PromptSha256 = new string('f', 64),
+            ContainmentProposals = [new ContainmentProposalDto { Action = ContainmentActionKinds.BlockIndicator, Target = "203.0.113.51", Reason = "newer-decided" }]
+        }, "analyst")).ContainmentProposals[0];
+        await evictionSvc.ApproveAsync(pNewerDecided.Id, "admin", "Decided newer proposal");
+
+        // Fill up to MaxProposals - 1, then insert one more proposal to trigger eviction.
+        for (int i = 0; i < ContainmentApprovalService.MaxProposals - 1; i++)
+        {
+            evictionClock.Now = T0.AddMinutes(i + 1);
+            await evictionSvc.RegisterAsync(new AiThreatAnalysisResponse
             {
                 PromptSha256 = new string('d', 64),
                 ContainmentProposals = [new ContainmentProposalDto { Action = ContainmentActionKinds.BlockIndicator, Target = $"198.51.{(i >> 8) & 0xFF}.{i & 0xFF}", Reason = "bulk" }]
             }, "analyst");
         }
 
-        var all = svc.List();
+        var all = evictionSvc.List();
         Assert.Equal(ContainmentApprovalService.MaxProposals, all.Count);
-        // Decided proposals (p1, p2) were evicted before newer Pending ones.
-        Assert.DoesNotContain(all, p => p.Id == p1.Id);
+        // Newer decided proposal (pNewerDecided) was evicted while older pending (pOlderPending) remains.
+        Assert.DoesNotContain(all, p => p.Id == pNewerDecided.Id);
+        Assert.Contains(all, p => p.Id == pOlderPending.Id);
     }
 
     [Fact]
@@ -1485,9 +1619,7 @@ public sealed class V201DetectionAiQaTests
                 }
             }
 
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_ot_qa",
@@ -1535,35 +1667,57 @@ public sealed class V201DetectionAiQaTests
     [Fact]
     public async Task TC_DET_038_DatasetController_DemoTools_Gate()
     {
-        string dir = Path.Combine(Path.GetTempPath(), "qa_tc_det_038_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        WebApplication? app = null;
-        HttpClient? client = null;
-        try
+        static async Task<(WebApplication App, HttpClient Client)> StartDatasetHostAsync(string storageDir, bool enableDemoTools)
         {
-            var builder = WebApplication.CreateBuilder();
-            builder.WebHost.UseUrls("http://127.0.0.1:0");
-            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            var builder = CreateIsolatedWebAppBuilder(new Dictionary<string, string?>
             {
-                ["Siem:StorageDirectory"] = dir,
+                ["Siem:StorageDirectory"] = storageDir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_dataset_qa",
                 ["Siem:Kev:SyncEnabled"] = "false",
-                ["Siem:EnableDemoTools"] = "false",
+                ["Siem:EnableDemoTools"] = enableDemoTools ? "true" : "false",
                 ["Auth:SigningKey"] = "qa-epic2-dataset-signing-key-32-bytes-minimum!",
                 ["Auth:AdminPassword"] = "DatasetAdmin!2026"
             });
             builder.Services.AddSiemInfrastructure(builder.Configuration);
             builder.Services.AddMvcCore().AddApplicationPart(typeof(DatasetController).Assembly);
-            app = builder.Build();
-            app.UseSiemPipeline();
-            await app.StartAsync();
+            var host = builder.Build();
+            host.UseSiemPipeline();
+            await host.StartAsync();
 
-            client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            string token = await LoginTokenAsync(client, "admin", "DatasetAdmin!2026");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var http = new HttpClient { BaseAddress = new Uri(host.Urls.First()) };
+            string token = await LoginTokenAsync(http, "admin", "DatasetAdmin!2026");
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return (host, http);
+        }
 
+        string dir = Path.Combine(Path.GetTempPath(), "qa_tc_det_038_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        WebApplication? app = null;
+        HttpClient? client = null;
+        WebApplication? enabledApp = null;
+        HttpClient? enabledClient = null;
+        try
+        {
+            (app, client) = await StartDatasetHostAsync(dir, enableDemoTools: false);
             Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/dataset/catalog")).StatusCode);
             Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/api/dataset/load", new LoadDatasetRequest())).StatusCode);
+
+            // Positive control with EnableDemoTools=true ensures routes are wired and only gated by the flag.
+            string enabledDir = Path.Combine(dir, "enabled");
+            Directory.CreateDirectory(enabledDir);
+            (enabledApp, enabledClient) = await StartDatasetHostAsync(enabledDir, enableDemoTools: true);
+            var catalogRes = await enabledClient.GetAsync("/api/dataset/catalog");
+            Assert.Equal(HttpStatusCode.OK, catalogRes.StatusCode);
+            var catalog = await catalogRes.Content.ReadFromJsonAsync<DatasetCatalogResponse>();
+            Assert.NotNull(catalog);
+            Assert.NotEmpty(catalog!.Datasets);
+
+            var loadRes = await enabledClient.PostAsJsonAsync("/api/dataset/load", new LoadDatasetRequest { DatasetId = "ssh_bruteforce", Limit = 5 });
+            Assert.Equal(HttpStatusCode.OK, loadRes.StatusCode);
+            var loadResult = await loadRes.Content.ReadFromJsonAsync<DatasetOperationResult>();
+            Assert.NotNull(loadResult);
+            Assert.True(loadResult!.Success);
+            Assert.True(loadResult.IngestedCount > 0);
         }
         finally
         {
@@ -1572,6 +1726,13 @@ public sealed class V201DetectionAiQaTests
             {
                 await app.StopAsync();
                 await app.DisposeAsync();
+            }
+
+            enabledClient?.Dispose();
+            if (enabledApp != null)
+            {
+                await enabledApp.StopAsync();
+                await enabledApp.DisposeAsync();
             }
 
             try { Directory.Delete(dir, true); } catch { }
