@@ -164,5 +164,75 @@ namespace Tum.Trust.Security.Tests
             Assert.NotNull(mockHandler.LastRequest.Headers.Authorization);
             Assert.Equal("Basic", mockHandler.LastRequest.Headers.Authorization!.Scheme);
         }
+
+        private class RecordingHttpMessageHandler : HttpMessageHandler
+        {
+            public List<string> Bodies { get; } = new();
+            public Func<string, HttpResponseMessage>? Responder { get; set; }
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                string body = request.Content != null
+                    ? await request.Content.ReadAsStringAsync(cancellationToken)
+                    : string.Empty;
+                Bodies.Add(body);
+                return Responder != null
+                    ? Responder(body)
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("OK") };
+            }
+        }
+
+        [Fact]
+        public async Task IngestBatchAsync_SplitsBatchesSpanningMoreThan50Days_ToAvoidPartitionLimit()
+        {
+            var handler = new RecordingHttpMessageHandler();
+            var adapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions
+            {
+                EndpointUri = "https://clickhouse.internal:8443",
+                CustomHttpMessageHandler = handler
+            });
+
+            var start = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            var batch = new List<TumLogEntry>();
+            for (int i = 0; i < 120; i++)
+            {
+                batch.Add(new TumLogEntry
+                {
+                    LogId = $"log-{i}",
+                    TimestampUtc = start.AddDays(i),
+                    EventName = "AUDIT.EVENT",
+                    Category = LogCategory.AuditTrail,
+                    ClientIp = "10.0.0.1"
+                });
+            }
+
+            int written = await adapter.IngestBatchAsync(batch);
+
+            Assert.Equal(120, written);
+            Assert.Equal(3, handler.Bodies.Count);
+        }
+
+        [Fact]
+        public async Task InitializeAsync_AppliesRemoveTtlWhenRetentionOptedOut_AndIgnoresMissingTtl()
+        {
+            var handler = new RecordingHttpMessageHandler
+            {
+                Responder = body => body.Contains("REMOVE TTL", StringComparison.Ordinal)
+                    ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("Code: 36. DB::Exception: There is no TTL in table.") }
+                    : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("OK") }
+            };
+
+            var adapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions
+            {
+                EndpointUri = "https://clickhouse.internal:8443",
+                AutoCreateSchema = true,
+                RetentionDays = 0,
+                CustomHttpMessageHandler = handler
+            });
+
+            await adapter.InitializeAsync();
+
+            Assert.Contains(handler.Bodies, b => b.Contains("REMOVE TTL", StringComparison.Ordinal));
+        }
     }
 }

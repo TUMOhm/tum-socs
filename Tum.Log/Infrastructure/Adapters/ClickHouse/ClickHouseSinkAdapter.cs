@@ -243,11 +243,17 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
                 indexResponse.EnsureSuccessStatusCode();
 
-                if (_options.RetentionDays > 0)
+                using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
+                var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
+                if (!ttlResponse.IsSuccessStatusCode)
                 {
-                    using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
-                    var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
-                    ttlResponse.EnsureSuccessStatusCode();
+                    string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    bool noExistingTtl = _options.RetentionDays <= 0 &&
+                        ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase);
+                    if (!noExistingTtl)
+                    {
+                        ttlResponse.EnsureSuccessStatusCode();
+                    }
                 }
 
                 _isInitialized = true;
@@ -270,7 +276,33 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 return 0;
             }
 
-            await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(batch), cancellationToken).ConfigureAwait(false);
+            // ClickHouse rejects a single INSERT spanning > max_partitions_per_insert_block (default 100)
+            // when PARTITION BY toYYYYMMDD(timestamp) is active. Split into chunks of <= 50 distinct UTC days
+            // only when needed so normal single-day/multi-day batches still execute as one INSERT.
+            const int maxDaysPerInsert = 50;
+            var distinctDays = new HashSet<DateTime>();
+            var chunk = new List<TumLogEntry>(batch.Count);
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var entry = batch[i];
+                var day = entry.TimestampUtc.UtcDateTime.Date;
+                if (!distinctDays.Contains(day) && distinctDays.Count >= maxDaysPerInsert)
+                {
+                    await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+                    chunk.Clear();
+                    distinctDays.Clear();
+                }
+
+                distinctDays.Add(day);
+                chunk.Add(entry);
+            }
+
+            if (chunk.Count > 0)
+            {
+                await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+            }
+
             return batch.Count;
         }
 
