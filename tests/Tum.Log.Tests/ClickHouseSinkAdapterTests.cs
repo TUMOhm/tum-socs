@@ -218,7 +218,7 @@ namespace Tum.Trust.Security.Tests
             var handler = new RecordingHttpMessageHandler
             {
                 Responder = body => body.Contains("REMOVE TTL", StringComparison.Ordinal)
-                    ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("Code: 36. DB::Exception: There is no TTL in table.") }
+                    ? new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("Code: 36. DB::Exception: Table doesn't have any table TTL expression, cannot remove.") }
                     : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("OK") }
             };
 

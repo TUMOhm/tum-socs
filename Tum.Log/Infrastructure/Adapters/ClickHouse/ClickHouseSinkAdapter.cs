@@ -249,7 +249,8 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 {
                     string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                     bool noExistingTtl = _options.RetentionDays <= 0 &&
-                        ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase);
+                        (ttlError.Contains("Table doesn't have any table TTL expression", StringComparison.OrdinalIgnoreCase) ||
+                         ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase));
                     if (!noExistingTtl)
                     {
                         ttlResponse.EnsureSuccessStatusCode();
