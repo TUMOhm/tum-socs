@@ -37,6 +37,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     private readonly IOtDriftObserver? _otDrift;
     private readonly Tum.Siem.Application.Ports.Identity.ITenantContext? _tenants;
     private readonly IOtTelemetryStore? _otTelemetry;
+    private readonly OtActuationLock? _otLock;
     private readonly Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? _pii;
 
     public EventIngestionPipeline(
@@ -54,9 +55,11 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         IOtDriftObserver? otDrift = null,
         IOtTelemetryStore? otTelemetry = null,
         Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? piiSanitizer = null,
-        Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null)
+        Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null,
+        OtActuationLock? otLock = null)
     {
         _tenants = tenants;
+        _otLock = otLock;
         _otDrift = otDrift;
         _otTelemetry = otTelemetry;
         _pii = piiSanitizer;
@@ -85,9 +88,14 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             return routed;
         }
 
+        var otSnapshot = SnapshotOtIdentity(entry);
         // 1. Process log through TUMLog Core first (PII masking, Inbound threat detection, WORM Merkle chaining)
         // ISO-27001 guarantee: 100% of logs are committed to immutable WORM storage before downstream sampling.
         var processed = await _engine.LogAsync(entry);
+        if (otSnapshot != null)
+        {
+            _otLock?.RecordRecentTelemetry(_tenants?.TenantId, otSnapshot);
+        }
         if (canary != null)
         {
             await _canaries!.ReportTriggerAsync(canary, "telemetry", processed.ClientIp, $"event {processed.LogId} {processed.EventName}", cancellationToken);
@@ -108,6 +116,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         var canaries = entries.Select(e => e == null ? null : FindCanary(e)).ToList();   // raw, before masking
         var routed = new IngestLogResponse?[entries.Count];
         var toSeal = new List<int>(entries.Count);
+        var otSnapshots = new TumLogEntry?[entries.Count];
         for (int i = 0; i < entries.Count; i++)
         {
             var entry = entries[i];
@@ -121,6 +130,10 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             {
                 ObserveOt(entry);   // every OT event, in order, telemetry samples included, before routing
                 routed[i] = canaries[i] == null ? TryRouteTelemetry(entry) : null;
+                if (routed[i] == null)
+                {
+                    otSnapshots[i] = SnapshotOtIdentity(entry);
+                }
             }
             catch (Exception ex)
             {
@@ -156,6 +169,10 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             try
             {
                 sealedEntry = await sealing[i]!.ConfigureAwait(false);
+                if (otSnapshots[i] is { } otSnapshot)
+                {
+                    _otLock?.RecordRecentTelemetry(_tenants?.TenantId, otSnapshot);
+                }
                 if (postSealHaltedBy != null)
                 {
                     // An earlier sealed entry in this batch failed post-seal evaluation; defer later sealed entries
@@ -307,6 +324,11 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
                 StringComparer.OrdinalIgnoreCase)
         };
         bool stored = _otTelemetry.TryAppend(masked);
+        if (stored)
+        {
+            _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
+        }
+
         return new IngestLogResponse
         {
             LogId = entry.LogId,
@@ -314,6 +336,30 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             SeverityBand = stored ? "Telemetry" : "TelemetryDropped",
             SampledOut = !stored
         };
+    }
+
+    private static TumLogEntry? SnapshotOtIdentity(TumLogEntry entry)
+    {
+        if (entry.EventName == null || !entry.EventName.StartsWith("OT.", StringComparison.Ordinal) || entry.Attributes == null)
+        {
+            return null;
+        }
+
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (entry.Attributes.TryGetValue("device_id", out var device))
+        {
+            attrs["device_id"] = device;
+        }
+        if (entry.Attributes.TryGetValue(TumLogAttributes.DestinationIp, out var dst))
+        {
+            attrs[TumLogAttributes.DestinationIp] = dst;
+        }
+        if (attrs.Count == 0)
+        {
+            return null;
+        }
+
+        return new TumLogEntry { EventName = entry.EventName, Attributes = attrs };
     }
 
     private Tum.Siem.Domain.Entities.Detection.CanaryTokenDto? FindCanary(TumLogEntry entry)

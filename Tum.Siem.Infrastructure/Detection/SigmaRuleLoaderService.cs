@@ -429,8 +429,18 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
     }
 
+    private static bool HasRestrictedProvenanceTag(SigmaRule rule)
+        => rule.Tags.Contains(AiSuggestedTag, StringComparer.OrdinalIgnoreCase) ||
+           rule.Tags.Contains(PurpleRuleSynthesisService.SynthesizedTag, StringComparer.OrdinalIgnoreCase);
+
     private SigmaRule RegisterParsed(SigmaRule rule, bool enabled = true)
     {
+        if (enabled && HasRestrictedProvenanceTag(rule))
+        {
+            throw new InvalidOperationException(
+                "Rules with AI-suggested or purple-synthesized provenance tags cannot be registered enabled; submit via the AI rule gate so they are staged disabled.");
+        }
+
         if (rule.Selections.Count == 0 && rule.Correlation == null)
         {
             throw new InvalidOperationException("Sigma rule must contain at least one detection selection block or a correlation block.");
@@ -757,6 +767,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 {
                     SourceFile = label,
                     Error = "Rule is missing a required 'title' field."
+                });
+                continue;
+            }
+
+            if (HasRestrictedProvenanceTag(rule))
+            {
+                errors.Add(new SigmaRuleImportErrorDto
+                {
+                    SourceFile = label,
+                    Error = "Rules with AI-suggested or purple-synthesized provenance tags cannot be imported enabled; submit via the AI rule gate."
                 });
                 continue;
             }

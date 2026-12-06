@@ -8,6 +8,7 @@ using System.Text.Json;
 using Tum.Trust.Security.Infrastructure.Logging;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Domain.Entities.Detection;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Siem.Infrastructure.Serialization;
@@ -55,11 +56,12 @@ public sealed class ContainmentApprovalService : IContainmentApprovalService
         }
 
         var recent = await _storage.GetRecentEntriesAsync(BlastRadiusSample, cancellationToken).ConfigureAwait(false);
+        string tenantId = (_storage as ILedgerStorageTargetProvider)?.CurrentTargetKey ?? TenantIds.Default;
         DateTimeOffset now = _time.GetUtcNow();
         var registered = analysis.ContainmentProposals.Select(p =>
         {
             int touched = recent.Count(e => Touches(p.Action, p.Target, e));
-            bool otLocked = _otLock.Protects(p.Target, recent);
+            bool otLocked = _otLock.Protects(p.Target, recent, tenantId);
             return p with
             {
                 Id = Guid.NewGuid().ToString("N"),
@@ -138,6 +140,7 @@ public sealed class ContainmentApprovalService : IContainmentApprovalService
 
         // OT telemetry that arrived after the proposal can make its target an OT asset: re-read it for an approval.
         var recent = approve ? await _storage.GetRecentEntriesAsync(BlastRadiusSample, cancellationToken).ConfigureAwait(false) : null;
+        string tenantId = (_storage as ILedgerStorageTargetProvider)?.CurrentTargetKey ?? TenantIds.Default;
 
         ContainmentProposalDto pending;
         ContainmentProposalDto proposal;
@@ -155,7 +158,7 @@ public sealed class ContainmentApprovalService : IContainmentApprovalService
                 throw new InvalidOperationException(OtActuationLock.HandoffNotice);
             }
 
-            if (approve && current.Status == ContainmentStatuses.Pending && _otLock.Protects(current.Target, recent))
+            if (approve && current.Status == ContainmentStatuses.Pending && _otLock.Protects(current.Target, recent, tenantId))
             {
                 _proposals[id] = current with { Status = ContainmentStatuses.OtSafetyLocked, Outcome = OtActuationLock.HandoffNotice };
                 throw new InvalidOperationException(OtActuationLock.HandoffNotice);

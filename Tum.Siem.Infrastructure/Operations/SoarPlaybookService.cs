@@ -13,7 +13,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Detection;
 using Tum.Siem.Infrastructure.Serialization;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Alerts;
@@ -67,16 +69,18 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private readonly IHttpClientFactory _http;
     private readonly ILogger<SoarPlaybookService> _logger;
     private readonly TimeProvider _time;
+    private readonly OtActuationLock _otLock;
     private IAlertDispatcher? _notifier;
     private readonly string? _signingKey;
 
     public SoarPlaybookService(ITamperProofLogStorage ledger, IHttpClientFactory http, IOptions<SiemServerOptions> options,
-        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null)
+        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null, OtActuationLock? otLock = null)
     {
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _time = timeProvider ?? TimeProvider.System;
+        _otLock = otLock ?? new OtActuationLock();
         var opts = options?.Value ?? new SiemServerOptions();
         _signingKey = string.IsNullOrWhiteSpace(opts.SoarWebhookSigningKey) ? null : opts.SoarWebhookSigningKey;
         if (_signingKey is { Length: < MinSigningKeyLength })
@@ -169,6 +173,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
             matching = _playbooks.Values.Where(p => p.Enabled && Matches(p.Trigger, alert)).ToList();
         }
 
+        string originatingTenant = (_ledger as ILedgerStorageTargetProvider)?.CurrentTargetKey ?? TenantIds.Default;
         foreach (var playbook in matching)
         {
             DateTimeOffset now = _time.GetUtcNow();
@@ -182,6 +187,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                 ClientIp = alert.ClientIp,
                 UserId = alert.LogEntry?.UserId,
                 Host = HostOf(alert.LogEntry),
+                TenantId = originatingTenant,
                 Definition = playbook,
                 DefinitionSha256 = DefinitionDigest(playbook),
                 Status = playbook.RequiresApproval ? SoarRunStatuses.AwaitingApproval : SoarRunStatuses.Running,
@@ -291,6 +297,8 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private async Task<SoarRunDto> ExecuteAsync(SoarRunDto run, SoarPlaybookDto playbook, CancellationToken cancellationToken)
     {
         var results = new List<SoarStepResultDto>();
+        string tenantId = string.IsNullOrWhiteSpace(run.TenantId) ? TenantIds.Default : run.TenantId;
+
         for (int stepIndex = 0; stepIndex < playbook.Steps.Count; stepIndex++)
         {
             var step = playbook.Steps[stepIndex];
@@ -320,6 +328,32 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
             }
             else
             {
+                ITamperProofLogStorage? targetLedger = null;
+                IReadOnlyList<TumLogEntry> recent;
+                try
+                {
+                    targetLedger = (_ledger as ILedgerStorageTargetProvider)?.ResolveStorageForTarget(tenantId) ?? _ledger;
+                    recent = await targetLedger.GetRecentEntriesAsync(250, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    string detail = ex is OperationCanceledException
+                        ? "OT safety verification cancelled; containment aborted."
+                        : $"OT safety verification failed closed: {LogText.Sanitize(ex.Message)}";
+                    result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = detail };
+                    results.Add(result);
+                    AuditToLedger(targetLedger ?? _ledger, "SOAR.OT_SAFETY_FAILED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{detail}\"");
+                    break;
+                }
+
+                if (_otLock.Protects(target, recent, tenantId))
+                {
+                    result = new SoarStepResultDto { Action = step.Action, Target = target, Succeeded = false, Detail = OtActuationLock.HandoffNotice };
+                    results.Add(result);
+                    AuditToLedger(targetLedger, "SOAR.OT_SAFETY_LOCKED", run.DecidedBy, $"run={run.Id} tenant={tenantId} action={step.Action} target={LogText.Sanitize(target)} detail=\"{OtActuationLock.HandoffNotice}\"");
+                    break;
+                }
+
                 result = await CallWebhookAsync(playbook, run, stepIndex, step.Action, target, cancellationToken).ConfigureAwait(false);
             }
 
@@ -601,9 +635,10 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
         if (needsWebhook)
         {
             if (!Uri.TryCreate(p.WebhookUrl, UriKind.Absolute, out var uri) ||
-                !(uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)))
+                !(uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) ||
+                OutboundHttpSecurity.IsBlockedMetadataOrLinkLocalHost(uri.Host))
             {
-                throw new ArgumentException("Containment steps need an https webhook URL (http only on loopback).");
+                throw new ArgumentException("Containment steps need an https webhook URL (http only on loopback; metadata/link-local hosts are forbidden).");
             }
         }
 
@@ -643,10 +678,13 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     };
 
     private void Audit(string eventName, string? actor, string payload)
+        => AuditToLedger(_ledger, eventName, actor, payload);
+
+    private void AuditToLedger(ITamperProofLogStorage ledger, string eventName, string? actor, string payload)
     {
         try
         {
-            _ledger.AppendEntryAsync(AuditEntry(eventName, actor, payload), CancellationToken.None).GetAwaiter().GetResult();
+            ledger.AppendEntryAsync(AuditEntry(eventName, actor, payload), CancellationToken.None).GetAwaiter().GetResult();
         }
         catch (Exception ex)
         {

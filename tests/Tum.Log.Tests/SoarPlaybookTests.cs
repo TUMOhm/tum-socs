@@ -547,4 +547,79 @@ public sealed class SoarPlaybookTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Contains("SoarWebhookSigningKey", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Containment_On_Ot_Protected_Target_Is_Refused_And_Metadata_Webhook_Is_Blocked()
+    {
+        var (soar, dispatcher, _, hook, _) = Build();
+        Assert.Throws<ArgumentException>(() => soar.UpsertPlaybook(Containment with { WebhookUrl = "https://169.254.169.254/soar" }, "admin"));
+
+        var otLock = new Tum.Siem.Infrastructure.Detection.OtActuationLock(["192.168.50.0/24"]);
+        var ledger = _app!.Services.GetRequiredService<ITamperProofLogStorage>();
+        var otSoar = new SoarPlaybookService(ledger, new Factory(hook), Options.Create(new SiemServerOptions { StorageDirectory = Path.Combine(_dir, "ot_soar") }),
+            NullLogger<SoarPlaybookService>.Instance, new Clock(T0), otLock);
+        var otDispatcher = new SoarTriggerDispatcher(new Recorder(), otSoar, NullLogger<SoarTriggerDispatcher>.Instance);
+
+        otSoar.UpsertPlaybook(Containment, "admin");
+        var alert = SqliAlert();
+        alert.ClientIp = "192.168.50.10";
+        await otDispatcher.DispatchAlertAsync(alert);
+
+        var run = await otSoar.ApproveAsync(otSoar.GetRuns()[0].Id, "analyst", "Approved containment for test");
+
+        Assert.Equal(SoarRunStatuses.Failed, run.Status);
+        Assert.Empty(hook.Bodies);
+        Assert.Contains("OT/ICS", run.Results[0].Detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Ot_Sample_Telemetry_Is_Tenant_Scoped_And_Safety_Read_Failure_Transitions_Run_To_Failed()
+    {
+        var otLock = new Tum.Siem.Infrastructure.Detection.OtActuationLock();
+        otLock.RecordRecentTelemetry("tenant-a", new TumLogEntry
+        {
+            EventName = "OT.TELEMETRY.SAMPLE",
+            Attributes = new Dictionary<string, string> { ["device_id"] = "plc-line-1", [TumLogAttributes.DestinationIp] = "10.60.0.5" }
+        });
+        Assert.True(otLock.Protects("10.60.0.5", null, "tenant-a"));
+        Assert.False(otLock.Protects("10.60.0.5", null, "tenant-b"));
+
+        var hook = new Webhook();
+        var failingLedger = System.Reflection.DispatchProxy.Create<ITamperProofLogStorage, FailingReadLedger>();
+        ((FailingReadLedger)(object)failingLedger).Inner = _app!.Services.GetRequiredService<ITamperProofLogStorage>();
+        var soar = new SoarPlaybookService(failingLedger, new Factory(hook),
+            Options.Create(new SiemServerOptions { StorageDirectory = Path.Combine(_dir, "fail_read_soar") }),
+            NullLogger<SoarPlaybookService>.Instance, new Clock(T0), otLock);
+        var dispatcher = new SoarTriggerDispatcher(new Recorder(), soar, NullLogger<SoarTriggerDispatcher>.Instance);
+
+        soar.UpsertPlaybook(Containment, "admin");
+        await dispatcher.DispatchAlertAsync(SqliAlert());
+        var run = await soar.ApproveAsync(soar.GetRuns()[0].Id, "analyst", "Approved containment for test");
+
+        Assert.Equal(SoarRunStatuses.Failed, run.Status);
+        Assert.Equal(SoarRunStatuses.Failed, soar.GetRuns()[0].Status);
+        Assert.Empty(hook.Bodies);
+        Assert.Contains("failed closed", run.Results[0].Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public class FailingReadLedger : System.Reflection.DispatchProxy
+    {
+        public ITamperProofLogStorage Inner { get; set; } = null!;
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            if (targetMethod!.Name == nameof(ITamperProofLogStorage.GetRecentEntriesAsync))
+            {
+                return Task.FromException<IReadOnlyList<TumLogEntry>>(new IOException("ledger read failed"));
+            }
+
+            try
+            {
+                return targetMethod.Invoke(Inner, args);
+            }
+            catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException != null)
+            {
+                throw ex.InnerException;
+            }
+        }
+    }
 }

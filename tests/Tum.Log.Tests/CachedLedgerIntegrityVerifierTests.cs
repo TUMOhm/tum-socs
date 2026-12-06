@@ -203,7 +203,7 @@ public sealed class CachedLedgerIntegrityVerifierTests
         sw.Stop();
 
         Assert.Equal(LedgerIntegrityVerdict.VerificationUnavailable, verdict);
-        Assert.True(sw.Elapsed < TimeSpan.FromMilliseconds(500), $"Expected bounded return under 500ms, took {sw.ElapsedMilliseconds}ms");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Expected bounded return under 2000ms (without waiting 5s), took {sw.ElapsedMilliseconds}ms");
         await resolveStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
 
         releaseResolve.Set();

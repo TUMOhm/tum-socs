@@ -4,6 +4,7 @@
 
 using System.Net;
 using Microsoft.Extensions.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Trust.Security.Core.Models.Logging;
 
 namespace Tum.Siem.Infrastructure.Detection;
@@ -20,8 +21,11 @@ public sealed class OtActuationLock
     public const string HandoffNotice =
         "OT/ICS target: automated containment is disabled (alert only). Hand this to the OT engineer on duty for a manual, plant-safe decision (ISA/IEC 62443).";
 
+    private const int MaxRecentDevicesPerTenant = 1_000;
     private readonly IReadOnlyList<IPNetwork> _networks;
     private readonly List<string> _hosts;
+    private readonly object _recentLock = new();
+    private readonly Dictionary<string, List<string>> _recentDevicesByTenant = new(StringComparer.Ordinal);
 
     public OtActuationLock(IEnumerable<string>? protectedCidrs = null, IEnumerable<string>? protectedHosts = null)
     {
@@ -36,10 +40,67 @@ public sealed class OtActuationLock
     public static OtActuationLock FromConfiguration(IConfiguration configuration)
         => new(configuration.GetSection("Siem:Ot:ProtectedCidrs").Get<string[]>(), configuration.GetSection("Siem:Ot:ProtectedHosts").Get<string[]>());
 
-    /// <summary>Whether <paramref name="target"/> is a protected OT asset by configuration or by recent OT telemetry.</summary>
-    public bool Protects(string? target, IEnumerable<TumLogEntry>? recent = null)
+    /// <summary>
+    /// Records OT device identifiers (<c>device_id</c> / <see cref="TumLogAttributes.DestinationIp"/>) for accepted
+    /// <c>OT.*</c> telemetry in <paramref name="tenantId"/> after telemetry routing or ledger sealing succeeds, so
+    /// <c>OT.TELEMETRY.SAMPLE</c> devices remain protected even when accepted samples bypass the WORM ledger.
+    /// </summary>
+    public void RecordRecentTelemetry(string? tenantId, TumLogEntry entry)
     {
-        string t = (target ?? string.Empty).Trim().TrimEnd('.');
+        if (entry?.EventName == null || !entry.EventName.StartsWith("OT.", StringComparison.Ordinal) || entry.Attributes == null)
+        {
+            return;
+        }
+
+        string effectiveTenant = string.IsNullOrWhiteSpace(tenantId) ? TenantIds.Default : tenantId;
+        string? device = entry.Attributes.TryGetValue("device_id", out var d) ? NormalizeTarget(d) : null;
+        string? dst = entry.Attributes.TryGetValue(TumLogAttributes.DestinationIp, out var ip) ? NormalizeTarget(ip) : null;
+        if (string.IsNullOrEmpty(device) && string.IsNullOrEmpty(dst))
+        {
+            return;
+        }
+
+        lock (_recentLock)
+        {
+            if (!_recentDevicesByTenant.TryGetValue(effectiveTenant, out var list))
+            {
+                list = new List<string>();
+                _recentDevicesByTenant[effectiveTenant] = list;
+            }
+
+            if (!string.IsNullOrEmpty(device))
+            {
+                EnqueueBounded(list, device);
+            }
+
+            if (!string.IsNullOrEmpty(dst))
+            {
+                EnqueueBounded(list, dst);
+            }
+        }
+    }
+
+    private static void EnqueueBounded(List<string> list, string value)
+    {
+        int existingIndex = list.FindIndex(item => string.Equals(item, value, StringComparison.OrdinalIgnoreCase));
+        if (existingIndex >= 0)
+        {
+            list.RemoveAt(existingIndex);
+        }
+        else if (list.Count >= MaxRecentDevicesPerTenant)
+        {
+            list.RemoveAt(0);
+        }
+
+        list.Add(value);
+    }
+
+    private static string NormalizeTarget(string? raw) => (raw ?? string.Empty).Trim().TrimEnd('.');
+
+    /// <summary>Whether <paramref name="target"/> is a protected OT asset by configuration or by recent OT telemetry.</summary>
+    public bool Protects(string? target, IEnumerable<TumLogEntry>? recent = null, string? tenantId = null)
+    {
+        string t = NormalizeTarget(target);
         if (t.Length == 0)
         {
             return false;
@@ -48,6 +109,15 @@ public sealed class OtActuationLock
         if (_hosts.Any(h => Same(h, t)) || (Ip(t) is { } ip && _networks.Any(n => n.Contains(ip))))
         {
             return true;
+        }
+
+        string effectiveTenant = string.IsNullOrWhiteSpace(tenantId) ? TenantIds.Default : tenantId;
+        lock (_recentLock)
+        {
+            if (_recentDevicesByTenant.TryGetValue(effectiveTenant, out var queue) && queue.Any(d => Same(d, t)))
+            {
+                return true;
+            }
         }
 
         // A device the OT collector reported on (never the source of an OT event: that may be the intruder to block).

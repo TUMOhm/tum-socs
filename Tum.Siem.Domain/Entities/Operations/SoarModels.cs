@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Text.Json.Serialization;
+
 namespace Tum.Siem.Domain.Entities.Operations;
 
 /// <summary>Containment action kinds a playbook step may take.</summary>
@@ -141,6 +143,8 @@ public sealed record SoarRunDto
     public bool Escalated { get; init; }
     public string? DecidedBy { get; init; }
     public string? Justification { get; init; }
+    [JsonIgnore]
+    public string? TenantId { get; init; }
     public IReadOnlyList<SoarStepResultDto> Results { get; init; } = Array.Empty<SoarStepResultDto>();
 
     /// <summary>
