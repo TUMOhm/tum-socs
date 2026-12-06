@@ -98,6 +98,11 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const active = document.activeElement as HTMLElement | null;
+      const activeModal = active?.closest('[aria-modal="true"]');
+      if (activeModal && activeModal !== sectionRef.current) {
+        return;
+      }
       if (e.key === 'Escape') {
         setIsFullscreen(false);
         return;
@@ -110,7 +115,6 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
       }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = document.activeElement as HTMLElement | null;
       if (e.shiftKey) {
         if (!active || active === first || !sectionRef.current?.contains(active)) {
           e.preventDefault();
