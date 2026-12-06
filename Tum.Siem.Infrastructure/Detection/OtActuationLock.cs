@@ -41,9 +41,9 @@ public sealed class OtActuationLock
         => new(configuration.GetSection("Siem:Ot:ProtectedCidrs").Get<string[]>(), configuration.GetSection("Siem:Ot:ProtectedHosts").Get<string[]>());
 
     /// <summary>
-    /// Records OT device identifiers (<c>device_id</c> / <see cref="TumLogAttributes.DestinationIp"/>) for <c>OT.*</c>
-    /// telemetry in <paramref name="tenantId"/> before sample routing, so <c>OT.TELEMETRY.SAMPLE</c> devices remain
-    /// protected even when samples bypass the WORM ledger.
+    /// Records OT device identifiers (<c>device_id</c> / <see cref="TumLogAttributes.DestinationIp"/>) for accepted
+    /// <c>OT.*</c> telemetry in <paramref name="tenantId"/> after telemetry routing or ledger sealing succeeds, so
+    /// <c>OT.TELEMETRY.SAMPLE</c> devices remain protected even when accepted samples bypass the WORM ledger.
     /// </summary>
     public void RecordRecentTelemetry(string? tenantId, TumLogEntry entry)
     {
