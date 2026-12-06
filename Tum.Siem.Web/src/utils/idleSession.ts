@@ -48,6 +48,8 @@ export function startIdleSessionMonitor({
 
   let lastActivityMs = now();
   let lastSharedWriteMs = 0;
+  let trailingWriteTimer: number | null = null;
+  let pendingSharedMs: number | null = null;
   let triggered = false;
 
   const readShared = (): string | null => {
@@ -57,8 +59,7 @@ export function startIdleSessionMonitor({
       return null;
     }
   };
-  const writeShared = (ms: number) => {
-    if (ms - lastSharedWriteMs < SHARED_WRITE_INTERVAL_MS) return;
+  const persistShared = (ms: number) => {
     lastSharedWriteMs = ms;
     try {
       window.localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(ms));
@@ -66,11 +67,34 @@ export function startIdleSessionMonitor({
       // storage unavailable: this tab falls back to its own activity
     }
   };
+  const writeShared = (ms: number) => {
+    const elapsed = ms - lastSharedWriteMs;
+    if (elapsed >= SHARED_WRITE_INTERVAL_MS) {
+      if (trailingWriteTimer !== null) {
+        window.clearTimeout(trailingWriteTimer);
+        trailingWriteTimer = null;
+      }
+      pendingSharedMs = null;
+      persistShared(ms);
+      return;
+    }
+    pendingSharedMs = ms;
+    if (trailingWriteTimer === null) {
+      trailingWriteTimer = window.setTimeout(() => {
+        trailingWriteTimer = null;
+        if (pendingSharedMs !== null && !triggered) {
+          const toWrite = pendingSharedMs;
+          pendingSharedMs = null;
+          persistShared(toWrite);
+        }
+      }, SHARED_WRITE_INTERVAL_MS - elapsed);
+    }
+  };
 
-  // True when no tab has seen activity for timeoutMs.
+  // True when no tab has seen activity for timeoutMs (preserves local lastActivityMs if storage later fails).
   const expiredEverywhere = (current: number): boolean => {
-    lastActivityMs = latestActivityMs(lastActivityMs, readShared());
-    return isIdleExpired(lastActivityMs, current, timeoutMs);
+    const effectiveLastMs = latestActivityMs(lastActivityMs, readShared());
+    return isIdleExpired(effectiveLastMs, current, timeoutMs);
   };
 
   const checkExpired = () => {
@@ -114,5 +138,9 @@ export function startIdleSessionMonitor({
     }
     document.removeEventListener('visibilitychange', onVisibilityChange);
     window.clearInterval(timer);
+    if (trailingWriteTimer !== null) {
+      window.clearTimeout(trailingWriteTimer);
+      trailingWriteTimer = null;
+    }
   };
 }
