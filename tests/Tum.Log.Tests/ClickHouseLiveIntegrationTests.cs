@@ -99,6 +99,30 @@ public sealed class ClickHouseLiveIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RetentionDaysZero_RemovesExistingTtl_AndReinitializesIdempotently()
+    {
+        if (!Enabled) return;
+        using var http = new HttpClient();
+        string showSql = $"SHOW CREATE TABLE tum_siem_it.{_table}";
+        string initialSchema = await (await http.PostAsync(Endpoint!.TrimEnd('/') + "/", new StringContent(showSql, Encoding.UTF8, "text/plain"))).Content.ReadAsStringAsync();
+        Assert.Contains("TTL ", initialSchema, StringComparison.Ordinal);
+
+        using var optOutAdapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions
+        {
+            EndpointUri = Endpoint!,
+            Database = "tum_siem_it",
+            TableName = _table,
+            RetentionDays = 0,
+            AutoCreateSchema = true
+        });
+        await optOutAdapter.InitializeAsync();
+        await optOutAdapter.InitializeAsync();
+
+        string updatedSchema = await (await http.PostAsync(Endpoint!.TrimEnd('/') + "/", new StringContent(showSql, Encoding.UTF8, "text/plain"))).Content.ReadAsStringAsync();
+        Assert.DoesNotContain("TTL ", updatedSchema, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Hostile_Query_Text_Is_Bound_As_A_Parameter()
     {
         if (!Enabled) return;
