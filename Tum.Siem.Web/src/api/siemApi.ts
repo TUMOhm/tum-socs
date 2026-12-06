@@ -37,7 +37,7 @@ import {
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
   WebCryptoUnavailableError,
-} from './oidcApi';
+} from './oidcApi.ts';
 
 const API_BASE = '/api';
 
