@@ -145,7 +145,10 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
+export function persistOAuth2Session(
+  tokenResponse: OAuth2TokenResponse,
+  recordInitialActivity = false
+): void {
   expiryNotified = false;
   localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
   if (tokenResponse.refresh_token) {
@@ -161,10 +164,12 @@ export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
   if (tokenResponse.user) {
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
   }
-  try {
-    localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));
-  } catch {
-    // storage unavailable
+  if (recordInitialActivity) {
+    try {
+      localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // storage unavailable
+    }
   }
 }
 
@@ -351,7 +356,7 @@ export async function loginWithOAuth2Pkce(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(tokenRes);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
@@ -374,7 +379,7 @@ export async function exchangeAuthorizationCode(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(res);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
