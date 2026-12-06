@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_IDLE_TIMEOUT_MS,
+  SHARED_ACTIVITY_STORAGE_KEY,
   isIdleExpired,
   resolveIdleTimeoutMs,
   startIdleSessionMonitor,
@@ -70,6 +71,82 @@ describe('idleSession utility', () => {
       clock += timeoutMs;
       a.tick(); // now nobody has touched any tab for the timeout
       assert.equal(idle.a, 1);
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+    }
+  });
+
+  it('preserves inactivity deadline across console restarts and expires immediately if already past timeout', () => {
+    const shared = new Map<string, string>();
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document };
+    g.document = { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} };
+
+    const timeoutMs = 15 * 60 * 1000;
+    const base = 1_700_000_000_000;
+    shared.set(SHARED_ACTIVITY_STORAGE_KEY, String(base));
+
+    g.window = {
+      localStorage: { getItem: (k: string) => shared.get(k) ?? null, setItem: (k: string, v: string) => void shared.set(k, v) },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    };
+
+    try {
+      let expiredCount = 0;
+      // Reopened after 10 minutes: must not overwrite shared timestamp with now()
+      const stop1 = startIdleSessionMonitor({ timeoutMs, onIdle: () => expiredCount++, now: () => base + 10 * 60 * 1000 });
+      assert.equal(expiredCount, 0);
+      assert.equal(shared.get(SHARED_ACTIVITY_STORAGE_KEY), String(base));
+      stop1();
+
+      // Reopened after 20 minutes: must expire immediately
+      startIdleSessionMonitor({ timeoutMs, onIdle: () => expiredCount++, now: () => base + 20 * 60 * 1000 });
+      assert.equal(expiredCount, 1);
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+    }
+  });
+
+  it('does not overwrite a newer shared timestamp when flushing a trailing throttled write', () => {
+    const shared = new Map<string, string>();
+    const listeners = new Map<string, () => void>();
+    let pendingTimeout: (() => void) | null = null;
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document };
+    g.document = { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} };
+    g.window = {
+      localStorage: { getItem: (k: string) => shared.get(k) ?? null, setItem: (k: string, v: string) => void shared.set(k, v) },
+      addEventListener: (ev: string, fn: () => void) => void listeners.set(ev, fn),
+      removeEventListener: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: (fn: () => void) => ((pendingTimeout = fn), 1),
+      clearTimeout: () => {},
+    };
+
+    let clock = 1_700_000_000_000;
+    try {
+      const stop = startIdleSessionMonitor({ timeoutMs: 60_000, onIdle: () => {}, now: () => clock });
+      // Tab A records activity at +1s -> throttled, schedules trailing write for +5s
+      clock += 1_000;
+      listeners.get('keydown')!();
+      assert.ok(pendingTimeout !== null);
+
+      // Tab B writes a newer timestamp at +3s
+      const newerFromB = clock + 2_000;
+      shared.set(SHARED_ACTIVITY_STORAGE_KEY, String(newerFromB));
+
+      // Tab A's trailing timer fires: must preserve Tab B's newer timestamp
+      pendingTimeout!();
+      assert.equal(shared.get(SHARED_ACTIVITY_STORAGE_KEY), String(newerFromB));
+      stop();
     } finally {
       g.window = saved.window;
       g.document = saved.document;

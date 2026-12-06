@@ -14,6 +14,8 @@ import type {
   UserProfile,
 } from '../types/auth';
 
+const SHARED_ACTIVITY_STORAGE_KEY = 'tum_siem_last_activity_ms';
+
 export const OAUTH2_CLIENT_ID = 'tum-siem-web';
 export const OAUTH2_DEFAULT_SCOPE = 'openid profile roles permissions offline_access';
 
@@ -159,6 +161,11 @@ export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
   if (tokenResponse.user) {
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
   }
+  try {
+    localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));
+  } catch {
+    // storage unavailable
+  }
 }
 
 let sessionEpoch = 0;
@@ -170,6 +177,11 @@ export function clearAuthSessionStorage(notify = false): void {
   localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   localStorage.removeItem(USER_STORAGE_KEY);
+  try {
+    localStorage.removeItem(SHARED_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // storage unavailable
+  }
   if (notify && !expiryNotified && typeof window !== 'undefined') {
     expiryNotified = true;
     window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));

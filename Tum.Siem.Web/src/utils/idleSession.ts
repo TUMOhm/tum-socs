@@ -46,12 +46,6 @@ export function startIdleSessionMonitor({
     return () => {};
   }
 
-  let lastActivityMs = now();
-  let lastSharedWriteMs = 0;
-  let trailingWriteTimer: number | null = null;
-  let pendingSharedMs: number | null = null;
-  let triggered = false;
-
   const readShared = (): string | null => {
     try {
       return window.localStorage.getItem(SHARED_ACTIVITY_STORAGE_KEY);
@@ -60,13 +54,35 @@ export function startIdleSessionMonitor({
     }
   };
   const persistShared = (ms: number) => {
-    lastSharedWriteMs = ms;
     try {
+      const existing = readShared();
+      const existingNum = existing === null ? NaN : Number(existing);
+      if (Number.isFinite(existingNum) && existingNum >= ms) {
+        lastSharedWriteMs = existingNum;
+        return;
+      }
+      lastSharedWriteMs = ms;
       window.localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(ms));
     } catch {
       // storage unavailable: this tab falls back to its own activity
+      lastSharedWriteMs = ms;
     }
   };
+
+  const currentStart = now();
+  const initialSharedRaw = readShared();
+  const initialSharedNum = initialSharedRaw === null ? NaN : Number(initialSharedRaw);
+  const hasValidInitialShared = Number.isFinite(initialSharedNum) && initialSharedNum > 0;
+  if (hasValidInitialShared && isIdleExpired(initialSharedNum, currentStart, timeoutMs)) {
+    onIdle();
+    return () => {};
+  }
+
+  let lastActivityMs = hasValidInitialShared ? Math.min(initialSharedNum, currentStart) : currentStart;
+  let lastSharedWriteMs = hasValidInitialShared ? initialSharedNum : 0;
+  let trailingWriteTimer: number | null = null;
+  let pendingSharedMs: number | null = null;
+  let triggered = false;
   const writeShared = (ms: number) => {
     const elapsed = ms - lastSharedWriteMs;
     if (elapsed >= SHARED_WRITE_INTERVAL_MS) {
@@ -117,7 +133,9 @@ export function startIdleSessionMonitor({
     writeShared(current);
   };
 
-  writeShared(lastActivityMs);
+  if (!hasValidInitialShared) {
+    writeShared(lastActivityMs);
+  }
 
   const onVisibilityChange = () => {
     if (document.visibilityState === 'visible') {
