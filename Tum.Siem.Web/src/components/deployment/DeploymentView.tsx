@@ -109,6 +109,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
     storageSizeGb: 500,
     ntpServerHost: 'pool.ntp.org',
   });
+  const [wormRetentionInput, setWormRetentionInput] = useState<string>('90');
 
   // Bundle & UI State
   const [bundle, setBundle] = useState<DeploymentBundle | null>(null);
@@ -481,8 +482,20 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 aria-label="WORM Retention (Days)"
                 type="number"
                 min={90}
-                value={config.wormRetentionDays}
-                onChange={(e) => setConfig({ ...config, wormRetentionDays: Math.max(90, Number.parseInt(e.target.value, 10) || 90) })}
+                value={wormRetentionInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWormRetentionInput(raw);
+                  const parsed = Number.parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed >= 90) {
+                    setConfig((prev) => ({ ...prev, wormRetentionDays: parsed }));
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.max(90, Number.parseInt(wormRetentionInput, 10) || 90);
+                  setWormRetentionInput(String(clamped));
+                  setConfig((prev) => ({ ...prev, wormRetentionDays: clamped }));
+                }}
                 className="w-full bg-[var(--bg-well)] border border-[var(--border-strong)] rounded px-3 py-1.5 text-xs font-mono text-[var(--ink-primary)]"
               />
             </div>

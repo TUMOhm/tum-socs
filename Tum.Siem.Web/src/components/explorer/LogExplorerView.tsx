@@ -145,7 +145,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const changeTimeRange = (range: TimeRangeKey) => {
     setTimeRange(range);
     try {
-      if (range === '15m' || range === '1h' || range === '24h' || range === '7d') {
+      if (TIME_RANGES.some((r) => r.key === range)) {
         localStorage.setItem(TIME_RANGE_STORAGE_KEY, range);
       }
     } catch {
