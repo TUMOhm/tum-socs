@@ -208,8 +208,9 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Endpoint URL</label>
+                  <label htmlFor={`endpoint-${c.connectorId}`} className="block text-[11px] text-[var(--ink-secondary)] mb-1">Endpoint URL</label>
                   <input
+                    id={`endpoint-${c.connectorId}`}
                     type="text"
                     value={d.endpointUrl}
                     disabled={!canOperate}
@@ -219,8 +220,9 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Scope / Org / Project</label>
+                  <label htmlFor={`scope-${c.connectorId}`} className="block text-[11px] text-[var(--ink-secondary)] mb-1">Scope / Org / Project</label>
                   <input
+                    id={`scope-${c.connectorId}`}
                     aria-label="Scope / Org / Project"
                     type="text"
                     value={d.targetScope}
@@ -230,10 +232,11 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                  <label htmlFor={`token-${c.connectorId}`} className="block text-[11px] text-[var(--ink-secondary)] mb-1">
                     Access Token / PAT {c.hasAccessToken ? `(Saved: ${c.accessTokenMasked})` : '(Optional)'}
                   </label>
                   <input
+                    id={`token-${c.connectorId}`}
                     type="password"
                     value={d.accessToken}
                     disabled={!canOperate}

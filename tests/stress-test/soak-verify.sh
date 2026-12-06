@@ -11,7 +11,7 @@ set -euo pipefail
 : "${CLICKHOUSE_PASSWORD:?set CLICKHOUSE_PASSWORD}"
 W="${1:-$(mktemp -d)}"; mkdir -p "$W"
 docker exec tum-siem-appliance sh -c 'cat /app/tum_logs/tumlog_*.jsonl' \
-  | { grep -o '"LogId":"[^"]*"' || [ $? -eq 1 ]; } | cut -d'"' -f4 | sort > "$W/ledger_ids.txt"
+  | { grep -o '"LogId":"[^"]*"' || [[ $? -eq 1 ]]; } | cut -d'"' -f4 | sort > "$W/ledger_ids.txt"
 docker exec tum-clickhouse-sink clickhouse-client --user "${CLICKHOUSE_USER:-tum_admin}" --password "$CLICKHOUSE_PASSWORD" \
   -q "SELECT log_id FROM tum_siem.tum_security_logs" | sort > "$W/clickhouse_ids.txt"
 echo "ledger_entries=$(wc -l < "$W/ledger_ids.txt") ledger_distinct=$(sort -u "$W/ledger_ids.txt" | wc -l)"

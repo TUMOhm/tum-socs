@@ -15,7 +15,7 @@ echo " TUM-OpenSIEM Enterprise Appliance Launcher"
 echo "=========================================================="
 
 if command -v docker >/dev/null 2>&1; then
-    if [ -z "${CLICKHOUSE_PASSWORD:-}" ] && [ ! -f "$REPO_ROOT/.env" ]; then
+    if [[ -z "${CLICKHOUSE_PASSWORD:-}" ]] && [[ ! -f "$REPO_ROOT/.env" ]]; then
         echo "[ERROR] CLICKHOUSE_PASSWORD is not set and $REPO_ROOT/.env does not exist." >&2
         exit 1
     fi

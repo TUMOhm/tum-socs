@@ -509,8 +509,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           {canManageAgents && (
             <form onSubmit={(e) => void handleCreateGroup(e)} className="dispatch-surface p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end text-xs">
               <div>
-                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Group Name *</label>
+                <label htmlFor="agent-group-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">Group Name *</label>
                 <input
+                  id="agent-group-name"
                   type="text"
                   required
                   value={newGroupName}
@@ -520,8 +521,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Description</label>
+                <label htmlFor="agent-group-desc" className="block text-[11px] text-[var(--ink-secondary)] mb-1">Description</label>
                 <input
+                  id="agent-group-desc"
                   type="text"
                   value={newGroupDesc}
                   onChange={(e) => setNewGroupDesc(e.target.value)}
@@ -530,8 +532,9 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                 />
               </div>
               <div>
-                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">FIM Paths (comma separated)</label>
+                <label htmlFor="agent-group-fim-paths" className="block text-[11px] text-[var(--ink-secondary)] mb-1">FIM Paths (comma separated)</label>
                 <input
+                  id="agent-group-fim-paths"
                   type="text"
                   value={newGroupPaths}
                   onChange={(e) => setNewGroupPaths(e.target.value)}
@@ -939,7 +942,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-muted)]">
               <tr>
                 <th className="py-2.5 px-3.5">{isTh ? 'โฮสต์เนม / ID' : 'Hostname / ID'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'IP / OS' : 'IP / OS'}</th>
+                <th className="py-2.5 px-3.5">IP / OS</th>
                 <th className="py-2.5 px-3.5">{isTh ? 'กลุ่ม' : 'Group'}</th>
                 <th className="py-2.5 px-3.5">{isTh ? 'สถานะ' : 'Status'}</th>
                 <th className="py-2.5 px-3.5">{isTh ? 'ทรัพยากร (CPU / RAM / Disk)' : 'Telemetry (CPU / RAM / Disk)'}</th>

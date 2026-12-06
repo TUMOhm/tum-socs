@@ -71,9 +71,9 @@ jobs:
       - name: Build Web Console HUD
         working-directory: Tum.Siem.Web
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run lint
-          npx tsc -b --noEmit
+          ./node_modules/.bin/tsc -b --noEmit
           npm run build
 
       - name: Restore, Build & Test Solution

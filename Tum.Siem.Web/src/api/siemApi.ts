@@ -37,7 +37,7 @@ import {
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
   WebCryptoUnavailableError,
-} from './oidcApi';
+} from './oidcApi.ts';
 
 const API_BASE = '/api';
 
@@ -106,7 +106,9 @@ export const siemApi = {
   async getCurrentUser(): Promise<UserProfile> {
     const res = await authorizedFetch(`${API_BASE}/auth/me`);
     const profile = await handleResponse<UserProfile>(res);
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(profile));
+    if (typeof profile.username === 'string' && profile.username) {
+      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(profile));
+    }
     return profile;
   },
 

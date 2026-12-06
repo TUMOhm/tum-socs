@@ -180,7 +180,7 @@ jobs:
           cache-dependency-path: 'Tum.Siem.Web/package-lock.json'
 
       - name: Install Web Dependencies
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Audit Web Dependencies
         run: npm audit --audit-level=high
@@ -199,7 +199,7 @@ jobs:
         run: npm test
 
       - name: Typecheck Web Console
-        run: npx tsc -b --noEmit
+        run: ./node_modules/.bin/tsc -b --noEmit
 
       - name: Build Web Console
         run: npm run build
@@ -234,8 +234,8 @@ jobs:
       - name: Install Web & Playwright Dependencies
         working-directory: Tum.Siem.Web
         run: |
-          npm ci
-          npx playwright install --with-deps chromium
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run Playwright Smoke Suite Against Live Server
         env:
@@ -284,7 +284,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install Documentation Validator Dependencies
-        run: python -m pip install --no-cache-dir pyyaml==6.0.2
+        run: python -m pip install --no-cache-dir "--only-binary=:all:" pyyaml==6.0.2
 
       - name: Setup Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4

@@ -34,7 +34,7 @@ while :; do
   fi
   echo "$utc,$el,$rows,$disk,$parts,$worm,$health,$amem,$acpu,$cmem,$ccpu,$qms,$ok" >> "$OUT" \
     || { echo "cannot append to $OUT" >&2; exit 1; }
-  [ "$el" -ge "$DURATION" ] && break
+  [[ "$el" -ge "$((10#$DURATION))" ]] && break
   sleep 60
 done
 echo "sampler done"

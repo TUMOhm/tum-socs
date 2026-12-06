@@ -14,7 +14,11 @@ import {
   revokeOAuth2Token,
   TOKEN_STORAGE_KEY,
   USER_STORAGE_KEY,
+  generatePkcePair,
 } from '../../Tum.Siem.Web/src/api/oidcApi.ts';
+import { fetchJson } from '../../Tum.Siem.Web/src/api/endpointDepthApi.ts';
+import { siemApi } from '../../Tum.Siem.Web/src/api/siemApi.ts';
+import { navigateToTab, parseTabFromPath } from '../../Tum.Siem.Web/src/utils/router.ts';
 import {
   formatGraphEdgeCounts,
   resolveEffectiveSelectedId,
@@ -351,6 +355,80 @@ describe('v2.0.1 Web QA unit suite', () => {
 
       setDisplayDateSettings({ displayCalendar: 'Gregorian', displayTimeZone: 'Invalid/Zone' });
       assert.equal(getDisplayDateSettings().displayTimeZone, 'UTC');
+    });
+  });
+
+  describe('SonarCloud security & router guards', () => {
+    it('strips trailing slashes in router.ts without regex backtracking', () => {
+      assert.equal(parseTabFromPath('/explorer///'), 'explorer');
+      assert.equal(parseTabFromPath('/'), 'radar');
+      assert.equal(parseTabFromPath(''), 'radar');
+
+      let pushedPath = '';
+      Object.defineProperty(globalThis, 'window', {
+        value: {
+          location: { pathname: '/explorer///', search: '' },
+          history: {
+            pushState: (_s: unknown, _t: string, url: string) => {
+              pushedPath = url;
+            },
+            replaceState: (_s: unknown, _t: string, url: string) => {
+              pushedPath = url;
+            },
+          },
+          dispatchEvent: () => true,
+        },
+        configurable: true,
+      });
+      navigateToTab('explorer');
+      assert.equal(pushedPath, '');
+      navigateToTab('rules');
+      assert.equal(pushedPath, '/rules');
+    });
+
+    it('rejects non-/api/ URLs in endpointDepthApi.fetchJson and allows /api/ paths', async () => {
+      await assert.rejects(() => fetchJson('https://evil.example/steal'), /Blocked non-API request path/);
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch;
+      const ok = await fetchJson<{ ok: boolean }>('/api/vulnerabilities/kev');
+      assert.equal(ok.ok, true);
+    });
+
+    it('validates OAuth2 tokens in persistOAuth2Session and user profile in siemApi.getCurrentUser', async () => {
+      assert.throws(
+        () =>
+          persistOAuth2Session({
+            access_token: '',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        /Invalid access token/,
+      );
+
+      persistOAuth2Session({
+        access_token: 'tok-valid',
+        refresh_token: 'ref-valid',
+        id_token: 'id-valid',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        user: { username: 'alice', fullName: 'Alice', role: 'Admin', permissions: [] },
+      });
+      assert.equal(localStorage.getItem(TOKEN_STORAGE_KEY), 'tok-valid');
+      assert.equal(localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), 'ref-valid');
+
+      const pkce = await generatePkcePair();
+      assert.ok(pkce.codeChallenge.length > 0);
+      assert.ok(!pkce.codeChallenge.includes('='));
+
+      localStorage.setItem(TOKEN_STORAGE_KEY, 'tok-valid');
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ username: 'bob', fullName: 'Bob', role: 'SocAnalyst', permissions: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )) as typeof fetch;
+      const me = await siemApi.getCurrentUser();
+      assert.equal(me.username, 'bob');
+      assert.ok(localStorage.getItem(USER_STORAGE_KEY)?.includes('bob'));
     });
   });
 });

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi';
+import { TOKEN_STORAGE_KEY } from './oidcApi.ts';
 import type { AgentItem } from './operationsApi';
 
 export interface KevUrgentItem {
@@ -235,7 +235,10 @@ function getAuthHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  if (!url.startsWith('/api/')) {
+    throw new Error('Blocked non-API request path');
+  }
   const res = await fetch(url, {
     ...init,
     headers: {
