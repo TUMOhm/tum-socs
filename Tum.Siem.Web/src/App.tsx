@@ -146,7 +146,9 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
+  const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);
   const [selectedEventForIncident, setSelectedEventForIncident] = useState<TumLogEntry | null>(null);
+  const [selectedEventsForIncident, setSelectedEventsForIncident] = useState<TumLogEntry[]>([]);
 
   const handleTabChange = useCallback((tab: ActiveTab) => {
     setActiveTab(tab);
@@ -237,6 +239,18 @@ export const App: React.FC = () => {
     (event: TumLogEntry) => {
       if (!canAnalyzeAi) return;
       setSelectedEventForAi(event);
+      setSelectedEventsForAi([event]);
+      setActiveTab('ai');
+      navigateToTab('ai');
+    },
+    [canAnalyzeAi]
+  );
+
+  const handleAnalyzeEventsWithAi = useCallback(
+    (events: TumLogEntry[]) => {
+      if (!canAnalyzeAi || events.length === 0) return;
+      setSelectedEventForAi(events[0]);
+      setSelectedEventsForAi(events);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -247,6 +261,18 @@ export const App: React.FC = () => {
     (event: TumLogEntry) => {
       if (!canWriteIncidents) return;
       setSelectedEventForIncident(event);
+      setSelectedEventsForIncident([event]);
+      setActiveTab('incidents');
+      navigateToTab('incidents');
+    },
+    [canWriteIncidents]
+  );
+
+  const handleCreateIncidentsFromLogs = useCallback(
+    (events: TumLogEntry[]) => {
+      if (!canWriteIncidents || events.length === 0) return;
+      setSelectedEventForIncident(events[0]);
+      setSelectedEventsForIncident(events);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -330,7 +356,9 @@ export const App: React.FC = () => {
       setChartData([]);
       setScanResult(null);
       setSelectedEventForAi(null);
+      setSelectedEventsForAi([]);
       setSelectedEventForIncident(null);
+      setSelectedEventsForIncident([]);
       setInspectedEvent(null);
       setIsCommandPaletteOpen(false);
       setSessionExpired(true);
@@ -706,7 +734,9 @@ export const App: React.FC = () => {
                 <LogExplorerView
                   lang={lang}
                   onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
+                  onAnalyzeEvents={canAnalyzeAi ? handleAnalyzeEventsWithAi : undefined}
                   onCreateIncident={canWriteIncidents ? handleCreateIncidentFromLog : undefined}
+                  onCreateIncidents={canWriteIncidents ? handleCreateIncidentsFromLogs : undefined}
                 />
               )}
 
@@ -727,7 +757,11 @@ export const App: React.FC = () => {
                   lang={lang}
                   user={user}
                   prefillEvent={selectedEventForIncident}
-                  onClearPrefillEvent={() => setSelectedEventForIncident(null)}
+                  prefillEvents={selectedEventsForIncident}
+                  onClearPrefillEvent={() => {
+                    setSelectedEventForIncident(null);
+                    setSelectedEventsForIncident([]);
+                  }}
                   onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
                 />
               )}
@@ -755,7 +789,11 @@ export const App: React.FC = () => {
                   lang={lang}
                   user={user}
                   preselectedEvent={selectedEventForAi}
-                  onClearPreselectedEvent={() => setSelectedEventForAi(null)}
+                  preselectedEvents={selectedEventsForAi}
+                  onClearPreselectedEvent={() => {
+                    setSelectedEventForAi(null);
+                    setSelectedEventsForAi([]);
+                  }}
                   liveEvents={liveEvents}
                   onRuleRegistered={() => void fetchTelemetry()}
                 />

@@ -187,6 +187,11 @@ export function clearAuthSessionStorage(notify = false): void {
   } catch {
     // storage unavailable
   }
+  try {
+    sessionStorage.removeItem('tum_siem_explorer_state_v1');
+  } catch {
+    // ignore sessionStorage errors
+  }
   if (notify && !expiryNotified && typeof window !== 'undefined') {
     expiryNotified = true;
     window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));

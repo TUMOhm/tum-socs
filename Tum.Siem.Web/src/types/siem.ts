@@ -361,7 +361,7 @@ export interface AnalyzeAttackEventInput {
   requestPath?: string;
   payloadSanitized?: string;
   timestampUtc?: string;
-  category?: number;
+  category?: string;
   tamperProofHash?: string;
 }
 
@@ -369,6 +369,7 @@ export interface AnalyzeAttackRequest {
   mode: 'event' | 'batch';
   logId?: string;
   event?: AnalyzeAttackEventInput;
+  events?: AnalyzeAttackEventInput[];
   recentLimit?: number;
   language: 'th' | 'en';
   customQuestion?: string;

@@ -534,6 +534,27 @@ public sealed class AiThreatAnalyzerService : IAiThreatAnalyzerService
     {
         var results = new List<SanitizedTelemetryEvent>();
 
+        if (request.Events is { Count: > 0 })
+        {
+            if (request.Events.Count > 50)
+            {
+                throw new AiProviderValidationException("At most 50 selected events can be analyzed in a single request.");
+            }
+
+            foreach (var inlineEvent in request.Events)
+            {
+                if (inlineEvent != null)
+                {
+                    results.Add(SanitizeInlineEvent(inlineEvent));
+                }
+            }
+
+            if (results.Count > 0)
+            {
+                return results;
+            }
+        }
+
         if (request.Event != null)
         {
             results.Add(SanitizeInlineEvent(request.Event));

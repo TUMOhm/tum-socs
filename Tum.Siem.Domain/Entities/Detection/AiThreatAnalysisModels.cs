@@ -126,6 +126,7 @@ public sealed record AnalyzeAttackRequest
     public string Mode { get; init; } = "batch";
     public string? LogId { get; init; }
     public AnalyzeInlineEventDto? Event { get; init; }
+    public IReadOnlyList<AnalyzeInlineEventDto>? Events { get; init; }
     public int RecentLimit { get; init; } = 15;
     public string Language { get; init; } = "th";
     public string? CustomQuestion { get; init; }
