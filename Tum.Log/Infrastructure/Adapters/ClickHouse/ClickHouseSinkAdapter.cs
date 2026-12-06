@@ -336,6 +336,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// </remarks>
         public string GetSchemaDefinitionSql()
         {
+            string ttlClause = _options.RetentionDays > 0
+                ? $"\nTTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE"
+                : string.Empty;
+
             return $@"CREATE TABLE IF NOT EXISTS {_options.Database}.{_options.TableName} (
     log_id String,
     timestamp DateTime64(3, 'UTC'),
@@ -362,8 +366,8 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
     attributes Map(String, String),
     INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (timestamp, log_id);";
+PARTITION BY toYYYYMMDD(timestamp)
+ORDER BY (timestamp, log_id){ttlClause};";
         }
 
         /// <summary>Adds the <c>attributes</c> column to a table created by an earlier version.</summary>

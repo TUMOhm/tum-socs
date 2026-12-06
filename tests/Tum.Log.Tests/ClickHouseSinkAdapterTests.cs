@@ -50,9 +50,20 @@ namespace Tum.Trust.Security.Tests
 
             Assert.Contains("CREATE TABLE IF NOT EXISTS siem_test_db.siem_logs", ddl);
             Assert.Contains("ENGINE = ReplacingMergeTree()", ddl);
-            Assert.Contains("PARTITION BY toYYYYMM(timestamp)", ddl);
+            Assert.Contains("PARTITION BY toYYYYMMDD(timestamp)", ddl);
             Assert.Contains("ORDER BY (timestamp, log_id)", ddl);
+            Assert.Contains("TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE", ddl);
             Assert.Contains("tamper_proof_hash FixedString(64)", ddl);
+        }
+
+        [Fact]
+        public void GetSchemaDefinitionSql_ClampsRetentionBelow90DaysAndAllowsOptOut()
+        {
+            var clampedAdapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions { RetentionDays = 30 });
+            Assert.Contains("INTERVAL 90 DAY DELETE", clampedAdapter.GetSchemaDefinitionSql());
+
+            var disabledAdapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions { RetentionDays = 0 });
+            Assert.DoesNotContain("TTL ", disabledAdapter.GetSchemaDefinitionSql());
         }
 
         [Fact]
