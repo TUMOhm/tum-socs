@@ -40,7 +40,8 @@ const getNodeColor = (type: string, risk: string) => {
 const MIN_SCALE = 0.3;
 const MAX_SCALE = 4;
 const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
-const shortLabel = (label: string) => (label.length > 22 ? label.substring(0, 20) + '…' : label);
+// The card leaves 116 px for text (x -52 to +64); 18 monospace glyphs at 10.5 px (0.6 em each) take 113 px.
+const shortLabel = (label: string) => (label.length > 18 ? label.substring(0, 17) + '…' : label);
 const typeRank = (type: string) => {
   const i = (COLUMN_ORDER as readonly string[]).indexOf(type);
   return i >= 0 ? i : COLUMN_ORDER.length;
