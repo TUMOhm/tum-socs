@@ -13,7 +13,7 @@ ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 
 # Cache package manifests
 COPY Tum.Siem.Web/package*.json ./
-RUN npm install --ignore-scripts --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund
 
 # Copy web source and compile into static assets
 COPY Tum.Siem.Web/ ./

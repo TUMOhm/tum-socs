@@ -1165,8 +1165,9 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">EventName</label>
+                  <label htmlFor="sigma-sandbox-event" className="block text-[11px] text-[var(--ink-secondary)] mb-1">EventName</label>
                   <input
+                    id="sigma-sandbox-event"
                     type="text"
                     value={sandboxEventName}
                     onChange={(e) => setSandboxEventName(e.target.value)}
@@ -1175,8 +1176,9 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Client IP</label>
+                  <label htmlFor="sigma-sandbox-ip" className="block text-[11px] text-[var(--ink-secondary)] mb-1">Client IP</label>
                   <input
+                    id="sigma-sandbox-ip"
                     type="text"
                     value={sandboxClientIp}
                     onChange={(e) => setSandboxClientIp(e.target.value)}
@@ -1185,8 +1187,9 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">RequestPath</label>
+                  <label htmlFor="sigma-sandbox-path" className="block text-[11px] text-[var(--ink-secondary)] mb-1">RequestPath</label>
                   <input
+                    id="sigma-sandbox-path"
                     type="text"
                     value={sandboxRequestPath}
                     onChange={(e) => setSandboxRequestPath(e.target.value)}
@@ -1196,8 +1199,9 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Method</label>
+                    <label htmlFor="sigma-sandbox-method" className="block text-[11px] text-[var(--ink-secondary)] mb-1">Method</label>
                     <input
+                      id="sigma-sandbox-method"
                       type="text"
                       value={sandboxHttpMethod}
                       onChange={(e) => setSandboxHttpMethod(e.target.value)}
@@ -1206,8 +1210,9 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">Severity</label>
+                    <label htmlFor="sigma-sandbox-severity" className="block text-[11px] text-[var(--ink-secondary)] mb-1">Severity</label>
                     <select
+                      id="sigma-sandbox-severity"
                       value={sandboxSeverity}
                       onChange={(e) => setSandboxSeverity(e.target.value)}
                       className="w-full px-2 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -1222,10 +1227,11 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
               </div>
 
               <div>
-                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                <label htmlFor="sigma-sandbox-rawlog" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
                   Raw Log / Payload
                 </label>
                 <textarea
+                  id="sigma-sandbox-rawlog"
                   rows={4}
                   value={sandboxRawLog}
                   onChange={(e) => setSandboxRawLog(e.target.value)}

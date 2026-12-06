@@ -64,7 +64,7 @@ function base64UrlEncode(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
 function generateRandomBase64Url(byteLength: number): string {
@@ -149,19 +149,22 @@ export function persistOAuth2Session(
   tokenResponse: OAuth2TokenResponse,
   recordInitialActivity = false
 ): void {
+  if (typeof tokenResponse.access_token !== 'string' || !tokenResponse.access_token) {
+    throw new OidcApiError(500, 'Invalid access token in OAuth2 response');
+  }
   expiryNotified = false;
   localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
-  if (tokenResponse.refresh_token) {
+  if (typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token) {
     localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, tokenResponse.refresh_token);
   } else {
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.id_token) {
+  if (typeof tokenResponse.id_token === 'string' && tokenResponse.id_token) {
     localStorage.setItem(ID_TOKEN_STORAGE_KEY, tokenResponse.id_token);
   } else {
     localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.user) {
+  if (tokenResponse.user && typeof tokenResponse.user.username === 'string') {
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
   }
   if (recordInitialActivity) {

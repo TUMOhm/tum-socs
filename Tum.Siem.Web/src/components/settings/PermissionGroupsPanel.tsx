@@ -462,12 +462,17 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
-          onClick={() => setEditingGroup(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
         >
+          <button
+            type="button"
+            aria-label="Close group modal backdrop"
+            tabIndex={-1}
+            onClick={() => setEditingGroup(null)}
+            className="fixed inset-0 bg-black/75 cursor-default"
+          />
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
+            className="relative z-10 w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
           >
             <div className="px-5 py-3.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
               <div>

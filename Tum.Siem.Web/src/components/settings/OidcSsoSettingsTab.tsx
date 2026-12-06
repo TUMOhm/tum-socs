@@ -432,7 +432,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
       <section className="dispatch-surface overflow-hidden grid grid-cols-1 sm:grid-cols-3 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'Built-in OAuth 2.0 / PKCE' : 'Built-in OAuth 2.0 / PKCE'}
+            Built-in OAuth 2.0 / PKCE
           </span>
           <div className="mt-1.5 flex items-center gap-2">
             <span className="stamp stamp-verified">PKCE S256 ACTIVE</span>
@@ -450,7 +450,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'External Enterprise OIDC SSO' : 'External Enterprise OIDC SSO'}
+            External Enterprise OIDC SSO
           </span>
           <div className="mt-1.5 flex items-center gap-2">
             <span className={`stamp ${config?.enabled ? 'stamp-verified' : 'stamp-warning'}`}>
@@ -499,9 +499,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <Globe className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh
-                  ? 'Built-in OAuth 2.0 & OIDC Provider Endpoints'
-                  : 'Built-in OAuth 2.0 & OIDC Provider Endpoints'}
+                Built-in OAuth 2.0 & OIDC Provider Endpoints
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
                 {isTh
@@ -672,7 +670,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-authority" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'Authority / Issuer URL (HTTPS)' : 'Authority / Issuer URL (HTTPS)'}
+                Authority / Issuer URL (HTTPS)
               </label>
               <input
                 id="oidc-authority"

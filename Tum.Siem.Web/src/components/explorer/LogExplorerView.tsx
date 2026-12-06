@@ -145,7 +145,9 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const changeTimeRange = (range: TimeRangeKey) => {
     setTimeRange(range);
     try {
-      localStorage.setItem(TIME_RANGE_STORAGE_KEY, range);
+      if (range === '15m' || range === '1h' || range === '24h' || range === '7d') {
+        localStorage.setItem(TIME_RANGE_STORAGE_KEY, range);
+      }
     } catch {
       // storage unavailable (private mode): the choice just isn't remembered
     }

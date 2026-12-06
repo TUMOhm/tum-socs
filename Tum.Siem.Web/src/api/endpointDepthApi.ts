@@ -236,6 +236,9 @@ function getAuthHeader(): Record<string, string> {
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  if (!url.startsWith('/api/')) {
+    throw new Error('Blocked non-API request path');
+  }
   const res = await fetch(url, {
     ...init,
     headers: {

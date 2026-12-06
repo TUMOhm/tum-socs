@@ -15,15 +15,15 @@ const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const CONFIG = {
-  targetEps: parseInt(process.env.TARGET_EPS || '1000', 10),
-  durationSeconds: parseInt(process.env.DURATION_SECONDS || '60', 10),
+  targetEps: Number.parseInt(process.env.TARGET_EPS || '1000', 10),
+  durationSeconds: Number.parseInt(process.env.DURATION_SECONDS || '60', 10),
   targetHost: process.env.TARGET_HOST || '127.0.0.1',
-  targetPort: parseInt(process.env.TARGET_PORT || '5200', 10),
-  syslogPort: parseInt(process.env.SYSLOG_PORT || '514', 10),
+  targetPort: Number.parseInt(process.env.TARGET_PORT || '5200', 10),
+  syslogPort: Number.parseInt(process.env.SYSLOG_PORT || '514', 10),
   protocol: process.env.TEST_PROTOCOL || 'http-batch', // 'http-batch' | 'udp-syslog'
-  batchSize: parseInt(process.env.BATCH_SIZE || '100', 10),
-  maxInFlight: parseInt(process.env.MAX_IN_FLIGHT || '256', 10),
-  maxErrorRate: parseFloat(process.env.MAX_ERROR_RATE || '0.05'),
+  batchSize: Number.parseInt(process.env.BATCH_SIZE || '100', 10),
+  maxInFlight: Number.parseInt(process.env.MAX_IN_FLIGHT || '256', 10),
+  maxErrorRate: Number.parseFloat(process.env.MAX_ERROR_RATE || '0.05'),
   reportOutput: process.env.REPORT_FILE || path.join(REPO_ROOT, 'stress-test-report.json'),
 };
 
@@ -168,7 +168,7 @@ function sendSingleHttpEvent(entry) {
   });
 
   inFlightRequests.add(p);
-  p.finally(() => inFlightRequests.delete(p));
+  void p.finally(() => inFlightRequests.delete(p)).catch(() => {});
   return p;
 }
 
@@ -177,7 +177,7 @@ async function sendHttpBatch(batch) {
     while (inFlightRequests.size >= CONFIG.maxInFlight) {
       await Promise.race(inFlightRequests);
     }
-    sendSingleHttpEvent(batch[i]);
+    void sendSingleHttpEvent(batch[i]);
   }
 }
 
@@ -206,7 +206,7 @@ function sendUdpSyslogBatch(batch) {
       });
     });
     inFlightRequests.add(p);
-    p.finally(() => inFlightRequests.delete(p));
+    void p.finally(() => inFlightRequests.delete(p)).catch(() => {});
   }
 }
 
@@ -306,21 +306,21 @@ function finishBenchmark(startTime) {
     targetEndpoint: `${CONFIG.targetHost}:${CONFIG.protocol === 'udp-syslog' ? CONFIG.syslogPort : CONFIG.targetPort}`,
     targetEps: CONFIG.targetEps,
     observedAcknowledgedEps: averageAckEps,
-    durationSeconds: parseFloat(totalElapsed.toFixed(3)),
+    durationSeconds: Number.parseFloat(totalElapsed.toFixed(3)),
     durationHours: (totalElapsed / 3600).toFixed(4),
     totalEventsSent: totalSent,
     totalAcknowledged: totalAcknowledged,
     totalErrors: totalErrors,
-    errorRate: parseFloat(errorRate.toFixed(4)),
+    errorRate: Number.parseFloat(errorRate.toFixed(4)),
     acknowledgementSemantics: CONFIG.protocol === 'udp-syslog'
       ? 'UDP socket handoff only (no application-layer acknowledgement)'
       : 'HTTP 2xx response from /api/logs/ingest per event',
     latencyPercentiles: {
       sampleCount: latencySamples.length,
-      p50Ms: p50 !== null ? parseFloat(p50.toFixed(3)) : null,
-      p90Ms: p90 !== null ? parseFloat(p90.toFixed(3)) : null,
-      p99Ms: p99 !== null ? parseFloat(p99.toFixed(3)) : null,
-      p999Ms: p999 !== null ? parseFloat(p999.toFixed(3)) : null,
+      p50Ms: p50 !== null ? Number.parseFloat(p50.toFixed(3)) : null,
+      p90Ms: p90 !== null ? Number.parseFloat(p90.toFixed(3)) : null,
+      p99Ms: p99 !== null ? Number.parseFloat(p99.toFixed(3)) : null,
+      p999Ms: p999 !== null ? Number.parseFloat(p999.toFixed(3)) : null,
     },
     memoryLeakAnalysis: {
       serverMemoryTelemetryAvailable,

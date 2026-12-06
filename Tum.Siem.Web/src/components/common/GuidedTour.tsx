@@ -288,15 +288,20 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           }}
         />
       ) : (
-        <div className="fixed inset-0 bg-black/75" onClick={finishTour} />
+        <div className="fixed inset-0 bg-black/75" />
       )}
 
       {/* Click-outside scrim layer to avoid accidental clicks on background */}
-      <div className="fixed inset-0" onClick={finishTour} />
+      <button
+        type="button"
+        aria-label="Close guided tour"
+        tabIndex={-1}
+        onClick={finishTour}
+        className="fixed inset-0 cursor-default"
+      />
 
       {/* Tour Card */}
       <div
-        onClick={(e) => e.stopPropagation()}
         style={isMobile ? undefined : desktopCardStyle}
         className={
           isMobile

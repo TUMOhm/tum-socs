@@ -55,7 +55,7 @@ export class TelemetryForwarder {
 
   enqueue(event) {
     this.queue.push(event);
-    this.flush();
+    this.flush().catch((err) => console.error('[Forwarder] Flush error:', err));
   }
 
   async flush() {

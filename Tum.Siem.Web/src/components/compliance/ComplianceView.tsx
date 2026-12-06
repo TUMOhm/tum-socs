@@ -703,19 +703,20 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs text-[var(--ink-secondary)] mb-1.5">
+                <label htmlFor="compliance-worm-retention" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
                   {isTh
                     ? 'ระยะเวลาจัดเก็บ WORM (วัน — ขั้นต่ำตามกฎหมาย 90 วัน)'
                     : 'WORM Retention Period (days — statutory baseline: 90 days)'}
                 </label>
                 <input
+                  id="compliance-worm-retention"
                   type="number"
                   min={90}
                   max={3650}
                   disabled={!canWriteCompliance}
                   value={draft.wormRetentionDays}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, wormRetentionDays: Math.max(90, parseInt(e.target.value, 10) || 90) }))
+                    setDraft((p) => ({ ...p, wormRetentionDays: Math.max(90, Number.parseInt(e.target.value, 10) || 90) }))
                   }
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none disabled:opacity-60"
                 />
