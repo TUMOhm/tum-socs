@@ -20,7 +20,7 @@ namespace Tum.Siem.Server.Controllers;
 [Route("api/vulnerabilities/kev")]
 public sealed class KevController : ControllerBase
 {
-    private const int MaxImportBytes = 32 * 1024 * 1024;
+    private const int MaxImportBytes = 8 * 1024 * 1024;
     private readonly IKevPrioritizerService _kev;
 
     public KevController(IKevPrioritizerService kev) => _kev = kev ?? throw new ArgumentNullException(nameof(kev));

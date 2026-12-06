@@ -85,7 +85,9 @@ public sealed class AgentsController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public IActionResult Heartbeat(string agentId, [FromBody] AgentHeartbeatRequest? request)
     {
-        string? agentToken = Request?.Headers[AgentTokenHeaderName].FirstOrDefault();
+        string? agentToken = Request?.Headers.TryGetValue(AgentTokenHeaderName, out var tokenValues) == true
+            ? tokenValues.FirstOrDefault()
+            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             return Unauthorized(new ProblemDetails

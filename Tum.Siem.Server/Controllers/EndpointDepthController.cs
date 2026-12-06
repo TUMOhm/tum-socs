@@ -308,7 +308,9 @@ public sealed class EndpointDepthController : ControllerBase
 
     private AgentSummaryDto? AuthenticateAgent(string agentId, out IActionResult? errorResult)
     {
-        string? agentToken = Request?.Headers[AgentsController.AgentTokenHeaderName].FirstOrDefault();
+        string? agentToken = Request?.Headers.TryGetValue(AgentsController.AgentTokenHeaderName, out var tokenValues) == true
+            ? tokenValues.FirstOrDefault()
+            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             errorResult = Unauthorized(new ProblemDetails

@@ -145,27 +145,78 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
+const SAFE_TOKEN_RE = /^[A-Za-z0-9._~+/=:-]{1,8192}$/;
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+export function validateStorageToken(token: unknown): string | null {
+  if (typeof token !== 'string' || !SAFE_TOKEN_RE.test(token)) {
+    return null;
+  }
+  return token;
+}
+
+export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null {
+  if (!user || typeof user !== 'object') {
+    return null;
+  }
+  const candidate = user as Record<string, unknown>;
+  if (typeof candidate.username !== 'string') {
+    return null;
+  }
+  const username = stripControlChars(candidate.username).trim().slice(0, 256);
+  if (!username) {
+    return null;
+  }
+  const sanitized: UserProfile = {
+    username,
+    fullName: typeof candidate.fullName === 'string' ? stripControlChars(candidate.fullName).slice(0, 256) : '',
+    role: typeof candidate.role === 'string' ? stripControlChars(candidate.role).slice(0, 128) : '',
+    department: typeof candidate.department === 'string' ? stripControlChars(candidate.department).slice(0, 128) : '',
+  };
+  if (Array.isArray(candidate.permissions)) {
+    sanitized.permissions = candidate.permissions
+      .filter((p): p is string => typeof p === 'string')
+      .map((p) => stripControlChars(p).slice(0, 128))
+      .filter(Boolean);
+  }
+  return sanitized;
+}
+
 export function persistOAuth2Session(
   tokenResponse: OAuth2TokenResponse,
   recordInitialActivity = false
 ): void {
-  if (typeof tokenResponse.access_token !== 'string' || !tokenResponse.access_token) {
+  const safeAccessToken = validateStorageToken(tokenResponse.access_token);
+  if (!safeAccessToken) {
     throw new OidcApiError(500, 'Invalid access token in OAuth2 response');
   }
   expiryNotified = false;
-  localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
-  if (typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token) {
-    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, tokenResponse.refresh_token);
+  localStorage.setItem(TOKEN_STORAGE_KEY, safeAccessToken);
+  const safeRefreshToken = validateStorageToken(tokenResponse.refresh_token);
+  if (safeRefreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, safeRefreshToken);
   } else {
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   }
-  if (typeof tokenResponse.id_token === 'string' && tokenResponse.id_token) {
-    localStorage.setItem(ID_TOKEN_STORAGE_KEY, tokenResponse.id_token);
+  const safeIdToken = validateStorageToken(tokenResponse.id_token);
+  if (safeIdToken) {
+    localStorage.setItem(ID_TOKEN_STORAGE_KEY, safeIdToken);
   } else {
     localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.user && typeof tokenResponse.user.username === 'string') {
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
+  const safeUser = sanitizeUserProfileForStorage(tokenResponse.user);
+  if (safeUser) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
   }
   if (recordInitialActivity) {
     try {

@@ -140,7 +140,9 @@ public sealed class OAuth2OidcController : ControllerBase
     {
         SetNoStoreHeaders();
 
-        string? authHeader = Request?.Headers["Authorization"].FirstOrDefault();
+        string? authHeader = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
+            ? authValues.FirstOrDefault()
+            : null;
         OidcTokenPrincipal? principal = _oidcProvider.ValidateAccessToken(authHeader);
 
         if (principal == null && User?.Identity?.IsAuthenticated == true)
@@ -289,7 +291,9 @@ public sealed class OAuth2OidcController : ControllerBase
 
     private (string? ClientId, string? ClientSecret) TryParseBasicAuthHeader()
     {
-        string? auth = Request.Headers["Authorization"].FirstOrDefault();
+        string? auth = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
+            ? authValues.FirstOrDefault()
+            : null;
         if (string.IsNullOrWhiteSpace(auth) || !auth.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
         {
             return (null, null);
