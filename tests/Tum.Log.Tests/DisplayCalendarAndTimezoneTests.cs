@@ -208,6 +208,10 @@ public sealed class DisplayCalendarAndTimezoneTests
 
             var utc = new DateTime(2026, 12, 5, 18, 30, 0, DateTimeKind.Utc);
             var chain = new TamperProofLogChain(options);
+            // The chain names the daily file by write time (UtcNow), not by the entry's timestamp. The expected
+            // names are built here, not with LedgerFileOrder.FileNameFor, so a Buddhist-era regression there still fails.
+            static string GregorianName(DateTime d) => "tumlog_" + d.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + ".jsonl";
+            string beforeName = GregorianName(DateTime.UtcNow);
             await chain.AppendEntryAsync(new TumLogEntry
             {
                 EventName = "AUTH.LOGIN",
@@ -218,10 +222,13 @@ public sealed class DisplayCalendarAndTimezoneTests
                 }
             });
 
-            string expectedFile = Path.Combine(tempDir, "tumlog_20261205.jsonl");
-            Assert.True(File.Exists(expectedFile), $"Expected Gregorian UTC ledger file {expectedFile}");
+            string afterName = GregorianName(DateTime.UtcNow);
 
-            string line = File.ReadAllText(expectedFile);
+            // Either side of a UTC midnight is fine; a th-TH (Buddhist-era) name such as tumlog_2569xxxx is not.
+            string ledgerFile = Assert.Single(Directory.GetFiles(tempDir, "tumlog_*.jsonl"));
+            Assert.Contains(Path.GetFileName(ledgerFile), new[] { beforeName, afterName });
+
+            string line = File.ReadAllText(ledgerFile);
             Assert.Contains("2026-12-05T18:30:00", line, StringComparison.Ordinal);
             Assert.DoesNotContain("2569-", line, StringComparison.Ordinal);
         }
