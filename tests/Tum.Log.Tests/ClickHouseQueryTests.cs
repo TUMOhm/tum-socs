@@ -331,16 +331,16 @@ namespace Tum.Trust.Security.Tests
         {
             // The hunt worker's first pass can run before the replicator has created the table.
             var ok = Respond(string.Empty);
-            var handler = new ScriptedHandler(ok, ok, ok, ok, Respond("0\n"), Respond(string.Empty), Respond("0\n"), Respond(string.Empty));
+            var handler = new ScriptedHandler(ok, ok, ok, ok, ok, Respond("0\n"), Respond(string.Empty), Respond("0\n"), Respond(string.Empty));
             var adapter = CreateAdapter(handler, autoCreateSchema: true);
 
             await adapter.QueryAsync(new EventQueryRequest { Query = "method:POST" });
             await adapter.QueryAsync(new EventQueryRequest { Query = "user:alice" });
 
-            Assert.Equal(8, handler.Requests.Count);
+            Assert.Equal(9, handler.Requests.Count);
             Assert.StartsWith("CREATE DATABASE IF NOT EXISTS siem", handler.Requests[0].Sql);
             Assert.Contains("CREATE TABLE IF NOT EXISTS siem.events", handler.Requests[1].Sql);
-            Assert.All(handler.Requests.Skip(4), r => Assert.StartsWith("SELECT ", r.Sql));
+            Assert.All(handler.Requests.Skip(5), r => Assert.StartsWith("SELECT ", r.Sql));
         }
 
         [Fact]

@@ -78,6 +78,7 @@ public static class DependencyInjection
                 Password = clickHouseOptions.Password,
                 AllowInsecureTransport = clickHouseOptions.AllowInsecureTransport,
                 BatchSize = clickHouseOptions.BatchSize,
+                RetentionDays = clickHouseOptions.RetentionDays,
                 IsEnabled = true
             });
             services.AddSingleton(sp =>
