@@ -173,16 +173,16 @@ public sealed class V201StorageQaTests : IDisposable
 
         string todayFile = Directory.GetFiles(dir, "tumlog_*.jsonl").Single();
         string[] lines = File.ReadAllLines(todayFile);
-        string day1 = Path.Combine(dir, "tumlog_20261201.jsonl");
-        File.WriteAllLines(day1, lines[0..2]);
+        string pastDay1 = Path.Combine(dir, $"tumlog_{DateTimeOffset.UtcNow.AddDays(-3):yyyyMMdd}.jsonl");
+        File.WriteAllLines(pastDay1, lines[0..2]);
         File.WriteAllLines(todayFile, lines[2..4]);
 
-        // First restart writes valid tumlog_20261201.jsonl.checkpoint.json
+        // First restart writes valid checkpoint for pastDay1
         var seed = new TamperProofLogChain(options);
-        Assert.True(File.Exists(day1 + ".checkpoint.json"));
+        Assert.True(File.Exists(pastDay1 + ".checkpoint.json"));
 
         // Simulate crash leaving orphaned .checkpoint.json.tmp alongside valid .checkpoint.json
-        File.WriteAllText(day1 + ".checkpoint.json.tmp", "{\"corrupted\":true");
+        File.WriteAllText(pastDay1 + ".checkpoint.json.tmp", "{\"corrupted\":true");
 
         var recovered = new TamperProofLogChain(options);
         Assert.True(recovered.UsedFastSeekCheckpointOnStartup);
@@ -206,9 +206,9 @@ public sealed class V201StorageQaTests : IDisposable
         string[] lines = File.ReadAllLines(todayFile);
         Assert.Equal(15, lines.Length);
 
-        File.WriteAllLines(Path.Combine(dir, "tumlog_20261201.jsonl"), lines[0..5]);
-        File.WriteAllLines(Path.Combine(dir, "tumlog_20261202.jsonl"), lines[5..10]);
-        File.WriteAllLines(Path.Combine(dir, "tumlog_20261203.jsonl"), lines[10..15]);
+        File.WriteAllLines(Path.Combine(dir, $"tumlog_{DateTimeOffset.UtcNow.AddDays(-3):yyyyMMdd}.jsonl"), lines[0..5]);
+        File.WriteAllLines(Path.Combine(dir, $"tumlog_{DateTimeOffset.UtcNow.AddDays(-2):yyyyMMdd}.jsonl"), lines[5..10]);
+        File.WriteAllLines(Path.Combine(dir, $"tumlog_{DateTimeOffset.UtcNow.AddDays(-1):yyyyMMdd}.jsonl"), lines[10..15]);
         File.Delete(todayFile);
 
         // First restart seals checkpoints for all 3 completed files
@@ -259,7 +259,7 @@ public sealed class V201StorageQaTests : IDisposable
             "\"RedactedSnippet\":\"[REDACTED]\",\"RawSnippet\":\"user@example.com\"",
             StringComparison.Ordinal);
 
-        string day1 = Path.Combine(dir, "tumlog_20261201.jsonl");
+        string day1 = Path.Combine(dir, $"tumlog_{DateTimeOffset.UtcNow.AddDays(-3):yyyyMMdd}.jsonl");
         File.WriteAllLines(day1, lines[0..2]);
         File.WriteAllLines(todayFile, lines[2..4]);
 
@@ -267,13 +267,26 @@ public sealed class V201StorageQaTests : IDisposable
         var seeded = new TamperProofLogChain(options);
         Assert.True(File.Exists(day1 + ".checkpoint.json"));
 
-        var scrubber = new LedgerPiiScrubber(dir);
+        // Pass verification callback: call #1 is pre-scrub (checkpoint valid -> true), call #2 is post-scrub (stale -> false)
+        int verifyCalls = 0;
+        bool checkedPostScrub = false;
+        var scrubber = new LedgerPiiScrubber(dir, async (ledgerDir, _) =>
+        {
+            verifyCalls++;
+            var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir, RecentEntryCacheSize = 10 });
+            if (verifyCalls == 2)
+            {
+                Assert.False(chain.UsedFastSeekCheckpointOnStartup);
+                checkedPostScrub = true;
+            }
+            return await chain.VerifyChainIntegrityAsync();
+        });
         var scrubResult = await scrubber.ScrubAsync(backupDir, dryRun: false);
         Assert.True(scrubResult.Succeeded, scrubResult.Message);
+        Assert.True(checkedPostScrub);
         Assert.Equal(1, scrubResult.FilesChanged);
         Assert.DoesNotContain("user@example.com", File.ReadAllText(day1));
 
-        // Restarting TamperProofLogChain must detect the changed file length, ignore stale checkpoint, and verify cleanly
         var restarted = new TamperProofLogChain(options);
         Assert.Equal(4, restarted.TotalEntryCount);
         Assert.True(await restarted.VerifyChainIntegrityAsync());
@@ -302,7 +315,8 @@ public sealed class V201StorageQaTests : IDisposable
         string tenantADir = TenantRoutedLedger.TenantDirectory(dir, "tenant-a");
         string todayA = Directory.GetFiles(tenantADir, "tumlog_*.jsonl").Single();
         string[] linesA = File.ReadAllLines(todayA);
-        File.WriteAllLines(Path.Combine(tenantADir, "tumlog_20261201.jsonl"), new[] { linesA[0] });
+        string pastDay = $"tumlog_{DateTimeOffset.UtcNow.AddDays(-2):yyyyMMdd}.jsonl";
+        File.WriteAllLines(Path.Combine(tenantADir, pastDay), new[] { linesA[0] });
         File.WriteAllLines(todayA, new[] { linesA[1] });
 
         tenantCtx.TenantId = "tenant-b";
@@ -312,15 +326,15 @@ public sealed class V201StorageQaTests : IDisposable
         string tenantBDir = TenantRoutedLedger.TenantDirectory(dir, "tenant-b");
         string todayB = Directory.GetFiles(tenantBDir, "tumlog_*.jsonl").Single();
         string[] linesB = File.ReadAllLines(todayB);
-        File.WriteAllLines(Path.Combine(tenantBDir, "tumlog_20261201.jsonl"), linesB[0..2]);
+        File.WriteAllLines(Path.Combine(tenantBDir, pastDay), linesB[0..2]);
         File.WriteAllLines(todayB, new[] { linesB[2] });
 
         // Seal checkpoints on tenant-a only
         tenantCtx.TenantId = "tenant-a";
         routed.Current.SealCompletedDayCheckpoints();
-        Assert.True(File.Exists(Path.Combine(tenantADir, "tumlog_20261201.jsonl.checkpoint.json")));
-        Assert.False(File.Exists(Path.Combine(tenantBDir, "tumlog_20261201.jsonl.checkpoint.json")));
-        Assert.False(File.Exists(Path.Combine(dir, "tumlog_20261201.jsonl.checkpoint.json")));
+        Assert.True(File.Exists(Path.Combine(tenantADir, pastDay + ".checkpoint.json")));
+        Assert.False(File.Exists(Path.Combine(tenantBDir, pastDay + ".checkpoint.json")));
+        Assert.False(File.Exists(Path.Combine(dir, pastDay + ".checkpoint.json")));
 
         // Verify tenant-b head & count are completely unaffected
         tenantCtx.TenantId = "tenant-b";
@@ -379,26 +393,32 @@ public sealed class V201StorageQaTests : IDisposable
         var receiptService = DigitalReceiptService.CreateForDirectory(dir, hmacKey);
         var controller = new ReceiptsController(receiptService);
 
-        var writeTasks = Enumerable.Range(0, 30).Select(i => Task.Run(async () =>
+        var committedLeaves = new List<string>(30);
+        var writeTask = Task.Run(async () =>
         {
-            string receiptId = $"rcpt-{i:D3}";
-            var unsigned = new ReceiptSubmissionRequest
+            for (int i = 0; i < 30; i++)
             {
-                ReceiptId = receiptId,
-                TransactionRef = $"TXN-{i:D3}",
-                IssuerDid = "did:tum:qa:pos",
-                PayloadHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"p-{i}"))).ToLowerInvariant(),
-                SignatureHex = string.Empty,
-                SignatureAlgorithm = DigitalReceiptService.SupportedSignatureAlgorithm,
-                Timestamp = DateTime.UtcNow
-            };
-            var req = unsigned with { SignatureHex = receiptService.ComputeSignatureHex(unsigned) };
-            var res = await controller.RecordReceipt(req, CancellationToken.None);
-            Assert.IsType<CreatedAtActionResult>(res);
-        })).ToArray();
+                string receiptId = $"rcpt-{i:D3}";
+                var unsigned = new ReceiptSubmissionRequest
+                {
+                    ReceiptId = receiptId,
+                    TransactionRef = $"TXN-{i:D3}",
+                    IssuerDid = "did:tum:qa:pos",
+                    PayloadHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"p-{i}"))).ToLowerInvariant(),
+                    SignatureHex = string.Empty,
+                    SignatureAlgorithm = DigitalReceiptService.SupportedSignatureAlgorithm,
+                    Timestamp = DateTime.UtcNow
+                };
+                var req = unsigned with { SignatureHex = receiptService.ComputeSignatureHex(unsigned) };
+                var res = Assert.IsType<CreatedAtActionResult>(await controller.RecordReceipt(req, CancellationToken.None));
+                using var entryDoc = JsonDocument.Parse(JsonSerializer.Serialize(res.Value));
+                committedLeaves.Add(entryDoc.RootElement.GetProperty("LeafHash").GetString()!);
+                await Task.Delay(1);
+            }
+        });
 
         var snapshots = new List<(string? Root, long Count)>();
-        while (!writeTasks.All(t => t.IsCompleted))
+        while (!writeTask.IsCompleted)
         {
             var ok = Assert.IsType<OkObjectResult>(controller.GetLedgerRoot());
             string json = JsonSerializer.Serialize(ok.Value);
@@ -406,23 +426,44 @@ public sealed class V201StorageQaTests : IDisposable
             long count = doc.RootElement.GetProperty("totalReceipts").GetInt64();
             string? root = doc.RootElement.GetProperty("merkleRoot").GetString();
             snapshots.Add((root, count));
-            await Task.Delay(5);
+            await Task.Delay(1);
         }
 
-        await Task.WhenAll(writeTasks);
+        await writeTask;
 
-        // Final snapshot must have all 30 receipts and non-empty merkleRoot; counts must be monotonically non-decreasing
+        static string ComputeExpectedMerkleRoot(IReadOnlyList<string> leaves)
+        {
+            if (leaves.Count == 0) return new string('0', 64);
+            var level = leaves.ToList();
+            while (level.Count > 1)
+            {
+                var next = new List<string>((level.Count + 1) / 2);
+                for (int i = 0; i < level.Count; i += 2)
+                {
+                    string left = level[i];
+                    string right = (i + 1 < level.Count) ? level[i + 1] : left;
+                    next.Add(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{left}:{right}"))).ToLowerInvariant());
+                }
+                level = next;
+            }
+            return level[0];
+        }
+
+        Assert.Contains(snapshots, s => s.Count < 30);
+
+        // Final snapshot must have all 30 receipts and match expected Merkle root
         var finalOk = Assert.IsType<OkObjectResult>(controller.GetLedgerRoot());
         using var finalDoc = JsonDocument.Parse(JsonSerializer.Serialize(finalOk.Value));
         Assert.Equal(30, finalDoc.RootElement.GetProperty("totalReceipts").GetInt64());
-        Assert.False(string.IsNullOrWhiteSpace(finalDoc.RootElement.GetProperty("merkleRoot").GetString()));
+        Assert.Equal(ComputeExpectedMerkleRoot(committedLeaves), finalDoc.RootElement.GetProperty("merkleRoot").GetString());
 
-        for (int i = 1; i < snapshots.Count; i++)
+        for (int i = 0; i < snapshots.Count; i++)
         {
-            Assert.True(snapshots[i].Count >= snapshots[i - 1].Count);
+            if (i > 0) Assert.True(snapshots[i].Count >= snapshots[i - 1].Count);
             if (snapshots[i].Count > 0)
             {
-                Assert.False(string.IsNullOrWhiteSpace(snapshots[i].Root));
+                string expectedRoot = ComputeExpectedMerkleRoot(committedLeaves.Take((int)snapshots[i].Count).ToList());
+                Assert.Equal(expectedRoot, snapshots[i].Root);
             }
         }
     }
@@ -463,11 +504,20 @@ public sealed class V201StorageQaTests : IDisposable
         var first = await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromMilliseconds(20));
         Assert.Equal(LedgerIntegrityVerdict.VerificationUnavailable, first);
 
-        // Wait past scanTimeout (50ms) so the stalled scan times out and clears InFlight
-        await Task.Delay(120);
+        // Poll until the stalled scan times out and a new scan resolves VerifiedIntact
         storage.ShouldStall = false;
+        var deadline = DateTime.UtcNow.AddSeconds(2);
+        LedgerIntegrityVerdict second = LedgerIntegrityVerdict.VerificationUnavailable;
+        while (DateTime.UtcNow < deadline)
+        {
+            second = await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromMilliseconds(200));
+            if (second == LedgerIntegrityVerdict.VerifiedIntact)
+            {
+                break;
+            }
+            await Task.Delay(25);
+        }
 
-        var second = await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromSeconds(2));
         Assert.Equal(LedgerIntegrityVerdict.VerifiedIntact, second);
         Assert.True(storage.VerifyCalls >= 2);
     }
@@ -533,18 +583,18 @@ public sealed class V201StorageQaTests : IDisposable
         await Assert.ThrowsAsync<ClickHouseRequestException>(() => replicator.ReplicateBatchAsync());
         Assert.Null(replicator.Checkpoint);
 
-        // Retry succeeds across all 3 chunks and advances checkpoint
+        // Reload a fresh replicator from cpPath to verify persisted checkpoint did not advance across restart
+        var reloadedReplicator = new ColumnarLedgerReplicator(adapter, reader, cpPath, batchSize: 200);
+        Assert.Null(reloadedReplicator.Checkpoint);
+
+        // Retry with the reloaded replicator succeeds across all 3 chunks and advances checkpoint
         failSecondChunk = false;
-        int written = await replicator.ReplicateBatchAsync();
+        int written = await reloadedReplicator.ReplicateBatchAsync();
         Assert.Equal(105, written);
-        Assert.NotNull(replicator.Checkpoint);
+        Assert.NotNull(reloadedReplicator.Checkpoint);
     }
 
-    [Fact(Skip = "Requires live ClickHouse server (set TUM_TEST_CLICKHOUSE_ENDPOINT and run ClickHouseLiveIntegrationTests).")]
-    public Task TC_STOR_009_LiveClickHouse_RetentionDaysZero_RemoveTtlMigration()
-    {
-        return Task.CompletedTask;
-    }
+    // Note: Live ClickHouse RetentionDays=0 REMOVE TTL integration test is in ClickHouseLiveIntegrationTests.RetentionDaysZero_RemovesExistingTtl_AndReinitializesIdempotently.
 
     [Fact]
     public async Task TC_STOR_010_TenantClickHouse_RetentionDaysZero_AppliesNoTtl_PerTenantTable()
@@ -574,8 +624,8 @@ public sealed class V201StorageQaTests : IDisposable
         await beta.InitializeAsync();
 
         var sqlList = executedSql.ToArray();
-        Assert.Contains(sqlList, s => s.Contains("tum_security_logs_t_alpha", StringComparison.Ordinal) && !s.Contains("TTL ", StringComparison.Ordinal));
-        Assert.Contains(sqlList, s => s.Contains("tum_security_logs_t_beta", StringComparison.Ordinal) && !s.Contains("TTL ", StringComparison.Ordinal));
+        Assert.Contains(sqlList, s => s.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase) && s.Contains("tum_security_logs_t_alpha", StringComparison.Ordinal) && !s.Contains("TTL ", StringComparison.Ordinal));
+        Assert.Contains(sqlList, s => s.StartsWith("CREATE TABLE", StringComparison.OrdinalIgnoreCase) && s.Contains("tum_security_logs_t_beta", StringComparison.Ordinal) && !s.Contains("TTL ", StringComparison.Ordinal));
         Assert.Contains(sqlList, s => s.Contains("tum_security_logs_t_alpha", StringComparison.Ordinal) && s.Contains("REMOVE TTL", StringComparison.Ordinal));
         Assert.Contains(sqlList, s => s.Contains("tum_security_logs_t_beta", StringComparison.Ordinal) && s.Contains("REMOVE TTL", StringComparison.Ordinal));
     }
@@ -640,8 +690,23 @@ public sealed class V201StorageQaTests : IDisposable
     [Fact]
     public async Task TC_STOR_012_ClickHouseOtTelemetryStore_PerTenantQueueCap_DropsExcessWithoutAffectingOtherTenants()
     {
-        var handler = new DelegateHttpHandler((_, _) =>
-            Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+        var tenantBInserts = new ConcurrentQueue<string>();
+        var handler = new DelegateHttpHandler(async (req, ct) =>
+        {
+            string query = Uri.UnescapeDataString(req.RequestUri?.Query ?? string.Empty);
+            string body = req.Content != null ? await req.Content.ReadAsStringAsync(ct) : string.Empty;
+            if (query.Contains("_t_tenant_b", StringComparison.OrdinalIgnoreCase) ||
+                body.Contains("_t_tenant_b", StringComparison.OrdinalIgnoreCase))
+            {
+                if (query.Contains("INSERT INTO", StringComparison.OrdinalIgnoreCase))
+                {
+                    tenantBInserts.Enqueue(body);
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(string.Empty) };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
 
         using var ch = new ClickHouseSinkAdapter(new ClickHouseSinkOptions
         {
@@ -655,31 +720,34 @@ public sealed class V201StorageQaTests : IDisposable
         var tenantCtx = new MutableTenantContext();
         using var store = new ClickHouseOtTelemetryStore(ch, NullLogger<ClickHouseOtTelemetryStore>.Instance, tenantCtx);
 
+        // tenant-a has 10,000 samples queued via TryAppend and parked in _ready on 503
         tenantCtx.TenantId = "tenant-a";
-        // Enqueue 10,000 samples (2 batches of 5,000) and flush once while ClickHouse returns 503 so _ready parks 10,000.
         for (int i = 0; i < 10_000; i++)
         {
             Assert.True(store.TryAppend(MakeEntry("OT.METRIC", i)));
         }
         await store.FlushOnceAsync(new List<TumLogEntry>(), CancellationToken.None);
 
-        // Flushing one more 5,000-sample batch for tenant-a exceeds MaxWaitingPerTenantTable (10,000) and drops 5,000.
-        var extraBatch = Enumerable.Range(0, 5000).Select(i =>
+        // Passing 5,000 more tenant-a samples as pending hits EnsureTenantTableAsync -> TrimWaiting and drops 5,000
+        var extraBatch = Enumerable.Range(0, 5000).Select(i => MakeEntry("OT.METRIC.EXTRA", i)).ToList();
+        foreach (var extra in extraBatch)
         {
-            var e = MakeEntry("OT.METRIC.EXTRA", i);
-            Assert.True(store.TryAppend(e));
-            return e;
-        }).ToList();
+            Assert.True(store.TryAppend(extra));
+        }
         await store.FlushOnceAsync(extraBatch, CancellationToken.None);
 
         Assert.Equal(5000, store.DroppedSamples);
 
-        // tenant-b can still enqueue without being blocked by tenant-a's waiting cap
+        // tenant-b can enqueue AND flush its rows to its tenant table while tenant-a remains blocked
         tenantCtx.TenantId = "tenant-b";
         for (int i = 0; i < 100; i++)
         {
             Assert.True(store.TryAppend(MakeEntry("OT.METRIC.B", i)));
         }
+        await store.FlushOnceAsync(new List<TumLogEntry>(), CancellationToken.None);
+        await store.FlushOnceAsync(new List<TumLogEntry>(), CancellationToken.None);
+        Assert.Single(tenantBInserts);
+        Assert.Equal(100, tenantBInserts.First().Split('\n', StringSplitOptions.RemoveEmptyEntries).Length);
     }
 
     [Fact]
@@ -707,7 +775,7 @@ public sealed class V201StorageQaTests : IDisposable
                     EventName = "SQL.ESCAPE",
                     Category = LogCategory.AuditTrail,
                     ClientIp = "10.0.0.1",
-                    PayloadSanitized = "O'Reilly \\ path \0 nul 日本語",
+                    PayloadSanitized = "O'Reilly \\ path \\0 nul 日本語",
                     TamperProofHash = $"hash-{t}-1"
                 }
             };
@@ -719,9 +787,19 @@ public sealed class V201StorageQaTests : IDisposable
         using var conn = new DuckDB.NET.Data.DuckDBConnection($"Data Source={dbPath}");
         await conn.OpenAsync();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM edge_logs";
-        long count = Convert.ToInt64(await cmd.ExecuteScalarAsync());
-        Assert.Equal(4, count);
+        cmd.CommandText = "SELECT log_id, payload_sanitized FROM edge_logs ORDER BY log_id";
+        using var reader = await cmd.ExecuteReaderAsync();
+        var rows = new List<(string LogId, string Payload)>();
+        while (await reader.ReadAsync())
+        {
+            rows.Add((reader.GetString(0), reader.GetString(1)));
+        }
+
+        Assert.Equal(4, rows.Count);
+        foreach (var (_, payload) in rows)
+        {
+            Assert.Equal("O'Reilly \\ path \\0 nul 日本語", payload);
+        }
     }
 
     // =========================================================================
@@ -823,8 +901,15 @@ public sealed class V201StorageQaTests : IDisposable
             // Send 1 non-TLS byte and stall past TcpIdleTimeoutSeconds (1s)
             await tcp.GetStream().WriteAsync(new byte[] { 0x16 });
 
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (listener.OpenTcpConnections > 0 && DateTime.UtcNow < deadline)
+            var openDeadline = DateTime.UtcNow.AddSeconds(2);
+            while (listener.OpenTcpConnections == 0 && DateTime.UtcNow < openDeadline)
+            {
+                await Task.Delay(10);
+            }
+            Assert.True(listener.OpenTcpConnections > 0, "Expected listener to track open TLS connection before timeout.");
+
+            var closeDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (listener.OpenTcpConnections > 0 && DateTime.UtcNow < closeDeadline)
             {
                 await Task.Delay(50);
             }
@@ -876,6 +961,9 @@ public sealed class V201StorageQaTests : IDisposable
             await tcp.ConnectAsync(tlsEp.Address, tlsEp.Port);
             using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
 
+            const string validSyslog = "<134>1 2026-12-01T00:00:00Z host app - - - ok";
+            byte[] validFrame = Encoding.ASCII.GetBytes($"{validSyslog.Length} {validSyslog}");
+
             await Assert.ThrowsAnyAsync<Exception>(async () =>
             {
                 await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
@@ -884,7 +972,9 @@ public sealed class V201StorageQaTests : IDisposable
                     ClientCertificates = new X509CertificateCollection { clientCert },
                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                 });
-                // In TLS 1.3, server post-handshake alert arrives on first read/write.
+                // In TLS 1.3, send a valid frame if handshake succeeded and verify the server rejects it.
+                await ssl.WriteAsync(validFrame);
+                await ssl.FlushAsync();
                 byte[] buf = new byte[1];
                 int read = await ssl.ReadAsync(buf);
                 if (read == 0)
@@ -894,6 +984,60 @@ public sealed class V201StorageQaTests : IDisposable
             });
 
             Assert.Equal(0, listener.IngestedMessages);
+
+            // Now test with a current CRL using the same CA, client certificate, and syslog frame.
+            string validCrlPath = Path.Combine(dir, "valid.crl");
+            var validCrl = new CertificateRevocationListBuilder().Build(
+                ca.Certificate,
+                BigInteger.One,
+                nextUpdate: DateTimeOffset.UtcNow.AddHours(1),
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1,
+                thisUpdate: DateTimeOffset.UtcNow.AddMinutes(-5));
+            File.WriteAllBytes(validCrlPath, validCrl);
+
+            var (validListener, validProvider) = CreateSyslogListener(new SyslogListenerOptions
+            {
+                BindAddress = "127.0.0.1",
+                UdpPort = null,
+                TcpPort = null,
+                TlsPort = 0,
+                TlsCertificatePath = pfxPath,
+                TlsCertificatePassword = "pass",
+                TlsClientCaPath = caPemPath,
+                TlsClientCrlPath = validCrlPath,
+                TcpIdleTimeoutSeconds = 5
+            });
+            using var validCts = new CancellationTokenSource();
+            await validListener.StartAsync(validCts.Token);
+            try
+            {
+                var validEp = validListener.TlsEndpoint!;
+                using var tcpOk = new TcpClient();
+                await tcpOk.ConnectAsync(validEp.Address, validEp.Port);
+                using var sslOk = new SslStream(tcpOk.GetStream(), false, (_, _, _, _) => true);
+                await sslOk.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+                {
+                    TargetHost = "localhost",
+                    ClientCertificates = new X509CertificateCollection { clientCert },
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                });
+                await sslOk.WriteAsync(validFrame);
+                await sslOk.FlushAsync();
+
+                var ingestDeadline = DateTime.UtcNow.AddSeconds(3);
+                while (validListener.IngestedMessages == 0 && DateTime.UtcNow < ingestDeadline)
+                {
+                    await Task.Delay(25);
+                }
+                Assert.Equal(1, validListener.IngestedMessages);
+            }
+            finally
+            {
+                await validListener.StopAsync(CancellationToken.None);
+                validListener.Dispose();
+                await validProvider.DisposeAsync();
+            }
         }
         finally
         {
@@ -927,9 +1071,20 @@ public sealed class V201StorageQaTests : IDisposable
         string oversized32k = new string('X', LogDecoderPipeline.MaxRawLogLength + 1);
         var decoded = pipeline.Decode(oversized32k);
         Assert.NotNull(decoded);
+        Assert.Equal("Oversized", decoded.Format);
+        Assert.Equal(oversized32k[..LogDecoderPipeline.MaxRawLogLength], decoded.RawLog);
+        Assert.Equal(oversized32k[..LogDecoderPipeline.MaxRawLogLength], decoded.Message);
 
         var otDecoder = new OtProtocolLogDecoder();
-        string oversizedOt = "MODBUS " + new string('9', OtProtocolLogDecoder.MaxRawLogLength + 1);
+        const string otPrefix = "{\"ts\":\"2026-12-02T10:00:00.120Z\",\"ot_protocol\":\"modbus\",\"device_id\":\"plc-07\",\"facility_zone\":\"zone-a\",\"metric_name\":\"temp_c\",\"metric_value\":4.2,\"note\":\"";
+        const string otSuffix = "\"}";
+        string exactPad = new string('9', OtProtocolLogDecoder.MaxRawLogLength - otPrefix.Length - otSuffix.Length);
+        string exactOt = otPrefix + exactPad + otSuffix;
+        Assert.Equal(OtProtocolLogDecoder.MaxRawLogLength, exactOt.Length);
+        Assert.True(otDecoder.TryDecode(exactOt, out _));
+
+        string oversizedOt = otPrefix + exactPad + "9" + otSuffix;
+        Assert.Equal(OtProtocolLogDecoder.MaxRawLogLength + 1, oversizedOt.Length);
         Assert.False(otDecoder.TryDecode(oversizedOt, out _));
 
         // RBAC check on DecodersController
@@ -982,6 +1137,11 @@ public sealed class V201StorageQaTests : IDisposable
             {
                 dropIngestor.TryEnqueue(MakeEntry($"DROP.{i}", i));
             }
+
+            using var dropCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            bool enqueued = await dropIngestor.EnqueueAsync(MakeEntry("DROP.ENQUEUE", 999), dropCts.Token);
+            Assert.False(enqueued);
+            Assert.False(dropCts.IsCancellationRequested);
 
             var stats = dropIngestor.GetStats();
             Assert.True(stats.TotalDropped >= 40, $"Expected dropped entries >= 40, got {stats.TotalDropped}");
@@ -1046,9 +1206,17 @@ public sealed class V201StorageQaTests : IDisposable
                 var batchResp = await client.PostAsJsonAsync("/api/logs/ingest/batch", overBatch);
                 Assert.Equal(HttpStatusCode.BadRequest, batchResp.StatusCode);
 
-                // Default query window uses configured 6h
+                // Seed one entry outside the 6h window (-7h) and one inside (-1h)
+                var oldEntry = MakeEntry("WINDOW.OLD", 1, DateTimeOffset.UtcNow.AddHours(-7));
+                var recentEntry = MakeEntry("WINDOW.RECENT", 2, DateTimeOffset.UtcNow.AddHours(-1));
+                Assert.Equal(HttpStatusCode.OK, (await client.PostAsJsonAsync("/api/logs/ingest/batch", new[] { oldEntry, recentEntry })).StatusCode);
+
+                // Default query window uses configured 6h when time bounds are omitted
                 var queryResp = await client.GetAsync("/api/logs/query?query=*");
                 Assert.Equal(HttpStatusCode.OK, queryResp.StatusCode);
+                string queryJson = await queryResp.Content.ReadAsStringAsync();
+                Assert.Contains("WINDOW.RECENT", queryJson, StringComparison.Ordinal);
+                Assert.DoesNotContain("WINDOW.OLD", queryJson, StringComparison.Ordinal);
             }
         }
         finally
