@@ -11,7 +11,6 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5200';
 const skipWebServer = process.env.PLAYWRIGHT_SKIP_WEBSERVER === '1';
 
 export default defineConfig({
-  testDir: './e2e',
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
@@ -30,6 +29,12 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
+      testDir: './e2e',
+      use: { ...devices['Desktop Chrome'] },
+    },
+    {
+      name: 'chromium-qa',
+      testDir: '../tests/Tum.Siem.Web.E2E',
       use: { ...devices['Desktop Chrome'] },
     },
   ],

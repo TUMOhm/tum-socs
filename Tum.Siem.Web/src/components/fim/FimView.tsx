@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   FileCheck2,
   RefreshCw,
@@ -42,6 +42,23 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
   const [subTab, setSubTab] = useState<FimSubTab>('events');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [changeFilter, setChangeFilter] = useState<string>('ALL');
+  const fimTabRefs = useRef<Partial<Record<FimSubTab, HTMLButtonElement | null>>>({});
+  const fimTabs: readonly FimSubTab[] = ['events', 'inventory', 'paths'];
+
+  const handleFimTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, current: FimSubTab) => {
+    const idx = fimTabs.indexOf(current);
+    if (idx < 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % fimTabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + fimTabs.length) % fimTabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = fimTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextTab = fimTabs[nextIdx];
+    setSubTab(nextTab);
+    fimTabRefs.current[nextTab]?.focus();
+  };
 
   const loadFim = useCallback(async () => {
     setLoading(true);
@@ -90,7 +107,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
   return (
     <div className="space-y-5">
       {/* KPI Summary Strip */}
-      <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
+      <section aria-label={isTh ? 'สรุปสถานะ FIM' : 'FIM summary metrics'} className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
             {isTh ? 'โฮสต์ที่ส่ง Baseline' : 'Reporting Agents'}
@@ -153,19 +170,26 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
       </section>
 
       {error && (
-        <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
+        <div role="alert" className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {/* Sub-navigation & Filter Controls */}
-      <section className="dispatch-surface overflow-hidden">
+      <section aria-label={isTh ? 'ตัวควบคุมและตาราง FIM' : 'FIM telemetry and controls'} className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div role="tablist" aria-label={isTh ? 'มุมมอง FIM' : 'FIM views'} className="flex flex-wrap items-center gap-1.5">
             <button
+              ref={(el) => { fimTabRefs.current.events = el; }}
+              id="fim-tab-events"
               type="button"
+              role="tab"
+              aria-selected={subTab === 'events'}
+              aria-controls="fim-panel-events"
+              tabIndex={subTab === 'events' ? 0 : -1}
               onClick={() => setSubTab('events')}
+              onKeyDown={(e) => handleFimTabKeyDown(e, 'events')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium cursor-pointer border ${
                 subTab === 'events'
                   ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]'
@@ -176,8 +200,15 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               <span>{isTh ? `เหตุการณ์ FIM (${events.length})` : `FIM Alert Events (${events.length})`}</span>
             </button>
             <button
+              ref={(el) => { fimTabRefs.current.inventory = el; }}
+              id="fim-tab-inventory"
               type="button"
+              role="tab"
+              aria-selected={subTab === 'inventory'}
+              aria-controls="fim-panel-inventory"
+              tabIndex={subTab === 'inventory' ? 0 : -1}
               onClick={() => setSubTab('inventory')}
+              onKeyDown={(e) => handleFimTabKeyDown(e, 'inventory')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium cursor-pointer border ${
                 subTab === 'inventory'
                   ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]'
@@ -188,8 +219,15 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               <span>{isTh ? `คลังไฟล์ Baseline (${files.length})` : `Baselined File Inventory (${files.length})`}</span>
             </button>
             <button
+              ref={(el) => { fimTabRefs.current.paths = el; }}
+              id="fim-tab-paths"
               type="button"
+              role="tab"
+              aria-selected={subTab === 'paths'}
+              aria-controls="fim-panel-paths"
+              tabIndex={subTab === 'paths' ? 0 : -1}
               onClick={() => setSubTab('paths')}
+              onKeyDown={(e) => handleFimTabKeyDown(e, 'paths')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium cursor-pointer border ${
                 subTab === 'paths'
                   ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]'
@@ -232,6 +270,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
+              aria-label={isTh ? 'ค้นหาพาธไฟล์ SHA-256 แฮช หรือโฮสต์เนม' : 'Filter by file path, SHA-256 hash, or agent hostname'}
               placeholder={
                 isTh
                   ? 'ค้นหาพาธไฟล์ SHA-256 แฮช หรือโฮสต์เนม...'
@@ -242,11 +281,12 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
           </div>
 
           {subTab === 'events' && (
-            <div className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
+            <div role="group" aria-label={isTh ? 'ตัวกรองประเภทการเปลี่ยนแปลง' : 'Change type filter'} className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
               {(['ALL', 'CREATED', 'MODIFIED', 'DELETED', 'RENAMED'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
+                  aria-pressed={changeFilter === f}
                   onClick={() => setChangeFilter(f)}
                   className={`px-2 py-0.5 rounded-[2px] text-[11px] font-tabular cursor-pointer ${
                     changeFilter === f
@@ -263,8 +303,8 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
 
         {/* Tab 1: FIM Events */}
         {subTab === 'events' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div id="fim-panel-events" role="tabpanel" aria-labelledby="fim-tab-events" className="overflow-x-auto">
+            <table aria-label={isTh ? 'ตารางเหตุการณ์ FIM' : 'FIM alert events table'} className="w-full text-left border-collapse text-xs">
               <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                 <tr>
                   <th className="py-2.5 px-3.5">Timestamp (UTC)</th>
@@ -319,8 +359,8 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
 
         {/* Tab 2: Baselined Inventory */}
         {subTab === 'inventory' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
+          <div id="fim-panel-inventory" role="tabpanel" aria-labelledby="fim-tab-inventory" className="overflow-x-auto">
+            <table aria-label={isTh ? 'ตารางคลังไฟล์ Baseline' : 'Baselined file inventory table'} className="w-full text-left border-collapse text-xs">
               <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                 <tr>
                   <th className="py-2.5 px-3.5">{isTh ? 'โฮสต์' : 'Agent Hostname'}</th>
@@ -367,7 +407,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
 
         {/* Tab 3: Watch Roots */}
         {subTab === 'paths' && (
-          <div className="p-4 space-y-2">
+          <div id="fim-panel-paths" role="tabpanel" aria-labelledby="fim-tab-paths" className="p-4 space-y-2">
             {(summary?.monitoredPaths ?? []).length === 0 ? (
               <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
                 {isTh ? 'ยังไม่มีพาธที่ได้รับรายงานจาก Agent' : 'No active FIM watch paths reported yet.'}

@@ -155,3 +155,26 @@ export function selectDisplayEdges(
     isCapped: true,
   };
 }
+
+/** Truncates node labels to 16 Unicode code points without splitting surrogate pairs. */
+export function shortLabel(label: string): string {
+  const chars = Array.from(label);
+  return chars.length > 16 ? chars.slice(0, 15).join('') + '…' : label;
+}
+
+/** Clears selectedId when filtering hides the selected node from the visible graph. */
+export function resolveEffectiveSelectedId(
+  selectedId: string | null,
+  shownNodes: readonly Pick<AttackGraphNode, 'id'>[],
+): string | null {
+  return selectedId && shownNodes.some((n) => n.id === selectedId) ? selectedId : null;
+}
+
+/** Formats edge count summary as `X/Y edges` or `X/Y edges (Z raw)` when parallel edges were merged. */
+export function formatGraphEdgeCounts(
+  displayedCount: number,
+  totalAggregated: number,
+  rawCount: number,
+): string {
+  return `${displayedCount}/${totalAggregated} edges${rawCount !== totalAggregated ? ` (${rawCount} raw)` : ''}`;
+}

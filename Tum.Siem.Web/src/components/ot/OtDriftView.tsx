@@ -99,6 +99,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
           type="button"
           onClick={() => void load()}
           disabled={loading}
+          aria-label={isTh ? 'รีเฟรชข้อมูล OT' : 'Refresh OT telemetry'}
           className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -107,13 +108,13 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
       </div>
 
       {error && (
-        <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
+        <div role="alert" className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
-      <section className="dispatch-surface p-4 space-y-3">
+      <section aria-label={isTh ? 'การแจ้งเตือน OT ล่าสุด' : 'Recent OT alerts'} className="dispatch-surface p-4 space-y-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{isTh ? 'การแจ้งเตือน OT ล่าสุด' : 'Recent OT alerts'}</h2>
         {alerts.length === 0 ? (
           <p className="text-xs text-[var(--ink-muted)]">{isTh ? 'ยังไม่มีการแจ้งเตือน' : 'No alerts.'}</p>
@@ -133,13 +134,13 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         )}
       </section>
 
-      <section className="dispatch-surface p-4 space-y-3">
+      <section aria-label={isTh ? 'ค่าฐานต่ออุปกรณ์' : 'Baselines per device'} className="dispatch-surface p-4 space-y-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{isTh ? 'ค่าฐานต่ออุปกรณ์' : 'Baselines per device'}</h2>
         {devices.length === 0 ? (
           <p className="text-xs text-[var(--ink-muted)]">{isTh ? 'ยังไม่มีข้อมูล OT' : 'No OT telemetry yet.'}</p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-xs font-tabular">
+            <table aria-label={isTh ? 'ตารางค่าฐานต่ออุปกรณ์' : 'Baselines per device table'} className="w-full text-xs font-tabular">
               <thead>
                 <tr className="text-left text-[var(--ink-muted)]">
                   <th className="py-1 pr-3">{isTh ? 'อุปกรณ์' : 'Device'}</th>
@@ -148,7 +149,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                   <th className="py-1 pr-3">{isTh ? 'ค่าเฉลี่ย ± SD' : 'Mean ± SD'}</th>
                   <th className="py-1 pr-3">{isTh ? 'ตัวอย่าง' : 'Samples'}</th>
                   <th className="py-1 pr-3">{isTh ? 'สถานะ' : 'State'}</th>
-                  {canManage && <th className="py-1" />}
+                  {canManage && <th className="py-1" aria-label={isTh ? 'การดำเนินการ' : 'Actions'} />}
                 </tr>
               </thead>
               <tbody>
@@ -168,6 +169,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                           <button
                             type="button"
                             onClick={() => void reset(b.deviceId)}
+                            aria-label={isTh ? `เรียนรู้ใหม่สำหรับ ${b.deviceId}` : `Relearn baseline for ${b.deviceId}`}
                             className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />

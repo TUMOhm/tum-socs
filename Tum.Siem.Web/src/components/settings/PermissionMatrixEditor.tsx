@@ -105,6 +105,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
             type="checkbox"
             checked={checked}
             disabled={disabled}
+            aria-label={`${shortLabel} (${code})`}
             onChange={() => toggleCodes([code])}
             className="mt-0.5 w-3.5 h-3.5 accent-[var(--accent-dispatch)] shrink-0 cursor-pointer disabled:cursor-not-allowed"
           />
@@ -122,7 +123,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   };
 
   return (
-    <div className="space-y-3">
+    <div role="region" aria-label={isTh ? 'ตารางสิทธิ์แบบละเอียด' : 'Granular Permission Matrix'} className="space-y-3">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
         <div className="flex flex-wrap items-center gap-2">
@@ -191,7 +192,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
           compact ? 'max-h-[380px] overflow-y-auto' : ''
         }`}
       >
-        <table className="w-full text-left border-collapse text-xs">
+        <table aria-label={isTh ? 'เมทริกซ์สิทธิ์' : 'Permission matrix'} className="w-full text-left border-collapse text-xs">
           <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] sticky top-0 z-10">
             <tr>
               <th className="py-2.5 px-3 font-semibold">{isTh ? 'โมดูล / ทรัพยากร' : 'Resource / Module'}</th>
@@ -210,6 +211,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleColumn(col.key)}
+                      aria-label={isTh ? `สลับสิทธิ์ทั้งคอลัมน์ ${col.th}` : `Toggle entire ${col.en} column`}
                       title={isTh ? 'คลิกเพื่อเลือก/ยกเลิกทั้งคอลัมน์' : 'Click to toggle entire column'}
                       className="inline-flex items-center gap-1 hover:text-[var(--accent-dispatch)] cursor-pointer"
                     >
@@ -245,6 +247,15 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                       <button
                         type="button"
                         onClick={() => toggleCodes(rowCodes)}
+                        aria-label={
+                          allRowSelected
+                            ? isTh
+                              ? `ล้างสิทธิ์แถว ${row.titleTh}`
+                              : `Clear row ${row.titleEn}`
+                            : isTh
+                            ? `เลือกสิทธิ์ทั้งแถว ${row.titleTh}`
+                            : `Select row ${row.titleEn}`
+                        }
                         title={allRowSelected ? 'Clear row' : 'Select row'}
                         className="p-1 rounded-[2px] text-[var(--accent-dispatch)] hover:bg-[var(--bg-elevated)] cursor-pointer"
                       >
