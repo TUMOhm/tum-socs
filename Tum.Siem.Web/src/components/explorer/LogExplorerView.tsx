@@ -636,7 +636,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
       </section>
 
       <ExplorerActionDrawer
-        key={selectedIds.join(',')}
+        key={selectedEntries.map((e) => e.logId).join(',')}
         mode={drawerMode}
         selectedEntries={selectedEntries}
         lang={lang}

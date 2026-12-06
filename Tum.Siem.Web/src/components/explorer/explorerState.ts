@@ -147,17 +147,19 @@ export function buildAnalyzeRequestFromEntries(
     .slice(0, 10)
     .map(
       (e, i) =>
-        `#${i + 1} [${e.timestampUtc}] ${e.severity} ${e.eventName} IP=${e.clientIp || '—'} Path=${e.requestPath || '—'} Payload=${e.payloadSanitized}`,
+        `#${i + 1} [${e.timestampUtc}] ${e.severity} ${e.eventName} IP=${e.clientIp || '—'}`,
     )
-    .join('\n');
+    .join('; ');
 
-  const questionPrefix = customQuestion?.trim() ? `${customQuestion.trim()}\n\n` : '';
+  const questionPrefix = customQuestion?.trim() ? `${customQuestion.trim()}\n` : '';
+  const combined = `${questionPrefix}Analyze ${entries.length} correlated selected events: ${correlatedSummary}`;
+  const boundedQuestion = combined.length > 490 ? `${combined.slice(0, 487)}...` : combined;
   return {
     mode: 'event',
     logId: primary?.logId,
     event: baseEvent,
     language,
-    customQuestion: `${questionPrefix}Analyze these ${entries.length} correlated selected events together:\n${correlatedSummary}`,
+    customQuestion: boundedQuestion,
   };
 }
 

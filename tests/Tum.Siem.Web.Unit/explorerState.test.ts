@@ -101,5 +101,6 @@ describe('explorerState', () => {
     assert.ok(multi.customQuestion?.includes('Check lateral movement'));
     assert.ok(multi.customQuestion?.includes('2 correlated selected events'));
     assert.ok(multi.customQuestion?.includes('PROCESS.ACCESS'));
+    assert.ok((multi.customQuestion?.length ?? 0) <= 500);
   });
 });
