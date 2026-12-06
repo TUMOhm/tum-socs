@@ -104,20 +104,29 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         return WithBehavior(processed, EvaluateSealed(processed));
     }
 
+    /// <summary>Maximum number of events accepted in a single <see cref="IngestBatchAsync"/> call.</summary>
+    public const int MaxBatchSize = 100_000;
+
     /// <inheritdoc />
     public async Task<IReadOnlyList<IngestBatchResult>> IngestBatchAsync(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entries);
+        int count = entries.Count;
+        if (count > MaxBatchSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(entries), count,
+                $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
+        }
 
         // Start every seal before awaiting any: the ledger then commits the whole batch with one fsync (group commit).
         // LogMany hands the entries to the ledger in list order, so the chain order is the list order; it masks and inspects
         // them in parallel first (TS-123). OT observation and routing run in list order before that, on the raw entries.
-        var sealing = new Task<TumLogEntry>?[entries.Count];
+        var sealing = new Task<TumLogEntry>?[count];
         var canaries = entries.Select(e => e == null ? null : FindCanary(e)).ToList();   // raw, before masking
-        var routed = new IngestLogResponse?[entries.Count];
-        var toSeal = new List<int>(entries.Count);
-        var otSnapshots = new TumLogEntry?[entries.Count];
-        for (int i = 0; i < entries.Count; i++)
+        var routed = new IngestLogResponse?[count];
+        var toSeal = new List<int>(count);
+        var otSnapshots = new TumLogEntry?[count];
+        for (int i = 0; i < count; i++)
         {
             var entry = entries[i];
             if (entry == null)
@@ -155,7 +164,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         }
 
         // Detection and analytics stay sequential and in list order (correlations depend on it).
-        var results = new List<IngestBatchResult>(entries.Count);
+        var results = new List<IngestBatchResult>(count);
         Exception? postSealHaltedBy = null;
         for (int i = 0; i < sealing.Length; i++)
         {

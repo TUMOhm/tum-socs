@@ -19,17 +19,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly ITumPiiSanitizer _piiSanitizer;
         private readonly TumLogOptions _options;
 
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
         private static readonly Regex DatabaseErrorRegex = new(
             @"(?i)(?:Microsoft OLE DB Provider|SQL Server Native Client|syntax error at or near|ORA-\d{5}|PostgreSQL query failed|SQLiteException|MySqlException|Unclosed quotation mark after the character string|com\.mysql\.jdbc\.exceptions)",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         private static readonly Regex StackTraceRegex = new(
             @"(?i)(?:at\s+[a-zA-Z0-9_\.]+\([a-zA-Z0-9_\.\s,:]*\)\s+in\s+[a-zA-Z]:\\|Traceback \(most recent call last\):|NullReferenceException:|ArgumentNullException:|System\.Exception:)",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         private static readonly Regex PrivateKeyRegex = new(
             @"-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="OutboundLeakDetector"/> class.
