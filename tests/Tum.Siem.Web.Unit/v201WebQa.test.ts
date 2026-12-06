@@ -71,6 +71,9 @@ function makeLogEntry(index: number): TumLogEntry {
     redactedDetails: [],
     securityThreats: [],
     tamperProofHash: `hash-${index}`,
+    previousEntryHash: `prev-${index}`,
+    merkleRoot: `merkle-${index}`,
+    correlationId: `corr-${index}`,
   };
 }
 

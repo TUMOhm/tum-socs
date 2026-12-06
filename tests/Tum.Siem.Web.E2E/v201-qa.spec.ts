@@ -3,16 +3,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { expect, test } from '@playwright/test';
-import { ADMIN_PASSWORD, signIn } from './helpers';
+import { expect, test } from '../../Tum.Siem.Web/node_modules/@playwright/test/index.mjs';
+import { ADMIN_PASSWORD, signIn } from '../../Tum.Siem.Web/e2e/helpers';
 
 const ANALYST_PASSWORD = process.env.E2E_ANALYST_PASSWORD || 'PlaywrightAnalyst!2026';
 
 test.describe('v2.0.1 Web Console QA E2E Suite', () => {
   test('TC-WEB-001: expired idle deadline signs out on reload and displays sessionExpired alert', async ({
     browser,
+    baseURL,
   }) => {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ baseURL });
     const page = await context.newPage();
 
     try {
@@ -43,8 +44,9 @@ test.describe('v2.0.1 Web Console QA E2E Suite', () => {
 
   test('TC-WEB-007: RBAC 403 guard blocks /settings for analyst and offers return navigation', async ({
     browser,
+    baseURL,
   }) => {
-    const context = await browser.newContext();
+    const context = await browser.newContext({ baseURL });
     const page = await context.newPage();
 
     try {
@@ -195,9 +197,12 @@ test.describe('v2.0.1 Web Console QA E2E Suite', () => {
     const contrastBtn = page.locator('button', { hasText: /Contrast|คอนทราสต์/i }).first();
     if (await contrastBtn.isVisible({ timeout: 3_000 }).catch(() => false)) {
       await contrastBtn.click();
+      const selectedTheme = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+      expect(selectedTheme).toBeTruthy();
       await page.reload();
-      const themeAttr = await page.evaluate(() => document.documentElement.getAttribute('data-theme'));
-      expect(themeAttr).toBeTruthy();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.getAttribute('data-theme')))
+        .toBe(selectedTheme);
     }
 
     // TC-WEB-026: Mobile viewport bottom nav & sidebar drawer Escape
@@ -205,13 +210,23 @@ test.describe('v2.0.1 Web Console QA E2E Suite', () => {
     const mobileNav = page.locator('nav[aria-label="Mobile navigation"], nav[aria-label="เมนูนำทางมือถือ"]');
     await expect(mobileNav).toBeVisible();
 
-    // TC-WEB-027: Check demoToolsEnabled gating consistency against /api/capabilities
-    const capsRes = await page.request.get('/api/capabilities');
-    if (capsRes.ok()) {
-      const caps = (await capsRes.json()) as { demoToolsEnabled?: boolean };
-      if (caps.demoToolsEnabled === false) {
-        await expect(page.locator('button[aria-label="Attack Simulator"], button[aria-label="จำลองการโจมตี"]')).toHaveCount(0);
-      }
+    // TC-WEB-027: Check demoToolsEnabled gating consistency against /api/status
+    const statusRes = await page.request.get('/api/status');
+    expect(statusRes.ok()).toBe(true);
+    const statusBody = (await statusRes.json()) as { demoToolsEnabled?: unknown };
+    expect(typeof statusBody.demoToolsEnabled).toBe('boolean');
+
+    const opsBtn = page.locator('button[aria-label="Operations"], button[aria-label="เครื่องมือปฏิบัติการ"]').first();
+    await expect(opsBtn).toBeVisible();
+    await opsBtn.click();
+
+    const simulateItem = page.locator('button[role="menuitem"]', {
+      hasText: /Simulate Attack \(Red-Team\)|จำลองการโจมตี \(Red-Team\)/,
+    });
+    if (statusBody.demoToolsEnabled === false) {
+      await expect(simulateItem).toHaveCount(0);
+    } else {
+      await expect(simulateItem).toBeVisible();
     }
   });
 });

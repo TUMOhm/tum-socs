@@ -143,8 +143,10 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
         <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
           {t.chartTitle}
         </h2>
-        <div role="status" aria-live="polite" className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <span
+            role="status"
+            aria-live="polite"
             className={`stamp ${
               currentScore === null
                 ? ''

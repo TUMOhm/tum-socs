@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { formatTimeOnly, formatTimestamp } from '../../utils/dateFormat';
 import {
   AlertTriangle,
@@ -92,6 +92,23 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
   const [frameworksLoading, setFrameworksLoading] = useState(false);
   const [frameworksError, setFrameworksError] = useState<string | null>(null);
   const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(null);
+  const tabRefs = useRef<Partial<Record<ComplianceTab, HTMLButtonElement | null>>>({});
+  const complianceTabs: readonly ComplianceTab[] = ['overview', 'policy', 'tester', 'frameworks'];
+
+  const handleComplianceTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, current: ComplianceTab) => {
+    const idx = complianceTabs.indexOf(current);
+    if (idx < 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % complianceTabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + complianceTabs.length) % complianceTabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = complianceTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextTab = complianceTabs[nextIdx];
+    handleTabChange(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const loadFrameworks = useCallback(async () => {
     setFrameworksLoading(true);
@@ -391,10 +408,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5"
         >
           <button
+            ref={(el) => { tabRefs.current.overview = el; }}
+            id="compliance-tab-overview"
             type="button"
             role="tab"
             aria-selected={activeTab === 'overview'}
+            aria-controls="compliance-panel-overview"
+            tabIndex={activeTab === 'overview' ? 0 : -1}
             onClick={() => handleTabChange('overview')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'overview')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'overview'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -406,10 +428,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.policy = el; }}
+            id="compliance-tab-policy"
             type="button"
             role="tab"
             aria-selected={activeTab === 'policy'}
+            aria-controls="compliance-panel-policy"
+            tabIndex={activeTab === 'policy' ? 0 : -1}
             onClick={() => handleTabChange('policy')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'policy')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'policy'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -425,10 +452,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.tester = el; }}
+            id="compliance-tab-tester"
             type="button"
             role="tab"
             aria-selected={activeTab === 'tester'}
+            aria-controls="compliance-panel-tester"
+            tabIndex={activeTab === 'tester' ? 0 : -1}
             onClick={() => handleTabChange('tester')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'tester')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'tester'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -440,10 +472,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.frameworks = el; }}
+            id="compliance-tab-frameworks"
             type="button"
             role="tab"
             aria-selected={activeTab === 'frameworks'}
+            aria-controls="compliance-panel-frameworks"
+            tabIndex={activeTab === 'frameworks' ? 0 : -1}
             onClick={() => handleTabChange('frameworks')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'frameworks')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'frameworks'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -578,7 +615,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 1: OVERVIEW & REGULATORY CHECKLIST                            */}
       {/* ================================================================= */}
       {activeTab === 'overview' && (
-        <div className="space-y-5">
+        <div id="compliance-panel-overview" role="tabpanel" aria-labelledby="compliance-tab-overview" className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)]">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
@@ -633,7 +670,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 2: PDPA & RETENTION POLICY MANAGER (ADMIN)                    */}
       {/* ================================================================= */}
       {activeTab === 'policy' && (
-        <form onSubmit={handleSavePolicy} className="space-y-5">
+        <form id="compliance-panel-policy" role="tabpanel" aria-labelledby="compliance-tab-policy" onSubmit={handleSavePolicy} className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -795,7 +832,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 3: LIVE PDPA REDACTION TESTER & REDACTED EVENTS AUDIT         */}
       {/* ================================================================= */}
       {activeTab === 'tester' && (
-        <div className="space-y-5">
+        <div id="compliance-panel-tester" role="tabpanel" aria-labelledby="compliance-tab-tester" className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -942,7 +979,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
       {/* TAB 4: MULTI-FRAMEWORK COMPLIANCE (PCI DSS v4.0, GDPR, HIPAA, NIST SP 800-53, SOC 2 TSC) */}
       {activeTab === 'frameworks' && (
-        <div className="space-y-4">
+        <div id="compliance-panel-frameworks" role="tabpanel" aria-labelledby="compliance-tab-frameworks" className="space-y-4">
           <section className="dispatch-surface p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
