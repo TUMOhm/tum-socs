@@ -56,6 +56,10 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   const isTh = lang === 'th';
   const drawerRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   // AI tab state
   const [customQuestion, setCustomQuestion] = useState('');
@@ -77,7 +81,11 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   const [createdIncident, setCreatedIncident] = useState<IncidentItem | null>(null);
 
   // Focus management (trap Tab inside modal drawer, close on Escape, restore focus on close)
-  const isOpen = Boolean(mode && selectedEntries.length > 0);
+  const isOpen = Boolean(
+    mode &&
+      selectedEntries.length > 0 &&
+      ((mode === 'ai' && canAnalyze) || (mode === 'incident' && canCreateIncident)),
+  );
   useEffect(() => {
     if (!isOpen) return undefined;
     const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -95,7 +103,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key !== 'Tab') return;
@@ -122,7 +130,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
       window.removeEventListener('keydown', onKeyDown);
       prevFocus?.focus();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   const runAiAnalysis = async () => {
     if (selectedEntries.length === 0 || selectedEntries.length > MAX_AI_SELECTED_EVENTS) return;
@@ -258,7 +266,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-well)] max-h-36 overflow-y-auto">
           <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1.5 flex items-center justify-between">
             <span>{isTh ? 'เหตุการณ์ที่เลือก' : 'Selected Events'}</span>
-            {mode === 'ai' && onOpenFullAi && (
+            {mode === 'ai' && onOpenFullAi && !exceedsAiLimit && (
               <button
                 type="button"
                 onClick={() => onOpenFullAi(selectedEntries)}

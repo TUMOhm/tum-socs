@@ -361,7 +361,7 @@ export interface AnalyzeAttackEventInput {
   requestPath?: string;
   payloadSanitized?: string;
   timestampUtc?: string;
-  category?: number;
+  category?: string;
   tamperProofHash?: string;
 }
 

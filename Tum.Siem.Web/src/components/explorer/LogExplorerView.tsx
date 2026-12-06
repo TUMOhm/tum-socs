@@ -78,6 +78,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSession?.selectedIds ?? []);
   const [drawerMode, setDrawerMode] = useState<ExplorerDrawerMode | null>(null);
+  const handleCloseDrawer = useCallback(() => setDrawerMode(null), []);
 
   const visibleEntries = useMemo(() => result?.items ?? [], [result]);
   const visibleIds = useMemo(() => visibleEntries.map((e) => e.logId), [visibleEntries]);
@@ -670,7 +671,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
           selectedEntries={selectedEntries}
           lang={lang}
           onModeChange={setDrawerMode}
-          onClose={() => setDrawerMode(null)}
+          onClose={handleCloseDrawer}
           canAnalyze={Boolean(onAnalyzeEvents || onAnalyzeEvent)}
           canCreateIncident={Boolean(onCreateIncidents || onCreateIncident)}
           onOpenFullAi={

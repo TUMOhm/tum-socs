@@ -144,15 +144,6 @@ function getSeverityStampClass(severity: string): string {
   return '';
 }
 
-function toCategoryNumber(category: number | string | undefined): number | undefined {
-  if (typeof category === 'number' && Number.isFinite(category)) return category;
-  if (typeof category === 'string' && category.trim() !== '') {
-    const parsed = Number(category);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 function mapLogEntryToEventInput(ev: TumLogEntry): AnalyzeAttackEventInput {
   return {
     eventName: ev.eventName,
@@ -162,7 +153,7 @@ function mapLogEntryToEventInput(ev: TumLogEntry): AnalyzeAttackEventInput {
     requestPath: ev.requestPath,
     payloadSanitized: ev.payloadSanitized,
     timestampUtc: ev.timestampUtc,
-    category: toCategoryNumber(ev.category),
+    category: ev.category != null ? String(ev.category) : undefined,
     tamperProofHash: ev.tamperProofHash,
   };
 }
@@ -423,8 +414,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
         const multiReq = buildAnalyzeRequestFromEntries(preselectedEvents, lang, customQuestion);
         request.mode = multiReq.mode;
         request.logId = multiReq.logId;
-        request.event = multiReq.event;
         request.events = multiReq.events;
+        request.customQuestion = multiReq.customQuestion;
       } else if (pickedEvent) {
         request.logId = pickedEvent.logId;
         request.event = mapLogEntryToEventInput(pickedEvent);

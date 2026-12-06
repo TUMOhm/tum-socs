@@ -124,7 +124,7 @@ function toAnalyzeInlineEvent(entry: TumLogEntry): AnalyzeAttackEventInput {
     requestPath: entry.requestPath,
     payloadSanitized: entry.payloadSanitized,
     timestampUtc: entry.timestampUtc,
-    category: typeof entry.category === 'number' ? entry.category : undefined,
+    category: entry.category != null ? String(entry.category) : undefined,
     tamperProofHash: entry.tamperProofHash,
   };
 }
@@ -156,7 +156,6 @@ export function buildAnalyzeRequestFromEntries(
   return {
     mode: 'batch',
     logId: primary?.logId,
-    event: baseEvent,
     events: entries.slice(0, MAX_AI_SELECTED_EVENTS).map(toAnalyzeInlineEvent),
     language,
     customQuestion: boundedQuestion,
@@ -175,6 +174,13 @@ export function clearExplorerSessionState(): void {
 export function saveExplorerSessionState(snapshot: ExplorerSessionSnapshot): void {
   try {
     if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (
+      window.localStorage &&
+      !window.localStorage.getItem('tum_siem_token') &&
+      !window.localStorage.getItem('tum_siem_user')
+    ) {
+      return;
+    }
     window.sessionStorage.setItem(EXPLORER_STATE_STORAGE_KEY, JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota or sandbox errors
