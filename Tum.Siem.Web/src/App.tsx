@@ -4,6 +4,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
+import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { CommandPalette } from './components/layout/CommandPalette';
@@ -337,6 +338,18 @@ export const App: React.FC = () => {
     window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
   }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const timeoutMs = resolveIdleTimeoutMs(import.meta.env.VITE_IDLE_TIMEOUT_MINUTES as string | undefined);
+    return startIdleSessionMonitor({
+      timeoutMs,
+      onIdle: () => {
+        clearAuthSessionStorage();
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+      },
+    });
+  }, [user]);
   const [isSimulatorOpen, setIsSimulatorOpen] = useState<boolean>(false);
   const [isDatasetOpen, setIsDatasetOpen] = useState<boolean>(false);
   const [isCyberRangeOpen, setIsCyberRangeOpen] = useState<boolean>(false);

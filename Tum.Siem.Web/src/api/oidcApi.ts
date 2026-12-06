@@ -14,6 +14,8 @@ import type {
   UserProfile,
 } from '../types/auth';
 
+const SHARED_ACTIVITY_STORAGE_KEY = 'tum_siem_last_activity_ms';
+
 export const OAUTH2_CLIENT_ID = 'tum-siem-web';
 export const OAUTH2_DEFAULT_SCOPE = 'openid profile roles permissions offline_access';
 
@@ -143,7 +145,10 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
+export function persistOAuth2Session(
+  tokenResponse: OAuth2TokenResponse,
+  recordInitialActivity = false
+): void {
   expiryNotified = false;
   localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
   if (tokenResponse.refresh_token) {
@@ -159,6 +164,13 @@ export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
   if (tokenResponse.user) {
     localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
   }
+  if (recordInitialActivity) {
+    try {
+      localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // storage unavailable
+    }
+  }
 }
 
 let sessionEpoch = 0;
@@ -170,6 +182,11 @@ export function clearAuthSessionStorage(notify = false): void {
   localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   localStorage.removeItem(USER_STORAGE_KEY);
+  try {
+    localStorage.removeItem(SHARED_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // storage unavailable
+  }
   if (notify && !expiryNotified && typeof window !== 'undefined') {
     expiryNotified = true;
     window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
@@ -339,7 +356,7 @@ export async function loginWithOAuth2Pkce(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(tokenRes);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
@@ -362,7 +379,7 @@ export async function exchangeAuthorizationCode(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(res);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
