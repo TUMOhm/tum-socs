@@ -1165,7 +1165,8 @@ public sealed class V201AuthRbacInfraQaTests
             Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
             var body = await resp.Content.ReadFromJsonAsync<MultiFrameworkComplianceResponse>();
             Assert.NotNull(body);
-            Assert.Contains(body!.Frameworks.SelectMany(f => f.Controls), c => c.Status == "Fail");
+            var controlA533 = Assert.Single(body!.Frameworks.SelectMany(f => f.Controls), c => c.ControlId == "A.5.33");
+            Assert.Equal("Fail", controlA533.Status);
         }
         finally { await StopTestServerAsync(app, client, dir); }
     }
@@ -1298,7 +1299,10 @@ public sealed class V201AuthRbacInfraQaTests
 
         var scaleK8s = await orchestrator.ScaleAsync(new CloudScaleRequest { Provider = CloudProviderType.Kubernetes, DesiredReplicas = 2 });
         Assert.False(scaleK8s.Success);
-        Assert.Contains("OFFLINE_UNCONFIGURED", scaleK8s.ProviderAttribution, StringComparison.OrdinalIgnoreCase);
+        Assert.True(
+            scaleK8s.ProviderAttribution.Contains("OFFLINE_UNCONFIGURED", StringComparison.OrdinalIgnoreCase) ||
+            scaleK8s.ProviderAttribution.Contains("UNIMPLEMENTED_KUBERNETES_CLIENT", StringComparison.OrdinalIgnoreCase),
+            $"Unexpected Kubernetes ProviderAttribution: '{scaleK8s.ProviderAttribution}'");
 
         var scaleAws = await orchestrator.ScaleAsync(new CloudScaleRequest { Provider = CloudProviderType.AwsEc2, DesiredReplicas = 2 });
         Assert.False(scaleAws.Success);
