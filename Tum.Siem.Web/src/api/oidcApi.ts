@@ -146,6 +146,8 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
 }
 
 const SAFE_TOKEN_RE = /^[A-Za-z0-9._~+/=:-]{1,8192}$/;
+const SAFE_PROFILE_FIELD_RE = /^[\p{L}\p{M}\p{N} _.,:@/()[\]+-]{0,256}$/u;
+const SAFE_PROFILE_DISALLOW_RE = /[^\p{L}\p{M}\p{N} _.,:@/()[\]+-]/gu;
 
 function stripControlChars(value: string): string {
   let out = '';
@@ -156,6 +158,14 @@ function stripControlChars(value: string): string {
     }
   }
   return out;
+}
+
+function sanitizeProfileText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const cleaned = stripControlChars(value).replace(SAFE_PROFILE_DISALLOW_RE, '').slice(0, maxLen);
+  return SAFE_PROFILE_FIELD_RE.test(cleaned) ? cleaned : '';
 }
 
 export function validateStorageToken(token: unknown): string | null {
@@ -170,23 +180,20 @@ export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null
     return null;
   }
   const candidate = user as Record<string, unknown>;
-  if (typeof candidate.username !== 'string') {
-    return null;
-  }
-  const username = stripControlChars(candidate.username).trim().slice(0, 256);
-  if (!username) {
+  const username = sanitizeProfileText(candidate.username, 256).trim();
+  if (!username || !SAFE_PROFILE_FIELD_RE.test(username)) {
     return null;
   }
   const sanitized: UserProfile = {
     username,
-    fullName: typeof candidate.fullName === 'string' ? stripControlChars(candidate.fullName).slice(0, 256) : '',
-    role: typeof candidate.role === 'string' ? stripControlChars(candidate.role).slice(0, 128) : '',
-    department: typeof candidate.department === 'string' ? stripControlChars(candidate.department).slice(0, 128) : '',
+    fullName: sanitizeProfileText(candidate.fullName, 256),
+    role: sanitizeProfileText(candidate.role, 128),
+    department: sanitizeProfileText(candidate.department, 128),
   };
   if (Array.isArray(candidate.permissions)) {
     sanitized.permissions = candidate.permissions
       .filter((p): p is string => typeof p === 'string')
-      .map((p) => stripControlChars(p).slice(0, 128))
+      .map((p) => sanitizeProfileText(p, 128))
       .filter(Boolean);
   }
   return sanitized;

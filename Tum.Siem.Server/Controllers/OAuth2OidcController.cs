@@ -103,8 +103,8 @@ public sealed class OAuth2OidcController : ControllerBase
     [ProducesResponseType(typeof(OAuth2TokenResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(OAuth2ErrorResponse), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> Token(
-        CancellationToken cancellationToken = default,
-        [FromHeader(Name = "Authorization")] string? authorizationHeader = null)
+        [FromHeader(Name = "Authorization")] string? authorizationHeader = null,
+        CancellationToken cancellationToken = default)
     {
         SetNoStoreHeaders();
 
@@ -138,14 +138,11 @@ public sealed class OAuth2OidcController : ControllerBase
     [HttpGet("/oauth2/userinfo")]
     [ProducesResponseType(typeof(OidcUserInfoResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(OAuth2ErrorResponse), StatusCodes.Status401Unauthorized)]
-    public IActionResult UserInfo()
+    public IActionResult UserInfo([FromHeader(Name = "Authorization")] string? authorizationHeader = null)
     {
         SetNoStoreHeaders();
 
-        string? authHeader = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
-            ? authValues.FirstOrDefault()
-            : null;
-        OidcTokenPrincipal? principal = _oidcProvider.ValidateAccessToken(authHeader);
+        OidcTokenPrincipal? principal = _oidcProvider.ValidateAccessToken(authorizationHeader);
 
         if (principal == null && User?.Identity?.IsAuthenticated == true)
         {
