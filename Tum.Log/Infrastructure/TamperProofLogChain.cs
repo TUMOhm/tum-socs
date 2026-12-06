@@ -87,6 +87,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <summary>Diagnostics: fsynced append batches so far (entries / batches = average group-commit size).</summary>
         public long SealedBatchCount => Volatile.Read(ref _sealedBatchCount);
 
+        /// <summary>True when startup recovered chain state from a sealed daily checkpoint instead of scanning from genesis.</summary>
+        public bool UsedFastSeekCheckpointOnStartup { get; private set; }
+
         /// <summary>
         /// Initializes a new instance of the <see cref="TamperProofLogChain"/> class.
         /// </summary>
@@ -759,38 +762,342 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         /// <summary>
-        /// Restores the chain head and the recent window from disk. Streams the files so start-up memory
-        /// is bounded by <see cref="TumLogOptions.RecentEntryCacheSize"/>, not by ledger size. Does not verify;
+        /// Restores the chain head and the recent window from disk. Uses sealed daily checkpoints
+        /// (<c>.checkpoint.json</c>) to fast-seek past completed historical ledger files in O(1),
+        /// falling back to streaming from genesis when no valid checkpoint exists. Does not verify;
         /// corruption stays detectable through <see cref="VerifyChainIntegrityAsync"/>.
         /// </summary>
         private void LoadPersistedLedgerFromDisk()
         {
-            foreach (string file in GetLedgerFilesInOrder())
+            var files = GetLedgerFilesInOrder().ToList();
+            if (files.Count == 0)
             {
-                using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
-                using var reader = new StreamReader(fs, Encoding.UTF8);
+                return;
+            }
 
-                string? line;
-                while ((line = reader.ReadLine()) != null)
+            int startIndex = 0;
+            for (int i = files.Count - 1; i >= 0; i--)
+            {
+                if (TryLoadValidCheckpoint(files[i], out var checkpoint))
                 {
-                    if (string.IsNullOrWhiteSpace(line))
-                    {
-                        continue;
-                    }
+                    _lastBlockHash = checkpoint.LastBlockHash;
+                    _currentMerkleRoot = checkpoint.CurrentMerkleRoot;
+                    _totalEntryCount = checkpoint.TotalEntryCount;
+                    UsedFastSeekCheckpointOnStartup = true;
+                    startIndex = i + 1;
 
-                    var entry = TryParse(line);
-                    if (entry != null)
+                    // Warm recent entries backwards from the checkpointed file and earlier files if needed.
+                    if (startIndex >= files.Count - 1)
                     {
-                        _lastBlockHash = entry.TamperProofHash;
-                        _currentMerkleRoot = entry.MerkleRoot;
-                        _totalEntryCount++;
-                        AddToRecentWindow(entry);
+                        WarmRecentWindowFromHistory(files, i, _recentCapacity);
                     }
-                    else
+                    break;
+                }
+            }
+
+            for (int i = startIndex; i < files.Count; i++)
+            {
+                string file = files[i];
+                bool fileCorrupted = false;
+                long fileLength;
+
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
+                using (var reader = new StreamReader(fs, Encoding.UTF8))
+                {
+                    fileLength = fs.Length;
+                    string? line;
+                    while ((line = reader.ReadLine()) != null)
                     {
-                        _startupCorruptionDetected = true;
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        var entry = TryParse(line);
+                        if (entry != null)
+                        {
+                            _lastBlockHash = entry.TamperProofHash;
+                            _currentMerkleRoot = entry.MerkleRoot;
+                            _totalEntryCount++;
+                            AddToRecentWindow(entry);
+                        }
+                        else
+                        {
+                            fileCorrupted = true;
+                            _startupCorruptionDetected = true;
+                        }
                     }
                 }
+
+                // Seal completed prior-day files so future restarts fast-seek past them in O(1).
+                if (!fileCorrupted && i < files.Count - 1)
+                {
+                    TryWriteCheckpoint(file, fileLength, _lastBlockHash, _currentMerkleRoot, _totalEntryCount);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Writes <c>.checkpoint.json</c> files for any completed historical ledger files (all files prior to the active file)
+        /// that do not already have a valid matching checkpoint. Returns the number of checkpoints written.
+        /// </summary>
+        public int SealCompletedDayCheckpoints()
+        {
+            lock (_lock)
+            {
+                var files = GetLedgerFilesInOrder().ToList();
+                if (files.Count <= 1)
+                {
+                    return 0;
+                }
+
+                int lastCompletedIndex = files.Count - 2;
+                int startIndex = 0;
+                string prevHash = GenesisHash;
+                string merkleRoot = GenesisHash;
+                long totalCount = 0;
+
+                for (int i = lastCompletedIndex; i >= 0; i--)
+                {
+                    if (TryLoadValidCheckpoint(files[i], out var cp))
+                    {
+                        prevHash = cp.LastBlockHash;
+                        merkleRoot = cp.CurrentMerkleRoot;
+                        totalCount = cp.TotalEntryCount;
+                        startIndex = i + 1;
+                        break;
+                    }
+                }
+
+                int written = 0;
+                for (int i = startIndex; i <= lastCompletedIndex; i++)
+                {
+                    string file = files[i];
+                    bool fileCorrupted = false;
+                    long fileLength;
+
+                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
+                    using (var reader = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        fileLength = fs.Length;
+                        string? line;
+                        while ((line = reader.ReadLine()) != null)
+                        {
+                            if (string.IsNullOrWhiteSpace(line))
+                            {
+                                continue;
+                            }
+
+                            var entry = TryParse(line);
+                            if (entry != null)
+                            {
+                                prevHash = entry.TamperProofHash;
+                                merkleRoot = entry.MerkleRoot;
+                                totalCount++;
+                            }
+                            else
+                            {
+                                fileCorrupted = true;
+                            }
+                        }
+                    }
+
+                    if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
+                    {
+                        written++;
+                    }
+                }
+
+                return written;
+            }
+        }
+
+        private readonly record struct LedgerCheckpointData(
+            string LedgerFileName,
+            long FileLengthBytes,
+            string LastBlockHash,
+            string CurrentMerkleRoot,
+            long TotalEntryCount);
+
+        private static string GetCheckpointPath(string ledgerFilePath) => ledgerFilePath + ".checkpoint.json";
+
+        private static string ComputeCheckpointIntegrityHash(
+            string ledgerFileName,
+            long fileLengthBytes,
+            string lastBlockHash,
+            string currentMerkleRoot,
+            long totalEntryCount)
+        {
+            string canonical = FormattableString.Invariant(
+                $"v1|{ledgerFileName}|{fileLengthBytes}|{lastBlockHash}|{currentMerkleRoot}|{totalEntryCount}");
+            byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(canonical));
+            return Convert.ToHexString(digest);
+        }
+
+        private static bool TryLoadValidCheckpoint(string ledgerFilePath, out LedgerCheckpointData checkpoint)
+        {
+            checkpoint = default;
+            string checkpointPath = GetCheckpointPath(ledgerFilePath);
+            if (!File.Exists(checkpointPath) || !File.Exists(ledgerFilePath))
+            {
+                return false;
+            }
+
+            try
+            {
+                long actualFileLength = new FileInfo(ledgerFilePath).Length;
+                string expectedFileName = Path.GetFileName(ledgerFilePath);
+                byte[] jsonBytes = File.ReadAllBytes(checkpointPath);
+                using var doc = JsonDocument.Parse(jsonBytes);
+                var root = doc.RootElement;
+
+                if (!root.TryGetProperty("schemaVersion", out var vEl) || vEl.GetInt32() != 1)
+                    return false;
+                if (!root.TryGetProperty("ledgerFileName", out var nameEl) || nameEl.GetString() != expectedFileName)
+                    return false;
+                if (!root.TryGetProperty("fileLengthBytes", out var lenEl) || lenEl.GetInt64() != actualFileLength)
+                    return false;
+
+                string? lastHash = root.TryGetProperty("lastBlockHash", out var lhEl) ? lhEl.GetString() : null;
+                string? merkle = root.TryGetProperty("currentMerkleRoot", out var mrEl) ? mrEl.GetString() : null;
+                if (string.IsNullOrEmpty(lastHash) || string.IsNullOrEmpty(merkle))
+                    return false;
+                if (!root.TryGetProperty("totalEntryCount", out var cntEl))
+                    return false;
+                long totalCount = cntEl.GetInt64();
+                if (totalCount < 0)
+                    return false;
+
+                string? integrity = root.TryGetProperty("checkpointIntegrityHash", out var ihEl) ? ihEl.GetString() : null;
+                string expectedIntegrity = ComputeCheckpointIntegrityHash(expectedFileName, actualFileLength, lastHash, merkle, totalCount);
+                if (!string.Equals(integrity, expectedIntegrity, StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                checkpoint = new LedgerCheckpointData(expectedFileName, actualFileLength, lastHash, merkle, totalCount);
+                return true;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or FormatException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        private static bool TryWriteCheckpoint(
+            string ledgerFilePath,
+            long fileLengthBytes,
+            string lastBlockHash,
+            string currentMerkleRoot,
+            long totalEntryCount)
+        {
+            string ledgerFileName = Path.GetFileName(ledgerFilePath);
+            string integrity = ComputeCheckpointIntegrityHash(ledgerFileName, fileLengthBytes, lastBlockHash, currentMerkleRoot, totalEntryCount);
+            string checkpointPath = GetCheckpointPath(ledgerFilePath);
+            string tempPath = checkpointPath + ".tmp";
+
+            try
+            {
+                using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                using (var writer = new Utf8JsonWriter(fs, new JsonWriterOptions { Indented = true }))
+                {
+                    writer.WriteStartObject();
+                    writer.WriteNumber("schemaVersion", 1);
+                    writer.WriteString("ledgerFileName", ledgerFileName);
+                    writer.WriteNumber("fileLengthBytes", fileLengthBytes);
+                    writer.WriteString("lastBlockHash", lastBlockHash);
+                    writer.WriteString("currentMerkleRoot", currentMerkleRoot);
+                    writer.WriteNumber("totalEntryCount", totalEntryCount);
+                    writer.WriteString("checkpointIntegrityHash", integrity);
+                    writer.WriteEndObject();
+                    writer.Flush();
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tempPath, checkpointPath, overwrite: true);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        private void WarmRecentWindowFromHistory(IReadOnlyList<string> files, int upToIndex, int maxEntries)
+        {
+            if (maxEntries <= 0 || upToIndex < 0)
+            {
+                return;
+            }
+
+            var collected = new List<TumLogEntry>();
+            for (int idx = upToIndex; idx >= 0 && collected.Count < maxEntries; idx--)
+            {
+                int remaining = maxEntries - collected.Count;
+                var fileTail = ReadLastEntriesFromFile(files[idx], remaining);
+                if (fileTail.Count > 0)
+                {
+                    collected.InsertRange(0, fileTail);
+                }
+            }
+
+            int skip = Math.Max(0, collected.Count - maxEntries);
+            for (int i = skip; i < collected.Count; i++)
+            {
+                AddToRecentWindow(collected[i]);
+            }
+        }
+
+        private static List<TumLogEntry> ReadLastEntriesFromFile(string filePath, int maxEntries)
+        {
+            if (maxEntries <= 0 || !File.Exists(filePath))
+            {
+                return new List<TumLogEntry>();
+            }
+
+            long fileLength = new FileInfo(filePath).Length;
+            long windowBytes = Math.Max(65_536L, Math.Min((long)maxEntries, 4096L) * 2048L);
+
+            while (true)
+            {
+                long offset = Math.Max(0L, fileLength - windowBytes);
+                var entries = new List<TumLogEntry>();
+
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
+                {
+                    fs.Seek(offset, SeekOrigin.Begin);
+                    using var reader = new StreamReader(fs, Encoding.UTF8);
+
+                    if (offset > 0)
+                    {
+                        _ = reader.ReadLine(); // discard partial first line after mid-file seek
+                    }
+
+                    string? line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        var entry = TryParse(line);
+                        if (entry != null)
+                        {
+                            entries.Add(entry);
+                        }
+                    }
+                }
+
+                if (entries.Count >= maxEntries || offset == 0)
+                {
+                    if (entries.Count > maxEntries)
+                    {
+                        entries.RemoveRange(0, entries.Count - maxEntries);
+                    }
+                    return entries;
+                }
+
+                // Expand window if fewer than maxEntries fit (e.g. very large payload > 65 KB).
+                windowBytes *= 4;
             }
         }
 

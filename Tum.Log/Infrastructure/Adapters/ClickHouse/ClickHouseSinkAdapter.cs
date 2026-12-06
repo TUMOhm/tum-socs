@@ -243,6 +243,20 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
                 indexResponse.EnsureSuccessStatusCode();
 
+                using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
+                var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
+                if (!ttlResponse.IsSuccessStatusCode)
+                {
+                    string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    bool noExistingTtl = _options.RetentionDays <= 0 &&
+                        (ttlError.Contains("Table doesn't have any table TTL expression", StringComparison.OrdinalIgnoreCase) ||
+                         ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase));
+                    if (!noExistingTtl)
+                    {
+                        ttlResponse.EnsureSuccessStatusCode();
+                    }
+                }
+
                 _isInitialized = true;
                 _logger.LogInformation("ClickHouse table '{Database}.{TableName}' successfully initialized",
                     _options.Database, _options.TableName);
@@ -263,7 +277,33 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 return 0;
             }
 
-            await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(batch), cancellationToken).ConfigureAwait(false);
+            // ClickHouse rejects a single INSERT spanning > max_partitions_per_insert_block (default 100)
+            // when PARTITION BY toYYYYMMDD(timestamp) is active. Split into chunks of <= 50 distinct UTC days
+            // only when needed so normal single-day/multi-day batches still execute as one INSERT.
+            const int maxDaysPerInsert = 50;
+            var distinctDays = new HashSet<DateTime>();
+            var chunk = new List<TumLogEntry>(batch.Count);
+
+            for (int i = 0; i < batch.Count; i++)
+            {
+                var entry = batch[i];
+                var day = entry.TimestampUtc.UtcDateTime.Date;
+                if (!distinctDays.Contains(day) && distinctDays.Count >= maxDaysPerInsert)
+                {
+                    await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+                    chunk.Clear();
+                    distinctDays.Clear();
+                }
+
+                distinctDays.Add(day);
+                chunk.Add(entry);
+            }
+
+            if (chunk.Count > 0)
+            {
+                await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+            }
+
             return batch.Count;
         }
 
@@ -283,7 +323,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             ValidateIdentifier(table, nameof(table));
             ValidateTransportSecurity(_options);
             string insertQuery = $"INSERT INTO {_options.Database}.{table} FORMAT JSONEachRow";
-            string requestUrl = $"{_options.EndpointUri.TrimEnd('/')}/?query={Uri.EscapeDataString(insertQuery)}" +
+            string requestUrl = $"{_options.EndpointUri.TrimEnd('/')}/?query={Uri.EscapeDataString(insertQuery)}&max_partitions_per_insert_block=1000" +
                 (deduplicationToken == null ? string.Empty : $"&insert_deduplication_token={Uri.EscapeDataString(deduplicationToken)}");
 
             using var content = new StringContent(rows, Encoding.UTF8, "application/json");
@@ -336,6 +376,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// </remarks>
         public string GetSchemaDefinitionSql()
         {
+            string ttlClause = _options.RetentionDays > 0
+                ? $"\nTTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE"
+                : string.Empty;
+
             return $@"CREATE TABLE IF NOT EXISTS {_options.Database}.{_options.TableName} (
     log_id String,
     timestamp DateTime64(3, 'UTC'),
@@ -362,8 +406,8 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
     attributes Map(String, String),
     INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (timestamp, log_id);";
+PARTITION BY toYYYYMMDD(timestamp)
+ORDER BY (timestamp, log_id){ttlClause};";
         }
 
         /// <summary>Adds the <c>attributes</c> column to a table created by an earlier version.</summary>
@@ -378,6 +422,12 @@ ORDER BY (timestamp, log_id);";
         /// </summary>
         public string GetPayloadIndexMigrationSql()
             => $"ALTER TABLE {_options.Database}.{_options.TableName} ADD INDEX IF NOT EXISTS payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4;";
+
+        /// <summary>Updates the table-level TTL on an existing ClickHouse table to match <see cref="ClickHouseSinkOptions.RetentionDays"/>.</summary>
+        public string GetRetentionMigrationSql()
+            => _options.RetentionDays > 0
+                ? $"ALTER TABLE {_options.Database}.{_options.TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE;"
+                : $"ALTER TABLE {_options.Database}.{_options.TableName} REMOVE TTL;";
 
         /// <summary>
         /// Formats a batch of log entries into newline-delimited ClickHouse JSONEachRow format

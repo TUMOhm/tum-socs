@@ -43,6 +43,7 @@ public sealed class TenantClickHouse
             Password = _options.Password,
             BatchSize = _options.BatchSize,
             FlushIntervalMs = _options.FlushIntervalMs,
+            RetentionDays = _options.RetentionDays,
             AutoCreateSchema = _options.AutoCreateSchema,
             IsEnabled = _options.IsEnabled,
             AllowInsecureTransport = _options.AllowInsecureTransport,
