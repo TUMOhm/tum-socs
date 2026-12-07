@@ -663,7 +663,7 @@
                 eventName: type === 'normal' ? 'SYNTHETIC.HTTP.REQUEST' : 'SYNTHETIC.HTTP.EXPLOIT',
                 category: type === 'normal' ? 1 : 2,
                 severity: type === 'normal' ? 'Information' : 'Critical',
-                clientIp: type === 'sqli' ? '185.220.101.5' : (type === 'prompt-injection' ? '198.51.100.88' : '203.0.113.10'),
+                clientIp: type === 'sqli' ? '192.0.2.5' : (type === 'prompt-injection' ? '198.51.100.88' : '203.0.113.10'),
                 requestPath: type === 'sqli' ? '/login' : (type === 'prompt-injection' ? '/api/mcp' : '/catalog'),
                 payloadSanitized: type === 'sqli'
                     ? '[SYNTHETIC_TEST_EVENT] POST /login user=admin UNION SELECT null, password FROM users--'

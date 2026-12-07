@@ -28,7 +28,11 @@ function callbackUrl(baseUrl, callbackPath) {
   if (!CALLBACK_PATH.test(String(callbackPath ?? ''))) {
     throw new Error(`Not a TUM-OpenSIEM callback path: ${callbackPath}`);
   }
-  return String(baseUrl).replace(/\/+$/, '') + callbackPath;   // keeps a reverse-proxy prefix in baseUrl
+  let normalized = String(baseUrl);
+  while (normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized + callbackPath;   // keeps a reverse-proxy prefix in baseUrl
 }
 
 module.exports = { sign, verify, callbackUrl };

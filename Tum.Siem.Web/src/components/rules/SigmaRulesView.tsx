@@ -72,7 +72,7 @@ const SANDBOX_PRESETS: SandboxPreset[] = [
     id: 'powershell',
     label: 'PowerShell Encoded',
     eventName: 'PROCESS.CREATE',
-    clientIp: '10.20.4.18',
+    clientIp: '192.0.2.18',
     httpMethod: '',
     requestPath: '/winrm/exec',
     severity: 'Error',

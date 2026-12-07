@@ -498,7 +498,18 @@ public sealed class SyslogListenerService : BackgroundService
                 continue;
             }
 
-            if (!_connectionSlots.Wait(0))
+            bool acquired;
+            try
+            {
+                acquired = await _connectionSlots.WaitAsync(0, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                socket.Dispose();
+                return;
+            }
+
+            if (!acquired)
             {
                 _logger.LogWarning("Syslog TCP connection from {Peer} rejected: {Max} concurrent connections reached.",
                     socket.RemoteEndPoint, _options.MaxTcpConnections);

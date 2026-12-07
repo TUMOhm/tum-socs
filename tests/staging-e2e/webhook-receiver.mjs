@@ -7,7 +7,7 @@
 
 import http from 'node:http';
 
-const PORT = parseInt(process.env.WEBHOOK_PORT || '8099', 10);
+const PORT = Number.parseInt(process.env.WEBHOOK_PORT || '8099', 10);
 const MAX_CAPTURED = 500;
 const MAX_BODY_BYTES = 1024 * 1024;
 const captured = [];

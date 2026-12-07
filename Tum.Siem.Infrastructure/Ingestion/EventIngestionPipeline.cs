@@ -91,7 +91,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         var otSnapshot = SnapshotOtIdentity(entry);
         // 1. Process log through TUMLog Core first (PII masking, Inbound threat detection, WORM Merkle chaining)
         // ISO-27001 guarantee: 100% of logs are committed to immutable WORM storage before downstream sampling.
-        var processed = await _engine.LogAsync(entry);
+        var processed = await _engine.LogAsync(entry, cancellationToken);
         if (otSnapshot != null)
         {
             _otLock?.RecordRecentTelemetry(_tenants?.TenantId, otSnapshot);
@@ -157,7 +157,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             }
         }
 
-        var started = _engine.LogMany(toSeal.Select(i => entries[i]).ToList());
+        var started = _engine.LogMany(toSeal.Select(i => entries[i]).ToList(), cancellationToken);
         for (int k = 0; k < toSeal.Count; k++)
         {
             sealing[toSeal[k]] = started[k];

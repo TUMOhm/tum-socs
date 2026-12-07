@@ -52,18 +52,18 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
 
     private static readonly HashSet<string> BlockedMetadataHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "169.254.169.254",
-        "169.254.170.2",
+        OutboundHttpSecurity.AwsIpv4ImdsAddress.ToString(),
+        OutboundHttpSecurity.AwsEcsMetadataAddress.ToString(),
         "metadata.google.internal",
         "metadata.goog",
-        "fd00:ec2::254"
+        OutboundHttpSecurity.AwsIpv6ImdsAddress.ToString()
     };
 
     private static readonly IPAddress[] BlockedMetadataIps =
     {
-        IPAddress.Parse("169.254.169.254"),
-        IPAddress.Parse("169.254.170.2"),
-        IPAddress.Parse("fd00:ec2::254")
+        OutboundHttpSecurity.AwsIpv4ImdsAddress,
+        OutboundHttpSecurity.AwsEcsMetadataAddress,
+        OutboundHttpSecurity.AwsIpv6ImdsAddress
     };
 
     internal sealed record PersistedAlertChannel

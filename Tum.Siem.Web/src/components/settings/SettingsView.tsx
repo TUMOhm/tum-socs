@@ -1447,6 +1447,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           onClick={() => setEditingUser(null)}
         >
           <div
+            role="presentation"
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
           >

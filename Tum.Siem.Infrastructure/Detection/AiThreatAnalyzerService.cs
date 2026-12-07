@@ -449,7 +449,12 @@ public sealed class AiThreatAnalyzerService : IAiThreatAnalyzerService
         List<SanitizedTelemetryEvent> sanitizedEvents = await CollectAndSanitizeEventsAsync(request, mode, cancellationToken).ConfigureAwait(false);
         var quarantinedFields = new List<string>();
         var originalEvents = sanitizedEvents;
-        sanitizedEvents = sanitizedEvents.Select(e => QuarantineInjectedFields(e, quarantinedFields)).ToList();
+        var inspectedEvents = new List<SanitizedTelemetryEvent>(sanitizedEvents.Count);
+        foreach (var e in sanitizedEvents)
+        {
+            inspectedEvents.Add(QuarantineInjectedFields(e, quarantinedFields));
+        }
+        sanitizedEvents = inspectedEvents;
         if (quarantinedFields.Count > 0)
         {
             await RaiseQuarantineAlertAsync(originalEvents, sanitizedEvents, quarantinedFields, cancellationToken).ConfigureAwait(false);
@@ -1033,7 +1038,7 @@ public sealed class AiThreatAnalyzerService : IAiThreatAnalyzerService
         string endpoint = ResolveCompletionEndpoint(config.Provider, config.BaseUrl, config.Model);
 
         // Bound concurrent upstream calls (token/billing exhaustion): fail fast instead of queueing.
-        if (!_providerSlots.Wait(0, CancellationToken.None))
+        if (!await _providerSlots.WaitAsync(0, CancellationToken.None).ConfigureAwait(false))
         {
             throw new AiProviderUpstreamException(
                 503,
@@ -1157,7 +1162,7 @@ public sealed class AiThreatAnalyzerService : IAiThreatAnalyzerService
                 throw new AiProviderUpstreamException(502, $"AI provider response exceeds the {maxBytes}-byte limit.", isLimit: true);
             }
 
-            buffer.Write(chunk, 0, read);
+            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
         }
 
         // Same decoding ReadAsStringAsync did: the declared charset (UTF-8 if absent or unknown), and a byte-order

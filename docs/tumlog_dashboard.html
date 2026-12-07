@@ -745,7 +745,7 @@
                 badge: "badge-audit",
                 corrId: "corr_9b4e1822a10",
                 route: "/api/v1/customers/profile",
-                ip: "203.144.144.1",
+                ip: "203.0.113.1",
                 payload: "Customer profile queried: Citizen ID 1-XXXX-XXXXX-XX-1 (Modulo-11 masked)",
                 sinks: "LocalWorm, Syslog"
             },
@@ -765,7 +765,7 @@
                 badge: "badge-leak",
                 corrId: "corr_1028ba491a0",
                 route: "/api/v1/billing/invoice",
-                ip: "171.96.12.8",
+                ip: "198.51.100.8",
                 payload: "Outbound leak prevented: Database syntax error and PAN 4111-XXXX-XXXX-1111 concealed",
                 sinks: "LocalWorm, S3ObjectLock"
             },
@@ -775,7 +775,7 @@
                 badge: "badge-audit",
                 corrId: "corr_4401bb22f81",
                 route: "/api/v1/auth/thaid/callback",
-                ip: "180.180.20.9",
+                ip: "198.51.100.9",
                 payload: "User authenticated via ThaID OpenID Connect assertion",
                 sinks: "LocalWorm, Syslog"
             },
@@ -785,7 +785,7 @@
                 badge: "badge-biz",
                 corrId: "corr_331002aa11e",
                 route: "/api/v1/payments/checkout",
-                ip: "192.168.1.104",
+                ip: "192.0.2.104",
                 payload: "Payment 4,500 THB processed successfully via PromptPay QR",
                 sinks: "LocalWorm, Syslog, S3ObjectLock"
             }

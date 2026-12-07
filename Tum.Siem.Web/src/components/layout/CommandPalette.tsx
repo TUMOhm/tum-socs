@@ -150,6 +150,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={handleClose}
     >
       <div
+        role="presentation"
         className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[4px] shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}

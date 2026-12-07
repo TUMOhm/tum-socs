@@ -178,7 +178,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   }, []);
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
+    void navigator.clipboard.writeText(text).catch(() => {});
     setCopiedHash(text);
     setTimeout(() => setCopiedHash(null), 2000);
   };
