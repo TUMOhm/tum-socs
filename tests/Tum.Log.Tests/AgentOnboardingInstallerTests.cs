@@ -53,9 +53,9 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
             new EnrollAgentRequest { Hostname = "edge-node-01", AgentGroup = "web-servers", OsPlatform = "linux" },
             "https://siem.example.org");
 
-        Assert.StartsWith("curl -fsSL \"https://siem.example.org/api/agents/install.sh?token=", res.LinuxInstallCommand);
+        Assert.StartsWith("curl -fsSL --proto '=https' --tlsv1.2 \"https://siem.example.org/api/agents/install.sh?token=", res.LinuxInstallCommand);
         Assert.EndsWith("| sudo bash", res.LinuxInstallCommand);
-        Assert.StartsWith("irm \"https://siem.example.org/api/agents/install.ps1?token=", res.WindowsInstallCommand);
+        Assert.Contains("irm \"https://siem.example.org/api/agents/install.ps1?token=", res.WindowsInstallCommand);
         Assert.EndsWith("| iex", res.WindowsInstallCommand);
         Assert.Equal(clock.GetUtcNow().AddMinutes(15), res.BootstrapExpiresAtUtc);
 
@@ -113,14 +113,20 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("SecurityProtocolType]::Tls12", psScript);
         Assert.Contains("Get-FileHash -Path $TmpBin -Algorithm SHA256", psScript);
         Assert.Contains("appsettings.json", psScript);
+        Assert.Contains("icacls $ConfigDir", psScript);
         Assert.Contains("icacls $ConfigPath", psScript);
         Assert.Contains("schtasks /Create", psScript);
+        Assert.Contains("Set-ScheduledTask", psScript);
         Assert.Contains("LASTEXITCODE", psScript);
         Assert.Contains("--once", psScript);
         Assert.Contains(winEnroll.Agent.AgentId, psScript);
         Assert.Contains(winEnroll.EnrollmentToken, psScript);
 
         Assert.Null(svc.RedeemInstallScript(winToken, "windows", "https://siem.example.org"));
+
+        Assert.Throws<ArgumentException>(() => svc.EnrollAgent(
+            new EnrollAgentRequest { Hostname = "insecure-node", OsPlatform = "linux" },
+            "http://siem.example.org"));
     }
 
     [Fact]
