@@ -4,14 +4,14 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { AttackGraphData } from '../../types/siem.ts';
+import type { AttackGraphData } from '../../Tum.Siem.Web/src/types/siem.ts';
 import {
   buildSphericalArcPath,
   buildThreatMapOrigins,
   classifyNodeAttackCategory,
   PROVINCE_ZOOM_THRESHOLD,
   shouldShowProvinceLayer,
-} from './threatMapUtils.ts';
+} from '../../Tum.Siem.Web/src/components/dashboard/threatMapUtils.ts';
 
 test('shouldShowProvinceLayer activates at semantic zoom threshold', () => {
   assert.equal(shouldShowProvinceLayer(1), false);

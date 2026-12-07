@@ -15,7 +15,7 @@ public sealed class GeoIpOptions
 
     public string? DatabasePath { get; set; }
     public string? AsnDatabasePath { get; set; }
-    public double OrgLatitude { get; set; } = 13.7563;
-    public double OrgLongitude { get; set; } = 100.5018;
+    public double? OrgLatitude { get; set; }
+    public double? OrgLongitude { get; set; }
     public string OrgLabel { get; set; } = "TUM-OpenSIEM";
 }

@@ -33,6 +33,6 @@ public sealed class AttackGraphResponseDto
     public List<AttackGraphNode> Nodes { get; init; } = [];
     public List<AttackGraphEdge> Edges { get; init; } = [];
     public bool GeoAvailable { get; init; }
-    public GeoPointDto OrgLocation { get; init; } = new("TUM-OpenSIEM", 13.7563, 100.5018);
+    public GeoPointDto? OrgLocation { get; init; }
     public Dictionary<string, AttackGraphGeoDto> NodeGeo { get; init; } = new(StringComparer.Ordinal);
 }

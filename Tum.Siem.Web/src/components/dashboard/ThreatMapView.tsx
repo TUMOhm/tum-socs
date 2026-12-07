@@ -91,15 +91,18 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
   );
   const showProvinces = shouldShowProvinceLayer(view.scale);
 
+  const orgLocation = data?.orgLocation;
   const orgPoint = useMemo(() => {
-    const lon = data?.orgLocation?.longitude ?? 100.5018;
-    const lat = data?.orgLocation?.latitude ?? 13.7563;
+    if (!orgLocation) return null;
+    const { latitude, longitude, label } = orgLocation;
+    const xy = projection([longitude, latitude]);
+    if (!xy) return null;
     return {
-      lonLat: [lon, lat] as [number, number],
-      xy: projection([lon, lat]) ?? [MAP_W / 2, MAP_H / 2],
-      label: data?.orgLocation?.label ?? 'TUM-OpenSIEM',
+      lonLat: [longitude, latitude] as [number, number],
+      xy,
+      label,
     };
-  }, [data?.orgLocation, projection]);
+  }, [orgLocation, projection]);
 
   const zoomAt = (factor: number, cx = MAP_W / 2, cy = MAP_H / 2) => {
     setView((v) => {
@@ -253,31 +256,35 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
                 </path>
               ))}
 
-            {/* Great-Circle Attack Arcs */}
-            {summary.located.map((item) => {
-              const lon = item.geo.longitude!;
-              const lat = item.geo.latitude!;
-              const arcPath = buildSphericalArcPath([lon, lat], orgPoint.lonLat, (line) => pathGen(line));
-              if (!arcPath) return null;
-              const col = sevColor(item.node.riskLevel);
-              return (
-                <path
-                  key={`arc-${item.node.id}`}
-                  d={arcPath}
-                  fill="none"
-                  stroke={col}
-                  strokeWidth={1.6 / Math.sqrt(view.scale)}
-                  strokeDasharray={`${5 / Math.sqrt(view.scale)} ${4 / Math.sqrt(view.scale)}`}
-                  opacity={0.78}
-                />
-              );
-            })}
+            {/* Great-Circle Attack Arcs (only when deployment configures OrgLocation) */}
+            {orgPoint &&
+              summary.located.map((item) => {
+                const lon = item.geo.longitude!;
+                const lat = item.geo.latitude!;
+                const arcPath = buildSphericalArcPath([lon, lat], orgPoint.lonLat, (line) => pathGen(line));
+                if (!arcPath) return null;
+                const col = sevColor(item.node.riskLevel);
+                return (
+                  <path
+                    key={`arc-${item.node.id}`}
+                    d={arcPath}
+                    fill="none"
+                    stroke={col}
+                    strokeWidth={1.6 / Math.sqrt(view.scale)}
+                    strokeDasharray={`${5 / Math.sqrt(view.scale)} ${4 / Math.sqrt(view.scale)}`}
+                    opacity={0.78}
+                  />
+                );
+              })}
 
             {/* Organization SOC Anchor */}
-            <g transform={`translate(${orgPoint.xy[0]} ${orgPoint.xy[1]})`}>
-              <circle r={7 / Math.sqrt(view.scale)} fill="var(--state-verified)" fillOpacity={0.22} stroke="var(--state-verified)" strokeWidth={1.5 / view.scale} />
-              <circle r={3 / Math.sqrt(view.scale)} fill="var(--state-verified)" />
-            </g>
+            {orgPoint && (
+              <g transform={`translate(${orgPoint.xy[0]} ${orgPoint.xy[1]})`}>
+                <title>{orgPoint.label}</title>
+                <circle r={7 / Math.sqrt(view.scale)} fill="var(--state-verified)" fillOpacity={0.22} stroke="var(--state-verified)" strokeWidth={1.5 / view.scale} />
+                <circle r={3 / Math.sqrt(view.scale)} fill="var(--state-verified)" />
+              </g>
+            )}
 
             {/* Attacker Geo Pins */}
             {summary.located.map((item) => {

@@ -84,12 +84,16 @@ public sealed class DashboardController : ControllerBase
             }
         }
 
+        var orgLocation = _geoOptions.OrgLatitude.HasValue && _geoOptions.OrgLongitude.HasValue
+            ? new GeoPointDto(_geoOptions.OrgLabel, _geoOptions.OrgLatitude.Value, _geoOptions.OrgLongitude.Value)
+            : null;
+
         return Ok(new AttackGraphResponseDto
         {
             Nodes = graph.Nodes,
             Edges = graph.Edges,
             GeoAvailable = _geoIp?.IsAvailable ?? false,
-            OrgLocation = new GeoPointDto(_geoOptions.OrgLabel, _geoOptions.OrgLatitude, _geoOptions.OrgLongitude),
+            OrgLocation = orgLocation,
             NodeGeo = nodeGeo,
         });
     }

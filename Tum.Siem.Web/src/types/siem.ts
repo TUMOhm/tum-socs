@@ -72,7 +72,7 @@ export interface AttackGraphData {
   nodes: AttackGraphNode[];
   edges: AttackGraphEdge[];
   geoAvailable?: boolean;
-  orgLocation?: GeoPoint;
+  orgLocation?: GeoPoint | null;
   nodeGeo?: Record<string, AttackGraphNodeGeo>;
 }
 

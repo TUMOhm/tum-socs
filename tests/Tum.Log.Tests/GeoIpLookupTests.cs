@@ -145,7 +145,8 @@ public class GeoIpLookupTests
         var dto = Assert.IsType<AttackGraphResponseDto>(ok.Value);
 
         Assert.True(dto.GeoAvailable);
-        Assert.Equal("Bangkok SOC", dto.OrgLocation.Label);
+        Assert.NotNull(dto.OrgLocation);
+        Assert.Equal("Bangkok SOC", dto.OrgLocation!.Label);
         Assert.Equal(3, dto.Nodes.Count);
         Assert.Single(dto.Edges);
         Assert.True(dto.NodeGeo.ContainsKey("185.220.101.4"));
