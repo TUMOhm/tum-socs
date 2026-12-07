@@ -853,7 +853,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            {isTh ? 'Related Log IDs' : 'Related Log IDs'}
+                            Related Log IDs
                           </span>
                           {inc.relatedLogIds.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">

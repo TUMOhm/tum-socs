@@ -709,40 +709,42 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <div className="divide-y divide-[var(--border-hairline)]">
               {(policy?.pdpaRules ?? []).map((rule) => {
                 const isChecked = Boolean(draft[rule.key as keyof UpdateCompliancePolicyPayload]);
+                const inputId = `pdpa-rule-${rule.key}`;
                 return (
-                  <label
+                  <div
                     key={rule.key}
-                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
                       draft.enableAutoPiiMasking
                         ? 'hover:bg-[var(--bg-elevated)]/50'
                         : 'opacity-50'
                     }`}
                   >
-                    <div className="flex items-start gap-3 min-w-0">
+                    <label htmlFor={inputId} className="flex items-start gap-3 min-w-0 cursor-pointer">
                       <input
+                        id={inputId}
                         type="checkbox"
                         checked={isChecked}
                         disabled={!draft.enableAutoPiiMasking || !canWriteCompliance}
                         onChange={() => toggleDraftKey(rule.key)}
                         className="accent-[var(--accent-dispatch)] w-4 h-4 mt-0.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                      <span className="min-w-0 block">
+                        <span className="block text-xs font-semibold text-[var(--ink-primary)]">
                           {rule.nameTh}{' '}
                           <span className="text-[var(--ink-muted)] font-normal">({rule.nameEn})</span>
-                        </div>
-                        <div className="text-[11px] font-tabular text-[var(--ink-secondary)] mt-0.5">
+                        </span>
+                        <span className="block text-[11px] font-tabular text-[var(--ink-secondary)] mt-0.5">
                           {isTh ? 'อัลกอริทึม' : 'Algorithm'}: {rule.algorithm}
-                        </div>
-                      </div>
-                    </div>
+                        </span>
+                      </span>
+                    </label>
 
                     <div className="pl-7 sm:pl-0 flex items-center gap-2 shrink-0">
                       <code className="px-2 py-0.5 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--state-verified)]">
                         {rule.maskExample}
                       </code>
                     </div>
-                  </label>
+                  </div>
                 );
               })}
             </div>

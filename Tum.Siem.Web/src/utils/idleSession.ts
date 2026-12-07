@@ -56,7 +56,7 @@ export function startIdleSessionMonitor({
   const persistShared = (ms: number) => {
     try {
       const existing = readShared();
-      const existingNum = existing === null ? NaN : Number(existing);
+      const existingNum = existing === null ? Number.NaN : Number(existing);
       if (Number.isFinite(existingNum) && existingNum >= ms) {
         lastSharedWriteMs = existingNum;
         return;
@@ -71,7 +71,7 @@ export function startIdleSessionMonitor({
 
   const currentStart = now();
   const initialSharedRaw = readShared();
-  const initialSharedNum = initialSharedRaw === null ? NaN : Number(initialSharedRaw);
+  const initialSharedNum = initialSharedRaw === null ? Number.NaN : Number(initialSharedRaw);
   const hasValidInitialShared = Number.isFinite(initialSharedNum) && initialSharedNum > 0;
   if (hasValidInitialShared && isIdleExpired(initialSharedNum, currentStart, timeoutMs)) {
     onIdle();
