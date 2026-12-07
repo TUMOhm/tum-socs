@@ -74,7 +74,7 @@ public class AgentNativeReadersTests
         try
         {
             // First run: read two entries and commit, which persists the cursor to disk.
-            var first = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, _) =>
+            var first = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, _, _) =>
                 ([JournalLine("c1", "one"), JournalLine("c2", "two")], 0));
             Assert.Equal(2, first.PollNewEvents().Count);
             first.CommitCheckpoints();
@@ -82,7 +82,7 @@ public class AgentNativeReadersTests
             // Restart: the reader loads c2 from disk, journalctl rejects it (journal rotated), and the reader falls
             // back to the tail instead of returning nothing forever.
             var calls = new List<string?>();
-            var restarted = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, cursor) =>
+            var restarted = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, cursor, _) =>
             {
                 calls.Add(cursor);
                 return cursor is null ? ([JournalLine("c9", "after rotation")], 0) : ([], 1);
@@ -102,10 +102,28 @@ public class AgentNativeReadersTests
     }
 
     [Fact]
+    public void JournaldReader_SeedsItsStartPositionWithoutThePriorityFilter()
+    {
+        var calls = new List<(string? Cursor, string? Priority)>();
+        var reader = new SystemdJournaldReader(priority: "err", runJournalctl: (_, cursor, priority) =>
+        {
+            calls.Add((cursor, priority));
+            // Only an info-level entry exists yet: under -p err journalctl would return nothing.
+            return priority is null ? ([JournalLine("c5", "routine", priority: "6")], 0) : ([], 0);
+        });
+
+        reader.SeedAtEnd();
+        reader.PollNewEvents();
+
+        Assert.Equal("c5", reader.CommittedCursor);
+        Assert.Equal([((string?)null, (string?)null), ("c5", "err")], calls);
+    }
+
+    [Fact]
     public void JournaldReader_RereadsABatchTheServerDidNotAccept()
     {
         var calls = new List<string?>();
-        var reader = new SystemdJournaldReader(runJournalctl: (_, cursor) =>
+        var reader = new SystemdJournaldReader(runJournalctl: (_, cursor, _) =>
         {
             calls.Add(cursor);
             return cursor switch

@@ -18,7 +18,7 @@
 ---
 
 ## 2. Windows Self-Contained Deployment (`win-x64`) — `PARTIAL`
-- **Endpoint Agent: native Windows Event Log.** `Tum.Siem.Agent` reads `Security`, `System`, `Application` and Sysmon channels directly (no NXLog or other forwarder needed) and resumes from a saved EventRecordID after a restart. See [Log Ingestion](docs/features/LOG_INGESTION.md#1-ingestion-paths) for settings.
+- **Endpoint Agent: native Windows Event Log.** `Tum.Siem.Agent` reads `Security`, `System`, `Application` and Sysmon channels directly (no NXLog or other forwarder needed) and, with `TUM_CURSOR_STATE_DIR` set, resumes from a saved EventRecordID after a restart (unset, it starts at the newest event). See [Log Ingestion](docs/features/LOG_INGESTION.md#1-ingestion-paths) for settings.
 - **Recommended Deployment:** Run the Docker Compose Appliance (`docker compose up -d` on port `5200`, after exporting a strong `CLICKHOUSE_PASSWORD` per [README Quick Start](README.md#quick-start)) or run via .NET 8 SDK (`dotnet run --project Tum.Siem.Server --launch-profile Tum.Siem.Server`).
 - **Self-Contained Binary Build (without `PublishAot`):** `Tum.Siem.Server` compiles with `.NET 8.0`; `DuckDB.NET.Data.Full` and `Npgsql` do not currently support server-wide `PublishAot=true`:
   ```powershell
@@ -28,7 +28,7 @@
 ---
 
 ## 3. Linux Deployment (Ubuntu / Debian / RHEL) — `IMPLEMENTED`
-- **Endpoint Agent: native systemd-journald.** On distributions that no longer write `/var/log/syslog` (Ubuntu 22/24, Debian 12, RHEL 9), `Tum.Siem.Agent` reads the journal through `journalctl`, filtered by unit (`TUM_JOURNALD_UNITS`) and priority (`TUM_JOURNALD_PRIORITY`, e.g. `warning` or `err..warning`), and resumes from a saved cursor. See [Log Ingestion](docs/features/LOG_INGESTION.md#1-ingestion-paths) for settings.
+- **Endpoint Agent: native systemd-journald.** On distributions that no longer write `/var/log/syslog` (Ubuntu 22/24, Debian 12, RHEL 9), `Tum.Siem.Agent` reads the journal through `journalctl`, filtered by unit (`TUM_JOURNALD_UNITS`) and priority (`TUM_JOURNALD_PRIORITY`, e.g. `warning` or `err..warning`), and, with `TUM_CURSOR_STATE_DIR` set, resumes from a saved cursor after a restart (unset, it starts at the newest entry). See [Log Ingestion](docs/features/LOG_INGESTION.md#1-ingestion-paths) for settings.
 - **Production Container Image:** Built from `Dockerfile` (`mcr.microsoft.com/dotnet/aspnet:8.0-bookworm-slim` multi-stage build running as non-root user `tumsiem`), listening on HTTP `:5200` and Syslog UDP/TCP `:5514`.
 - **Self-Contained Linux Runtime:**
   ```bash
