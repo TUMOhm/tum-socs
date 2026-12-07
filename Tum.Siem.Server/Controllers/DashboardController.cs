@@ -4,9 +4,13 @@
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Dashboard;
+using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Server.DTOs;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Dashboard;
-using Tum.Siem.Domain.Authorization;
 
 namespace Tum.Siem.Server.Controllers;
 
@@ -17,10 +21,17 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class DashboardController : ControllerBase
 {
     private readonly IThreatAnalyticsEngine _analytics;
+    private readonly IGeoIpLookupPort? _geoIp;
+    private readonly GeoIpOptions _geoOptions;
 
-    public DashboardController(IThreatAnalyticsEngine analytics)
+    public DashboardController(
+        IThreatAnalyticsEngine analytics,
+        IGeoIpLookupPort? geoIp = null,
+        IOptions<GeoIpOptions>? geoOptions = null)
     {
         _analytics = analytics ?? throw new ArgumentNullException(nameof(analytics));
+        _geoIp = geoIp;
+        _geoOptions = geoOptions?.Value ?? new GeoIpOptions();
     }
 
     /// <summary>
@@ -41,11 +52,45 @@ public sealed class DashboardController : ControllerBase
     /// <param name="limit">Max correlated nodes to fetch.</param>
     [Authorize(Policy = SiemPermissions.RadarRead)]
     [HttpGet("attack-graph")]
-    [ProducesResponseType(typeof(AttackGraphData), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(AttackGraphResponseDto), StatusCodes.Status200OK)]
     public IActionResult GetAttackGraph([FromQuery] int? limit)
     {
         var graph = _analytics.GetAttackGraph(limit ?? 50);
-        return Ok(graph);
+        var nodeGeo = new Dictionary<string, AttackGraphGeoDto>(StringComparer.Ordinal);
+        if (_geoIp is not null)
+        {
+            foreach (var node in graph.Nodes)
+            {
+                if (!string.Equals(node.Type, "AttackerIp", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var ipCandidate = string.IsNullOrWhiteSpace(node.Label) ? node.Id : node.Label;
+                var loc = _geoIp.Lookup(ipCandidate);
+                if (loc is not null)
+                {
+                    nodeGeo[node.Id] = new AttackGraphGeoDto(
+                        loc.CountryIso,
+                        loc.CountryName,
+                        loc.Province,
+                        loc.City,
+                        loc.Latitude,
+                        loc.Longitude,
+                        loc.Asn,
+                        loc.IsPrivateIp);
+                }
+            }
+        }
+
+        return Ok(new AttackGraphResponseDto
+        {
+            Nodes = graph.Nodes,
+            Edges = graph.Edges,
+            GeoAvailable = _geoIp?.IsAvailable ?? false,
+            OrgLocation = new GeoPointDto(_geoOptions.OrgLabel, _geoOptions.OrgLatitude, _geoOptions.OrgLongitude),
+            NodeGeo = nodeGeo,
+        });
     }
 
     /// <summary>

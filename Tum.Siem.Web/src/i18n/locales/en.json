@@ -415,6 +415,7 @@
   "attackGraphLayout": "Layout",
   "attackGraphKillChain": "Kill chain",
   "attackGraphRadial": "Radial",
+  "attackGraphThreatMap": "Threat map",
   "attackGraphNodeTypes": "Node types",
   "attackGraphMinRisk": "Min risk",
   "attackGraphFindNode": "Find node",
