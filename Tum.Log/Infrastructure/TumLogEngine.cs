@@ -189,7 +189,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 if (!string.IsNullOrEmpty(entry.PayloadSanitized))
                 {
-                    var (sanitized, detections) = _piiSanitizer.SanitizeText(entry.PayloadSanitized);
+                    string payload = entry.PayloadSanitized;
+                    if (_options.MaskSecretsAndPasswords)
+                    {
+                        payload = RedactSensitiveKvInPayload(payload, out int kvRedacted);
+                        if (kvRedacted > 0)
+                        {
+                            entry.PiiRedactedCount += kvRedacted;
+                            inboundPiiFound = true;
+                        }
+                    }
+
+                    var (sanitized, detections) = _piiSanitizer.SanitizeText(payload);
                     entry.PayloadSanitized = sanitized;
                     entry.PiiRedactedCount += detections.Count;
                     entry.RedactedDetails.AddRange(detections);
@@ -401,6 +412,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
             return filtered.AsReadOnly();
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)\s*=\s*)[^\s\t;|]+",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static string RedactSensitiveKvInPayload(string text, out int count)
+        {
+            int hits = 0;
+            string result = SensitivePayloadKvRegex.Replace(text, _ =>
+            {
+                hits++;
+                return "[REDACTED]";
+            });
+            count = hits;
+            return result;
         }
 
         private static bool IsSensitiveAttributeKey(string key)

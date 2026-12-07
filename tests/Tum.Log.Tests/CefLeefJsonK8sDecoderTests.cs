@@ -255,6 +255,11 @@ public sealed class CefLeefJsonK8sDecoderTests
             Assert.NotNull(entry.Attributes);
             Assert.Equal("[REDACTED]", entry.Attributes!["password"]);
             Assert.Equal("[REDACTED]", entry.Attributes["auth.apiKey"]);
+
+            DecodedLogResult leefWithSecret = _pipeline.Decode("LEEF:1.0|Vendor|Prod|1.0|AUTH|src=192.0.2.9\tpassword=hunter2\trequest=/api/v1/status");
+            TumLogEntry leefEntry = await engine.LogAsync(leefWithSecret.ToTumLogEntry("leef-secret-test"));
+            Assert.DoesNotContain("hunter2", leefEntry.PayloadSanitized);
+            Assert.Contains("/api/v1/status", leefEntry.PayloadSanitized);
         }
         finally
         {
