@@ -93,12 +93,12 @@ $releaseTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ"
 $manifestJson = @"
 {
   "name": "tum-opensiem-appliance-offline",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "releaseDate": "$releaseTimestamp",
   "description": "TUM-OpenSIEM Enterprise Appliance Offline Bundle",
   "components": {
     "tum-siem-appliance": {
-      "image": "tum-trust/tum-opensiem:2.0.0",
+      "image": "ghcr.io/tumohm/tum-opensiem:2.0.1",
       "runtime": "dotnet-8.0-aspnet-bookworm-slim",
       "ports": ["5200:5200", "514:5514/udp", "514:5514/tcp"],
       "binary": "server/Tum.Siem.Server"
