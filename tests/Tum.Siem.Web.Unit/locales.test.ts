@@ -2,12 +2,12 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-// Run with: npm run test:unit. tsc already fails on a key missing from a locale; this also catches extra and empty keys.
+// Run with: npm run test:unit (from Tum.Siem.Web). tsc already fails on a key missing from a locale; this also catches extra and empty keys.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 
-const dir = new URL('./locales/', import.meta.url);
+const dir = new URL('../../Tum.Siem.Web/src/i18n/locales/', import.meta.url);
 const load = (file: string): Record<string, unknown> => JSON.parse(readFileSync(new URL(file, dir), 'utf8'));
 const reference = load('en.json');
 const referenceKeys = Object.keys(reference).sort();

@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 // UI copy lives in locales/<lang>.json. en.json is the key source of truth: every other locale is typed
-// against it, so a key missing from th.json fails `tsc -b`, and translations.test.ts fails on extra or empty keys.
+// against it, so a key missing from th.json fails `tsc -b`, and tests/Tum.Siem.Web.Unit/locales.test.ts fails on extra or empty keys.
 // To add a language: add locales/<lang>.json, then add it to Language and to `translations` below.
 import en from './locales/en.json' with { type: 'json' };
 import th from './locales/th.json' with { type: 'json' };
