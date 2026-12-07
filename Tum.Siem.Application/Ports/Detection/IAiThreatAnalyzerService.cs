@@ -22,8 +22,15 @@ public interface IAiThreatAnalyzerService
     /// <summary>
     /// Validates and atomically persists updated AI provider configuration.
     /// </summary>
+    /// <param name="actor">Authenticated operator recorded as the change author.</param>
     Task<AiProviderConfigResponse> UpdateConfigAsync(
         UpdateAiProviderConfigRequest request,
+        CancellationToken cancellationToken)
+        => UpdateConfigAsync(request, null, cancellationToken);
+
+    Task<AiProviderConfigResponse> UpdateConfigAsync(
+        UpdateAiProviderConfigRequest request,
+        string? actor = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -37,7 +44,22 @@ public interface IAiThreatAnalyzerService
     /// Analyzes a single event or recent batch of sanitized security events using the configured AI provider.
     /// Fails closed when no AI provider is enabled/configured.
     /// </summary>
+    /// <param name="actor">Authenticated operator recorded in the analysis history.</param>
     Task<AiThreatAnalysisResponse> AnalyzeAsync(
         AnalyzeAttackRequest request,
+        CancellationToken cancellationToken)
+        => AnalyzeAsync(request, null, cancellationToken);
+
+    Task<AiThreatAnalysisResponse> AnalyzeAsync(
+        AnalyzeAttackRequest request,
+        string? actor = null,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Asks the configured model to turn an analyst's hunt question into event-query DSL, answered as JSON
+    /// (<c>dslQuery</c>, <c>fromUtc</c>, <c>toUtc</c>, <c>category</c>, <c>limit</c>). Returns the model's raw text:
+    /// the caller must validate it (PromptQueryValidator) before running anything.
+    /// </summary>
+    Task<string> ProposeHuntQueryAsync(string question, DateTimeOffset nowUtc, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This analyzer cannot translate hunt questions.");
 }

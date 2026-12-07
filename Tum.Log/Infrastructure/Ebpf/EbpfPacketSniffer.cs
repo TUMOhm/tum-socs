@@ -25,6 +25,31 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
     {
         private readonly Queue<(DateTime Timestamp, int Port)> _synEvents = new();
         private readonly object _gate = new();
+        private DateTime _newest;
+        private DateTime _reported = DateTime.MinValue;
+
+        public bool IdleBefore(DateTime cutoff)
+        {
+            lock (_gate)
+            {
+                return _newest < cutoff;
+            }
+        }
+
+        /// <summary>True at most once per window for this source, so an ongoing scan streams one alert, not one per SYN.</summary>
+        public bool TryMarkReported(DateTime timestamp, TimeSpan window)
+        {
+            lock (_gate)
+            {
+                if (_reported != DateTime.MinValue && timestamp - _reported < window)
+                {
+                    return false;
+                }
+
+                _reported = timestamp;
+                return true;
+            }
+        }
 
         public bool RecordSynAndCheckScan(DateTime timestamp, int dstPort, TimeSpan window, int distinctPortThreshold, int totalSynThreshold)
         {
@@ -39,6 +64,10 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
                 }
 
                 _synEvents.Enqueue((effectiveTs, dstPort));
+                if (effectiveTs > _newest)
+                {
+                    _newest = effectiveTs;
+                }
 
                 if (_synEvents.Count >= totalSynThreshold)
                 {
@@ -68,6 +97,9 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
     private readonly ITumRingBufferIngestor? _ringBuffer;
     private readonly ConcurrentDictionary<string, SynSourceTracker> _synTrackers = new(StringComparer.Ordinal);
 
+    private long _trackerSweepTicks;
+    private long _untrackedSynSources;
+    private long _ringBufferRejected;
     private long _totalPacketsCaptured;
     private long _totalBytesCaptured;
     private long _tcpPackets;
@@ -76,6 +108,7 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
     private long _synScansDetected;
     private long _dnsQueriesExtracted;
     private bool _isRunning;
+    private KernelProbeHost? _kernel;
 
     public bool IsRunning => _isRunning;
 
@@ -86,17 +119,34 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
     }
 
     /// <inheritdoc />
-    public ValueTask StartAsync(CancellationToken cancellationToken = default)
+    public async ValueTask StartAsync(CancellationToken cancellationToken = default)
     {
         _isRunning = true;
-        return ValueTask.CompletedTask;
+        if (_options.EnableKernelProbes && _kernel == null)
+        {
+            var kernel = new KernelProbeHost(KernelProbeScripts.PacketScript, line =>
+            {
+                // Every received packet is analysed, but only scan alerts are streamed: per-packet RingBuffer entries
+                // would include the SIEM's own traffic (ledger write -> network reply -> ledger write).
+                if (KernelProbeScripts.ParsePacketLine(line) is { } packet && IngestPacket(packet.Frame, DateTime.UtcNow, streamEveryPacket: false) is { } ev)
+                {
+                    ev.InterfaceName = packet.Interface;
+                }
+            }, _options.BpftracePath);
+            _kernel = kernel;
+            await kernel.StartAsync(TimeSpan.FromSeconds(15), cancellationToken).ConfigureAwait(false);   // false: Status says why; analysis still works
+        }
     }
 
     /// <inheritdoc />
-    public ValueTask StopAsync(CancellationToken cancellationToken = default)
+    public async ValueTask StopAsync(CancellationToken cancellationToken = default)
     {
+        if (Interlocked.Exchange(ref _kernel, null) is { } kernel)
+        {
+            await kernel.StopAsync().ConfigureAwait(false);
+        }
+
         _isRunning = false;
-        return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -108,12 +158,22 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
         UdpPackets = Interlocked.Read(ref _udpPackets),
         IcmpPackets = Interlocked.Read(ref _icmpPackets),
         SynScansDetected = Interlocked.Read(ref _synScansDetected),
-        DnsQueriesExtracted = Interlocked.Read(ref _dnsQueriesExtracted)
+        DnsQueriesExtracted = Interlocked.Read(ref _dnsQueriesExtracted),
+        UntrackedSynSources = Interlocked.Read(ref _untrackedSynSources),
+        RingBufferRejected = Interlocked.Read(ref _ringBufferRejected),
+        KernelProbeStatus = _kernel?.Status ?? (_options.EnableKernelProbes ? "not started" : "disabled"),
+        KernelEventsReceived = _kernel?.Received ?? 0,
+        KernelEventsLost = _kernel?.Lost ?? 0,
+        KernelEventsPerSecond = _kernel?.EventsPerSecond ?? 0
     };
 
     /// <inheritdoc />
-    public EbpfPacketEvent? IngestPacket(byte[] rawPacketBytes, DateTime timestamp)
+    public EbpfPacketEvent? IngestPacket(byte[] rawPacketBytes, DateTime timestamp) => IngestPacket(rawPacketBytes, timestamp, streamEveryPacket: true);
+
+    /// <summary>Analyses one frame; with <paramref name="streamEveryPacket"/> false (kernel probes) only scan alerts reach the RingBuffer, once per source per window.</summary>
+    public EbpfPacketEvent? IngestPacket(byte[] rawPacketBytes, DateTime timestamp, bool streamEveryPacket)
     {
+        bool streamScan = false;
         if (rawPacketBytes == null || rawPacketBytes.Length < 14) return null;
 
         Interlocked.Increment(ref _totalPacketsCaptured);
@@ -170,11 +230,19 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
             // Detect SYN Scan via sliding-window threshold (>= 10 distinct dst ports or >= 20 SYNs without ACK)
             if ((flagsByte & 0x02) != 0 && (flagsByte & 0x10) == 0)
             {
-                var tracker = _synTrackers.GetOrAdd(srcIp, static _ => new SynSourceTracker());
-                if (tracker.RecordSynAndCheckScan(timestamp, packetEvent.DestinationPort, SynScanWindow, SynScanDistinctPortThreshold, SynScanTotalSynThreshold))
+                DateTime effectiveTs = timestamp == default ? DateTime.UtcNow : timestamp;
+                DateTime idleCutoff = effectiveTs - SynScanWindow;
+                var tracker = BoundedTrackerMap.GetOrAdd(_synTrackers, srcIp, static () => new SynSourceTracker(),
+                    t => t.IdleBefore(idleCutoff), ref _trackerSweepTicks);
+                if (tracker == null)
+                {
+                    Interlocked.Increment(ref _untrackedSynSources);
+                }
+                else if (tracker.RecordSynAndCheckScan(timestamp, packetEvent.DestinationPort, SynScanWindow, SynScanDistinctPortThreshold, SynScanTotalSynThreshold))
                 {
                     packetEvent.IsSynScan = true;
                     Interlocked.Increment(ref _synScansDetected);
+                    streamScan = tracker.TryMarkReported(effectiveTs, SynScanWindow);
                 }
             }
 
@@ -228,7 +296,7 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
         }
 
         // 6. Auto-Stream to RingBuffer
-        if (_options.AutoStreamToRingBuffer && _ringBuffer != null)
+        if (_options.AutoStreamToRingBuffer && _ringBuffer != null && (streamEveryPacket || streamScan))
         {
             var logEntry = new TumLogEntry
             {
@@ -242,7 +310,10 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
                 ApplicationName = "TUMSocs-eBPF"
             };
 
-            _ringBuffer.TryEnqueue(logEntry);
+            if (!_ringBuffer.TryEnqueue(logEntry))
+            {
+                Interlocked.Increment(ref _ringBufferRejected);
+            }
         }
 
         return packetEvent;
@@ -387,7 +458,9 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
 
     public void Dispose()
     {
+        Interlocked.Exchange(ref _kernel, null)?.StopAsync().GetAwaiter().GetResult();
         _isRunning = false;
         _synTrackers.Clear();
+        GC.SuppressFinalize(this);
     }
 }

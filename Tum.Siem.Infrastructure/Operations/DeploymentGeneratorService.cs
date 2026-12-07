@@ -18,7 +18,7 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
         // Sanitize and validate domain name against regex to prevent YAML injection
         if (!string.IsNullOrWhiteSpace(config.DomainName))
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(config.DomainName, @"^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,253}[a-zA-Z0-9]$"))
+            if (!System.Text.RegularExpressions.Regex.IsMatch(config.DomainName, @"^[a-zA-Z0-9][a-zA-Z0-9\.\-]{0,253}[a-zA-Z0-9]$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
             {
                 throw new ArgumentException($"Invalid domain name: '{config.DomainName}'. Domain must contain only alphanumeric characters, dots, and hyphens.");
             }
@@ -49,22 +49,23 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
     {
         ValidateSafeScalar(config.DomainName, nameof(config.DomainName));
         ValidateSafeScalar(config.NtpServerHost, nameof(config.NtpServerHost));
+        ValidateSafeScalar(config.TimeZone, nameof(config.TimeZone));
         ValidateSafeScalar(config.ClickHousePassword, nameof(config.ClickHousePassword));
         ValidateSafeScalar(config.ClickHouseMemoryLimit, nameof(config.ClickHouseMemoryLimit));
 
         if (config.HttpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.HttpPort), "HttpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.HttpPort, "HttpPort must be between 1 and 65535.");
         }
 
         if (config.SyslogUdpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.SyslogUdpPort), "SyslogUdpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.SyslogUdpPort, "SyslogUdpPort must be between 1 and 65535.");
         }
 
         if (config.SyslogTcpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.SyslogTcpPort), "SyslogTcpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.SyslogTcpPort, "SyslogTcpPort must be between 1 and 65535.");
         }
     }
 
@@ -168,7 +169,7 @@ services:
       - TUM_NTP_SERVER_HOST={c.NtpServerHost}
       - TUM_RISK_THRESHOLD=70.0
       - TUM_DEFENSE_MODE=ActiveMitigation
-      - TZ=Asia/Bangkok
+      - TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
     volumes:
       - tum_worm_storage:/app/tum_logs
       - ./rules:/app/rules:ro
@@ -211,6 +212,7 @@ SIEM_SYSLOG_TCP={c.SyslogTcpPort}
 CLICKHOUSE_PASSWORD={c.ClickHousePassword}
 WORM_RETENTION_DAYS={c.WormRetentionDays}
 NTP_SERVER={c.NtpServerHost}
+TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
 ";
         files.Add(new DeploymentFileDto
         {
@@ -455,7 +457,7 @@ services:
       - TUM_NTP_SERVER_HOST={c.NtpServerHost}
       - TUM_SURGE_GOVERNOR_ENABLED=true
       - TUM_SURGE_THRESHOLD_EPS=10000
-      - TZ=Asia/Bangkok
+      - TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
     volumes:
       - tum_worm_storage:/app/tum_logs
       - ./rules:/app/rules:ro

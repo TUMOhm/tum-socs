@@ -13,7 +13,7 @@ namespace Tum.Trust.Security.Tests
 {
     public class ExpandedSigmaRulesIntegrationTests
     {
-        private string FindRulesDirectory()
+        private static string FindRulesDirectory()
         {
             string current = Directory.GetCurrentDirectory();
             for (int i = 0; i < 6; i++)
@@ -126,6 +126,24 @@ namespace Tum.Trust.Security.Tests
             var matches = engine.Evaluate(evasionLog);
             Assert.Single(matches);
             Assert.Equal(rule.Id, matches[0].RuleId);
+        }
+        [Fact]
+        public void Rules_Match_Whatever_The_Event_Name_Once_More_Than_25_Are_Loaded()
+        {
+            static string Rule(string id, string category, string token) =>
+                $"title: {id}\nid: {id}\nlogsource:\n    category: {category}\ndetection:\n    selection:\n        PayloadSanitized|contains: '{token}'\n    condition: selection\n";
+
+            var engine = new SigmaRuleEngine();
+            for (int i = 0; i < 30; i++)
+            {
+                engine.RegisterRule(SigmaRuleParser.ParseYaml(Rule($"filler-{i}", "webserver", $"filler-token-{i}")));
+            }
+
+            engine.RegisterRule(SigmaRuleParser.ParseYaml(Rule("cred-dump", "process_creation", "sekurlsa::logonpasswords")));
+
+            // The event name gives no hint of a process: the rule must still be tested.
+            var matches = engine.Evaluate(new TumLogEntry { EventName = "GENERIC.EVENT", PayloadSanitized = "run sekurlsa::logonpasswords now" });
+            Assert.Equal("cred-dump", Assert.Single(matches).RuleId);
         }
     }
 }

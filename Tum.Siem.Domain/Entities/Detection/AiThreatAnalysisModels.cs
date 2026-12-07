@@ -51,6 +51,14 @@ public sealed record AiProviderConfigResponse
     public bool IsConfigured { get; init; }
     public bool IsLocalEndpoint { get; init; }
     public DateTimeOffset? UpdatedAtUtc { get; init; }
+
+    /// <summary>IP addresses, user principal names / accounts and known host names are replaced by tokens before sending.</summary>
+    public bool PseudonymizeIdentifiers { get; init; } = true;
+
+    /// <summary>The recorded PDPA section 28/29 basis for sending data to a non-local (possibly cross-border) provider.</summary>
+    public string? CrossBorderBasis { get; init; }
+    public string? CrossBorderAttestedBy { get; init; }
+    public DateTimeOffset? CrossBorderAttestedAtUtc { get; init; }
 }
 
 /// <summary>
@@ -64,6 +72,16 @@ public sealed record UpdateAiProviderConfigRequest
     public string Model { get; init; } = string.Empty;
     public string? ApiKey { get; init; }
     public bool ClearApiKey { get; init; }
+
+    /// <summary>Null keeps the current setting.</summary>
+    public bool? PseudonymizeIdentifiers { get; init; }
+
+    /// <summary>
+    /// PDPA section 28/29 basis for a non-local provider (adequacy, appropriate safeguards / BCR, contract or consent
+    /// exception, with a reference). Null keeps the recorded basis; an empty string clears it. Recording one notes who
+    /// and when.
+    /// </summary>
+    public string? CrossBorderBasis { get; init; }
     public int? TimeoutSeconds { get; init; }
     public double? Temperature { get; init; }
     public int? MaxTokens { get; init; }
@@ -108,6 +126,7 @@ public sealed record AnalyzeAttackRequest
     public string Mode { get; init; } = "batch";
     public string? LogId { get; init; }
     public AnalyzeInlineEventDto? Event { get; init; }
+    public IReadOnlyList<AnalyzeInlineEventDto>? Events { get; init; }
     public int RecentLimit { get; init; } = 15;
     public string Language { get; init; } = "th";
     public string? CustomQuestion { get; init; }
@@ -122,9 +141,15 @@ public sealed record AiThreatAnalysisResponse
     public string Model { get; init; } = string.Empty;
     public bool IsLocalEndpoint { get; init; }
     public bool PiiSanitizedBeforeSend { get; init; } = true;
+
+    /// <summary>SHA-256 (hex) of the exact prompt sent (system + user), for audit evidence without storing its content.</summary>
+    public string PromptSha256 { get; init; } = string.Empty;
     public int EventsAnalyzedCount { get; init; }
     public long LatencyMs { get; init; }
     public DateTimeOffset AnalyzedAtUtc { get; init; }
+
+    /// <summary>How many distinct identifiers (IPs, accounts, hosts) were sent as tokens and restored in this answer.</summary>
+    public int PseudonymizedIdentifierCount { get; init; }
     public string Summary { get; init; } = string.Empty;
     public string AttackClassification { get; init; } = "Unknown";
     public string SeverityAssessment { get; init; } = "Unknown";
@@ -132,8 +157,51 @@ public sealed record AiThreatAnalysisResponse
     public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> IndicatorsOfCompromise { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> RecommendedActions { get; init; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Structured containment the model recommends, as pending proposals. Never executed from model output: an analyst
+    /// approves each one (POST /api/containment/proposals/{id}/approve) before anything is dispatched.
+    /// </summary>
+    public IReadOnlyList<ContainmentProposalDto> ContainmentProposals { get; init; } = Array.Empty<ContainmentProposalDto>();
     public string? SuggestedRuleYaml { get; init; }
     public string RawModelOutput { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Telemetry fields withheld from the model as possible indirect prompt injection, as "logId:field (rules)".
+    /// Only the prompt copy is replaced; the sealed WORM/ClickHouse record is unchanged.
+    /// </summary>
+    public IReadOnlyList<string> QuarantinedFields { get; init; } = Array.Empty<string>();
+    /// <summary>Events the model cited for its claims, each checked against the evidence actually sent.</summary>
+    public IReadOnlyList<AiEvidenceReference> EvidenceRefs { get; init; } = Array.Empty<AiEvidenceReference>();
+
+    /// <summary>Indicators the model reported that do not occur in the evidence (removed from <see cref="IndicatorsOfCompromise"/>).</summary>
+    public IReadOnlyList<string> UngroundedIndicators { get; init; } = Array.Empty<string>();
+
+    /// <summary>The model returned more citations than are verified (the rest were not checked): treated as ungrounded.</summary>
+    public bool EvidenceRefsTruncated { get; init; }
+
+    /// <summary>Events with ids were analyzed but the model cited none of them.</summary>
+    public bool EvidenceRefsMissing { get; init; }
+
+    /// <summary>Share of cited events and indicators that check out (null when there was nothing to check).</summary>
+    public double? GroundingRatio { get; init; }
+
+    /// <summary>True when any citation or indicator is not backed by the evidence, or citations are missing.</summary>
+    public bool HasUngroundedClaims { get; init; }
+}
+
+/// <summary>A model citation: the event it relies on, optionally its timestamp, and the claim it supports.</summary>
+public sealed record AiEvidenceReference
+{
+    public string LogId { get; init; } = string.Empty;
+    public DateTimeOffset? TimestampUtc { get; init; }
+    public string Claim { get; init; } = string.Empty;
+
+    /// <summary>The model supplied a timestamp that is not a valid date (an omitted one is fine): never grounded.</summary>
+    public bool TimestampInvalid { get; init; }
+
+    /// <summary>Set by the server: the cited event was in the evidence batch (at the cited time, if one was given).</summary>
+    public bool Grounded { get; init; }
 }
 
 /// <summary>
@@ -173,9 +241,14 @@ public sealed class AiProviderUpstreamException : Exception
 {
     public int StatusCode { get; }
 
-    public AiProviderUpstreamException(int statusCode, string message, Exception? innerException = null)
+    /// <summary>A server-side abuse limit (concurrency or response size), not a provider failure: connectivity tests
+    /// report it with its HTTP status instead of as a failed probe.</summary>
+    public bool IsLimit { get; }
+
+    public AiProviderUpstreamException(int statusCode, string message, Exception? innerException = null, bool isLimit = false)
         : base(message, innerException)
     {
         StatusCode = statusCode;
+        IsLimit = isLimit;
     }
 }

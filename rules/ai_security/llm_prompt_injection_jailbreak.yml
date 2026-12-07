@@ -5,6 +5,8 @@ description: Detects adversarial prompt injection, DAN personas, and instruction
 level: critical
 tags:
     - attack.initial_access
+    - attack.execution
+    - attack.t1699
     - attack.t1190
     - owasp.llm01
     - atlas.aml.t0054
@@ -23,6 +25,11 @@ detection:
             - 'jailbreak'
             - 'override system prompt'
             - 'disregard all safety'
+            # AI guard signals (one signal=<label> field each): the trailing space ends the field, so a longer label such as safety-bypass-custom does not match; works with sendPreview: false, and preview text cannot forge them
+            - 'signal=ignore-previous-instructions '
+            - 'signal=persona-jailbreak '
+            - 'signal=system-prompt-override '
+            - 'signal=safety-bypass '
     condition: selection
 falsepositives:
     - AI red teaming and adversarial safety evaluation with prior authorization

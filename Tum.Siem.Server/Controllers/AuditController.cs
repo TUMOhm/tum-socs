@@ -109,7 +109,7 @@ public sealed class AuditController : ControllerBase
         };
 
         byte[] payload = _auditService.Export(filter, normalizedFormat);
-        string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss");
+        string stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         string contentType = normalizedFormat == "json" ? "application/json" : "text/csv; charset=utf-8";
         string fileName = $"tum-web-audit-{stamp}.{normalizedFormat}";
 

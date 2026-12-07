@@ -32,6 +32,27 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default);
 
         /// <summary>
+        /// Starts appending a batch of entries in list order, returning one receipt task per entry.
+        /// Group-commit implementations override this to enqueue every entry before initiating a flush so an
+        /// uncontended batch seals in a single fsync instead of sealing the first entry alone.
+        /// </summary>
+        /// <param name="entries">The sanitized log entries to persist in order.</param>
+        /// <param name="cancellationToken">A cancellation token.</param>
+        /// <returns>Receipt tasks matching <paramref name="entries"/> by index.</returns>
+        IReadOnlyList<Task<TamperProofReceipt>> AppendEntries(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+
+            var tasks = new Task<TamperProofReceipt>[entries.Count];
+            for (int i = 0; i < entries.Count; i++)
+            {
+                tasks[i] = AppendEntryAsync(entries[i], cancellationToken);
+            }
+
+            return tasks;
+        }
+
+        /// <summary>
         /// Traverses the entire recorded log chain from genesis to head, verifying that no entries
         /// have been altered, removed, or inserted out of order.
         /// </summary>

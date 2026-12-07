@@ -55,7 +55,9 @@ public class LogQueryTimeWindowTests
 
         var age = DateTimeOffset.UtcNow - store.Last!.FromUtc!.Value;
         Assert.InRange(age, TimeSpan.FromHours(24) - TimeSpan.FromMinutes(1), TimeSpan.FromHours(24) + TimeSpan.FromMinutes(1));
-        Assert.InRange(DateTimeOffset.UtcNow - store.Last.ToUtc!.Value, TimeSpan.Zero, TimeSpan.FromMinutes(1));   // default end: now
+        // Default end: now, rounded up to the whole second (so the newest events stay in range and concurrent consoles share a query).
+        Assert.InRange(DateTimeOffset.UtcNow - store.Last.ToUtc!.Value, TimeSpan.FromSeconds(-1), TimeSpan.FromMinutes(1));
+        Assert.Equal(0, store.Last.ToUtc.Value.UtcTicks % TimeSpan.TicksPerSecond);
         Assert.Equal(TimeSpan.FromHours(24), store.Last.ToUtc.Value - store.Last.FromUtc.Value);
     }
 

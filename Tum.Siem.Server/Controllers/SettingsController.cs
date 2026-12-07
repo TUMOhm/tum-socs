@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using Tum.Siem.Server.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -46,7 +47,7 @@ public sealed class SettingsController : ControllerBase
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    private sealed record PersistedSystemSettings
+    internal sealed record PersistedSystemSettings
     {
         public string? ApplicationName { get; init; }
         public string? Environment { get; init; }
@@ -57,6 +58,8 @@ public sealed class SettingsController : ControllerBase
         public int? WormRetentionDays { get; init; }
         public string? NtpServerHost { get; init; }
         public string? DefenseMode { get; init; }
+        public string? DisplayCalendar { get; init; }
+        public string? DisplayTimeZone { get; init; }
         public string[]? CorsOrigins { get; init; }
         public DateTimeOffset? UpdatedAtUtc { get; init; }
     }
@@ -215,6 +218,38 @@ public sealed class SettingsController : ControllerBase
             }
         }
 
+        string? nextDisplayCalendar = null;
+        if (request.DisplayCalendar != null)
+        {
+            if (!DisplayCalendarSystems.TryNormalizeCalendar(request.DisplayCalendar, out var normalizedCal))
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Display Calendar",
+                    Detail = $"DisplayCalendar must be one of: {string.Join(", ", DisplayCalendarSystems.SupportedCalendars)}.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            nextDisplayCalendar = normalizedCal;
+        }
+
+        string? nextDisplayTimeZone = null;
+        if (request.DisplayTimeZone != null)
+        {
+            if (!DisplayCalendarSystems.TryResolveTimeZone(request.DisplayTimeZone, out var normalizedTz, out _))
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Display Timezone",
+                    Detail = "DisplayTimeZone must be a valid IANA or system timezone identifier (e.g. UTC, Asia/Bangkok, Europe/Berlin).",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            nextDisplayTimeZone = normalizedTz;
+        }
+
         string[]? normalizedCorsOrigins = null;
         if (request.CorsOrigins != null)
         {
@@ -264,6 +299,14 @@ public sealed class SettingsController : ControllerBase
                 int resolvedRetention = request.WormRetentionDays ?? _tumLogOptions.WormRetentionDays;
                 string resolvedNtp = nextNtpHost ?? _tumLogOptions.NtpServerHost;
                 ThreatDefenseMode resolvedDefenseMode = parsedDefenseMode ?? _tumLogOptions.DefenseMode;
+                string resolvedDisplayCalendar = nextDisplayCalendar ??
+                    (DisplayCalendarSystems.TryNormalizeCalendar(_siemOptions.DisplayCalendar, out var existingCal)
+                        ? existingCal
+                        : DisplayCalendarSystems.DefaultCalendar);
+                string resolvedDisplayTimeZone = nextDisplayTimeZone ??
+                    (DisplayCalendarSystems.TryResolveTimeZone(_siemOptions.DisplayTimeZone, out var existingTz, out _)
+                        ? existingTz
+                        : DisplayCalendarSystems.DefaultTimeZone);
                 string[] resolvedCors = normalizedCorsOrigins ?? _siemOptions.CorsOrigins ?? Array.Empty<string>();
 
                 DateTimeOffset updatedAt = DateTimeOffset.UtcNow;
@@ -278,13 +321,15 @@ public sealed class SettingsController : ControllerBase
                     WormRetentionDays = resolvedRetention,
                     NtpServerHost = resolvedNtp,
                     DefenseMode = resolvedDefenseMode.ToString(),
+                    DisplayCalendar = resolvedDisplayCalendar,
+                    DisplayTimeZone = resolvedDisplayTimeZone,
                     CorsOrigins = resolvedCors,
                     UpdatedAtUtc = updatedAt
                 };
 
                 if (_controlPlaneStore != null)
                 {
-                    string json = JsonSerializer.Serialize(persisted, IndentedJsonOptions);
+                    string json = ServerAotJson.Serialize(persisted, IndentedJsonOptions);
                     _controlPlaneStore.UpsertSettingJson(SystemSettingsKey, json, User?.Identity?.Name, updatedAt);
                 }
 
@@ -304,6 +349,8 @@ public sealed class SettingsController : ControllerBase
                 _tumLogOptions.NtpServerHost = resolvedNtp;
                 _siemOptions.NtpServerHost = resolvedNtp;
                 _tumLogOptions.DefenseMode = resolvedDefenseMode;
+                _siemOptions.DisplayCalendar = resolvedDisplayCalendar;
+                _siemOptions.DisplayTimeZone = resolvedDisplayTimeZone;
                 _siemOptions.CorsOrigins = resolvedCors;
 
                 if (_controlPlaneStore == null)
@@ -343,6 +390,12 @@ public sealed class SettingsController : ControllerBase
         WormRetentionDays = _tumLogOptions.WormRetentionDays,
         NtpServerHost = _tumLogOptions.NtpServerHost,
         DefenseMode = _tumLogOptions.DefenseMode.ToString(),
+        DisplayCalendar = DisplayCalendarSystems.TryNormalizeCalendar(_siemOptions.DisplayCalendar, out var normCal)
+            ? normCal
+            : DisplayCalendarSystems.DefaultCalendar,
+        DisplayTimeZone = DisplayCalendarSystems.TryResolveTimeZone(_siemOptions.DisplayTimeZone, out var normTz, out _)
+            ? normTz
+            : DisplayCalendarSystems.DefaultTimeZone,
         CorsOrigins = _siemOptions.CorsOrigins ?? Array.Empty<string>(),
         UpdatedAtUtc = updatedAtUtc
     };
@@ -382,7 +435,7 @@ public sealed class SettingsController : ControllerBase
                 return null;
             }
 
-            var persistedFromStore = JsonSerializer.Deserialize<PersistedSystemSettings>(record.SettingValueJson, IndentedJsonOptions);
+            var persistedFromStore = ServerAotJson.Deserialize<PersistedSystemSettings>(record.SettingValueJson, IndentedJsonOptions);
             if (persistedFromStore == null)
             {
                 return record.UpdatedAtUtc;
@@ -400,7 +453,7 @@ public sealed class SettingsController : ControllerBase
         try
         {
             string json = System.IO.File.ReadAllText(_settingsFilePath, Encoding.UTF8);
-            var persisted = JsonSerializer.Deserialize<PersistedSystemSettings>(json, IndentedJsonOptions);
+            var persisted = ServerAotJson.Deserialize<PersistedSystemSettings>(json, IndentedJsonOptions);
             if (persisted == null)
             {
                 return null;
@@ -471,6 +524,18 @@ public sealed class SettingsController : ControllerBase
             _tumLogOptions.DefenseMode = mode;
         }
 
+        if (!string.IsNullOrWhiteSpace(persisted.DisplayCalendar) &&
+            DisplayCalendarSystems.TryNormalizeCalendar(persisted.DisplayCalendar, out var persistedCal))
+        {
+            _siemOptions.DisplayCalendar = persistedCal;
+        }
+
+        if (!string.IsNullOrWhiteSpace(persisted.DisplayTimeZone) &&
+            DisplayCalendarSystems.TryResolveTimeZone(persisted.DisplayTimeZone, out var persistedTz, out _))
+        {
+            _siemOptions.DisplayTimeZone = persistedTz;
+        }
+
         if (persisted.CorsOrigins != null)
         {
             _siemOptions.CorsOrigins = persisted.CorsOrigins;
@@ -488,7 +553,7 @@ public sealed class SettingsController : ControllerBase
         string tempPath = $"{_settingsFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(settings, IndentedJsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(ServerAotJson.Serialize(settings, IndentedJsonOptions));
             using (var fs = new FileStream(
                        tempPath,
                        FileMode.CreateNew,

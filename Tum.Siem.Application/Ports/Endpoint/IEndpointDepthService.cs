@@ -19,6 +19,9 @@ public interface IEndpointDepthService
     AgentInventorySnapshotDto SaveInventory(string agentId, string hostname, AgentInventoryReportRequest request);
     AgentInventorySnapshotDto? GetInventory(string agentId);
 
+    /// <summary>AI runtime findings across the fleet (latest inventory per agent), exposed and highest severity first.</summary>
+    IReadOnlyList<AiShadowItFindingDto> GetAiShadowItFindings();
+
     AgentFimSnapshotDto SaveFimSnapshot(string agentId, AgentFimSnapshotRequest request);
     AgentFimSnapshotDto? GetFimSnapshot(string agentId);
 

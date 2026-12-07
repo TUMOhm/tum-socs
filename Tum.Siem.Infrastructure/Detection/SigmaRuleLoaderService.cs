@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
@@ -15,6 +17,7 @@ using Tum.Trust.Security.Infrastructure.Sigma;
 using Tum.Siem.Application.Contracts.Detection;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Detection;
 
@@ -145,15 +148,36 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
     public const string AiSuggestedTag = "tum.provenance.ai-suggested";
 
+    /// <summary>The benign corpus must be at least this large, or the false-positive check proves too little (fail closed).</summary>
+    public const int MinBenignCorpusSize = 200;
+
+    /// <summary>Most lab captures accepted per AI rule (bounds the gate's work per request).</summary>
+    public const int MaxPositiveSamples = 100;
+
+    /// <summary>
+    /// One rule evaluation slower than this is treated as catastrophic regex backtracking (ReDoS). It is half the
+    /// engine's 100 ms regex budget: a timed-out match returns "no match" silently, and its timer is coarse enough to
+    /// stop a little early, so a threshold at 100 ms would miss it.
+    /// </summary>
+    public static readonly TimeSpan MaxEvaluationTime = TimeSpan.FromMilliseconds(50);
+
+    private static readonly Regex CodeFence = new(@"^\s*```[A-Za-z]*[ \t]*\r?\n(?<body>.*?)\r?\n\s*```\s*$", RegexOptions.Singleline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex Base64Token = new(@"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{16,}={0,2}(?![A-Za-z0-9+/=])", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex DashFlag = new(@"(?<=^|\s)-(?=[A-Za-z])", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
     /// <inheritdoc />
-    public SigmaRule RegisterAiSuggestedFromYaml(string yamlContent)
+    public SigmaRule RegisterAiSuggestedFromYaml(string yamlContent, IReadOnlyList<TumLogEntry>? positiveSamples)
     {
         if (string.IsNullOrWhiteSpace(yamlContent))
         {
             throw new ArgumentException("YAML rule definition cannot be empty.", nameof(yamlContent));
         }
 
-        var rule = SigmaRuleParser.ParseYaml(yamlContent);
+        // Model output often arrives wrapped in a Markdown code fence: keep only the YAML inside it.
+        Match fence = CodeFence.Match(yamlContent);
+        string yaml = fence.Success ? fence.Groups["body"].Value : yamlContent;
+
+        var rule = SigmaRuleParser.ParseYaml(yaml);
         if (rule.Correlation != null)
         {
             throw new InvalidOperationException("AI-suggested correlation rules are not accepted; author correlations manually.");
@@ -174,18 +198,79 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
-        // Sandbox dry-run: compile in an isolated engine and replay benign baseline events; a rule that fires on
-        // them would flood alerts (or match everything) once live.
+        if (positiveSamples is not { Count: > 0 })
+        {
+            throw new InvalidOperationException("AI-suggested rule rejected: no lab capture (positive samples) was supplied, so it cannot be shown to detect anything.");
+        }
+
+        if (positiveSamples.Count > MaxPositiveSamples)
+        {
+            throw new InvalidOperationException($"AI-suggested rule rejected: at most {MaxPositiveSamples} positive samples are accepted.");
+        }
+
+        // Sandbox: compile in an isolated engine so nothing below touches the live rule set.
         var sandbox = new SigmaRuleEngine();
-        sandbox.RegisterRule(SigmaRuleParser.ParseYaml(yamlContent));
+        sandbox.RegisterRule(SigmaRuleParser.ParseYaml(yaml));
         if (!sandbox.GetRules().Any())
         {
             throw new InvalidOperationException("AI-suggested rule rejected: it does not compile (unmapped field names or an invalid condition).");
         }
 
-        foreach (var benign in LoadBenignBaseline())
+        var benignCorpus = LoadBenignBaseline();
+        if (benignCorpus.Count < MinBenignCorpusSize)
         {
-            if (sandbox.Evaluate(benign).Count > 0)
+            throw new InvalidOperationException(
+                $"AI-suggested rule rejected: the benign baseline corpus has {benignCorpus.Count} events; at least {MinBenignCorpusSize} are needed for the false-positive check.");
+        }
+
+        Matches(sandbox, new TumLogEntry());   // warm-up: the first evaluation pays one-off JIT and regex costs
+
+        // ReDoS: a long near-miss string makes a backtracking pattern blow up.
+        string probe = new string('a', 20_000) + "!";
+        Matches(sandbox, new TumLogEntry { EventName = probe, PayloadSanitized = probe, RequestPath = probe, UserId = probe, HttpMethod = probe });
+
+        // Recall: it must fire on the lab capture, and keep firing when Windows command-line flags switch from - to /.
+        int truePositives = 0;
+        foreach (var sample in positiveSamples)
+        {
+            if (sample == null || !Matches(sandbox, sample))
+            {
+                continue;
+            }
+
+            truePositives++;
+
+            // ReDoS on the path this sample takes: other conditions still hold, one field at a time becomes the
+            // near-miss string, so a regex behind an earlier condition is reached and timed too.
+            foreach (var nearMiss in NearMisses(sample, probe))
+            {
+                Matches(sandbox, nearMiss);
+            }
+
+            if (WindowsDashVariant(sample) is { } variant && !Matches(sandbox, variant))
+            {
+                throw new InvalidOperationException(
+                    "AI-suggested rule rejected: it is evaded when a command-line flag uses / instead of - (use the windash modifier).");
+            }
+
+            foreach (var shifted in Base64OffsetVariants(sample))
+            {
+                if (!Matches(sandbox, shifted))
+                {
+                    throw new InvalidOperationException(
+                        "AI-suggested rule rejected: it is evaded when the base64-encoded part starts at another offset (use the base64offset modifier on the decoded text).");
+                }
+            }
+        }
+
+        if (truePositives == 0)
+        {
+            throw new InvalidOperationException("AI-suggested rule rejected: it matched none of the lab capture (a dead rule).");
+        }
+
+        foreach (var benign in benignCorpus)
+        {
+            if (Matches(sandbox, benign))
             {
                 throw new InvalidOperationException($"AI-suggested rule rejected: the sandbox dry-run matched a benign baseline event ({benign.EventName}).");
             }
@@ -196,14 +281,124 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             rule.Tags.Add(AiSuggestedTag);
         }
 
-        return RegisterParsed(rule);
+        // Never live on arrival: staged as experimental and disabled until an Administrator enables it (audited).
+        rule.Status = "experimental";
+        return RegisterParsed(rule, enabled: false);
+    }
+
+    private static bool Matches(SigmaRuleEngine sandbox, TumLogEntry entry)
+    {
+        long started = Stopwatch.GetTimestamp();
+        bool matched = sandbox.Evaluate(entry).Count > 0;
+        // A GC pause or a busy host can stretch one run; catastrophic backtracking is slow every time, so re-time once.
+        if (Stopwatch.GetElapsedTime(started) > MaxEvaluationTime && !FastOnRetry(sandbox, entry))
+        {
+            throw new InvalidOperationException(
+                $"AI-suggested rule rejected: one evaluation took longer than {MaxEvaluationTime.TotalMilliseconds:0} ms (possible catastrophic regex backtracking).");
+        }
+
+        return matched;
+    }
+
+    private static bool FastOnRetry(SigmaRuleEngine sandbox, TumLogEntry entry)
+    {
+        long started = Stopwatch.GetTimestamp();
+        sandbox.Evaluate(entry);
+        return Stopwatch.GetElapsedTime(started) <= MaxEvaluationTime;
+    }
+
+    /// <summary>Copies of <paramref name="sample"/> with one string field at a time replaced by <paramref name="probe"/>.</summary>
+    private static IEnumerable<TumLogEntry> NearMisses(TumLogEntry sample, string probe)
+    {
+        foreach (Action<TumLogEntry> set in new Action<TumLogEntry>[]
+        {
+            e => e.PayloadSanitized = probe, e => e.EventName = probe, e => e.RequestPath = probe,
+            e => e.UserId = probe, e => e.HttpMethod = probe, e => e.ClientIp = probe, e => e.ApplicationName = probe,
+        })
+        {
+            var copy = AotJson.Deserialize<TumLogEntry>(AotJson.Serialize(sample))!;
+            set(copy);
+            yield return copy;
+        }
+    }
+
+    /// <summary>
+    /// Copies of the event whose base64 text (decoding to printable UTF-8) is re-encoded with one and two leading
+    /// spaces, so the same command appears at the other two base64 offsets. Empty when there is no such text.
+    /// </summary>
+    private static IEnumerable<TumLogEntry> Base64OffsetVariants(TumLogEntry sample)
+    {
+        string payload = sample.PayloadSanitized ?? string.Empty;
+        foreach (Match token in Base64Token.Matches(payload))
+        {
+            string? plain = TryDecodePrintable(token.Value);
+            if (plain == null)
+            {
+                continue;
+            }
+
+            foreach (string pad in new[] { " ", "  " })
+            {
+                var copy = AotJson.Deserialize<TumLogEntry>(AotJson.Serialize(sample))!;
+                copy.PayloadSanitized = payload.Replace(token.Value, Convert.ToBase64String(Encoding.UTF8.GetBytes(pad + plain)), StringComparison.Ordinal);
+                yield return copy;
+            }
+
+            yield break;   // one encoded part is enough to show the rule does not depend on its offset
+        }
+    }
+
+    private static string? TryDecodePrintable(string token)
+    {
+        if (token.Length % 4 != 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            string text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(Convert.FromBase64String(token));
+            return text.Length > 0 && text.All(c => !char.IsControl(c) || c is '\n' or '\r' or '\t') ? text : null;
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The same event with Windows-style flags (<c>-enc</c> → <c>/enc</c>), or null when it has none.</summary>
+    private static TumLogEntry? WindowsDashVariant(TumLogEntry sample)
+    {
+        string payload = sample.PayloadSanitized ?? string.Empty;
+        // ponytail: Windows heuristic; Unix flags (ls -la) have no / form, so they are not varied.
+        bool windowsCommand = payload.Contains(".exe", StringComparison.OrdinalIgnoreCase)
+            || payload.Contains("powershell", StringComparison.OrdinalIgnoreCase)
+            || payload.Contains("cmd", StringComparison.OrdinalIgnoreCase);
+        if (!windowsCommand)
+        {
+            return null;
+        }
+
+        string varied = DashFlag.Replace(payload, "/");
+        if (varied == payload)
+        {
+            return null;
+        }
+
+        var copy = AotJson.Deserialize<TumLogEntry>(AotJson.Serialize(sample))!;
+        copy.PayloadSanitized = varied;
+        return copy;
     }
 
     /// <summary>Approved benign corpus for the AI-rule dry-run, shipped with the rules: <c>{RulesDirectory}/baseline/benign_events.json</c>.</summary>
     public const string BenignBaselineRelativePath = "baseline/benign_events.json";
 
     /// <summary>Loads the approved benign corpus; without it the AI gate cannot dry-run, so AI rules are refused (fail closed).</summary>
-    private IReadOnlyList<TumLogEntry> LoadBenignBaseline()
+    private List<TumLogEntry> LoadBenignBaseline()
     {
         string? rulesDir = ResolveRulesDirectory();
         string? path = rulesDir == null ? null : Path.Combine(rulesDir, BenignBaselineRelativePath);
@@ -213,7 +408,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 $"AI-suggested rule rejected: the benign baseline corpus ({BenignBaselineRelativePath} under the rules directory) is missing, so the dry-run cannot run.");
         }
 
-        var events = JsonSerializer.Deserialize<List<TumLogEntry>>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        var events = AotJson.Deserialize<List<TumLogEntry>>(File.ReadAllText(path), new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         if (events is not { Count: > 0 })
         {
             throw new InvalidOperationException($"AI-suggested rule rejected: the benign baseline corpus at {path} is empty.");
@@ -222,8 +417,30 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         return events;
     }
 
-    private SigmaRule RegisterParsed(SigmaRule rule)
+    public IReadOnlyList<TumLogEntry> GetBenignBaseline()
     {
+        try
+        {
+            return LoadBenignBaseline();
+        }
+        catch (InvalidOperationException)
+        {
+            return Array.Empty<TumLogEntry>();
+        }
+    }
+
+    private static bool HasRestrictedProvenanceTag(SigmaRule rule)
+        => rule.Tags.Contains(AiSuggestedTag, StringComparer.OrdinalIgnoreCase) ||
+           rule.Tags.Contains(PurpleRuleSynthesisService.SynthesizedTag, StringComparer.OrdinalIgnoreCase);
+
+    private SigmaRule RegisterParsed(SigmaRule rule, bool enabled = true)
+    {
+        if (enabled && HasRestrictedProvenanceTag(rule))
+        {
+            throw new InvalidOperationException(
+                "Rules with AI-suggested or purple-synthesized provenance tags cannot be registered enabled; submit via the AI rule gate so they are staged disabled.");
+        }
+
         if (rule.Selections.Count == 0 && rule.Correlation == null)
         {
             throw new InvalidOperationException("Sigma rule must contain at least one detection selection block or a correlation block.");
@@ -235,7 +452,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         rule.Source = "custom";
-        rule.Enabled = true;
+        rule.Enabled = enabled;
 
         _sigmaEngine.RegisterRule(rule);
         if (!IsRuleRegistered(rule.Id))
@@ -244,8 +461,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 $"Sigma rule '{rule.Title}' ({rule.Id}) was rejected: unmapped field names, an invalid condition expression, or an id/name that collides with another rule.");
         }
 
-        PersistCustomRule(rule);
-        UpdateRuleStatePersistence(rule.Id, enabled: true, removeOnlyIfPresent: true);
+        if (enabled)
+        {
+            PersistCustomRule(rule);
+            UpdateRuleStatePersistence(rule.Id, enabled: true, removeOnlyIfPresent: true);
+        }
+        else
+        {
+            // Disabled override first: if writing it fails, no rule file exists to be reloaded enabled after a restart.
+            // One lock section for both writes, so a concurrent DeleteRule cannot remove the override in between and
+            // leave a rule file that a restart loads enabled. (lock is reentrant; both helpers take it too.)
+            lock (_fileLock)
+            {
+                UpdateRuleStatePersistence(rule.Id, enabled: false, removeOnlyIfPresent: false);
+                PersistCustomRule(rule);
+            }
+        }
 
         _logger.LogInformation("Dynamically registered and persisted custom Sigma rule '{Title}' ({Id})", SigmaLogText.Sanitize(rule.Title), SigmaLogText.Sanitize(rule.Id));
         return rule;
@@ -540,6 +771,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 continue;
             }
 
+            if (HasRestrictedProvenanceTag(rule))
+            {
+                errors.Add(new SigmaRuleImportErrorDto
+                {
+                    SourceFile = label,
+                    Error = "Rules with AI-suggested or purple-synthesized provenance tags cannot be imported enabled; submit via the AI rule gate."
+                });
+                continue;
+            }
+
             if (rule.Selections.Count == 0 && rule.Correlation == null)
             {
                 errors.Add(new SigmaRuleImportErrorDto
@@ -640,7 +881,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         try
         {
             string json = File.ReadAllText(statesPath, Encoding.UTF8);
-            var parsed = JsonSerializer.Deserialize<Dictionary<string, bool>>(json, JsonOptions);
+            var parsed = AotJson.Deserialize<Dictionary<string, bool>>(json, JsonOptions);
             if (parsed != null)
             {
                 foreach (var kvp in parsed)
@@ -692,7 +933,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         string tempPath = $"{statesPath}.{Guid.NewGuid():N}.tmp";
-        string json = JsonSerializer.Serialize(states, JsonOptions);
+        string json = AotJson.Serialize(states, JsonOptions);
         File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tempPath, statesPath, overwrite: true);
     }

@@ -25,6 +25,7 @@ namespace Tum.Trust.Security.Tests;
 public sealed class ClickHouseLiveIntegrationTests : IAsyncLifetime
 {
     private static readonly string? Endpoint = Environment.GetEnvironmentVariable("TUM_TEST_CLICKHOUSE_ENDPOINT");
+    private static readonly string[] ExpectedLoginIds = ["a1", "a2"];
     private readonly string _table = "it_logs_" + Guid.NewGuid().ToString("N")[..12];
     private readonly string _ledgerDir = Path.Combine(Path.GetTempPath(), "ch_it_" + Guid.NewGuid().ToString("N"));
     private ClickHouseSinkAdapter? _adapter;
@@ -78,7 +79,7 @@ public sealed class ClickHouseLiveIntegrationTests : IAsyncLifetime
 
         var logins = await _adapter.QueryAsync(new EventQueryRequest { Query = "event:IT.LOGIN.*" });
         Assert.Equal(2, logins.TotalMatched);
-        Assert.Equal(new[] { "a1", "a2" }, logins.Items.Select(e => e.LogId).OrderBy(x => x));
+        Assert.Equal(ExpectedLoginIds, logins.Items.Select(e => e.LogId).OrderBy(x => x));
 
         var unauthorized = await _adapter.QueryAsync(new EventQueryRequest { Query = "status:401" });
         Assert.Equal("a1", Assert.Single(unauthorized.Items).LogId);
@@ -96,6 +97,30 @@ public sealed class ClickHouseLiveIntegrationTests : IAsyncLifetime
         var result = await _adapter.QueryAsync(new EventQueryRequest { Query = "event:IT.DUP" });
         Assert.Equal(2, result.TotalMatched);
         Assert.Equal(2, result.Items.Count);
+    }
+
+    [Fact]
+    public async Task RetentionDaysZero_RemovesExistingTtl_AndReinitializesIdempotently()
+    {
+        if (!Enabled) return;
+        using var http = new HttpClient();
+        string showSql = $"SHOW CREATE TABLE tum_siem_it.{_table}";
+        string initialSchema = await (await http.PostAsync(Endpoint!.TrimEnd('/') + "/", new StringContent(showSql, Encoding.UTF8, "text/plain"))).Content.ReadAsStringAsync();
+        Assert.Contains("TTL ", initialSchema, StringComparison.Ordinal);
+
+        using var optOutAdapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions
+        {
+            EndpointUri = Endpoint!,
+            Database = "tum_siem_it",
+            TableName = _table,
+            RetentionDays = 0,
+            AutoCreateSchema = true
+        });
+        await optOutAdapter.InitializeAsync();
+        await optOutAdapter.InitializeAsync();
+
+        string updatedSchema = await (await http.PostAsync(Endpoint!.TrimEnd('/') + "/", new StringContent(showSql, Encoding.UTF8, "text/plain"))).Content.ReadAsStringAsync();
+        Assert.DoesNotContain("TTL ", updatedSchema, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -20,9 +20,4 @@ public interface IDatasetIngestionService
     /// Ingests selected real-world attack logs into the SIEM pipeline.
     /// </summary>
     Task<DatasetOperationResult> LoadDatasetAsync(LoadDatasetRequest request, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// Purges all test telemetry and returns system to clean Genesis state for customer deployment.
-    /// </summary>
-    Task<DatasetOperationResult> PurgeAllDataAsync(CancellationToken cancellationToken = default);
 }

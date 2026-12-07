@@ -1,0 +1,104 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using Tum.Siem.Application.Ports.Identity;
+using Tum.Siem.Domain.Entities.Identity;
+using Tum.Trust.Security.Core.Interfaces.Logging;
+using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Core.Models.Sigma;
+
+namespace Tum.Siem.Infrastructure.Tenancy;
+
+/// <summary>
+/// One shared rule catalog, separate detection state per tenant. Rule changes (register, enable, remove) apply to
+/// every tenant's engine; evaluation and correlation windows run in the caller's tenant engine, so one tenant's
+/// events never complete another tenant's correlation (e.g. a brute-force count).
+/// ponytail: a new tenant engine starts cold (no correlation warm-up from its ledger history).
+/// </summary>
+public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
+{
+    private readonly ISigmaRuleEngine _default;
+    private readonly Func<ISigmaRuleEngine> _newEngine;
+    private readonly ITenantContext? _tenants;
+    private readonly Dictionary<string, ISigmaRuleEngine> _engines = new(StringComparer.Ordinal);
+    private readonly object _catalogLock = new();
+
+    public TenantSigmaRuleEngine(ISigmaRuleEngine defaultEngine, Func<ISigmaRuleEngine> newEngine, ITenantContext? tenants)
+    {
+        _default = defaultEngine ?? throw new ArgumentNullException(nameof(defaultEngine));
+        _newEngine = newEngine ?? throw new ArgumentNullException(nameof(newEngine));
+        _tenants = tenants;
+    }
+
+    private ISigmaRuleEngine Current
+    {
+        get
+        {
+            string tenant = _tenants?.TenantId ?? TenantIds.Default;
+            if (tenant == TenantIds.Default)
+            {
+                return _default;
+            }
+
+            if (!TenantIds.IsValid(tenant))
+            {
+                throw new InvalidOperationException($"Invalid tenant id '{tenant}'.");
+            }
+
+            lock (_catalogLock)
+            {
+                if (!_engines.TryGetValue(tenant, out var engine))
+                {
+                    // Seeded under the catalog lock, so no rule change can slip between the copy and registration.
+                    engine = _newEngine();
+                    foreach (var rule in _default.GetRules())
+                    {
+                        engine.RegisterRule(rule);
+                        engine.SetRuleEnabled(rule.Id, rule.Enabled);
+                    }
+
+                    _engines[tenant] = engine;
+                }
+
+                return engine;
+            }
+        }
+    }
+
+    private T Everywhere<T>(Func<ISigmaRuleEngine, T> change)
+    {
+        lock (_catalogLock)
+        {
+            T result = change(_default);
+            foreach (var engine in _engines.Values)
+            {
+                change(engine);
+            }
+
+            return result;
+        }
+    }
+
+    public int ActiveRuleCount => _default.ActiveRuleCount;
+
+    public IReadOnlyList<SigmaRule> GetRules() => _default.GetRules();
+
+    public bool RemoveRule(string ruleId) => Everywhere(e => e.RemoveRule(ruleId));
+
+    public bool SetRuleEnabled(string ruleId, bool enabled) => Everywhere(e => e.SetRuleEnabled(ruleId, enabled));
+
+    public void RegisterRule(SigmaRule rule) => Everywhere(e => { e.RegisterRule(rule); return true; });
+
+    public void RegisterRules(IEnumerable<SigmaRule> rules)
+    {
+        var list = rules.ToList();
+        Everywhere(e => { e.RegisterRules(list); return true; });
+    }
+
+    public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
+
+    public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);
+
+    public int WarmUpCorrelations(IEnumerable<TumLogEntry> history, DateTimeOffset nowUtc) => Current.WarmUpCorrelations(history, nowUtc);
+}

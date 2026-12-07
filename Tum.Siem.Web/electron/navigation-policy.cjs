@@ -54,4 +54,15 @@ function windowOpenDecision(url) {
   }
 }
 
-module.exports = { originOf, allowedOrigins, isNavigationAllowed, windowOpenDecision };
+/**
+ * What the window loads, in order. The console's API calls are root-relative (`/api/...`), so they only reach the
+ * server when the page itself comes from the server's origin: a packaged build loads the backend first and falls back
+ * to the bundled file only when the server is unreachable (an offline shell whose API calls cannot succeed anyway).
+ */
+function loadOrder({ packagedEntryPath, devUrl, backendUrl }) {
+  return packagedEntryPath
+    ? [{ kind: 'url', target: backendUrl }, { kind: 'file', target: packagedEntryPath }]
+    : [{ kind: 'url', target: devUrl }, { kind: 'url', target: backendUrl }];
+}
+
+module.exports = { originOf, allowedOrigins, isNavigationAllowed, windowOpenDecision, loadOrder };

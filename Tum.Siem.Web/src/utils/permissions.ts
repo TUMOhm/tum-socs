@@ -23,6 +23,10 @@ export const PERMISSIONS = {
   AGENTS_DELETE: 'agents:delete',
   AI_ANALYZE: 'ai:analyze',
   AI_CONFIGURE: 'ai:configure',
+  HUNTING_RUN: 'hunting:run',
+  OT_READ: 'ot:read',
+  OT_MANAGE: 'ot:manage',
+  PURPLE_OPERATE: 'purple:operate',
   COMPLIANCE_READ: 'compliance:read',
   COMPLIANCE_WRITE: 'compliance:write',
   AUDIT_READ: 'audit:read',
@@ -63,6 +67,10 @@ export const ALL_PERMISSION_CODES: readonly PermissionCode[] = [
   PERMISSIONS.AGENTS_DELETE,
   PERMISSIONS.AI_ANALYZE,
   PERMISSIONS.AI_CONFIGURE,
+  PERMISSIONS.HUNTING_RUN,
+  PERMISSIONS.OT_READ,
+  PERMISSIONS.OT_MANAGE,
+  PERMISSIONS.PURPLE_OPERATE,
   PERMISSIONS.COMPLIANCE_READ,
   PERMISSIONS.COMPLIANCE_WRITE,
   PERMISSIONS.AUDIT_READ,
@@ -266,6 +274,46 @@ export const PERMISSION_CATALOG_META: readonly PermissionMeta[] = [
     descriptionEn: 'Configure LLM endpoints and API credentials.',
   },
   {
+    code: PERMISSIONS.HUNTING_RUN,
+    moduleKey: 'hunting',
+    moduleTh: 'ล่าภัยคุกคามอัตโนมัติ',
+    moduleEn: 'Autonomous Threat Hunting',
+    nameTh: 'สั่งล่าและดูผลการล่าภัยคุกคาม',
+    nameEn: 'Run & Review Hunts',
+    descriptionTh: 'สั่งรันสมมติฐานการล่า (H1/H2) และดูบันทึกการรันย้อนหลัง',
+    descriptionEn: 'Run the built-in hunt hypotheses (H1/H2) and review the hunt run audit trail.',
+  },
+  {
+    code: PERMISSIONS.OT_READ,
+    moduleKey: 'ot',
+    moduleTh: 'สุขอนามัยและการเบี่ยงเบนของระบบ OT',
+    moduleEn: 'OT Hygiene & Drift',
+    nameTh: 'ดูค่าฐานและการแจ้งเตือน OT',
+    nameEn: 'View OT Baselines & Alerts',
+    descriptionTh: 'ดูค่าฐานเชิงสถิติแบบกำหนดแน่นอนและการแจ้งเตือน OT',
+    descriptionEn: 'View deterministic OT drift baselines and OT hygiene alerts.',
+  },
+  {
+    code: PERMISSIONS.OT_MANAGE,
+    moduleKey: 'ot',
+    moduleTh: 'สุขอนามัยและการเบี่ยงเบนของระบบ OT',
+    moduleEn: 'OT Hygiene & Drift',
+    nameTh: 'รีเซ็ตค่าฐานของอุปกรณ์',
+    nameEn: 'Reset OT Baselines',
+    descriptionTh: 'ล้างค่าฐานของอุปกรณ์หลังซ่อมบำรุงหรือสอบเทียบ เพื่อให้เรียนรู้ใหม่',
+    descriptionEn: 'Reset a device baseline after maintenance so it relearns.',
+  },
+  {
+    code: PERMISSIONS.PURPLE_OPERATE,
+    moduleKey: 'rules',
+    moduleTh: 'กฎตรวจจับ Sigma',
+    moduleEn: 'Detection Rules',
+    nameTh: 'เปิดใช้กฎจาก AI และ Purple Team',
+    nameEn: 'Enable AI & Purple-Synthesized Rules',
+    descriptionTh: 'เปิดใช้กฎที่ AI หรือ Purple Team สร้างและถูกพักไว้แบบปิด (ต้องอนุมัติระดับ DoA 2 และบันทึก audit)',
+    descriptionEn: 'Enable Sigma rules staged disabled by the AI gate or purple-team synthesis (DoA Level 2; audited).',
+  },
+  {
     code: PERMISSIONS.COMPLIANCE_READ,
     moduleKey: 'compliance',
     moduleTh: 'กฎหมาย ม.26 · PDPA · มาตรฐานสากล',
@@ -340,10 +388,10 @@ export const PERMISSION_CATALOG_META: readonly PermissionMeta[] = [
     moduleKey: 'infrastructure',
     moduleTh: 'ติดตั้งและปฏิบัติการโครงสร้างพื้นฐาน',
     moduleEn: 'Deployment & Infrastructure',
-    nameTh: 'สั่งสเกล Surge / Cyber Range / Purge',
-    nameEn: 'Scale / Cyber Range / Purge',
-    descriptionTh: 'ควบคุม Surge Governor, สเกลระบบ และล้างข้อมูลทดสอบ',
-    descriptionEn: 'Operate cluster scaling, governor, and dataset purge.',
+    nameTh: 'สั่งสเกล Surge / Cyber Range',
+    nameEn: 'Scale / Cyber Range',
+    descriptionTh: 'ควบคุม Surge Governor และสเกลระบบ',
+    descriptionEn: 'Operate cluster scaling and the surge governor.',
   },
   {
     code: PERMISSIONS.USERS_READ,
@@ -511,6 +559,19 @@ export const PERMISSION_MATRIX_ROWS: readonly PermissionMatrixRow[] = [
     operate: PERMISSIONS.AI_ANALYZE,
   },
   {
+    resourceKey: 'hunting',
+    titleTh: 'ล่าภัยคุกคามอัตโนมัติ',
+    titleEn: 'Autonomous Threat Hunting',
+    operate: PERMISSIONS.HUNTING_RUN,
+  },
+  {
+    resourceKey: 'ot',
+    titleTh: 'สุขอนามัยและการเบี่ยงเบนของระบบ OT',
+    titleEn: 'OT Hygiene & Drift',
+    read: PERMISSIONS.OT_READ,
+    write: PERMISSIONS.OT_MANAGE,
+  },
+  {
     resourceKey: 'compliance',
     titleTh: 'กฎหมาย ม.26 · PDPA · มาตรฐานสากล',
     titleEn: 'Compliance & Multi-Framework',
@@ -583,6 +644,8 @@ export const DEFAULT_ROLE_PRESETS: Record<string, PermissionCode[]> = {
     PERMISSIONS.POSTURE_SCAN,
     PERMISSIONS.AGENTS_READ,
     PERMISSIONS.AI_ANALYZE,
+    PERMISSIONS.HUNTING_RUN,
+    PERMISSIONS.OT_READ,
     PERMISSIONS.COMPLIANCE_READ,
   ],
   ComplianceAuditor: [
@@ -609,6 +672,7 @@ export const TAB_ORDER: readonly ActiveTab[] = [
   'posture',
   'agents',
   'fim',
+  'ot',
   'ai',
   'compliance',
   'audit',
@@ -675,6 +739,8 @@ export function getRequiredPermissionForTab(tab: ActiveTab): PermissionCode | re
     case 'agents':
     case 'fim':
       return PERMISSIONS.AGENTS_READ;
+    case 'ot':
+      return PERMISSIONS.OT_READ;
     case 'ai':
       return PERMISSIONS.AI_ANALYZE;
     case 'compliance':

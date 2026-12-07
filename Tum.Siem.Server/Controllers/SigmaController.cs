@@ -2,16 +2,20 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Core.Models.Sigma;
 using Tum.Trust.Security.Infrastructure.Logging;
 using Tum.Trust.Security.Infrastructure.Risk;
 using Tum.Siem.Application.Contracts.Detection;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Detection;
+using Tum.Siem.Server.Serialization;
 using Tum.Siem.Server.DTOs.Responses;
 
 namespace Tum.Siem.Server.Controllers;
@@ -22,6 +26,8 @@ namespace Tum.Siem.Server.Controllers;
 [Produces("application/json")]
 public sealed class SigmaController : ControllerBase
 {
+    private static readonly JsonSerializerOptions AiRequestJson = new(JsonSerializerDefaults.Web);
+
     private readonly ISigmaRuleEngine _sigmaEngine;
     private readonly ISigmaRuleLoaderService _ruleLoader;
     private readonly ITumPiiSanitizer _piiSanitizer;
@@ -42,6 +48,31 @@ public sealed class SigmaController : ControllerBase
     /// <summary>
     /// Gets metrics and full inventory of currently loaded SigmaHQ detection rules (including disabled rules).
     /// </summary>
+    /// <summary>
+    /// Dry-runs candidate Sigma YAML against sealed history and the benign corpus in an isolated engine: match counts,
+    /// a false-positive preview and sample events (metadata only). Nothing is registered or alerted.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("backtest")]
+    [ProducesResponseType(typeof(SigmaBacktestResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    public IActionResult Backtest([FromBody] SigmaBacktestRequest? request, [FromServices] ISigmaBacktestService backtest, CancellationToken cancellationToken)
+    {
+        if (request == null)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid backtest request", Status = StatusCodes.Status400BadRequest });
+        }
+
+        try
+        {
+            return Ok(backtest.Run(request, cancellationToken));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid candidate rule", Detail = ex.Message, Status = StatusCodes.Status400BadRequest });
+        }
+    }
+
     [Authorize(Policy = SiemPermissions.RulesRead)]
     [HttpGet("rules")]
     [ProducesResponseType(typeof(SigmaRulesCountResponse), StatusCodes.Status200OK)]
@@ -92,7 +123,9 @@ public sealed class SigmaController : ControllerBase
     [Consumes("text/plain", "application/x-yaml", "application/json")]
     [ProducesResponseType(typeof(RegisterSigmaRuleResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    /// <param name="origin">"ai-suggested" routes the rule through the stricter AI gate (dry-run, wildcard check, provenance tag).</param>
+    /// <param name="origin">"ai-suggested" routes the rule through the stricter AI gate. The body is then JSON
+    /// (<see cref="RegisterAiSuggestedRuleRequest"/>: the YAML plus the lab capture it must detect), and the rule is
+    /// staged disabled.</param>
     public async Task<IActionResult> RegisterRule([FromQuery] string? origin = null)
     {
         using var reader = new StreamReader(Request.Body);
@@ -110,12 +143,42 @@ public sealed class SigmaController : ControllerBase
 
         try
         {
-            var rule = string.Equals(origin, "ai-suggested", StringComparison.OrdinalIgnoreCase)
-                ? _ruleLoader.RegisterAiSuggestedFromYaml(yaml)
-                : _ruleLoader.RegisterFromYaml(yaml);
+            bool aiSuggested = string.Equals(origin, "ai-suggested", StringComparison.OrdinalIgnoreCase);
+            SigmaRule rule;
+            if (aiSuggested)
+            {
+                RegisterAiSuggestedRuleRequest? request;
+                try
+                {
+                    request = ServerAotJson.Deserialize<RegisterAiSuggestedRuleRequest>(yaml, AiRequestJson);
+                }
+                catch (JsonException)
+                {
+                    request = null;
+                }
+
+                if (request == null || string.IsNullOrWhiteSpace(request.Yaml))
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Invalid AI Rule Request",
+                        Detail = "An AI-suggested rule is sent as JSON: { \"yaml\": \"...\", \"positiveSamples\": [ ...events the rule must detect... ] }.",
+                        Status = StatusCodes.Status400BadRequest
+                    });
+                }
+
+                rule = _ruleLoader.RegisterAiSuggestedFromYaml(request.Yaml, request.PositiveSamples);
+            }
+            else
+            {
+                rule = _ruleLoader.RegisterFromYaml(yaml);
+            }
+
             return Ok(new RegisterSigmaRuleResponse
             {
-                Message = "Rule registered and compiled successfully",
+                Message = aiSuggested
+                    ? "AI-suggested rule passed the gate and is staged disabled (experimental); an Administrator must enable it"
+                    : "Rule registered and compiled successfully",
                 RuleId = rule.Id,
                 Title = rule.Title
             });
@@ -125,6 +188,31 @@ public sealed class SigmaController : ControllerBase
             return BadRequest(new ProblemDetails
             {
                 Title = "Sigma Compilation Error",
+                Detail = ex.Message,
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+    }
+
+    /// <summary>
+    /// Purple-team synthesis: drafts a Sigma rule for each event type in the lab traces that no enabled rule matched.
+    /// Drafts pass the AI rule gate and are staged experimental and disabled; only lab traces are accepted.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("purple/synthesize")]
+    [ProducesResponseType(typeof(PurpleSynthesisResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public IActionResult SynthesizePurpleRules([FromBody] List<TumLogEntry>? traces, [FromServices] IPurpleRuleSynthesisService synthesis)
+    {
+        try
+        {
+            return Ok(synthesis.Synthesize(traces ?? new List<TumLogEntry>()));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Purple Synthesis Request",
                 Detail = ex.Message,
                 Status = StatusCodes.Status400BadRequest
             });
@@ -215,6 +303,22 @@ public sealed class SigmaController : ControllerBase
                 Title = "Invalid Toggle Request",
                 Detail = "Request body with 'enabled' boolean is required.",
                 Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        // DoA gate: an AI-suggested or purple-synthesized rule goes live only on the action of someone holding
+        // purple:operate (Administrator template), recorded by the web audit and its WORM ledger.
+        if (request.Enabled
+            && _sigmaEngine.GetRules().FirstOrDefault(r => string.Equals(r.Id, ruleId.Trim(), StringComparison.OrdinalIgnoreCase)) is { } target
+            && (target.Tags.Contains(SigmaRuleLoaderService.AiSuggestedTag, StringComparer.OrdinalIgnoreCase)
+                || target.Tags.Contains(PurpleRuleSynthesisService.SynthesizedTag, StringComparer.OrdinalIgnoreCase))
+            && !(User?.HasClaim(SiemPermissions.ClaimType, SiemPermissions.PurpleOperate) ?? false))
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+            {
+                Title = "Approval Permission Required",
+                Detail = "AI-suggested and purple-synthesized rules can only be enabled with the purple:operate permission.",
+                Status = StatusCodes.Status403Forbidden
             });
         }
 

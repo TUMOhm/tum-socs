@@ -87,6 +87,25 @@ namespace Tum.Trust.Security.Tests
             Assert.Empty(junk.Parameters);
         }
 
+        [Theory]
+        [InlineData("payload:\u212Aey")]   // Kelvin sign: .NET lowers it to k, ClickHouse's lowerUTF8 keeps it
+        [InlineData("\u212Aey")]
+        public void A_Non_Ascii_Term_Also_Matches_The_Text_As_Typed(string query)
+        {
+            var filter = ClickHouseQueryTranslator.Translate(query);
+            Assert.Contains("ilike(payload_sanitized,", filter.Sql, StringComparison.Ordinal);
+            Assert.Contains(filter.Parameters, p => p.Value == "%\u212Aey%");
+            Assert.Contains("like(lowerUTF8(payload_sanitized),", filter.Sql, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void An_Ascii_Payload_Term_Keeps_Only_The_Indexed_Lowercase_Match()
+        {
+            var filter = ClickHouseQueryTranslator.Translate("payload:Key");
+            Assert.DoesNotContain("ilike(payload_sanitized", filter.Sql, StringComparison.Ordinal);
+            Assert.Equal("%key%", Assert.Single(filter.Parameters).Value);
+        }
+
         [Fact]
         public void And_Binds_Tighter_Than_Or_And_Parentheses_Group()
         {
@@ -122,17 +141,19 @@ namespace Tum.Trust.Security.Tests
 
     public class ClickHouseLogQueryStoreTests
     {
+        private static readonly string[] ExpectedOrderedLogIds = ["a1", "a0"];
         private const string RowsBody =
             "{\"log_id\":\"a1\",\"timestamp\":\"2026-11-28 10:15:30.123\",\"event_name\":\"AUTH.FAIL\",\"category\":\"SecurityThreat\",\"severity\":\"Critical\",\"application_name\":\"sshd\",\"environment\":\"Production\",\"user_id\":\"root\",\"client_ip\":\"203.0.113.9\",\"request_path\":null,\"http_method\":null,\"status_code\":null,\"execution_duration_ms\":0,\"payload_sanitized\":\"Failed password for root\",\"pii_redacted_count\":0,\"tamper_proof_hash\":\"h1\",\"previous_entry_hash\":\"h0\",\"merkle_root\":\"m1\",\"correlation_id\":\"c1\",\"standard_action\":\"AUTH.FAIL\",\"defense_mode\":\"AuditOnly\",\"compliance_flags\":0}\n" +
             "{\"log_id\":\"a0\",\"timestamp\":\"2026-11-28 10:15:29.000\",\"event_name\":\"AUTH.FAIL\",\"category\":\"SecurityThreat\",\"severity\":\"Warning\",\"application_name\":\"nginx\",\"environment\":\"Production\",\"user_id\":null,\"client_ip\":\"198.51.100.4\",\"request_path\":\"/login\",\"http_method\":\"POST\",\"status_code\":401,\"execution_duration_ms\":1.5,\"payload_sanitized\":\"POST /login 401\",\"pii_redacted_count\":0,\"tamper_proof_hash\":\"h0\",\"previous_entry_hash\":\"g\",\"merkle_root\":\"m0\",\"correlation_id\":\"c0\",\"standard_action\":\"HTTP.REQUEST\",\"defense_mode\":\"AuditOnly\",\"compliance_flags\":0}\n";
 
-        private static ClickHouseSinkAdapter CreateAdapter(HttpMessageHandler handler, bool enabled = true, ILogger<ClickHouseSinkAdapter>? logger = null)
+        private static ClickHouseSinkAdapter CreateAdapter(HttpMessageHandler handler, bool enabled = true, ILogger<ClickHouseSinkAdapter>? logger = null, bool autoCreateSchema = false)
             => new(new ClickHouseSinkOptions
             {
                 EndpointUri = "http://clickhouse:8123/",
                 Database = "siem",
                 TableName = "events",
                 IsEnabled = enabled,
+                AutoCreateSchema = autoCreateSchema,
                 CustomHttpMessageHandler = handler
             }, logger: logger);
 
@@ -165,10 +186,10 @@ namespace Tum.Trust.Security.Tests
                 " AND category = {r_category:String}";
             Assert.Equal($"SELECT count() FROM siem.events FINAL WHERE {expectedWhere} FORMAT TabSeparated", countSql);
             Assert.StartsWith("SELECT log_id, timestamp,", rowsSql);
-            Assert.EndsWith($" FROM siem.events FINAL WHERE {expectedWhere} ORDER BY timestamp DESC, log_id DESC LIMIT 2 OFFSET 0 FORMAT JSONEachRow", rowsSql);
+            Assert.EndsWith($" FROM siem.events WHERE {expectedWhere} ORDER BY timestamp DESC, log_id DESC LIMIT 1 BY timestamp, log_id LIMIT 2 OFFSET 0 FORMAT JSONEachRow", rowsSql);
 
             string decoded = Uri.UnescapeDataString(rowsUrl);
-            Assert.StartsWith("http://clickhouse:8123/?readonly=1&", decoded);
+            Assert.StartsWith("http://clickhouse:8123/?readonly=1&cancel_http_readonly_queries_on_client_close=1&", decoded);
             Assert.Contains("param_q0=AUTH.%", decoded);
             Assert.Contains("param_q1=401", decoded);
             Assert.Contains("param_r_from=2026-11-28 10:00:00.000", decoded);
@@ -179,7 +200,7 @@ namespace Tum.Trust.Security.Tests
             Assert.Equal(LogQueryBackends.ClickHouse, result.Backend);
             Assert.Equal(2, result.TotalMatched);
             Assert.Equal(1234L, result.TotalScanned);
-            Assert.Equal(new[] { "a1", "a0" }, result.Items.Select(i => i.LogId));
+            Assert.Equal(ExpectedOrderedLogIds, result.Items.Select(i => i.LogId));
 
             var first = result.Items[0];
             Assert.Equal(new DateTimeOffset(2026, 11, 28, 10, 15, 30, 123, TimeSpan.Zero), first.TimestampUtc);
@@ -305,6 +326,56 @@ namespace Tum.Trust.Security.Tests
                 () => CreateAdapter(handler).QueryAsync(new EventQueryRequest { Query = "*" }));
         }
 
+        // Query tests above cover the SQL only (autoCreateSchema: false); these two cover schema creation (TS-147).
+        [Fact]
+        public async Task First_Query_Creates_The_Schema_Before_Reading_And_Later_Queries_Do_Not()
+        {
+            // The hunt worker's first pass can run before the replicator has created the table.
+            var ok = Respond(string.Empty);
+            var handler = new ScriptedHandler(ok, ok, ok, ok, ok, Respond("0\n"), Respond(string.Empty), Respond("0\n"), Respond(string.Empty));
+            var adapter = CreateAdapter(handler, autoCreateSchema: true);
+
+            await adapter.QueryAsync(new EventQueryRequest { Query = "method:POST" });
+            await adapter.QueryAsync(new EventQueryRequest { Query = "user:alice" });
+
+            Assert.Equal(9, handler.Requests.Count);
+            Assert.StartsWith("CREATE DATABASE IF NOT EXISTS siem", handler.Requests[0].Sql);
+            Assert.Contains("CREATE TABLE IF NOT EXISTS siem.events", handler.Requests[1].Sql);
+            Assert.All(handler.Requests.Skip(5), r => Assert.StartsWith("SELECT ", r.Sql));
+        }
+
+        [Fact]
+        public async Task A_Schema_That_Cannot_Be_Created_Is_A_Store_Error_And_Nothing_Is_Read()
+        {
+            var handler = new ScriptedHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("boom") });
+
+            await Assert.ThrowsAsync<LogStoreUnavailableException>(
+                () => CreateAdapter(handler, autoCreateSchema: true).QueryAsync(new EventQueryRequest { Query = "*" }));
+            Assert.DoesNotContain(handler.Requests, r => r.Sql.StartsWith("SELECT ", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public async Task A_Schema_Request_That_Times_Out_Is_A_Store_Error_Not_A_Cancellation()
+        {
+            // HttpClient reports its own timeout as TaskCanceledException; the hunt worker stops on a bare cancellation.
+            var handler = new ScriptedHandler(_ => throw new TaskCanceledException("HttpClient.Timeout elapsed"));
+
+            await Assert.ThrowsAsync<LogStoreUnavailableException>(
+                () => CreateAdapter(handler, autoCreateSchema: true).QueryAsync(new EventQueryRequest { Query = "*" }));
+        }
+
+        [Fact]
+        public async Task Caller_Cancellation_During_Schema_Creation_Stays_A_Cancellation()
+        {
+            var handler = new HangingHandler();
+            using var cts = new CancellationTokenSource();
+            var query = CreateAdapter(handler, autoCreateSchema: true).QueryAsync(new EventQueryRequest { Query = "*" }, cts.Token);
+            await handler.Started.Task;
+            cts.Cancel();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => query);
+        }
+
         [Fact]
         public async Task QueryAsync_Throws_LogStoreUnavailable_When_Disabled()
         {
@@ -312,6 +383,47 @@ namespace Tum.Trust.Security.Tests
             await Assert.ThrowsAsync<LogStoreUnavailableException>(
                 () => CreateAdapter(handler, enabled: false).QueryAsync(new EventQueryRequest { Query = "*" }));
             Assert.Empty(handler.Requests);
+        }
+
+        [Fact]
+        public async Task Identical_Concurrent_Queries_Share_One_ClickHouse_Round_Trip()
+        {
+            var handler = new GatedHandler(RowsBody);
+            var adapter = CreateAdapter(handler);
+            var request = new EventQueryRequest { Query = "event:AUTH.*", FromUtc = DateTimeOffset.UnixEpoch, ToUtc = DateTimeOffset.UnixEpoch.AddDays(1), Limit = 2 };
+
+            var queries = Enumerable.Range(0, 20).Select(_ => adapter.QueryAsync(request)).ToList();
+            handler.Release.SetResult();
+            var results = await Task.WhenAll(queries);
+
+            Assert.Equal(2, handler.Requests);   // one count + one page, not 20 of each
+            Assert.All(results, r => Assert.Equal(ExpectedOrderedLogIds, r.Items.Select(i => i.LogId)));
+
+            // Each caller gets its own copy: changing one (as the replication-tail merge does) leaves the others alone.
+            results[0].Items.Clear();
+            results[0].TotalMatched = 99;
+            Assert.Equal(2, results[1].Items.Count);
+            Assert.Equal(2, results[1].TotalMatched);
+
+            await adapter.QueryAsync(new EventQueryRequest { Query = "event:OTHER", FromUtc = request.FromUtc, ToUtc = request.ToUtc, Limit = 2 });
+            Assert.Equal(4, handler.Requests);   // a different query is not shared
+        }
+
+        [Fact]
+        public async Task A_Failed_Query_Is_Not_Reused()
+        {
+            var handler = new ScriptedHandler(
+                Respond("boom", HttpStatusCode.InternalServerError),
+                Respond("2\n"),
+                Respond(RowsBody));
+            var adapter = CreateAdapter(handler);
+            var request = new EventQueryRequest { Query = "*", FromUtc = DateTimeOffset.UnixEpoch, ToUtc = DateTimeOffset.UnixEpoch.AddDays(1), Limit = 2 };
+
+            await Assert.ThrowsAsync<LogStoreUnavailableException>(() => adapter.QueryAsync(request));
+            var result = await adapter.QueryAsync(request);
+
+            Assert.Equal(2, result.TotalMatched);
+            Assert.Equal(3, handler.Requests.Count);
         }
 
         [Fact]
@@ -359,6 +471,7 @@ namespace Tum.Trust.Security.Tests
                 TableName = "events",
                 Username = "siem_reader",
                 Password = "secret",
+                AutoCreateSchema = false,   // transport only; schema creation has its own tests
                 CustomHttpMessageHandler = handler
             });
 
@@ -397,6 +510,24 @@ namespace Tum.Trust.Security.Tests
                 string sql = request.Content == null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
                 Requests.Add((request.RequestUri!.AbsoluteUri, sql));
                 return _responses.Dequeue()(request);
+            }
+        }
+
+        /// <summary>Holds every request until <see cref="Release"/>, then answers a count of 2 or <c>rows</c>.</summary>
+        private sealed class GatedHandler(string rows) : HttpMessageHandler
+        {
+            private int _requests;
+
+            public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public int Requests => Volatile.Read(ref _requests);
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                Interlocked.Increment(ref _requests);
+                await Release.Task.WaitAsync(cancellationToken);
+                string sql = await request.Content!.ReadAsStringAsync(cancellationToken);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sql.StartsWith("SELECT count()", StringComparison.Ordinal) ? "2\n" : rows) };
             }
         }
 

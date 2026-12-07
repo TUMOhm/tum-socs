@@ -378,21 +378,21 @@ public sealed class ComplianceController : ControllerBase
             if (string.IsNullOrWhiteSpace(_options.StorageDirectory)) return;
             Directory.CreateDirectory(_options.StorageDirectory);
             string path = Path.Combine(_options.StorageDirectory, "compliance_policy.json");
-            var snapshot = new
+            var snapshot = new System.Text.Json.Nodes.JsonObject
             {
-                _options.EnableAutoPiiMasking,
-                _options.WormRetentionDays,
-                _options.NtpServerHost,
-                _options.MaskThaiNationalId,
-                _options.MaskCreditCard,
-                _options.MaskPhoneNumber,
-                _options.MaskEmailAddress,
-                _options.MaskPassportNumber,
-                _options.MaskBearerToken,
-                _options.MaskSecretsAndPasswords,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
+                ["EnableAutoPiiMasking"] = _options.EnableAutoPiiMasking,
+                ["WormRetentionDays"] = _options.WormRetentionDays,
+                ["NtpServerHost"] = _options.NtpServerHost,
+                ["MaskThaiNationalId"] = _options.MaskThaiNationalId,
+                ["MaskCreditCard"] = _options.MaskCreditCard,
+                ["MaskPhoneNumber"] = _options.MaskPhoneNumber,
+                ["MaskEmailAddress"] = _options.MaskEmailAddress,
+                ["MaskPassportNumber"] = _options.MaskPassportNumber,
+                ["MaskBearerToken"] = _options.MaskBearerToken,
+                ["MaskSecretsAndPasswords"] = _options.MaskSecretsAndPasswords,
+                ["UpdatedAtUtc"] = DateTimeOffset.UtcNow
             };
-            string json = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { WriteIndented = true });
+            string json = snapshot.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             System.IO.File.WriteAllText(path, json);
         }
         catch

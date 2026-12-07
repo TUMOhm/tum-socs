@@ -60,13 +60,13 @@ All repository documentation is organized into six cohesive domains (retaining m
 - `SECURITY.md` — Supported versions, private vulnerability reporting (`security@tum.trust`, `daywakler01@gmail.com`), and response SLAs.
 - `docs/security/SECURITY_ARCHITECTURE.md` — Defense-in-depth overview, TLS 1.2/1.3 enforcement (`TUM_REQUIRE_TLS`), SSRF/CWE-319 transport guards, and CORS/rate-limiting defaults.
 - `docs/security/AUTHENTICATION_AUTHORIZATION.md` — Bearer HMAC tokens, PBKDF2-SHA256 user registry, OAuth 2.0 PKCE S256 / RS256 OIDC (`OAuth2OidcController`), External IdP Federation, and Agent `X-Agent-Token` hashing.
-- `docs/security/RBAC.md` — Canonical 35 granular permissions (`SiemPermissions`), Permission Groups, UI permission gates, **and explicit Tenant Isolation specification (`PLANNED` in C# source; target `TenantId` isolation architecture)**.
+- `docs/security/RBAC.md` — Canonical 39 granular permissions (`SiemPermissions`), Permission Groups, UI permission gates, **and explicit Tenant Isolation specification (`PLANNED` in C# source; target `TenantId` isolation architecture)**.
 - `docs/security/THREAT_MODEL.md` — Tier-1 assets, external trust boundaries, key CWE mitigations, and fail-closed invariants.
 - `docs/security/AUDIT_LOGGING.md` — `TamperProofLogChain` (HashVersion v1/v2), Binary Merkle Root, `LedgerPiiScrubber`, OWASP ASVS `WebAuditService`, and regulatory audit gaps.
 
 ### 05 — SIEM Product Documentation
 - `docs/features/LOG_INGESTION.md` — `TumRingBufferIngestor`, HTTP ingestion, `AgentIngestController`, `SyslogListenerService` (UDP RFC 5426 / TCP RFC 6587), and `SmartSamplingGovernor`.
-- `docs/features/DETECTION_ENGINE.md` — `SigmaRuleEngine`, `DynamicRiskEngine`, Wave B `ThreatHuntingService` (14-tactic MITRE ATT&CK), and Wave A/C posture/cloud/FIM monitors.
+- `docs/features/DETECTION_ENGINE.md` — `SigmaRuleEngine`, `DynamicRiskEngine`, Wave B `ThreatHuntingService` (15-tactic MITRE ATT&CK), and Wave A/C posture/cloud/FIM monitors.
 - `docs/features/INCIDENT_MANAGEMENT.md` — `IncidentManagementService` lifecycle (`open` → `investigating` → `contained` → `resolved` / `false_positive`) and persistence (`PostgreSQL` / atomic JSON).
 - `docs/features/LOG_PARSING.md` — `LogDecoderPipeline` (Syslog RFC, Nginx, OpenSSH, Firewall, Windows Event XML) and `TumPiiSanitizer` / `OutboundLeakDetector`.
 - `docs/features/SIGMA_INTEGRATION.md` — Baseline 22 rules (`rules/`, including Sigma v2 correlation), custom rule upload/toggle persistence, and dry-run sandbox (`POST /api/sigma/rules/test`).

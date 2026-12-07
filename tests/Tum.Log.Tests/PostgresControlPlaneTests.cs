@@ -48,8 +48,13 @@ using Tum.Siem.Server.DTOs.Responses;
 
 namespace Tum.Trust.Security.Tests;
 
-public sealed class PostgresControlPlaneTests
+public sealed partial class PostgresControlPlaneTests
 {
+    private static readonly string[] TestIncidentLogIds = ["log-1", "log-2"];
+    private static readonly string[] TestIncidentMitreTechniques = ["T1110.004"];
+
+    [GeneratedRegex(@"\$""\s*(SELECT|INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex InterpolatedSqlPattern();
     /// <summary>
     /// Test-only in-memory harness strictly segregated inside <c>tests/Tum.Log.Tests/</c>.
     /// Used to verify dual-mode service persistence and fail-closed error propagation
@@ -420,7 +425,7 @@ public sealed class PostgresControlPlaneTests
         if (File.Exists(storeSourcePath))
         {
             string source = File.ReadAllText(storeSourcePath, Encoding.UTF8);
-            Assert.DoesNotMatch(new Regex(@"\$""\s*(SELECT|INSERT|UPDATE|DELETE)\b", RegexOptions.IgnoreCase), source);
+            Assert.DoesNotMatch(InterpolatedSqlPattern(), source);
         }
     }
 
@@ -698,8 +703,8 @@ public sealed class PostgresControlPlaneTests
                 Severity = "High",
                 Description = "Burst of failed logins from TOR exit node",
                 SourceIp = "185.220.101.5",
-                RelatedLogIds = new[] { "log-1", "log-2" },
-                MitreTechniques = new[] { "T1110.004" }
+                RelatedLogIds = TestIncidentLogIds,
+                MitreTechniques = TestIncidentMitreTechniques
             }, createdBy: "analyst");
             Assert.False(File.Exists(Path.Combine(tempDir, "incidents.json")));
 

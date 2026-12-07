@@ -22,5 +22,25 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// <param name="cancellationToken">A cancellation token.</param>
         /// <returns>A list of destination sinks that successfully received the entry.</returns>
         Task<List<StorageSinkType>> DispatchAsync(TumLogEntry entry, CancellationToken cancellationToken = default);
+
+        /// <summary>
+        /// Starts dispatching a batch of prepared log entries in list order, returning one task per entry.
+        /// Implementations backed by group-commit storage override this to enqueue the full batch before sealing.
+        /// </summary>
+        /// <param name="entries">The prepared log entries to dispatch in order.</param>
+        /// <param name="cancellationToken">A cancellation token.</param>
+        /// <returns>Dispatch tasks matching <paramref name="entries"/> by index.</returns>
+        IReadOnlyList<Task<List<StorageSinkType>>> DispatchMany(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
+        {
+            System.ArgumentNullException.ThrowIfNull(entries);
+
+            var tasks = new Task<List<StorageSinkType>>[entries.Count];
+            for (int i = 0; i < entries.Count; i++)
+            {
+                tasks[i] = DispatchAsync(entries[i], cancellationToken);
+            }
+
+            return tasks;
+        }
     }
 }

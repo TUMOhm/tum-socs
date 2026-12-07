@@ -21,16 +21,21 @@ services:
     networks:
       - tum-mesh
     ports:
-      - "8123:8123" # HTTP Query & Ingestion Interface
-      - "9000:9000" # Native Client Interface
+      # Loopback only: the SIEM reaches ClickHouse over tum-mesh; the host gets local access, the LAN gets none.
+      - "127.0.0.1:8123:8123" # HTTP Query & Ingestion Interface
+      - "127.0.0.1:9000:9000" # Native Client Interface
     environment:
       - CLICKHOUSE_DB=tum_siem
       - CLICKHOUSE_USER=${CLICKHOUSE_USER:-tum_admin}
       - CLICKHOUSE_PASSWORD=${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env or environment}
       - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+      # Optional least-privilege users (deploy/helm/tum-opensiem/files/clickhouse-initdb/10-tum-roles.sh); unset = not created.
+      - CLICKHOUSE_HUNTER_PASSWORD=${CLICKHOUSE_HUNTER_PASSWORD:-}
+      - CLICKHOUSE_INGESTOR_PASSWORD=${CLICKHOUSE_INGESTOR_PASSWORD:-}
     volumes:
       - clickhouse_data:/var/lib/clickhouse
       - clickhouse_logs:/var/log/clickhouse-server
+      - ./deploy/helm/tum-opensiem/files/clickhouse-initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
       interval: 5s
@@ -62,6 +67,8 @@ services:
     hostname: tum-siem
     networks:
       - tum-mesh
+    # Plaintext syslog below is for local evaluation; for mutual-TLS syslog on 6514 (and no 514) add
+    # -f docker-compose.syslog-tls.yml.
     ports:
       - "5200:5200"     # Web Console & REST Ingestion API
       - "514:5514/udp"  # Syslog Ingestion mapped to non-root unprivileged port 5514 (UDP)

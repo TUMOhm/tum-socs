@@ -97,7 +97,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                                 ThreatType = type,
                                 Severity = severity,
                                 MatchedPattern = desc,
-                                SuspiciousSnippet = match.Value.Length > 80 ? match.Value.Substring(0, 80) + "..." : match.Value,
+                                SuspiciousSnippet = match.Value.Length > 80 ? string.Concat(match.Value.AsSpan(0, 80), "...") : match.Value,
                                 MitigationAction = mitigation,
                                 SourceIp = sourceIp,
                                 TimestampUtc = DateTimeOffset.UtcNow
@@ -143,6 +143,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         private static string SafeUrlDecode(string input)
         {
+            if (input.AsSpan().IndexOfAny('%', '+') < 0)
+            {
+                return input;
+            }
+
             try
             {
                 string unescaped = Uri.UnescapeDataString(input);

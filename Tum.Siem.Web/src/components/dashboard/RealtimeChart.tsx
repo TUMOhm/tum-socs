@@ -4,6 +4,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { translations, type Language } from '../../i18n/translations';
+import { cssVar, useAppliedTheme, withAlpha } from '../../theme/applyTheme';
 
 interface RealtimeChartProps {
   dataPoints: number[];
@@ -42,6 +43,8 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
     return () => window.removeEventListener('resize', updateWidth);
   }, []);
 
+  const appliedTheme = useAppliedTheme();   // redraw with the new tokens when the theme changes
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || containerWidth <= 0) return;
@@ -57,12 +60,17 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
 
     ctx.clearRect(0, 0, cssWidth, cssHeight);
 
+    // Canvas cannot use var(): read the current theme's tokens (the effect re-runs when the theme changes).
+    const critical = cssVar('--state-critical', '#f0685c');
+    const accent = cssVar('--accent-dispatch', '#d99b26');
+    const ink = cssVar('--ink-primary', '#edeae2');
+
     const padTop = 14;
     const padBottom = 18;
     const plotHeight = cssHeight - padTop - padBottom;
 
     // Horizontal reference lines (0, 50, 100)
-    ctx.strokeStyle = 'rgba(237, 234, 226, 0.07)';
+    ctx.strokeStyle = withAlpha(ink, 0.1);
     ctx.lineWidth = 1;
     [0, 50, 100].forEach((val) => {
       const y = Math.round(padTop + plotHeight * (1 - val / 100)) + 0.5;
@@ -76,13 +84,13 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
     const thresholdY = Math.round(padTop + plotHeight * (1 - 70 / 100)) + 0.5;
     ctx.beginPath();
     ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = 'rgba(224, 82, 70, 0.45)';
+    ctx.strokeStyle = withAlpha(critical, 0.55);
     ctx.moveTo(0, thresholdY);
     ctx.lineTo(cssWidth, thresholdY);
     ctx.stroke();
     ctx.setLineDash([]);
 
-    ctx.fillStyle = 'rgba(224, 82, 70, 0.85)';
+    ctx.fillStyle = critical;
     ctx.font = '10px JetBrains Mono, monospace';
     ctx.textAlign = 'right';
     ctx.fillText('Threshold 70', cssWidth - 4, thresholdY - 5);
@@ -91,15 +99,15 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
     if (dataPoints.length < 2) return;
 
     const step = cssWidth / (dataPoints.length - 1);
-    const strokeHex = isHighRisk ? '#e05246' : '#d99b26';
-    const fillTop = isHighRisk ? 'rgba(224, 82, 70, 0.16)' : 'rgba(217, 155, 38, 0.14)';
+    const strokeHex = isHighRisk ? critical : accent;
+    const fillTop = withAlpha(strokeHex, 0.16);
 
     const yFor = (v: number) =>
       padTop + plotHeight * (1 - Math.min(100, Math.max(0, v)) / 100);
 
     const gradient = ctx.createLinearGradient(0, padTop, 0, cssHeight - padBottom);
     gradient.addColorStop(0, fillTop);
-    gradient.addColorStop(1, 'rgba(20, 22, 25, 0)');
+    gradient.addColorStop(1, withAlpha(strokeHex, 0));
 
     ctx.beginPath();
     ctx.moveTo(0, cssHeight - padBottom);
@@ -127,16 +135,18 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
     ctx.arc(lastIdx * step, yFor(dataPoints[lastIdx]), 3, 0, Math.PI * 2);
     ctx.fillStyle = strokeHex;
     ctx.fill();
-  }, [dataPoints, isHighRisk, containerWidth]);
+  }, [dataPoints, isHighRisk, containerWidth, appliedTheme]);
 
   return (
-    <section className="dispatch-surface overflow-hidden">
+    <section aria-label={t.chartTitle} className="dispatch-surface overflow-hidden">
       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
           {t.chartTitle}
         </h2>
         <div className="flex items-center gap-2 shrink-0">
           <span
+            role="status"
+            aria-live="polite"
             className={`stamp ${
               currentScore === null
                 ? ''
@@ -163,7 +173,18 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
 
       <div className="p-4">
         <div ref={containerRef} className="relative w-full h-[168px] overflow-hidden">
-          <canvas ref={canvasRef} className="block w-full h-full" />
+          <canvas
+            ref={canvasRef}
+            role="img"
+            aria-label={
+              hasData
+                ? `${t.chartTitle}: ${currentScore?.toFixed(0)}/100`
+                : lang === 'th'
+                ? 'รอข้อมูลชุดแรกจากระบบ'
+                : 'Awaiting first telemetry sample'
+            }
+            className="block w-full h-full"
+          />
           {!hasData && (
             <div className="absolute inset-0 flex items-center justify-center text-xs text-[var(--ink-muted)] font-tabular text-center px-2">
               {lang === 'th' ? 'รอข้อมูลชุดแรกจากระบบ...' : 'Awaiting first telemetry sample...'}

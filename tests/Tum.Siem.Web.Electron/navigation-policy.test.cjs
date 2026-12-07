@@ -5,7 +5,18 @@
 // Run with: npm run test:electron  (from Tum.Siem.Web; node --test, no extra dependencies)
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { allowedOrigins, isNavigationAllowed, windowOpenDecision } = require('../../Tum.Siem.Web/electron/navigation-policy.cjs');
+const { allowedOrigins, isNavigationAllowed, windowOpenDecision, loadOrder } = require('../../Tum.Siem.Web/electron/navigation-policy.cjs');
+
+test('a packaged build loads the backend origin first so root-relative /api calls reach the server', () => {
+  assert.deepEqual(loadOrder({ packagedEntryPath: '/opt/tum/resources/wwwroot/index.html', devUrl: 'http://localhost:5173', backendUrl: 'http://localhost:5200' }), [
+    { kind: 'url', target: 'http://localhost:5200' },
+    { kind: 'file', target: '/opt/tum/resources/wwwroot/index.html' },
+  ]);
+  assert.deepEqual(loadOrder({ packagedEntryPath: null, devUrl: 'http://localhost:5173', backendUrl: 'http://localhost:5200' }), [
+    { kind: 'url', target: 'http://localhost:5173' },
+    { kind: 'url', target: 'http://localhost:5200' },
+  ]);
+});
 
 const origins = allowedOrigins('http://localhost:5173', 'http://localhost:5200');
 

@@ -105,7 +105,7 @@ public class InfraOrchestrationTests
     }
 
     [Fact]
-    public async Task InfraOrchestratorService_Should_Fail_Closed_On_AwsEc2_Even_When_Credentials_Set()
+    public async Task InfraOrchestratorService_Should_Fail_Closed_On_AwsEc2_When_Not_Configured_Even_With_Credentials()
     {
         string? prior = Environment.GetEnvironmentVariable("AWS_ACCESS_KEY_ID");
         try
@@ -123,8 +123,8 @@ public class InfraOrchestrationTests
 
             Assert.False(result.Success);
             Assert.Equal(0, result.CurrentReplicas);
-            Assert.Equal("[UNIMPLEMENTED_AWS_EC2_SDK]", result.ProviderAttribution);
-            Assert.Contains("not configured/implemented", result.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("[OFFLINE_UNCONFIGURED_AWS_EC2]", result.ProviderAttribution);
+            Assert.Contains("not configured", result.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

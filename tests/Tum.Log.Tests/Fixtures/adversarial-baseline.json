@@ -1,0 +1,5 @@
+{
+  "knownBypasses": [
+    "sigma|*|base64-wrapped"
+  ]
+}

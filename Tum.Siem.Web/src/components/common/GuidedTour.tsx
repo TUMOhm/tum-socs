@@ -53,9 +53,9 @@ const TOUR_STEPS: TourStep[] = [
     titleTh: 'เครื่องมือปฏิบัติการ & สแกนระบบ',
     titleEn: 'Operator Tools & System Scan',
     bodyTh:
-      'เปิดเมนูนี้เพื่อทดสอบยิงเหตุการณ์โจมตีจำลอง (Red-Team), โหลดชุดข้อมูลเหตุการณ์จริงหรือล้างข้อมูลก่อนขึ้น Production, เชื่อมต่อ Cyber Range และส่งออกรายงานพยานหลักฐาน',
+      'เปิดเมนูนี้เพื่อส่งออกรายงานพยานหลักฐานและเริ่มทัวร์แนะนำ บนเครื่องทดสอบที่เปิด Siem:EnableDemoTools จะมีเครื่องมือจำลองการโจมตี ชุดข้อมูลตัวอย่าง และ Cyber Range เพิ่มขึ้นมา',
     bodyEn:
-      'Use this menu to inject Red-Team test payloads, load sample datasets or purge to clean Genesis state, open Cyber Range, and export legal audit evidence.',
+      'Use this menu to export legal audit evidence and start this tour. Test nodes with Siem:EnableDemoTools also get the attack simulator, sample datasets and Cyber Range here.',
     tipTh: 'เคล็ดลับ: ลองกด "จำลองการโจมตี" แล้วสังเกตค่า Risk Score และกราฟที่อัปเดตทันที',
     tipEn: 'Tip: Trigger a test payload in the simulator to see the Risk Score and live feed update immediately.',
   },
@@ -284,19 +284,24 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           className="fixed rounded-[4px] border-2 border-[var(--accent-dispatch)] pointer-events-none transition-all duration-200"
           style={{
             ...highlightStyle,
-            boxShadow: '0 0 0 9999px rgba(10, 12, 15, 0.72)',
+            boxShadow: '0 0 0 9999px var(--overlay-scrim)',
           }}
         />
       ) : (
-        <div className="fixed inset-0 bg-black/75" onClick={finishTour} />
+        <div className="fixed inset-0 bg-black/75" />
       )}
 
       {/* Click-outside scrim layer to avoid accidental clicks on background */}
-      <div className="fixed inset-0" onClick={finishTour} />
+      <button
+        type="button"
+        aria-label="Close guided tour"
+        tabIndex={-1}
+        onClick={finishTour}
+        className="fixed inset-0 cursor-default"
+      />
 
       {/* Tour Card */}
       <div
-        onClick={(e) => e.stopPropagation()}
         style={isMobile ? undefined : desktopCardStyle}
         className={
           isMobile

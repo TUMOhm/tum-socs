@@ -18,6 +18,7 @@ spec:
         {{- include "tum-opensiem.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: clickhouse
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -55,6 +56,19 @@ spec:
                   key: {{ .Values.clickhouse.existingSecretKey | default "clickhouse-password" }}
             - name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT
               value: "1"
+            # Optional least-privilege users created by files/clickhouse-initdb/10-tum-roles.sh (unset = not created).
+            - name: CLICKHOUSE_HUNTER_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.clickhouse.existingSecret | default (printf "%s-secrets" (include "tum-opensiem.fullname" .)) }}
+                  key: clickhouse-hunter-password
+                  optional: true
+            - name: CLICKHOUSE_INGESTOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.clickhouse.existingSecret | default (printf "%s-secrets" (include "tum-opensiem.fullname" .)) }}
+                  key: clickhouse-ingestor-password
+                  optional: true
           livenessProbe:
             httpGet:
               path: /ping
@@ -80,6 +94,9 @@ spec:
               mountPath: /etc/clickhouse-server/users.d
             - name: clickhouse-tmp
               mountPath: /tmp
+            - name: clickhouse-initdb
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
       volumes:
         - name: clickhouse-data
           persistentVolumeClaim:
@@ -92,6 +109,21 @@ spec:
           emptyDir: {}
         - name: clickhouse-tmp
           emptyDir: {}
+        - name: clickhouse-initdb
+          configMap:
+            name: {{ include "tum-opensiem.fullname" . }}-clickhouse-initdb
+            defaultMode: 0555
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tum-opensiem.fullname" . }}-clickhouse-initdb
+  labels:
+    {{- include "tum-opensiem.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse
+data:
+  10-tum-roles.sh: |-
+{{ .Files.Get "files/clickhouse-initdb/10-tum-roles.sh" | indent 4 }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

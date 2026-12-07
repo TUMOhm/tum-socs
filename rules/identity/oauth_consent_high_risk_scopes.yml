@@ -1,0 +1,30 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: OAuth Consent Granted To High-Risk Scopes
+id: 5c1d7e2a-9b44-4f0e-8d6a-1f3e2b7c9a01
+status: experimental
+description: An OAuth application was granted mailbox, file-store or directory write scopes, the pattern of illicit consent grants used to persist access without a password.
+level: high
+tags:
+    - attack.persistence
+    - attack.t1528
+    - attack.t1550.001
+    - identity.oauth
+logsource:
+    category: authentication
+    product: tumlog
+detection:
+    selection:
+        EventName: 'OAUTH.CONSENT_GRANTED'
+        PayloadSanitized|contains:
+            - 'Mail.ReadWrite'
+            - 'Mail.Send'
+            - 'Files.ReadWrite.All'
+            - 'Sites.FullControl.All'
+            - 'Directory.ReadWrite.All'
+            - 'full_access_as_app'
+    condition: selection
+falsepositives:
+    - Administrator-approved line-of-business applications (allowlist their client ids)

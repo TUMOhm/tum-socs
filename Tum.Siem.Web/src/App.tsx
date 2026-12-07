@@ -4,12 +4,15 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
+import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { CommandPalette } from './components/layout/CommandPalette';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { MetricCards } from './components/dashboard/MetricCards';
 import { RealtimeChart } from './components/dashboard/RealtimeChart';
 import { LiveAttackFeed } from './components/dashboard/LiveAttackFeed';
+import { EventInvestigationDrawer } from './components/dashboard/EventInvestigationDrawer';
 import { AttackGraphView } from './components/dashboard/AttackGraphView';
 import { ThreatHuntingView } from './components/hunting/ThreatHuntingView';
 import { MitreMatrixView } from './components/mitre/MitreMatrixView';
@@ -24,6 +27,7 @@ import { CloudIntegrationsView } from './components/integrations/CloudIntegratio
 import { IncidentsView } from './components/incidents/IncidentsView';
 import { AgentsView } from './components/agents/AgentsView';
 import { FimView } from './components/fim/FimView';
+import { OtDriftView } from './components/ot/OtDriftView';
 import { WebAuditView } from './components/audit/WebAuditView';
 import { SettingsView } from './components/settings/SettingsView';
 import { AttackSimulatorModal } from './components/simulation/AttackSimulatorModal';
@@ -34,7 +38,10 @@ import { CyberNotificationModal, type NotificationState } from './components/com
 import { GuidedTour, TOUR_STORAGE_KEY } from './components/common/GuidedTour';
 import { LoginPage } from './components/auth/LoginPage';
 import { siemApi } from './api/siemApi';
+import { operationsApi } from './api/operationsApi';
+import { setDisplayDateSettings } from './utils/dateFormat';
 import {
+  AUTH_EXPIRED_EVENT,
   clearAuthSessionStorage,
   REFRESH_TOKEN_STORAGE_KEY,
   refreshOAuth2Token,
@@ -106,10 +113,29 @@ export const App: React.FC = () => {
   };
 
   const [revocationIncomplete, setRevocationIncomplete] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const [inspectedEvent, setInspectedEvent] = useState<TumLogEntry | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const latestLogout = useRef(0);
+  const sessionGenerationRef = useRef(0);
   const handleLogout = useCallback(() => {
+    sessionGenerationRef.current += 1;
     const logoutId = ++latestLogout.current;
     setRevocationIncomplete(false);
+    setSessionExpired(false);
+    setInspectedEvent(null);
+    setIsCommandPaletteOpen(false);
     void siemApi.logout().then((complete) => {
       if (logoutId === latestLogout.current) {
         setRevocationIncomplete(!complete); // an older logout finishing late must not overwrite the newest result
@@ -120,7 +146,9 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
+  const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);
   const [selectedEventForIncident, setSelectedEventForIncident] = useState<TumLogEntry | null>(null);
+  const [selectedEventsForIncident, setSelectedEventsForIncident] = useState<TumLogEntry[]>([]);
 
   const handleTabChange = useCallback((tab: ActiveTab) => {
     setActiveTab(tab);
@@ -129,6 +157,9 @@ export const App: React.FC = () => {
 
   const handleLoginSuccess = useCallback(
     (loggedInUser: UserProfile) => {
+      sessionGenerationRef.current += 1;
+      setSessionExpired(false);
+      setRevocationIncomplete(false);
       setUser(loggedInUser);
       if (!canAccessTab(loggedInUser, activeTab)) {
         const fallbackTab = getFirstAllowedTab(loggedInUser);
@@ -143,24 +174,31 @@ export const App: React.FC = () => {
 
   // Sync live user profile & permissions from /api/auth/me on boot (with OAuth2 refresh fallback)
   const syncCurrentUser = useCallback(async () => {
+    const gen = sessionGenerationRef.current;
     const token = localStorage.getItem(TOKEN_STORAGE_KEY);
     if (!token) return;
     try {
       const freshProfile = await siemApi.getCurrentUser();
+      if (gen !== sessionGenerationRef.current) return;
       setUser(freshProfile);
     } catch {
+      if (gen !== sessionGenerationRef.current) return;
       const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
       if (refreshToken) {
         try {
           const refreshed = await refreshOAuth2Token(refreshToken);
+          if (gen !== sessionGenerationRef.current) return;
           setUser(refreshed.user);
           return;
         } catch {
           // fall through to sign out
         }
       }
+      if (gen !== sessionGenerationRef.current) return;
       if (!localStorage.getItem(TOKEN_STORAGE_KEY)) {
         clearAuthSessionStorage();
+        setInspectedEvent(null);
+        setIsCommandPaletteOpen(false);
         setUser(null);
       }
     }
@@ -168,8 +206,21 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (!user) return;
+    const gen = sessionGenerationRef.current;
     const syncTimer = setTimeout(() => {
       void syncCurrentUser();
+      if (hasPermission(user, PERMISSIONS.SETTINGS_READ)) {
+        void operationsApi
+          .getSystemSettings()
+          .then((cfg) => {
+            if (gen !== sessionGenerationRef.current) return;
+            setDisplayDateSettings({
+              displayCalendar: cfg.displayCalendar,
+              displayTimeZone: cfg.displayTimeZone,
+            });
+          })
+          .catch(() => {});
+      }
     }, 0);
     return () => clearTimeout(syncTimer);
     // Sync once when transitioning into an authenticated session
@@ -188,6 +239,18 @@ export const App: React.FC = () => {
     (event: TumLogEntry) => {
       if (!canAnalyzeAi) return;
       setSelectedEventForAi(event);
+      setSelectedEventsForAi([event]);
+      setActiveTab('ai');
+      navigateToTab('ai');
+    },
+    [canAnalyzeAi]
+  );
+
+  const handleAnalyzeEventsWithAi = useCallback(
+    (events: TumLogEntry[]) => {
+      if (!canAnalyzeAi || events.length === 0) return;
+      setSelectedEventForAi(events[0]);
+      setSelectedEventsForAi(events);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -198,6 +261,18 @@ export const App: React.FC = () => {
     (event: TumLogEntry) => {
       if (!canWriteIncidents) return;
       setSelectedEventForIncident(event);
+      setSelectedEventsForIncident([event]);
+      setActiveTab('incidents');
+      navigateToTab('incidents');
+    },
+    [canWriteIncidents]
+  );
+
+  const handleCreateIncidentsFromLogs = useCallback(
+    (events: TumLogEntry[]) => {
+      if (!canWriteIncidents || events.length === 0) return;
+      setSelectedEventForIncident(events[0]);
+      setSelectedEventsForIncident(events);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -243,6 +318,7 @@ export const App: React.FC = () => {
       posture: t.navPosture,
       agents: t.navAgents,
       fim: t.navFim,
+      ot: t.navOt,
       ai: t.navAi,
       compliance: t.navCompliance,
       audit: t.navAudit,
@@ -259,12 +335,49 @@ export const App: React.FC = () => {
   }, [activeTab, lang, user]);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  // Simulator, datasets and cyber range exist only when the server enables demo tools (TS-118).
+  const demoTools = status?.demoToolsEnabled === true;
   const [summary, setSummary] = useState<ThreatDashboardSummary | null>(null);
   const [attackGraph, setAttackGraph] = useState<AttackGraphData | null>(null);
   const [liveEvents, setLiveEvents] = useState<TumLogEntry[]>([]);
   const [chartData, setChartData] = useState<number[]>([]);
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<ScanResultData | null>(null);
+
+  useEffect(() => {
+    const onAuthExpired = () => {
+      sessionGenerationRef.current += 1;
+      setUser(null);
+      setSummary(null);
+      setLiveEvents([]);
+      setAttackGraph(null);
+      setTelemetryError(null);
+      setStatus(null);
+      setChartData([]);
+      setScanResult(null);
+      setSelectedEventForAi(null);
+      setSelectedEventsForAi([]);
+      setSelectedEventForIncident(null);
+      setSelectedEventsForIncident([]);
+      setInspectedEvent(null);
+      setIsCommandPaletteOpen(false);
+      setSessionExpired(true);
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
+  }, []);
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const timeoutMs = resolveIdleTimeoutMs(import.meta.env.VITE_IDLE_TIMEOUT_MINUTES as string | undefined);
+    return startIdleSessionMonitor({
+      timeoutMs,
+      onIdle: () => {
+        clearAuthSessionStorage();
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+      },
+    });
+  }, [user]);
   const [isSimulatorOpen, setIsSimulatorOpen] = useState<boolean>(false);
   const [isDatasetOpen, setIsDatasetOpen] = useState<boolean>(false);
   const [isCyberRangeOpen, setIsCyberRangeOpen] = useState<boolean>(false);
@@ -283,58 +396,72 @@ export const App: React.FC = () => {
     message: '',
   });
 
+  const isTelemetryInFlightRef = useRef(false);
+
   const fetchTelemetry = useCallback(async () => {
-    if (!user) return;
-    const statusPromise = siemApi.getStatus();
-    const summaryPromise = canReadRadar ? siemApi.getDashboardSummary() : Promise.resolve(null);
-    const eventsPromise = canReadLogs ? siemApi.getLiveEvents(25) : Promise.resolve(null);
-    const graphPromise = canReadRadar ? siemApi.getAttackGraph(50) : Promise.resolve(null);
+    if (!user || isTelemetryInFlightRef.current) return;
+    isTelemetryInFlightRef.current = true;
+    const gen = sessionGenerationRef.current;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    const { signal } = controller;
 
-    const [statusRes, summaryRes, eventsRes, graphRes] = await Promise.allSettled([
-      statusPromise,
-      summaryPromise,
-      eventsPromise,
-      graphPromise,
-    ]);
+    try {
+      const statusPromise = siemApi.getStatus(signal);
+      const summaryPromise = canReadRadar ? siemApi.getDashboardSummary(signal) : Promise.resolve(null);
+      const eventsPromise = canReadLogs ? siemApi.getLiveEvents(25, signal) : Promise.resolve(null);
+      const graphPromise = canReadRadar ? siemApi.getAttackGraph(50, signal) : Promise.resolve(null);
 
-    const errors: string[] = [];
+      const [statusRes, summaryRes, eventsRes, graphRes] = await Promise.allSettled([
+        statusPromise,
+        summaryPromise,
+        eventsPromise,
+        graphPromise,
+      ]);
+      if (gen !== sessionGenerationRef.current) return;
 
-    if (statusRes.status === 'fulfilled') {
-      setStatus(statusRes.value);
-    } else {
-      setStatus(null);
-      errors.push(`status: ${statusRes.reason instanceof Error ? statusRes.reason.message : 'failed'}`);
-    }
+      const errors: string[] = [];
 
-    if (canReadRadar) {
-      if (summaryRes.status === 'fulfilled' && summaryRes.value) {
-        setSummary(summaryRes.value);
-        const riskPoint = computeObservedRiskIndex(summaryRes.value);
-        setChartData((prev) => [...prev.slice(-29), riskPoint]);
-      } else if (summaryRes.status === 'rejected') {
-        setSummary(null);
-        errors.push(`summary: ${summaryRes.reason instanceof Error ? summaryRes.reason.message : 'failed'}`);
+      if (statusRes.status === 'fulfilled') {
+        setStatus(statusRes.value);
+      } else {
+        setStatus(null);
+        errors.push(`status: ${statusRes.reason instanceof Error ? statusRes.reason.message : 'failed'}`);
       }
-    }
 
-    if (canReadLogs) {
-      if (eventsRes.status === 'fulfilled' && eventsRes.value) {
-        setLiveEvents(eventsRes.value);
-      } else if (eventsRes.status === 'rejected') {
-        errors.push(`events: ${eventsRes.reason instanceof Error ? eventsRes.reason.message : 'failed'}`);
+      if (canReadRadar) {
+        if (summaryRes.status === 'fulfilled' && summaryRes.value) {
+          setSummary(summaryRes.value);
+          const riskPoint = computeObservedRiskIndex(summaryRes.value);
+          setChartData((prev) => [...prev.slice(-29), riskPoint]);
+        } else if (summaryRes.status === 'rejected') {
+          setSummary(null);
+          errors.push(`summary: ${summaryRes.reason instanceof Error ? summaryRes.reason.message : 'failed'}`);
+        }
       }
-    }
 
-    if (canReadRadar) {
-      if (graphRes.status === 'fulfilled' && graphRes.value) {
-        setAttackGraph(graphRes.value);
-      } else if (graphRes.status === 'rejected') {
-        setAttackGraph(null);
-        errors.push(`attack-graph: ${graphRes.reason instanceof Error ? graphRes.reason.message : 'failed'}`);
+      if (canReadLogs) {
+        if (eventsRes.status === 'fulfilled' && eventsRes.value) {
+          setLiveEvents(eventsRes.value);
+        } else if (eventsRes.status === 'rejected') {
+          errors.push(`events: ${eventsRes.reason instanceof Error ? eventsRes.reason.message : 'failed'}`);
+        }
       }
-    }
 
-    setTelemetryError(errors.length > 0 ? errors.join(' | ') : null);
+      if (canReadRadar) {
+        if (graphRes.status === 'fulfilled' && graphRes.value) {
+          setAttackGraph(graphRes.value);
+        } else if (graphRes.status === 'rejected') {
+          setAttackGraph(null);
+          errors.push(`attack-graph: ${graphRes.reason instanceof Error ? graphRes.reason.message : 'failed'}`);
+        }
+      }
+
+      setTelemetryError(errors.length > 0 ? errors.join(' | ') : null);
+    } finally {
+      clearTimeout(timeoutId);
+      isTelemetryInFlightRef.current = false;
+    }
   }, [user, canReadRadar, canReadLogs]);
 
   useEffect(() => {
@@ -426,6 +553,13 @@ export const App: React.FC = () => {
   if (!user) {
     return (
       <>
+        {sessionExpired && (
+          <div role="alert" className="bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-sm px-4 py-2 text-center">
+            {lang === 'th'
+              ? 'เซสชันหมดอายุหรือไม่ถูกต้องแล้ว กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
+              : 'Your session has expired or is no longer valid. Please sign in again.'}
+          </div>
+        )}
         {revocationIncomplete && (
           <div role="alert" className="bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-sm px-4 py-2 text-center">
             {lang === 'th'
@@ -467,13 +601,13 @@ export const App: React.FC = () => {
           user={user}
           telemetryError={telemetryError}
           onOpenSimulator={() => {
-            if (canIngestLogs) setIsSimulatorOpen(true);
+            if (demoTools && canIngestLogs) setIsSimulatorOpen(true);
           }}
           onOpenDatasets={() => {
-            if (canIngestLogs) setIsDatasetOpen(true);
+            if (demoTools && canIngestLogs) setIsDatasetOpen(true);
           }}
           onOpenCyberRange={() => {
-            if (canOperateInfra) setIsCyberRangeOpen(true);
+            if (demoTools && canOperateInfra) setIsCyberRangeOpen(true);
           }}
           onExportAudit={handleExportAudit}
           onStartTour={() => setIsTourOpen(true)}
@@ -483,6 +617,7 @@ export const App: React.FC = () => {
           lang={lang}
           onLanguageChange={handleLanguageChange}
           onToggleMobileMenu={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
         />
 
         <main className="flex-1 min-w-0 px-3 sm:px-6 py-4 sm:py-5 pb-24 lg:pb-8 max-w-[1680px] w-full mx-auto">
@@ -584,6 +719,7 @@ export const App: React.FC = () => {
                         lang={lang}
                         onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
                         onCreateIncident={canWriteIncidents ? handleCreateIncidentFromLog : undefined}
+                        onInspectEvent={setInspectedEvent}
                       />
                     </div>
                     <div className="xl:col-span-5 min-w-0 space-y-5">
@@ -598,7 +734,9 @@ export const App: React.FC = () => {
                 <LogExplorerView
                   lang={lang}
                   onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
+                  onAnalyzeEvents={canAnalyzeAi ? handleAnalyzeEventsWithAi : undefined}
                   onCreateIncident={canWriteIncidents ? handleCreateIncidentFromLog : undefined}
+                  onCreateIncidents={canWriteIncidents ? handleCreateIncidentsFromLogs : undefined}
                 />
               )}
 
@@ -612,14 +750,18 @@ export const App: React.FC = () => {
 
               {activeTab === 'hunting' && <ThreatHuntingView lang={lang} user={user} />}
 
-              {activeTab === 'mitre' && <MitreMatrixView lang={lang} user={user} />}
+              {activeTab === 'mitre' && <MitreMatrixView lang={lang} user={user} onOpenRules={() => handleTabChange('rules')} />}
 
               {activeTab === 'incidents' && (
                 <IncidentsView
                   lang={lang}
                   user={user}
                   prefillEvent={selectedEventForIncident}
-                  onClearPrefillEvent={() => setSelectedEventForIncident(null)}
+                  prefillEvents={selectedEventsForIncident}
+                  onClearPrefillEvent={() => {
+                    setSelectedEventForIncident(null);
+                    setSelectedEventsForIncident([]);
+                  }}
                   onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
                 />
               )}
@@ -638,6 +780,8 @@ export const App: React.FC = () => {
                 <FimView lang={lang} user={user} onOpenAgents={() => handleTabChange('agents')} />
               )}
 
+              {activeTab === 'ot' && <OtDriftView lang={lang} user={user} />}
+
               {activeTab === 'audit' && <WebAuditView lang={lang} user={user} />}
 
               {activeTab === 'ai' && (
@@ -645,7 +789,11 @@ export const App: React.FC = () => {
                   lang={lang}
                   user={user}
                   preselectedEvent={selectedEventForAi}
-                  onClearPreselectedEvent={() => setSelectedEventForAi(null)}
+                  preselectedEvents={selectedEventsForAi}
+                  onClearPreselectedEvent={() => {
+                    setSelectedEventForAi(null);
+                    setSelectedEventsForAi([]);
+                  }}
                   liveEvents={liveEvents}
                   onRuleRegistered={() => void fetchTelemetry()}
                 />
@@ -721,10 +869,28 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         onTabChange={handleTabChange}
         onOpenSimulator={() => {
-          if (canIngestLogs) setIsSimulatorOpen(true);
+          if (demoTools && canIngestLogs) setIsSimulatorOpen(true);
         }}
+        demoTools={demoTools}
         user={user}
         lang={lang}
+      />
+
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={() => setIsCommandPaletteOpen(false)}
+        onSelectTab={handleTabChange}
+        onTriggerScan={handleTriggerScan}
+        user={user}
+        lang={lang}
+      />
+
+      <EventInvestigationDrawer
+        event={inspectedEvent}
+        lang={lang}
+        onClose={() => setInspectedEvent(null)}
+        onAnalyzeEvent={canAnalyzeAi ? handleAnalyzeEventWithAi : undefined}
+        onCreateIncident={canWriteIncidents ? handleCreateIncidentFromLog : undefined}
       />
     </div>
   );

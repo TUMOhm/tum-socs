@@ -1,0 +1,22 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: Anomalous Data Volume Sent By An AI Agent Or Gateway
+id: 9a4c1e7f-5b28-4d63-9f0e-3b7d2a8c6e45
+status: experimental
+description: An AI agent or LLM gateway sent 10 MiB or more outbound in one operation (OCSF traffic.bytes_out), the AI-enabled exfiltration pattern of an agent abusing its own permissions and connectors.
+level: high
+tags:
+    - attack.exfiltration
+    - attack.t1700
+logsource:
+    category: agentic_runtime
+    product: tumlog
+detection:
+    selection:
+        EventName|startswith: 'AI.'   # any AI operation: a tool call can also move the data
+        PayloadSanitized|contains: 'egress_volume=high'
+    condition: selection
+falsepositives:
+    - Sanctioned bulk exports by an approved agent (allowlist its destination)

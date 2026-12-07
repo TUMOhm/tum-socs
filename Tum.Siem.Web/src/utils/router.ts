@@ -16,6 +16,7 @@ export const TAB_ROUTES: Record<ActiveTab, string> = {
   posture: '/posture',
   agents: '/agents',
   fim: '/fim',
+  ot: '/ot',
   ai: '/ai',
   compliance: '/compliance',
   audit: '/audit',
@@ -37,6 +38,7 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/posture': 'posture',
   '/agents': 'agents',
   '/fim': 'fim',
+  '/ot': 'ot',
   '/ai': 'ai',
   '/compliance': 'compliance',
   '/audit': 'audit',
@@ -45,8 +47,16 @@ const ROUTE_TO_TAB: Record<string, ActiveTab> = {
   '/settings': 'settings',
 };
 
+function stripTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') {
+    end -= 1;
+  }
+  return path.slice(0, end);
+}
+
 export function parseTabFromPath(pathname: string): ActiveTab {
-  const normalized = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  const normalized = stripTrailingSlashes(pathname).toLowerCase() || '/';
   return ROUTE_TO_TAB[normalized] ?? 'radar';
 }
 
@@ -58,7 +68,7 @@ export function getInitialTab(): ActiveTab {
 export function navigateToTab(tab: ActiveTab, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return;
   const targetPath = TAB_ROUTES[tab];
-  const currentPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  const currentPath = stripTrailingSlashes(window.location.pathname) || '/';
   if (currentPath === targetPath) return;
 
   if (options?.replace) {

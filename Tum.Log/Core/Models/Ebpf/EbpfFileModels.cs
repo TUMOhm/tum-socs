@@ -46,6 +46,8 @@ public class EbpfFileTraceRaw
     public byte[]? BufferContent { get; set; }
     public string? NewFilePath { get; set; }
     public string? ModeOrPermissions { get; set; }
+    /// <summary>A kernel-probe path that reached the str() limit, so its end (e.g. an extension) may be missing.</summary>
+    public bool PathTruncated { get; set; }
     public DateTime Timestamp { get; set; } = DateTime.UtcNow;
 }
 
@@ -100,6 +102,12 @@ public class EbpfFileHookOptions
         "/var/log/tum-siem",
         ".jsonl"
     };
+
+    /// <summary>Attach real kernel probes on StartAsync (Linux, bpftrace >= 0.17, root or CAP_BPF + CAP_PERFMON).</summary>
+    public bool EnableKernelProbes { get; set; }
+
+    /// <summary>The bpftrace binary.</summary>
+    public string BpftracePath { get; set; } = "bpftrace";
 }
 
 /// <summary>
@@ -114,4 +122,15 @@ public class EbpfFileMonitorStats
     public long PermissionEscalations { get; set; }
     public long RansomwarePatternsDetected { get; set; }
     public int MonitoredBaselinesCount { get; set; }
+    /// <summary>Write events not counted for ransomware bursts because the per-process tracker map was full of active processes.</summary>
+    public long UntrackedWriteEvents { get; set; }
+    /// <summary>Kernel events whose path was cut at the probe's string limit (detections on the path end may be missed).</summary>
+    public long TruncatedPathEvents { get; set; }
+
+    /// <summary>"attached", "disabled", or why the kernel probes are not running (fallback diagnostic).</summary>
+    public string KernelProbeStatus { get; set; } = "disabled";
+    public long KernelEventsReceived { get; set; }
+    /// <summary>Events the kernel dropped because user space fell behind.</summary>
+    public long KernelEventsLost { get; set; }
+    public double KernelEventsPerSecond { get; set; }
 }

@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   Server,
   FileCheck2,
+  Factory,
   Cpu,
   Scale,
   ClipboardList,
@@ -41,6 +42,7 @@ export type ActiveTab =
   | 'posture'
   | 'agents'
   | 'fim'
+  | 'ot'
   | 'ai'
   | 'compliance'
   | 'audit'
@@ -83,27 +85,75 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [isMobileOpen, onCloseMobile]);
 
-  const allNavItems: { id: ActiveTab; label: string; icon: React.FC<{ className?: string }> }[] = [
-    { id: 'radar', label: t.navRadar, icon: Shield },
-    { id: 'hunting', label: t.navHunting, icon: Crosshair },
-    { id: 'explorer', label: t.navExplorer, icon: Search },
-    { id: 'graph', label: t.navGraph, icon: Network },
-    { id: 'mitre', label: t.navMitre, icon: Grid3x3 },
-    { id: 'incidents', label: t.navIncidents, icon: Briefcase },
-    { id: 'rules', label: t.navRules, icon: FileCode },
-    { id: 'decoders', label: t.navDecoders, icon: Workflow },
-    { id: 'posture', label: t.navPosture, icon: ShieldCheck },
-    { id: 'agents', label: t.navAgents, icon: Server },
-    { id: 'fim', label: t.navFim, icon: FileCheck2 },
-    { id: 'ai', label: t.navAi, icon: Cpu },
-    { id: 'compliance', label: t.navCompliance, icon: Scale },
-    { id: 'audit', label: t.navAudit, icon: ClipboardList },
-    { id: 'deployment', label: t.navDeployment, icon: Boxes },
-    { id: 'integrations', label: t.navIntegrations, icon: CloudCog },
-    { id: 'settings', label: t.navSettings, icon: Settings },
+  type NavGroup = {
+    id: string;
+    titleEn: string;
+    titleTh: string;
+    items: { id: ActiveTab; label: string; icon: React.FC<{ className?: string }> }[];
+  };
+
+  const navGroups: NavGroup[] = [
+    {
+      id: 'triage',
+      titleEn: 'Monitor & Triage',
+      titleTh: 'เฝ้าระวังและคัดกรอง',
+      items: [
+        { id: 'radar', label: t.navRadar, icon: Shield },
+        { id: 'incidents', label: t.navIncidents, icon: Briefcase },
+        { id: 'ai', label: t.navAi, icon: Cpu },
+      ],
+    },
+    {
+      id: 'investigate',
+      titleEn: 'Investigate & Hunt',
+      titleTh: 'สืบค้นและล่าภัยคุกคาม',
+      items: [
+        { id: 'explorer', label: t.navExplorer, icon: Search },
+        { id: 'hunting', label: t.navHunting, icon: Crosshair },
+        { id: 'graph', label: t.navGraph, icon: Network },
+        { id: 'mitre', label: t.navMitre, icon: Grid3x3 },
+      ],
+    },
+    {
+      id: 'detections',
+      titleEn: 'Detections & Posture',
+      titleTh: 'กฎตรวจจับและจุดเสี่ยง',
+      items: [
+        { id: 'rules', label: t.navRules, icon: FileCode },
+        { id: 'decoders', label: t.navDecoders, icon: Workflow },
+        { id: 'posture', label: t.navPosture, icon: ShieldCheck },
+        { id: 'agents', label: t.navAgents, icon: Server },
+        { id: 'fim', label: t.navFim, icon: FileCheck2 },
+        { id: 'ot', label: t.navOt, icon: Factory },
+      ],
+    },
+    {
+      id: 'governance',
+      titleEn: 'Compliance & WORM',
+      titleTh: 'กำกับดูแลและพยานหลักฐาน',
+      items: [
+        { id: 'compliance', label: t.navCompliance, icon: Scale },
+        { id: 'audit', label: t.navAudit, icon: ClipboardList },
+      ],
+    },
+    {
+      id: 'platform',
+      titleEn: 'Platform & Admin',
+      titleTh: 'แพลตฟอร์มและตั้งค่า',
+      items: [
+        { id: 'deployment', label: t.navDeployment, icon: Boxes },
+        { id: 'integrations', label: t.navIntegrations, icon: CloudCog },
+        { id: 'settings', label: t.navSettings, icon: Settings },
+      ],
+    },
   ];
 
-  const navItems = allNavItems.filter((item) => canAccessTab(user, item.id));
+  const visibleGroups = navGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => canAccessTab(user, item.id)),
+    }))
+    .filter((group) => group.items.length > 0);
   const grantedPermCount = getEffectivePermissions(user).length;
   const totalPermCount = ALL_PERMISSION_CODES.length;
 
@@ -138,37 +188,44 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Primary Route Navigation */}
-      <nav aria-label="Main navigation" className="flex-1 overflow-y-auto py-4 px-3 space-y-0.5">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <a
-              key={item.id}
-              href={TAB_ROUTES[item.id]}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                e.preventDefault();
-                onTabChange(item.id);
-                onCloseMobile?.();
-              }}
-              aria-current={isActive ? 'page' : undefined}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[3px] text-left text-[13px] transition-colors duration-150 cursor-pointer ${
-                isActive
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
-                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] font-normal'
-              }`}
-            >
-              <Icon
-                className={`w-4 h-4 shrink-0 ${
-                  isActive ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'
-                }`}
-              />
-              <span className="truncate">{item.label}</span>
-            </a>
-          );
-        })}
+      {/* Grouped Route Navigation (5 SOC domains; wraps cleanly without ellipsis truncation) */}
+      <nav aria-label="Main navigation" className="flex-1 overflow-y-auto py-3 px-3 space-y-4">
+        {visibleGroups.map((group) => (
+          <div key={group.id} className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              {lang === 'th' ? group.titleTh : group.titleEn}
+            </div>
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <a
+                  key={item.id}
+                  href={TAB_ROUTES[item.id]}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onTabChange(item.id);
+                    onCloseMobile?.();
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[3px] text-left text-[12.5px] leading-snug transition-colors duration-150 cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border-l-2 border-[var(--accent-dispatch)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] font-normal'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'
+                    }`}
+                  />
+                  <span className="break-words">{item.label}</span>
+                </a>
+              );
+            })}
+          </div>
+        ))}
       </nav>
 
       {/* Bottom Custody & Operator Readout (flat hairline rows, no nested boxes) */}
@@ -271,8 +328,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {isMobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <div
-            className="fixed inset-0 bg-black/70"
+          <button
+            type="button"
+            aria-label={lang === 'th' ? 'ปิดเมนู' : 'Close menu'}
+            className="fixed inset-0 w-full h-full bg-black/70 border-0 p-0"
             onClick={onCloseMobile}
           />
           <div className="fixed inset-y-0 left-0 w-64 max-w-[85vw] bg-[var(--bg-rail)] border-r border-[var(--border-strong)] flex flex-col z-50">

@@ -63,6 +63,12 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         public bool AllowInsecureTransport { get; set; }
 
         /// <summary>
+        /// Gets or sets the retention period in days for ClickHouse TTL (default: 90 days per Thai CCA Sec 26 baseline).
+        /// Values between 1 and 89 are clamped to 90 days; set to 0 to disable table-level TTL.
+        /// </summary>
+        public int RetentionDays { get; set; } = 90;
+
+        /// <summary>
         /// Gets or sets an optional custom HttpMessageHandler for mock/in-memory testing or specialized connection pooling.
         /// </summary>
         public HttpMessageHandler? CustomHttpMessageHandler { get; set; }

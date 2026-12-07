@@ -42,7 +42,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-tum_siem_app}
       POSTGRES_USER: ${POSTGRES_USER:-tum_app}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run setup-sandbox script or set POSTGRES_PASSWORD in .env}
-      TZ: ${TZ:-Asia/Bangkok}
+      TZ: ${TZ:-UTC}
     volumes:
       - tum_app_pg_data:/var/lib/postgresql/data
       - ./config/postgres/01-init-app-schema.sql:/docker-entrypoint-initdb.d/01-init-app-schema.sql:ro
@@ -131,7 +131,7 @@ services:
       TUM_REQUIRE_TLS: "true"
       ASPNETCORE_Kestrel__Certificates__Default__Path: /app/certs/tum-siem-server.pem
       ASPNETCORE_Kestrel__Certificates__Default__KeyPath: /app/certs/tum-siem-server-key.pem
-      TZ: ${TZ:-Asia/Bangkok}
+      TZ: ${TZ:-UTC}
 
       # Application Control-Plane DB & Cache (Enforced TLS VerifyFull against Root CA)
       ConnectionStrings__AppDatabase: "Host=tum-app-db;Port=5432;Database=${POSTGRES_DB:-tum_siem_app};Username=${POSTGRES_USER:-tum_app};Password=${POSTGRES_PASSWORD};SSL Mode=VerifyFull;Root Certificate=/app/certs/root-ca.pem"
@@ -148,7 +148,7 @@ services:
       Siem__RulesDirectory: /app/rules
       Siem__WormRetentionDays: ${WORM_RETENTION_DAYS:-90}
       Siem__AlertRiskThreshold: ${ALERT_RISK_THRESHOLD:-70.0}
-      Siem__NtpServerHost: ${NTP_SERVER_HOST:-time.navy.mi.th}
+      Siem__NtpServerHost: ${NTP_SERVER_HOST:-pool.ntp.org}
       Siem__CorsOrigins__0: ${SIEM_CORS_ORIGIN:-https://localhost:5200}
       Siem__Syslog__UdpPort: 5514
       Siem__Syslog__TcpPort: 5514
@@ -161,6 +161,7 @@ services:
       TUM_AI_ALLOWED_PRIVATE_HOSTS: ${TUM_AI_ALLOWED_PRIVATE_HOSTS:-tum-local-ai}
       TUM_AI_MODEL: ${TUM_AI_MODEL:-llama3.1:8b}
       TUM_AI_API_KEY: ${TUM_AI_API_KEY:-}
+      TUM_AI_KEY_ENCRYPTION_KEY: ${TUM_AI_KEY_ENCRYPTION_KEY:-}
 
       # Optional External Log Store (only active when --profile log-store is enabled)
       # Leave CLICKHOUSE_ENDPOINT empty to keep the columnar store disabled.

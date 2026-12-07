@@ -26,10 +26,15 @@ namespace Tum.Log.Infrastructure.Decoders
         private static readonly string[] Formats = ["Nginx-Combined", "Apache-Combined", "Apache-Common"];
 
         [GeneratedRegex(
-            @"^(?<ip>[0-9A-Fa-f:\.]+)\s+(?<ident>\S+)\s+(?<user>\S+)\s+\[(?<timestamp>[^\]]{1,64})\]\s+""(?<request>[^""]*)""\s+(?<status>\d{3})\s+(?<bytes>\d+|-)(?:\s+""(?<referer>[^""]*)""\s+""(?<ua>[^""]*)"")?(?:\s+.*)?$",
+            @"^(?<ip>[0-9A-Fa-f:\.]+)\s+(?<ident>\S+)\s+(?<user>\S+)\s+\[(?<timestamp>[^\]]{1,64})\]\s+""(?<request>[^""]*)""\s+(?<status>\d{3})\s+(?<bytes>\d+|-)(?:\s+""(?<referer>[^""]*)""\s+""(?<ua>[^""]*)"")?(?<tail>\s+.*)?$",
             RegexOptions.CultureInvariant,
             matchTimeoutMilliseconds: 100)]
         private static partial Regex AccessLogRegex();
+
+        // Right to left: the server appends request_length after the user agent, and a user agent can contain an
+        // escaped quote followed by its own "request_length=", so only the last occurrence is the server's.
+        [GeneratedRegex(@"(?:^|\s)request_length=(\d{1,12})(?:\s|$)", RegexOptions.CultureInvariant | RegexOptions.RightToLeft, matchTimeoutMilliseconds: 100)]
+        private static partial Regex RequestLengthRegex();
 
         /// <inheritdoc />
         public string Name => nameof(NginxAccessLogDecoder);
@@ -115,6 +120,14 @@ namespace Tum.Log.Infrastructure.Decoders
                 ["status_code"] = statusRaw,
                 ["bytes_sent"] = bytesRaw
             };
+
+            // The combined format has no request size. A custom log_format that appends request_length=$request_length
+            // (bytes the server received, request line and headers included) feeds the BytesReceived attribute.
+            if (match.Groups["tail"].Success &&
+                RequestLengthRegex().Match(match.Groups["tail"].Value) is { Success: true } requestLength)
+            {
+                extracted[TumLogAttributes.BytesReceived] = requestLength.Groups[1].Value;
+            }
 
             if (!string.Equals(ident, "-", StringComparison.Ordinal))
             {

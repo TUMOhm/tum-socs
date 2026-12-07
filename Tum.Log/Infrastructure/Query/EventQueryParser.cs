@@ -40,6 +40,14 @@ namespace Tum.Trust.Security.Infrastructure.Query
         ApplicationName,
         Environment,
         StatusCode,
+        LogId,
+
+        /// <summary>Structured attributes (<c>TumLogEntry.Attributes</c>), matched as text.</summary>
+        ParentImage,
+        Image,
+        DestinationIp,
+        DestinationPort,
+        BytesReceived,
 
         /// <summary>Unknown field name: falls back to a payload substring match.</summary>
         Payload
@@ -48,6 +56,9 @@ namespace Tum.Trust.Security.Infrastructure.Query
     /// <summary>How a field compares its value. Shared by every backend so semantics cannot drift.</summary>
     internal enum MatchKind
     {
+        /// <summary>Case-sensitive equality: identifiers such as log ids, where Evt-A and evt-a are different entries.</summary>
+        Exact,
+
         /// <summary>Case-insensitive equality; '*' has no special meaning.</summary>
         EqualsIgnoreCase,
 
@@ -93,8 +104,10 @@ namespace Tum.Trust.Security.Infrastructure.Query
         public static MatchKind MatchKindOf(QueryField field) => field switch
         {
             QueryField.EventName or QueryField.ClientIp or QueryField.UserId
-                or QueryField.RequestPath or QueryField.StandardAction => MatchKind.Wildcard,
+                or QueryField.RequestPath or QueryField.StandardAction
+                or QueryField.ParentImage or QueryField.Image or QueryField.DestinationIp => MatchKind.Wildcard,
             QueryField.StatusCode => MatchKind.Integer,
+            QueryField.LogId => MatchKind.Exact,
             QueryField.Payload => MatchKind.Contains,
             _ => MatchKind.EqualsIgnoreCase
         };
@@ -218,6 +231,12 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 "app" or "application" => QueryField.ApplicationName,
                 "env" or "environment" => QueryField.Environment,
                 "status" or "statuscode" => QueryField.StatusCode,
+                "logid" or "id" => QueryField.LogId,
+                "parentimage" or "parent" => QueryField.ParentImage,
+                "image" or "process" => QueryField.Image,
+                "dstip" or "destinationip" or "dst_ip" => QueryField.DestinationIp,
+                "dstport" or "destinationport" or "dst_port" => QueryField.DestinationPort,
+                "bytesreceived" or "bytes_in" => QueryField.BytesReceived,
                 _ => QueryField.Payload
             };
 

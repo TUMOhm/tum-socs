@@ -27,11 +27,21 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class UsersController : ControllerBase
 {
     private readonly IAuthService _authService;
+    private readonly ITenantContext? _tenant;
 
-    public UsersController(IAuthService authService)
+    public UsersController(IAuthService authService, ITenantContext? tenant = null)
     {
         _authService = authService ?? throw new ArgumentNullException(nameof(authService));
+        _tenant = tenant;
     }
+
+    private string TenantId => _tenant?.TenantId ?? TenantIds.Default;
+
+    private bool IsPlatformTenant => TenantId == TenantIds.Default;
+
+    /// <summary>Permission groups are shared across tenants, so only platform (default-tenant) admins change them.</summary>
+    private ObjectResult? PlatformOnly()
+        => IsPlatformTenant ? null : StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails { Title = "Permission groups are managed by the platform tenant.", Status = StatusCodes.Status403Forbidden });
 
     /// <summary>
     /// Lists all configured SIEM user accounts (sanitized metadata only).
@@ -41,7 +51,8 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(IReadOnlyList<ManagedUserDto>), StatusCodes.Status200OK)]
     public IActionResult GetUsers()
     {
-        return Ok(_authService.GetUsers());
+        var users = _authService.GetUsers();
+        return Ok(IsPlatformTenant ? users : users.Where(u => u.TenantId == TenantId).ToList());
     }
 
     /// <summary>
@@ -205,6 +216,11 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public IActionResult CreatePermissionGroup([FromBody] UpsertPermissionGroupRequest? request)
     {
+        if (PlatformOnly() is { } forbidden)
+        {
+            return forbidden;
+        }
+
         if (request == null)
         {
             return BadRequest(new ProblemDetails
@@ -249,6 +265,11 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public IActionResult UpdatePermissionGroup(string groupId, [FromBody] UpsertPermissionGroupRequest? request)
     {
+        if (PlatformOnly() is { } forbidden)
+        {
+            return forbidden;
+        }
+
         if (request == null)
         {
             return BadRequest(new ProblemDetails
@@ -294,6 +315,11 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
     public IActionResult AddUserToGroup(string groupId, string username)
     {
+        if (PlatformOnly() is { } forbidden)
+        {
+            return forbidden;
+        }
+
         string? actorUsername = ResolveActorUsername();
         if (string.IsNullOrWhiteSpace(actorUsername))
         {
@@ -349,6 +375,11 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public IActionResult RemoveUserFromGroup(string groupId, string username)
     {
+        if (PlatformOnly() is { } forbidden)
+        {
+            return forbidden;
+        }
+
         var (group, error) = _authService.RemoveUserFromGroup(groupId, username, ResolveActorUsername(), ResolveActorAccountId());
         if (error != null)
         {
@@ -383,6 +414,11 @@ public sealed class UsersController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public IActionResult DeletePermissionGroup(string groupId)
     {
+        if (PlatformOnly() is { } forbidden)
+        {
+            return forbidden;
+        }
+
         var (deleted, error) = _authService.DeletePermissionGroup(groupId, ResolveActorUsername(), ResolveActorAccountId());
         if (!deleted)
         {

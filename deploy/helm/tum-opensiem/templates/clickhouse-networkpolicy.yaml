@@ -1,0 +1,28 @@
+{{- if and .Values.clickhouse.enabled .Values.networkPolicy.enabled -}}
+# Only this release's SIEM pods may reach ClickHouse (8123 HTTP, 9000 native); all other ingress to it is denied.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tum-opensiem.fullname" . }}-clickhouse
+  labels:
+    {{- include "tum-opensiem.labels" . | nindent 4 }}
+    app.kubernetes.io/component: clickhouse
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tum-opensiem.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: clickhouse
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "tum-opensiem.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: siem
+      ports:
+        - protocol: TCP
+          port: 8123
+        - protocol: TCP
+          port: 9000
+{{- end }}

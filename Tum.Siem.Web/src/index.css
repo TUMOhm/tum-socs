@@ -1,7 +1,13 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
+  /* Dark (SOC default): <html data-theme> is set before the first render by src/theme/applyTheme.ts. Every text
+     token meets WCAG AA (4.5:1) on every surface token in Dark and Light, AAA (7:1) in High contrast; the
+     contrast check in src/theme/theme.test.ts enforces it. */
+  :root,
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+
     /* Metropolitan Dispatch Slate — Core Surface & Ink Tokens */
     --bg-ground: #141619;
     --bg-rail: #191c21;
@@ -14,7 +20,7 @@
 
     --ink-primary: #edeae2;
     --ink-secondary: #a1a8b3;
-    --ink-muted: #767e8b;
+    --ink-muted: #8f97a3;
 
     /* Dispatch Signal Accent (Active selection, primary actions, focus) */
     --accent-dispatch: #d99b26;
@@ -24,25 +30,112 @@
     --accent-dispatch-border: rgba(217, 155, 38, 0.36);
 
     /* Operational Semantic States */
-    --state-critical: #e05246;
-    --state-critical-tint: rgba(224, 82, 70, 0.13);
-    --state-critical-border: rgba(224, 82, 70, 0.36);
+    --state-critical: #f38278;
+    --state-critical-tint: rgba(243, 130, 120, 0.13);
+    --state-critical-border: rgba(243, 130, 120, 0.36);
 
     --state-warning: #d99b26;
     --state-warning-tint: rgba(217, 155, 38, 0.13);
     --state-warning-border: rgba(217, 155, 38, 0.36);
 
-    --state-verified: #3ea87a;
-    --state-verified-tint: rgba(62, 168, 122, 0.13);
-    --state-verified-border: rgba(62, 168, 122, 0.36);
+    --state-verified: #5bb58e;
+    --state-verified-tint: rgba(91, 181, 142, 0.13);
+    --state-verified-border: rgba(91, 181, 142, 0.36);
 
-    --state-info: #5b9bd5;
-    --state-info-tint: rgba(91, 155, 213, 0.13);
-    --state-info-border: rgba(91, 155, 213, 0.36);
+    --state-info: #74aadb;
+    --state-info-tint: rgba(116, 170, 219, 0.13);
+    --state-info-border: rgba(116, 170, 219, 0.36);
+
+    /* Overlays (guided tour scrim) */
+    --overlay-scrim: rgba(10, 12, 15, 0.72);
 
     /* Typography */
     --font-sans: 'IBM Plex Sans Thai', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  /* Light: daylight, executive and audit review. */
+  :root[data-theme='light'] {
+    color-scheme: light;
+
+    --bg-ground: #f3f1ec;
+    --bg-rail: #eae7e1;
+    --bg-surface: #ffffff;
+    --bg-elevated: #ece9e3;
+    --bg-well: #f8f7f4;
+
+    --border-hairline: #d9d4ca;
+    --border-strong: #a9a196;
+
+    --ink-primary: #1b1e23;
+    --ink-secondary: #3f454f;
+    --ink-muted: #575e69;
+
+    --accent-dispatch: #8a5300;
+    --accent-dispatch-hover: #a36300;
+    --accent-dispatch-ink: #ffffff;
+    --accent-dispatch-tint: rgba(138, 83, 0, 0.1);
+    --accent-dispatch-border: rgba(138, 83, 0, 0.35);
+
+    --state-critical: #b02a20;
+    --state-critical-tint: rgba(176, 42, 32, 0.08);
+    --state-critical-border: rgba(176, 42, 32, 0.35);
+
+    --state-warning: #8a5300;
+    --state-warning-tint: rgba(138, 83, 0, 0.08);
+    --state-warning-border: rgba(138, 83, 0, 0.35);
+
+    --state-verified: #1c6e47;
+    --state-verified-tint: rgba(28, 110, 71, 0.08);
+    --state-verified-border: rgba(28, 110, 71, 0.35);
+
+    --state-info: #1d5a9e;
+    --state-info-tint: rgba(29, 90, 158, 0.08);
+    --state-info-border: rgba(29, 90, 158, 0.35);
+
+    --overlay-scrim: rgba(27, 30, 35, 0.55);
+  }
+
+  /* High contrast: WCAG AAA (7:1) text on every surface, solid borders. */
+  :root[data-theme='contrast'] {
+    color-scheme: dark;
+
+    --bg-ground: #000000;
+    --bg-rail: #000000;
+    --bg-surface: #0b0b0b;
+    --bg-elevated: #1c1c1c;
+    --bg-well: #000000;
+
+    --border-hairline: #9a9a9a;
+    --border-strong: #ffffff;
+
+    --ink-primary: #ffffff;
+    --ink-secondary: #f2f2f2;
+    --ink-muted: #d6d6d6;
+
+    --accent-dispatch: #ffd34d;
+    --accent-dispatch-hover: #ffe082;
+    --accent-dispatch-ink: #000000;
+    --accent-dispatch-tint: rgba(255, 211, 77, 0.18);
+    --accent-dispatch-border: #ffd34d;
+
+    --state-critical: #ffb7b1;
+    --state-critical-tint: rgba(255, 183, 177, 0.16);
+    --state-critical-border: #ffb7b1;
+
+    --state-warning: #ffd34d;
+    --state-warning-tint: rgba(255, 211, 77, 0.16);
+    --state-warning-border: #ffd34d;
+
+    --state-verified: #62f0ad;
+    --state-verified-tint: rgba(98, 240, 173, 0.16);
+    --state-verified-border: #62f0ad;
+
+    --state-info: #9fd0ff;
+    --state-info-tint: rgba(159, 208, 255, 0.16);
+    --state-info-border: #9fd0ff;
+
+    --overlay-scrim: rgba(0, 0, 0, 0.85);
   }
 
   html,
@@ -159,4 +252,15 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* SOC Compact Triage Density */
+:root[data-density='compact'] table th,
+:root[data-density='compact'] table td {
+  padding-top: 0.3rem;
+  padding-bottom: 0.3rem;
+}
+
+:root[data-density='compact'] .dispatch-surface {
+  --density-pad: 0.65rem;
 }

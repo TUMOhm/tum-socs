@@ -1,0 +1,37 @@
+# Syslog over mutual TLS (RFC 5425, port 6514) for the appliance in docker-compose.yml, with plaintext 514 removed.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.syslog-tls.yml up -d
+#
+# Put these files in ./certs/syslog (readable by uid 1000):
+#   tls.crt / tls.key  server certificate and key presented to senders
+#   ca.crt             CA bundle that issues sender (client) certificates; they need the clientAuth EKU
+#   ca.crl             optional: CRL(s) signed by that CA. Uncomment Siem__Syslog__TlsClientCrlPath to enforce it; then a
+#                      revoked sender, or one whose issuer has no CRL here, is rejected, and so is everyone once the
+#                      CRL passes its nextUpdate. Replacing ca.crt or ca.crl takes effect without a restart.
+# Requires Docker Compose v2.24.4+ (for !override).
+services:
+  tum-siem-appliance:
+    ports: !override
+      - "5200:5200"     # Web Console & REST Ingestion API
+      - "6514:6514/tcp" # Syslog over TLS (RFC 5425); no plaintext syslog ports
+    # !override replaces the whole list: an empty value or !reset on a key does not remove the plaintext listener
+    # settings of docker-compose.yml. Keep the other variables in sync with that file.
+    environment: !override
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:5200
+      - Siem__Syslog__TlsPort=6514
+      - Siem__Syslog__TlsCertificatePath=/app/certs/syslog/tls.crt
+      - Siem__Syslog__TlsCertificateKeyPath=/app/certs/syslog/tls.key
+      - Siem__Syslog__TlsClientCaPath=/app/certs/syslog/ca.crt
+      # - Siem__Syslog__TlsClientCrlPath=/app/certs/syslog/ca.crl
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem
+      - Siem__Storage__ClickHouse__Username=${CLICKHOUSE_USER:-tum_admin}
+      - Siem__Storage__ClickHouse__Password=${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env or environment}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true  # plain HTTP stays inside the private tum-mesh network
+      - Siem__CorsOrigins__0=${SIEM_CORS_ORIGIN:-http://localhost:5200}
+      - TUM_RISK_THRESHOLD=70.0
+      - TUM_DEFENSE_MODE=ActiveMitigation
+      - TZ=Asia/Bangkok
+    volumes:
+      - ./certs/syslog:/app/certs/syslog:ro

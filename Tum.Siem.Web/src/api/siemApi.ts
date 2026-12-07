@@ -6,6 +6,8 @@ import type {
   AiConnectionTestResult,
   AiProviderConfig,
   AiThreatAnalysisResult,
+  ContainmentProposal,
+  AnalyzeAttackEventInput,
   AnalyzeAttackRequest,
   AttackGraphData,
   ComplianceAuditSummary,
@@ -25,15 +27,18 @@ import type {
   UserProfile,
 } from '../types/auth';
 import {
+  authorizedFetch,
   clearAuthSessionStorage,
   loginWithOAuth2Pkce,
+  notifySessionExpired,
   OidcApiError,
+  persistSanitizedUserProfile,
   REFRESH_TOKEN_STORAGE_KEY,
   revokeOAuth2Token,
   TOKEN_STORAGE_KEY,
-  USER_STORAGE_KEY,
+  validateStorageToken,
   WebCryptoUnavailableError,
-} from './oidcApi';
+} from './oidcApi.ts';
 
 const API_BASE = '/api';
 
@@ -47,7 +52,7 @@ function getAuthHeader(): Record<string, string> {
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (res.status === 401) {
-    clearAuthSessionStorage();
+    notifySessionExpired();
   }
 
   if (!res.ok) {
@@ -93,18 +98,20 @@ export const siemApi = {
         body: JSON.stringify({ username, password }),
       });
       const data = await handleResponse<LoginResponse>(res);
-      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
+      const safeToken = validateStorageToken(data.token);
+      if (!safeToken) {
+        throw new Error('Invalid token in login response');
+      }
+      localStorage.setItem(TOKEN_STORAGE_KEY, safeToken);
+      persistSanitizedUserProfile(data.user);
       return { ...data, authFlow: 'legacy_password' };
     }
   },
 
   async getCurrentUser(): Promise<UserProfile> {
-    const res = await fetch(`${API_BASE}/auth/me`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/auth/me`);
     const profile = await handleResponse<UserProfile>(res);
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(profile));
+    persistSanitizedUserProfile(profile);
     return profile;
   },
 
@@ -134,64 +141,44 @@ export const siemApi = {
     return serverSide;
   },
 
-  // Dataset Management & Production Clean Reset
+  // Dataset catalog and loading (the WORM ledger has no reset)
   async getDatasetCatalog(): Promise<DatasetCatalogResponse> {
-    const res = await fetch(`${API_BASE}/dataset/catalog`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/dataset/catalog`);
     return handleResponse<DatasetCatalogResponse>(res);
   },
 
   async loadDataset(datasetId = 'all', limit = 50): Promise<DatasetOperationResult> {
-    const res = await fetch(`${API_BASE}/dataset/load`, {
+    const res = await authorizedFetch(`${API_BASE}/dataset/load`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ datasetId, limit }),
     });
     return handleResponse<DatasetOperationResult>(res);
   },
 
-  async purgeDataForProduction(): Promise<DatasetOperationResult> {
-    const res = await fetch(`${API_BASE}/dataset/purge`, {
-      method: 'POST',
-      headers: { ...getAuthHeader() },
-    });
-    return handleResponse<DatasetOperationResult>(res);
-  },
-
   // SIEM Core Endpoints
-  async getStatus(): Promise<SystemStatus> {
-    const res = await fetch(`${API_BASE}/status`, {
-      headers: { ...getAuthHeader() },
-    });
+  async getStatus(signal?: AbortSignal): Promise<SystemStatus> {
+    const res = await authorizedFetch(`${API_BASE}/status`, { signal });
     return handleResponse<SystemStatus>(res);
   },
 
-  async getDashboardSummary(): Promise<ThreatDashboardSummary> {
-    const res = await fetch(`${API_BASE}/dashboard/summary`, {
-      headers: { ...getAuthHeader() },
-    });
+  async getDashboardSummary(signal?: AbortSignal): Promise<ThreatDashboardSummary> {
+    const res = await authorizedFetch(`${API_BASE}/dashboard/summary`, { signal });
     return handleResponse<ThreatDashboardSummary>(res);
   },
 
-  async getAttackGraph(limit = 50): Promise<AttackGraphData> {
-    const res = await fetch(`${API_BASE}/dashboard/attack-graph?limit=${limit}`, {
-      headers: { ...getAuthHeader() },
-    });
+  async getAttackGraph(limit = 50, signal?: AbortSignal): Promise<AttackGraphData> {
+    const res = await authorizedFetch(`${API_BASE}/dashboard/attack-graph?limit=${limit}`, { signal });
     return handleResponse<AttackGraphData>(res);
   },
 
   async getComplianceReport(): Promise<ComplianceAuditSummary> {
-    const res = await fetch(`${API_BASE}/dashboard/compliance`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/dashboard/compliance`);
     return handleResponse<ComplianceAuditSummary>(res);
   },
 
-  async getLiveEvents(limit = 30): Promise<TumLogEntry[]> {
-    const res = await fetch(`${API_BASE}/logs/live?limit=${limit}`, {
-      headers: { ...getAuthHeader() },
-    });
+  async getLiveEvents(limit = 30, signal?: AbortSignal): Promise<TumLogEntry[]> {
+    const res = await authorizedFetch(`${API_BASE}/logs/live?limit=${limit}`, { signal });
     return handleResponse<TumLogEntry[]>(res);
   },
 
@@ -204,42 +191,42 @@ export const siemApi = {
     // Without fromUtc the server searches its default window (last 24h); queries are never unbounded.
     if (fromUtc) params.set('fromUtc', fromUtc);
     if (toUtc) params.set('toUtc', toUtc);
-    const res = await fetch(`${API_BASE}/logs/query?${params.toString()}`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/logs/query?${params.toString()}`);
     return handleResponse<EventQueryResult>(res);
   },
 
   async ingestLog(entry: Partial<TumLogEntry>): Promise<IngestLogResponse> {
-    const res = await fetch(`${API_BASE}/logs/ingest`, {
+    const res = await authorizedFetch(`${API_BASE}/logs/ingest`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(entry),
     });
     return handleResponse<IngestLogResponse>(res);
   },
 
   async getSigmaRulesSummary(): Promise<SigmaRulesSummary> {
-    const res = await fetch(`${API_BASE}/sigma/rules`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/sigma/rules`);
     return handleResponse<SigmaRulesSummary>(res);
   },
 
-  async registerSigmaRule(yamlContent: string, origin?: 'ai-suggested'): Promise<RegisterSigmaRuleResult> {
+  /** AI-suggested rules go through the server's AI gate with the events they must detect (positiveSamples). */
+  async registerSigmaRule(
+    yamlContent: string,
+    origin?: 'ai-suggested',
+    positiveSamples: AnalyzeAttackEventInput[] = [],
+  ): Promise<RegisterSigmaRuleResult> {
     const query = origin ? `?origin=${encodeURIComponent(origin)}` : '';
-    const res = await fetch(`${API_BASE}/sigma/rules${query}`, {
+    const res = await authorizedFetch(`${API_BASE}/sigma/rules${query}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain', ...getAuthHeader() },
-      body: yamlContent,
+      headers: { 'Content-Type': origin ? 'application/json' : 'text/plain' },
+      body: origin ? JSON.stringify({ yaml: yamlContent, positiveSamples }) : yamlContent,
     });
     return handleResponse<RegisterSigmaRuleResult>(res);
   },
 
   async deleteSigmaRule(ruleId: string): Promise<import('../types/siem').DeleteSigmaRuleResult> {
-    const res = await fetch(`${API_BASE}/sigma/rules/${encodeURIComponent(ruleId)}`, {
+    const res = await authorizedFetch(`${API_BASE}/sigma/rules/${encodeURIComponent(ruleId)}`, {
       method: 'DELETE',
-      headers: { ...getAuthHeader() },
     });
     return handleResponse<import('../types/siem').DeleteSigmaRuleResult>(res);
   },
@@ -250,16 +237,10 @@ export const siemApi = {
       formData.append('files', file, file.name);
     }
 
-    const res = await fetch(`${API_BASE}/sigma/rules/upload`, {
+    const res = await authorizedFetch(`${API_BASE}/sigma/rules/upload`, {
       method: 'POST',
-      headers: { ...getAuthHeader() },
       body: formData,
     });
-
-    if (res.status === 401) {
-      localStorage.removeItem('tum_siem_token');
-      localStorage.removeItem('tum_siem_user');
-    }
 
     if (res.status === 400) {
       try {
@@ -277,18 +258,18 @@ export const siemApi = {
 
   // Deployment Generator Endpoints
   async generateDeployment(config: Partial<import('../types/siem').DeploymentConfig>): Promise<import('../types/siem').DeploymentBundle> {
-    const res = await fetch(`${API_BASE}/deployment/generate`, {
+    const res = await authorizedFetch(`${API_BASE}/deployment/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
     });
     return handleResponse<import('../types/siem').DeploymentBundle>(res);
   },
 
   async downloadDeploymentZip(config: Partial<import('../types/siem').DeploymentConfig>): Promise<Blob> {
-    const res = await fetch(`${API_BASE}/deployment/download`, {
+    const res = await authorizedFetch(`${API_BASE}/deployment/download`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
     });
     if (!res.ok) {
@@ -299,16 +280,14 @@ export const siemApi = {
 
   // Smart Sampling & Flash Crowd Governor Endpoints
   async getGovernorStatus(): Promise<import('../types/siem').GovernorStats> {
-    const res = await fetch(`${API_BASE}/governor/status`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/governor/status`);
     return handleResponse<import('../types/siem').GovernorStats>(res);
   },
 
   async configureGovernor(config: { forceSurge?: boolean; surgeThresholdEps?: number; benignSampleRate?: number }): Promise<import('../types/siem').GovernorStats> {
-    const res = await fetch(`${API_BASE}/governor/configure`, {
+    const res = await authorizedFetch(`${API_BASE}/governor/configure`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(config),
     });
     return handleResponse<import('../types/siem').GovernorStats>(res);
@@ -316,25 +295,23 @@ export const siemApi = {
 
   // Live Host Telemetry & Cloud Orchestration Endpoints
   async getInfraNodes(): Promise<import('../types/siem').HostNodeMetrics[]> {
-    const res = await fetch(`${API_BASE}/infra/nodes`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/infra/nodes`);
     return handleResponse<import('../types/siem').HostNodeMetrics[]>(res);
   },
 
   async scaleInfra(request: Partial<import('../types/siem').CloudScaleRequest>): Promise<import('../types/siem').CloudScaleResult> {
-    const res = await fetch(`${API_BASE}/infra/orchestrate/scale`, {
+    const res = await authorizedFetch(`${API_BASE}/infra/orchestrate/scale`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
     return handleResponse<import('../types/siem').CloudScaleResult>(res);
   },
 
   async executeHostCommand(request: import('../types/siem').HostCommandRequest): Promise<import('../types/siem').HostCommandResult> {
-    const res = await fetch(`${API_BASE}/infra/orchestrate/command`, {
+    const res = await authorizedFetch(`${API_BASE}/infra/orchestrate/command`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
     return handleResponse<import('../types/siem').HostCommandResult>(res);
@@ -342,29 +319,27 @@ export const siemApi = {
 
   // Model-Agnostic BYOM AI Threat Analyzer Endpoints
   async getAiConfig(): Promise<AiProviderConfig> {
-    const res = await fetch(`${API_BASE}/ai/config`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`${API_BASE}/ai/config`);
     return handleResponse<AiProviderConfig>(res);
   },
 
   async updateAiConfig(request: UpdateAiProviderConfigRequest): Promise<AiProviderConfig> {
-    const res = await fetch(`${API_BASE}/ai/config`, {
+    const res = await authorizedFetch(`${API_BASE}/ai/config`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
     return handleResponse<AiProviderConfig>(res);
   },
 
   async testAiConnection(request?: UpdateAiProviderConfigRequest): Promise<AiConnectionTestResult> {
-    const headers: Record<string, string> = { ...getAuthHeader() };
+    const headers: Record<string, string> = {};
     let body: string | undefined;
     if (request) {
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify(request);
     }
-    const res = await fetch(`${API_BASE}/ai/test`, {
+    const res = await authorizedFetch(`${API_BASE}/ai/test`, {
       method: 'POST',
       headers,
       body,
@@ -373,11 +348,20 @@ export const siemApi = {
   },
 
   async analyzeThreatsWithAi(request: AnalyzeAttackRequest): Promise<AiThreatAnalysisResult> {
-    const res = await fetch(`${API_BASE}/ai/analyze`, {
+    const res = await authorizedFetch(`${API_BASE}/ai/analyze`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(request),
     });
     return handleResponse<AiThreatAnalysisResult>(res);
+  },
+
+  async decideContainmentProposal(id: string, decision: 'approve' | 'reject', justification: string): Promise<ContainmentProposal> {
+    const res = await authorizedFetch(`${API_BASE}/containment/proposals/${encodeURIComponent(id)}/${decision}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ justification }),
+    });
+    return handleResponse<ContainmentProposal>(res);
   },
 };

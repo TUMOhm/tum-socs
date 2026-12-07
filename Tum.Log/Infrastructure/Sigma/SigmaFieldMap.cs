@@ -14,11 +14,24 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
     /// </summary>
     public static class SigmaFieldMap
     {
-        /// <summary>Resolves a Sigma field name to a <see cref="TumLogEntry"/> property name.</summary>
+        /// <summary>Prefix of a resolved name that reads <see cref="TumLogEntry.Attributes"/> rather than a property.</summary>
+        public const string AttributePrefix = "Attributes.";
+
+        /// <summary>
+        /// Resolves a Sigma field name to a <see cref="TumLogEntry"/> property name, or to
+        /// <see cref="AttributePrefix"/> + key for a field kept in <see cref="TumLogEntry.Attributes"/>.
+        /// </summary>
         public static bool TryResolve(string? fieldName, out string propertyName)
         {
             propertyName = fieldName?.Trim().ToLowerInvariant() switch
             {
+                "parentimage" or "parent_image" or "parentprocessname" or "parent_process" => AttributePrefix + TumLogAttributes.ParentImage,
+                "image" or "processname" or "process_name" or "newprocessname" => AttributePrefix + TumLogAttributes.Image,
+                "destinationip" or "destination_ip" or "dst_ip" or "dest_ip" => AttributePrefix + TumLogAttributes.DestinationIp,
+                "destinationport" or "destination_port" or "dst_port" or "dest_port" => AttributePrefix + TumLogAttributes.DestinationPort,
+                "bytesreceived" or "bytes_received" or "bytes_in" => AttributePrefix + TumLogAttributes.BytesReceived,
+                "hostname" or "host" or "computer" => AttributePrefix + TumLogAttributes.Hostname,
+                "processid" or "process_id" or "pid" => AttributePrefix + TumLogAttributes.ProcessId,
                 "eventname" or "event_name" => nameof(TumLogEntry.EventName),
                 "payload" or "payloadsanitized" or "commandline" or "message" => nameof(TumLogEntry.PayloadSanitized),
                 "clientip" or "client_ip" or "ip" or "src_ip" => nameof(TumLogEntry.ClientIp),
@@ -43,6 +56,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             if (!TryResolve(fieldName, out string property))
             {
                 return false;
+            }
+
+            if (property.StartsWith(AttributePrefix, System.StringComparison.Ordinal))
+            {
+                value = TumLogAttributes.Get(entry, property[AttributePrefix.Length..]);
+                return true;
             }
 
             value = property switch

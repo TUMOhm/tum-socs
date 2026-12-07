@@ -45,8 +45,9 @@ Include `title`, unique `id`, `status`, `level`, `tags` (`attack.*`), `detection
 
 ### Maintainer & Bot Dual-Tracking Flow (`TS` Jira <-> GitHub)
 
-- **Internal Jira (`TS` Project):** Internal epics, granular implementation subtasks, and EI-VS `DoA Level 2` review gates (`doa:level-2`) are tracked internally in the `TS` Jira project (replacing legacy `SCRUM` for SOC) unless explicitly broken out onto GitHub as `help wanted` or `good first issue`.
-- **One-Way Linking Rule:** Maintainers and `Jira PM` link **public GitHub Issue/PR URLs inside internal `TS-*` Jira tickets** — never paste private Jira URLs into public GitHub Issues or PRs.
+- **Public Issue Tracking:** Public bugs, core fixes, and community-ready tasks (`help wanted` / `good first issue`) are tracked via sanitized GitHub Issues and closed through PRs (`Fixes #<issue>`).
+- **Internal Jira (`TS` Project):** Internal epics, granular implementation subtasks, and EI-VS `DoA Level 2` review gates (`doa:level-2`) are tracked internally in the `TS` Jira project.
+- **One-Way Linking & Hygiene Gate:** Maintainers and `Jira PM` link **public GitHub Issue/PR URLs inside internal `TS-*` Jira tickets** — never paste private tracker URLs or confidential headers into public GitHub Issues, PRs, docs, or commits (checked by `scripts/check-leakage.py`).
 - **Optional Internal Branch Naming:** Internal maintainers and automation bots may use `feature/gh-<issue>-<desc>` / `feature/<short-desc>` or optionally `feature/TS-<id>-<desc>` (and `fix/TS-<id>-<desc>`).
 
 ---

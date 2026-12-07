@@ -2,10 +2,22 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { AttackGraphData, AttackGraphNode } from '../../types/siem';
 import { translations, type Language } from '../../i18n/translations';
+import {
+  COLUMN_ORDER,
+  RISK_ORDER,
+  filterGraph,
+  formatGraphEdgeCounts,
+  layoutGraph,
+  neighbourhood,
+  resolveEffectiveSelectedId,
+  selectDisplayEdges,
+  shortLabel,
+  type GraphLayoutMode,
+} from './attackGraphLayout';
 
 interface AttackGraphViewProps {
   data: AttackGraphData | null;
@@ -14,49 +26,207 @@ interface AttackGraphViewProps {
   compact?: boolean;
 }
 
+const TYPE_LABELS: Record<string, { th: string; en: string }> = {
+  AttackerIp: { th: 'ผู้โจมตี', en: 'Attacker' },
+  MitreTechnique: { th: 'เทคนิค', en: 'Technique' },
+  TargetAsset: { th: 'เป้าหมาย', en: 'Target' },
+  Application: { th: 'แอป', en: 'App' },
+};
+
+const getNodeColor = (type: string, risk: string) => {
+  if (risk === 'Critical' || type === 'AttackerIp') return 'var(--state-critical)';
+  if (type === 'MitreTechnique') return 'var(--accent-dispatch)';
+  if (type === 'TargetAsset') return 'var(--state-info)';
+  return 'var(--state-verified)';
+};
+
+const MIN_SCALE = 0.3;
+const MAX_SCALE = 4;
+const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
+const typeRank = (type: string) => {
+  const i = (COLUMN_ORDER as readonly string[]).indexOf(type);
+  return i >= 0 ? i : COLUMN_ORDER.length;
+};
+
+const chipClass = (active: boolean) =>
+  `px-2 py-0.5 rounded-[3px] border text-[11px] cursor-pointer transition-colors ${
+    active
+      ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--ink-primary)]'
+      : 'border-[var(--border-hairline)] text-[var(--ink-muted)] line-through'
+  }`;
+const iconButton =
+  'p-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer';
+
 export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   data,
   onRefresh,
   lang = 'th',
   compact = false,
 }) => {
-  const [selectedNode, setSelectedNode] = useState<AttackGraphNode | null>(null);
   const t = translations[lang];
+  const isTh = lang === 'th';
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [mode, setMode] = useState<GraphLayoutMode>('killchain');
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
+  const [minRisk, setMinRisk] = useState('Low');
+  const [search, setSearch] = useState('');
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dragFrom = useRef<{ x: number; y: number } | null>(null);
 
-  const nodes = data?.nodes ?? [];
-  const edges = data?.edges ?? [];
+  useEffect(() => {
+    if (!isFullscreen) return undefined;
+    const prevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const fsBtn = fullscreenBtnRef.current;
+    fsBtn?.focus();
 
-  const getNodePos = (index: number, total: number) => {
-    const count = Math.max(1, total);
-    const angle = (index / count) * 2 * Math.PI - Math.PI / 2;
-    return {
-      x: 390 + 230 * Math.cos(angle),
-      y: 210 + 125 * Math.sin(angle),
+    const getFocusable = () => {
+      const root = sectionRef.current;
+      if (!root) return [];
+      return Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
     };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const active = document.activeElement as HTMLElement | null;
+      const activeModal = active?.closest('[aria-modal="true"]');
+      if (activeModal && activeModal !== sectionRef.current) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = getFocusable();
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (!active || active === first || !sectionRef.current?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (!active || active === last || !sectionRef.current?.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      (prevFocus ?? fsBtn)?.focus();
+    };
+  }, [isFullscreen]);
+
+  const allNodes = useMemo(() => data?.nodes ?? [], [data]);
+  const allEdges = useMemo(() => data?.edges ?? [], [data]);
+  const types = useMemo(() => [...new Set(allNodes.map((n) => n.type))].sort((a, b) => typeRank(a) - typeRank(b)), [allNodes]);
+  const shown = useMemo(
+    () => filterGraph({ nodes: allNodes, edges: allEdges }, { hiddenTypes, minRisk, search }),
+    [allNodes, allEdges, hiddenTypes, minRisk, search]
+  );
+  const layout = useMemo(() => layoutGraph(shown.nodes, mode), [shown.nodes, mode]);
+  const effectiveSelectedId = resolveEffectiveSelectedId(selectedId, shown.nodes);
+  const focusId = effectiveSelectedId ?? hoveredId;
+  const displayEdges = useMemo(() => selectDisplayEdges(shown.edges, focusId), [shown.edges, focusId]);
+  const near = useMemo(() => (focusId ? neighbourhood(focusId, shown.edges) : null), [focusId, shown.edges]);
+  const selected: AttackGraphNode | undefined = allNodes.find((n) => n.id === effectiveSelectedId);
+  const fit = () => setView({ scale: 1, x: 0, y: 0 });
+  // A new layout or filter starts from the whole graph in view.
+  const refit = <T,>(set: (value: T) => void) => (value: T) => {
+    set(value);
+    fit();
+  };
+  const changeMode = refit(setMode);
+  const changeMinRisk = refit(setMinRisk);
+  const changeSearch = refit(setSearch);
+
+  // Wheel zoom needs a non-passive listener so the page does not scroll while zooming the graph.
+  const hasGraph = shown.nodes.length > 0;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return undefined;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setView((v) => ({ ...v, scale: clampScale(v.scale * (e.deltaY < 0 ? 1.15 : 1 / 1.15)) }));
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [hasGraph]);
+
+  /** Screen pixels to SVG units, so a drag moves the graph exactly under the pointer. */
+  const unitsPerPixel = () => {
+    const box = svgRef.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || box.height === 0) return 1;
+    return Math.max(layout.width / box.width, layout.height / box.height);
   };
 
-  const getNodeColor = (type: string, risk: string) => {
-    if (risk === 'Critical' || type === 'AttackerIp') return '#e05246';
-    if (type === 'MitreTechnique') return '#d99b26';
-    if (type === 'TargetAsset') return '#5b9bd5';
-    return '#3ea87a';
+  const zoomBy = (factor: number) => setView((v) => ({ ...v, scale: clampScale(v.scale * factor) }));
+  const toggleType = (type: string) => {
+    setHiddenTypes((prev) => {
+      const next = new Set(prev);
+      if (next.has(type)) next.delete(type);
+      else next.add(type);
+      return next;
+    });
+    fit();
   };
+
+  const connections = selected
+    ? shown.edges
+        .filter((e) => e.source === selected.id || e.target === selected.id)
+        .map((e) => {
+          const otherId = e.source === selected.id ? e.target : e.source;
+          return { edge: e, outgoing: e.source === selected.id, other: allNodes.find((n) => n.id === otherId) };
+        })
+    : [];
+
+  const cx = layout.width / 2;
+  const cy = layout.height / 2;
 
   return (
     <section
+      ref={sectionRef}
+      role={isFullscreen ? 'dialog' : undefined}
+      aria-modal={isFullscreen ? true : undefined}
+      aria-label={isFullscreen ? t.graphTitle : undefined}
+      tabIndex={isFullscreen ? -1 : undefined}
       data-tour="attack-graph"
-      className={`dispatch-surface flex flex-col relative overflow-hidden ${
-        compact ? 'h-[280px] sm:h-[352px]' : 'h-[420px] sm:h-[580px]'
+      className={`dispatch-surface flex flex-col overflow-hidden ${
+        isFullscreen
+          ? 'fixed inset-0 z-50 h-screen w-screen rounded-none'
+          : compact
+            ? 'relative h-[320px] sm:h-[400px]'
+            : 'relative h-[480px] sm:h-[640px]'
       }`}
     >
       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
-          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            {t.graphTitle}
-          </h2>
+          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.graphTitle}</h2>
           <span className="font-tabular text-xs text-[var(--ink-muted)]">
-            {nodes.length} nodes / {edges.length} edges
+            {shown.nodes.length}/{allNodes.length} nodes · {formatGraphEdgeCounts(displayEdges.edges.length, displayEdges.totalAggregated, allEdges.length)}
           </span>
+          {displayEdges.isCapped && (
+            <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
+              {isTh
+                ? `แสดง ${displayEdges.edges.length} เส้นสำคัญ (คลิกโหนดเพื่อดูทั้งหมด)`
+                : `Top ${displayEdges.edges.length} edges (click node for all)`}
+            </span>
+          )}
         </div>
 
         {onRefresh && (
@@ -66,151 +236,250 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-            <span>{lang === 'th' ? 'รีเฟรช' : 'Refresh'}</span>
+            <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
           </button>
         )}
       </div>
 
+      {allNodes.length > 0 && (
+        <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex rounded-[3px] border border-[var(--border-strong)] overflow-hidden" role="group" aria-label={isTh ? 'รูปแบบกราฟ' : 'Layout'}>
+            {(['killchain', 'radial'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                aria-pressed={mode === m}
+                onClick={() => changeMode(m)}
+                className={`px-2 py-0.5 cursor-pointer ${mode === m ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
+              >
+                {m === 'killchain' ? (isTh ? 'ลำดับการโจมตี' : 'Kill chain') : isTh ? 'วงกลม' : 'Radial'}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap gap-1" role="group" aria-label={isTh ? 'ประเภทโหนด' : 'Node types'}>
+            {types.map((type) => (
+              <button key={type} type="button" aria-pressed={!hiddenTypes.has(type)} onClick={() => toggleType(type)} className={chipClass(!hiddenTypes.has(type))}>
+                <span className="inline-block w-2 h-2 rounded-[1px] mr-1 align-middle" style={{ background: getNodeColor(type, '') }} />
+                {TYPE_LABELS[type]?.[isTh ? 'th' : 'en'] ?? type}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-1 text-[var(--ink-muted)]">
+            {isTh ? 'ความเสี่ยงขั้นต่ำ' : 'Min risk'}
+            <select
+              value={minRisk}
+              onChange={(e) => changeMinRisk(e.target.value)}
+              className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] px-1 py-0.5 text-[var(--ink-primary)]"
+            >
+              {Object.keys(RISK_ORDER).map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex items-center gap-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] px-1.5 py-0.5">
+            <Search className="w-3 h-3 text-[var(--ink-muted)]" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => changeSearch(e.target.value)}
+              placeholder={isTh ? 'ค้นหาโหนด' : 'Find node'}
+              aria-label={isTh ? 'ค้นหาโหนด' : 'Find node'}
+              className="bg-transparent outline-none w-28 text-[var(--ink-primary)]"
+            />
+          </label>
+
+          <div className="flex items-center gap-1 ml-auto">
+            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label={isTh ? 'ย่อ' : 'Zoom out'} className={iconButton}>
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-tabular w-10 text-center text-[var(--ink-muted)]">{Math.round(view.scale * 100)}%</span>
+            <button type="button" onClick={() => zoomBy(1.25)} aria-label={isTh ? 'ขยาย' : 'Zoom in'} className={iconButton}>
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button type="button" onClick={fit} aria-label={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} title={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} className={iconButton}>
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+            <button
+              ref={fullscreenBtnRef}
+              type="button"
+              onClick={() => setIsFullscreen((v) => !v)}
+              aria-label={isFullscreen ? (isTh ? 'ย่อหน้าต่าง' : 'Exit fullscreen') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
+              title={isFullscreen ? (isTh ? 'ย่อหน้าต่าง (Esc)' : 'Exit fullscreen (Esc)') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
+              className={iconButton}
+            >
+              {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 relative overflow-hidden bg-[var(--bg-well)]">
-        {nodes.length === 0 ? (
+        {allNodes.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6">
             <p className="text-sm font-medium text-[var(--ink-secondary)]">
-              {lang === 'th'
-                ? 'ยังไม่มีความสัมพันธ์ของเหตุการณ์ภัยคุกคาม'
-                : 'No correlated attack graph yet'}
+              {isTh ? 'ยังไม่มีความสัมพันธ์ของเหตุการณ์ภัยคุกคาม' : 'No correlated attack graph yet'}
             </p>
             <p className="text-xs text-[var(--ink-muted)] mt-1 max-w-sm">
-              {lang === 'th'
+              {isTh
                 ? 'ระบบจะสร้างกราฟทันทีเมื่อได้รับเหตุการณ์จาก /api/dashboard/attack-graph'
                 : 'Topology appears as soon as correlated events arrive from /api/dashboard/attack-graph'}
             </p>
           </div>
+        ) : !hasGraph ? (
+          <div className="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
+            {isTh ? 'ไม่มีโหนดที่ตรงกับตัวกรอง' : 'No node matches the filters'}
+          </div>
         ) : (
           <svg
-            className="w-full h-full"
-            viewBox="0 0 780 420"
+            ref={svgRef}
+            role="group"
+            aria-label={t.graphTitle}
+            className={`w-full h-full touch-none ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+            viewBox={`0 0 ${layout.width} ${layout.height}`}
             preserveAspectRatio="xMidYMid meet"
+            onPointerDown={(e) => {
+              if ((e.target as Element).closest('[data-node]')) return;
+              dragFrom.current = { x: e.clientX, y: e.clientY };
+              setDragging(true);
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (!dragFrom.current) return;
+              const k = unitsPerPixel();
+              const dx = (e.clientX - dragFrom.current.x) * k;
+              const dy = (e.clientY - dragFrom.current.y) * k;
+              dragFrom.current = { x: e.clientX, y: e.clientY };
+              setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+            }}
+            onPointerUp={() => {
+              dragFrom.current = null;
+              setDragging(false);
+            }}
+            onClick={(e) => {
+              if (!(e.target as Element).closest('[data-node]')) setSelectedId(null);
+            }}
           >
             <defs>
-              <marker
-                id="arrow-crit"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#e05246" />
+              <marker id="arrow-crit" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: 'var(--state-critical)' }} />
               </marker>
-              <marker
-                id="arrow-norm"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#3b424d" />
+              <marker id="arrow-norm" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" style={{ fill: 'var(--ink-muted)' }} />
               </marker>
             </defs>
 
-            {edges.map((edge, idx) => {
-              const sIdx = nodes.findIndex((n) => n.id === edge.source);
-              const tIdx = nodes.findIndex((n) => n.id === edge.target);
-              const sourcePos = getNodePos(sIdx >= 0 ? sIdx : 0, nodes.length);
-              const targetPos = getNodePos(tIdx >= 0 ? tIdx : 1, nodes.length);
-              const isCrit = edge.severity === 'Critical';
+            {/* Zoom about the centre of the graph, then pan. */}
+            <g transform={`translate(${view.x} ${view.y}) translate(${cx} ${cy}) scale(${view.scale}) translate(${-cx} ${-cy})`}>
+              {displayEdges.edges.map((edge, idx) => {
+                const s = layout.positions.get(edge.source);
+                const d = layout.positions.get(edge.target);
+                if (!s || !d) return null;
+                const isCrit = edge.severity === 'Critical';
+                const inFocus = near !== null && (edge.source === focusId || edge.target === focusId);
+                const dimmed = near !== null && !inFocus;
+                // Kill chain: leave and enter beside the node boxes on a horizontal curve; radial: a gentle arc.
+                const dir = Math.sign(d.x - s.x) || 1;
+                const sx = s.x + dir * 66;
+                const ex = d.x - dir * 68;
+                const bend = Math.max(40, Math.abs(ex - sx) / 2);
+                const path =
+                  mode === 'killchain' && Math.abs(d.x - s.x) > 1
+                    ? `M ${sx} ${s.y} C ${sx + dir * bend} ${s.y}, ${ex - dir * bend} ${d.y}, ${ex} ${d.y}`
+                    : `M ${s.x} ${s.y} Q ${(s.x + d.x) / 2 + (d.y - s.y) * 0.15} ${(s.y + d.y) / 2 - (d.x - s.x) * 0.15} ${d.x} ${d.y}`;
+                return (
+                  <g key={`edge-${idx}`} opacity={dimmed ? 0.12 : 1}>
+                    <path
+                      d={path}
+                      fill="none"
+                      style={{ stroke: isCrit ? 'var(--state-critical)' : 'var(--ink-muted)' }}
+                      strokeWidth={inFocus ? 2 : isCrit ? 1.5 : 1}
+                      strokeOpacity={inFocus ? 1 : 0.65}
+                      markerEnd={isCrit ? 'url(#arrow-crit)' : 'url(#arrow-norm)'}
+                    >
+                      <title>{`${edge.source} → ${edge.target}: ${edge.relation} (${edge.count}×, ${edge.severity})`}</title>
+                    </path>
+                    {inFocus && (
+                      <text
+                        x={(s.x + d.x) / 2}
+                        y={(s.y + d.y) / 2 - 6}
+                        style={{ fill: isCrit ? 'var(--state-critical)' : 'var(--ink-secondary)', stroke: 'var(--bg-well)' }}
+                        fontSize="10"
+                        fontFamily="JetBrains Mono, monospace"
+                        textAnchor="middle"
+                        paintOrder="stroke"
+                        strokeWidth="3"
+                        className="select-none pointer-events-none"
+                      >
+                        {edge.relation}
+                        {edge.count > 1 ? ` ×${edge.count}` : ''}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
 
-              return (
-                <g key={`edge-${idx}`}>
-                  <line
-                    x1={sourcePos.x}
-                    y1={sourcePos.y}
-                    x2={targetPos.x}
-                    y2={targetPos.y}
-                    stroke={isCrit ? '#e05246' : '#3b424d'}
-                    strokeWidth={isCrit ? '1.5' : '1'}
-                    strokeOpacity={isCrit ? '0.85' : '0.7'}
-                    markerEnd={isCrit ? 'url(#arrow-crit)' : 'url(#arrow-norm)'}
-                  />
-                  <text
-                    x={(sourcePos.x + targetPos.x) / 2}
-                    y={(sourcePos.y + targetPos.y) / 2 - 6}
-                    fill={isCrit ? '#e05246' : '#a1a8b3'}
-                    fontSize="9"
-                    fontFamily="JetBrains Mono, monospace"
-                    textAnchor="middle"
-                    className="select-none pointer-events-none"
+              {shown.nodes.map((node) => {
+                const pos = layout.positions.get(node.id);
+                if (!pos) return null;
+                const color = getNodeColor(node.type, node.riskLevel);
+                const isSelected = selectedId === node.id;
+                const dimmed = near !== null && !near.has(node.id);
+                return (
+                  <g
+                    key={node.id}
+                    data-node
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${shortLabel(node.label)} ${node.value}/100 ${node.riskLevel}, ${node.label}, ${node.type}`}
+                    transform={`translate(${pos.x}, ${pos.y})`}
+                    opacity={dimmed ? 0.2 : 1}
+                    onClick={() => setSelectedId(node.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') setSelectedId(node.id);
+                    }}
+                    onPointerEnter={() => setHoveredId(node.id)}
+                    onPointerLeave={() => setHoveredId(null)}
+                    className="cursor-pointer"
                   >
-                    {edge.relation}
-                  </text>
-                </g>
-              );
-            })}
-
-            {nodes.map((node, idx) => {
-              const pos = getNodePos(idx, nodes.length);
-              const color = getNodeColor(node.type, node.riskLevel);
-              const isSelected = selectedNode?.id === node.id;
-
-              return (
-                <g
-                  key={node.id}
-                  transform={`translate(${pos.x}, ${pos.y})`}
-                  onClick={() => setSelectedNode(node)}
-                  className="cursor-pointer"
-                >
-                  <rect
-                    x="-17"
-                    y="-17"
-                    width="34"
-                    height="34"
-                    rx="3"
-                    fill="#1d2127"
-                    stroke={isSelected ? '#d99b26' : color}
-                    strokeWidth={isSelected ? '2' : '1.25'}
-                  />
-                  <rect x="-4" y="-4" width="8" height="8" rx="1" fill={color} />
-                  <text
-                    y="29"
-                    fill="#edeae2"
-                    fontSize="10"
-                    fontWeight="600"
-                    textAnchor="middle"
-                    fontFamily="JetBrains Mono, monospace"
-                    className="select-none"
-                  >
-                    {node.label.length > 20 ? node.label.substring(0, 18) + '...' : node.label}
-                  </text>
-                  <text
-                    y="41"
-                    fill={color}
-                    fontSize="8.5"
-                    textAnchor="middle"
-                    fontFamily="JetBrains Mono, monospace"
-                    className="select-none"
-                  >
-                    {node.value}/100 {node.riskLevel}
-                  </text>
-                </g>
-              );
-            })}
+                    <title>{node.label}</title>
+                    <rect
+                      x="-64"
+                      y="-20"
+                      width="128"
+                      height="40"
+                      rx="6"
+                      strokeWidth={isSelected ? 2.5 : 1.25}
+                      style={{ fill: 'var(--bg-surface)', stroke: isSelected ? 'var(--accent-dispatch)' : color }}
+                    />
+                    <rect x="-64" y="-20" width="5" height="40" rx="2" style={{ fill: color }} />
+                    <text x="-52" y="-3" style={{ fill: 'var(--ink-primary)' }} fontSize="10.5" fontWeight="700" textAnchor="start" fontFamily="JetBrains Mono, monospace" className="select-none">
+                      {shortLabel(node.label)}
+                    </text>
+                    {' '}
+                    <text x="-52" y="12" style={{ fill: color }} fontSize="9.5" fontWeight="600" textAnchor="start" fontFamily="JetBrains Mono, monospace" className="select-none">
+                      {node.value}/100 · {node.riskLevel}
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
           </svg>
         )}
 
-        {selectedNode && (
-          <div className="absolute bottom-3 left-3 right-3 sm:right-auto sm:w-80 max-h-[55%] overflow-y-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] p-3.5 text-xs z-20">
+        {selected && (
+          <div className="absolute top-3 right-3 left-3 sm:left-auto sm:w-80 max-h-[85%] overflow-y-auto bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] p-3.5 text-xs z-20">
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-[var(--border-hairline)]">
-              <span className="font-semibold text-[var(--ink-primary)] truncate">
-                {selectedNode.label}
-              </span>
+              <span className="font-semibold text-[var(--ink-primary)] break-all">{selected.label}</span>
               <button
                 type="button"
-                onClick={() => setSelectedNode(null)}
+                onClick={() => setSelectedId(null)}
                 aria-label="Close node detail"
-                className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] p-0.5 cursor-pointer"
+                className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] p-0.5 cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -218,19 +487,45 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             <dl className="space-y-1.5 font-tabular text-[11px]">
               <div className="flex justify-between gap-2">
                 <dt className="text-[var(--ink-muted)]">Node ID</dt>
-                <dd className="text-[var(--ink-primary)] truncate">{selectedNode.id}</dd>
+                <dd className="text-[var(--ink-primary)] truncate">{selected.id}</dd>
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-[var(--ink-muted)]">Type</dt>
-                <dd className="text-[var(--accent-dispatch)]">{selectedNode.type}</dd>
+                <dd className="text-[var(--accent-dispatch)]">{selected.type}</dd>
               </div>
               <div className="flex justify-between gap-2">
                 <dt className="text-[var(--ink-muted)]">Risk</dt>
                 <dd className="text-[var(--state-critical)] font-semibold">
-                  {selectedNode.value}/100 ({selectedNode.riskLevel})
+                  {selected.value}/100 ({selected.riskLevel})
                 </dd>
               </div>
             </dl>
+            {connections.length > 0 && (
+              <>
+                <p className="mt-3 mb-1 text-[var(--ink-muted)]">
+                  {isTh ? 'การเชื่อมโยง' : 'Connections'} ({connections.length})
+                </p>
+                <ul className="space-y-1 font-tabular text-[11px]">
+                  {connections.map(({ edge, outgoing, other }, i) => (
+                    <li key={i}>
+                      <button
+                        type="button"
+                        onClick={() => other && setSelectedId(other.id)}
+                        className="w-full text-left flex justify-between gap-2 hover:bg-[var(--bg-elevated)] rounded-[2px] px-1 cursor-pointer"
+                      >
+                        <span className="text-[var(--ink-secondary)] truncate">
+                          {outgoing ? '→' : '←'} {other?.label ?? (outgoing ? edge.target : edge.source)}
+                        </span>
+                        <span className={edge.severity === 'Critical' ? 'text-[var(--state-critical)]' : 'text-[var(--ink-muted)]'}>
+                          {edge.relation}
+                          {edge.count > 1 ? ` ×${edge.count}` : ''}
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
           </div>
         )}
       </div>

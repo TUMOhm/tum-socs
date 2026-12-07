@@ -1,0 +1,12 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+# CI-only override for the compose smoke job: never use in a deployment.
+# Seeds a throwaway bootstrap admin and publishes the plaintext HTTP API on loopback only.
+services:
+  tum-siem-appliance:
+    ports: !override
+      - "127.0.0.1:5200:5200"
+    environment:
+      - TUM_ADMIN_PASSWORD=${TUM_ADMIN_PASSWORD:?TUM_ADMIN_PASSWORD is required for the CI smoke}

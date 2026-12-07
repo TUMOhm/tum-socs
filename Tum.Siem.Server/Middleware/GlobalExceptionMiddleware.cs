@@ -4,6 +4,7 @@
 
 using System.Net;
 using System.Text.Json;
+using Tum.Siem.Server.Serialization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Trust.Security.Core.Interfaces.Logging;
@@ -77,12 +78,12 @@ public sealed class GlobalExceptionMiddleware
 
         problem.Extensions["traceId"] = context.TraceIdentifier;
 
-        var json = JsonSerializer.Serialize(problem, new JsonSerializerOptions
+        var json = ServerAotJson.Serialize(problem, new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true
         });
 
-        await context.Response.WriteAsync(json);
+        await context.Response.WriteAsync(json, context.RequestAborted);
     }
 }

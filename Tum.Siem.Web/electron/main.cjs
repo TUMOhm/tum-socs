@@ -5,7 +5,7 @@
 const { app, BrowserWindow, ipcMain, Notification, shell } = require('electron');
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { allowedOrigins, isNavigationAllowed, windowOpenDecision } = require('./navigation-policy.cjs');
+const { allowedOrigins, isNavigationAllowed, windowOpenDecision, loadOrder } = require('./navigation-policy.cjs');
 
 const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
 const backendUrl = process.env.SIEM_URL || 'http://localhost:5200';
@@ -54,17 +54,10 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  // Load URL: try Vite dev server, fallback to local backend or packaged file
-
-  if (packagedEntryPath) {
-    mainWindow.loadFile(packagedEntryPath).catch(() => {
-      mainWindow.loadURL(backendUrl);
-    });
-  } else {
-    mainWindow.loadURL(devUrl).catch(() => {
-      mainWindow.loadURL(backendUrl);
-    });
-  }
+  // Load from the server's origin first, so the console's root-relative /api calls reach the backend; fall back in order.
+  const [first, fallback] = loadOrder({ packagedEntryPath, devUrl, backendUrl });
+  const load = (step) => (step.kind === 'file' ? mainWindow.loadFile(step.target) : mainWindow.loadURL(step.target));
+  load(first).catch(() => load(fallback));
 
   mainWindow.on('closed', () => {
     mainWindow = null;

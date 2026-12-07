@@ -187,9 +187,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
               </span>
             </div>
             <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-              {lang === 'th'
-                ? 'Gateway (:5010) -> Banking API (:5020) -> DB Vault (:5030) -> SIEM Core (:5200)'
-                : 'Gateway (:5010) -> Banking API (:5020) -> DB Vault (:5030) -> SIEM Core (:5200)'}
+              Gateway (:5010) -&gt; Banking API (:5020) -&gt; DB Vault (:5030) -&gt; SIEM Core (:5200)
             </p>
           </div>
           <button

@@ -39,4 +39,12 @@ public interface IEventIngestionPipeline
 
         return results;
     }
+
+    /// <summary>
+    /// Finishes an entry that sealed but whose processing failed (<see cref="IngestBatchResult.SealedEntry"/>): canary
+    /// check on <paramref name="raw"/> and evaluation of <paramref name="sealedEntry"/>, without appending it again.
+    /// The default implementation has nothing to finish, because its batch never reports a sealed entry.
+    /// </summary>
+    Task<IngestLogResponse> ResumeSealedAsync(TumLogEntry raw, TumLogEntry sealedEntry, CancellationToken cancellationToken = default)
+        => Task.FromResult(new IngestLogResponse { LogId = sealedEntry.LogId });
 }

@@ -24,3 +24,4 @@ Closes #[GitHub Issue Number]
 - [ ] I have commented my code where necessary
 - [ ] I have added corresponding tests for my changes
 - [ ] I have updated documentation accordingly
+- [ ] Clean-room: no Wazuh or GPLv2-only material; SigmaHQ-derived rules keep DRL 1.1 attribution (`docs/legal/CLEAN_ROOM_POLICY.md`)

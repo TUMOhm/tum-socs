@@ -39,11 +39,14 @@ import type { UserProfile } from '../../types/auth';
 import type { Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
+import { ContainmentProposalCards } from './ContainmentProposalCards';
+import { buildAnalyzeRequestFromEntries } from '../explorer/explorerState';
 
 interface AiThreatAnalyzerViewProps {
   lang: Language;
   user: UserProfile | null;
   preselectedEvent: TumLogEntry | null;
+  preselectedEvents?: TumLogEntry[];
   onClearPreselectedEvent: () => void;
   liveEvents: TumLogEntry[];
   onRuleRegistered?: () => void;
@@ -141,15 +144,6 @@ function getSeverityStampClass(severity: string): string {
   return '';
 }
 
-function toCategoryNumber(category: number | string | undefined): number | undefined {
-  if (typeof category === 'number' && Number.isFinite(category)) return category;
-  if (typeof category === 'string' && category.trim() !== '') {
-    const parsed = Number(category);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
 function mapLogEntryToEventInput(ev: TumLogEntry): AnalyzeAttackEventInput {
   return {
     eventName: ev.eventName,
@@ -159,7 +153,7 @@ function mapLogEntryToEventInput(ev: TumLogEntry): AnalyzeAttackEventInput {
     requestPath: ev.requestPath,
     payloadSanitized: ev.payloadSanitized,
     timestampUtc: ev.timestampUtc,
-    category: toCategoryNumber(ev.category),
+    category: ev.category != null ? String(ev.category) : undefined,
     tamperProofHash: ev.tamperProofHash,
   };
 }
@@ -168,6 +162,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
   lang,
   user,
   preselectedEvent,
+  preselectedEvents,
   onClearPreselectedEvent,
   liveEvents,
   onRuleRegistered,
@@ -175,6 +170,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
   const isTh = lang === 'th';
   const canConfigureAi = hasPermission(user, PERMISSIONS.AI_CONFIGURE);
   const canWriteRules = hasPermission(user, PERMISSIONS.RULES_WRITE);
+  const canDecideContainment = hasPermission(user, PERMISSIONS.INCIDENTS_WRITE);
 
   const [subMode, setSubMode] = useState<SubMode>(() => {
     if (preselectedEvent || !canConfigureAi) return 'analyze';
@@ -229,6 +225,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
   const [analyzing, setAnalyzing] = useState<boolean>(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
+  // The single event the last analysis looked at: the lab capture the suggested rule must detect.
+  const [analyzedEvent, setAnalyzedEvent] = useState<AnalyzeAttackEventInput | null>(null);
   const [analysisResult, setAnalysisResult] = useState<AiThreatAnalysisResult | null>(null);
   const [checkedActions, setCheckedActions] = useState<Record<number, boolean>>({});
   const [showRawOutput, setShowRawOutput] = useState<boolean>(false);
@@ -412,6 +410,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
       if (scope === 'batch') {
         request.recentLimit = recentLimit;
+      } else if (preselectedEvents && preselectedEvents.length > 1) {
+        const multiReq = buildAnalyzeRequestFromEntries(preselectedEvents, lang, customQuestion);
+        request.mode = multiReq.mode;
+        request.logId = multiReq.logId;
+        request.events = multiReq.events;
+        request.customQuestion = multiReq.customQuestion;
       } else if (pickedEvent) {
         request.logId = pickedEvent.logId;
         request.event = mapLogEntryToEventInput(pickedEvent);
@@ -428,6 +432,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       }
 
       const res = await siemApi.analyzeThreatsWithAi(request);
+      setAnalyzedEvent(request.event ?? null);
       setAnalysisResult(res);
     } catch (err) {
       setAnalyzeError(err instanceof Error ? err.message : 'Analysis request failed');
@@ -442,13 +447,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
     setRegisteringRule(true);
     setRuleStatus(null);
     try {
-      // Server-side AI gate: sandbox dry-run, wildcard rejection and an ai-suggested provenance tag.
-      const reg = await siemApi.registerSigmaRule(yaml, 'ai-suggested');
+      // Server-side AI gate: it must detect the analysed event, survive evasion and benign replay, and is staged
+      // disabled. A batch analysis has no single event to prove it against, so the gate refuses it (fail closed).
+      const reg = await siemApi.registerSigmaRule(yaml, 'ai-suggested', analyzedEvent ? [analyzedEvent] : []);
       setRuleStatus({
         type: 'success',
         text: isTh
-          ? `ลงทะเบียนกฎสำเร็จ: ${reg.title} (${reg.ruleId})`
-          : `Rule registered: ${reg.title} (${reg.ruleId})`,
+          ? `กฎผ่านการตรวจและถูกพักไว้แบบปิดใช้งาน: ${reg.title} (${reg.ruleId}) ผู้ดูแลระบบต้องเปิดใช้งานเอง`
+          : `Rule passed the gate and is staged disabled: ${reg.title} (${reg.ruleId}). An Administrator must enable it.`,
       });
       onRuleRegistered?.();
     } catch (err) {
@@ -776,7 +782,13 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </span>
                         {preselectedEvent && (
                           <span className="stamp stamp-info">
-                            {isTh ? 'ส่งต่อจาก Log Feed' : 'HANDOFF EVENT'}
+                            {preselectedEvents && preselectedEvents.length > 1
+                              ? isTh
+                                ? `ส่งต่อ ${preselectedEvents.length} รายการ`
+                                : `HANDOFF (${preselectedEvents.length} EVENTS)`
+                              : isTh
+                                ? 'ส่งต่อจาก Log Feed'
+                                : 'HANDOFF EVENT'}
                           </span>
                         )}
                       </div>
@@ -1113,6 +1125,66 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       )}
                     </div>
 
+                    {(analysisResult.quarantinedFields?.length ?? 0) > 0 && (
+                      <div role="status" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-warning)] text-[var(--state-warning)]">
+                        <strong>{isTh ? 'กักกันข้อมูลที่อาจเป็น Prompt Injection' : 'Prompt-injection quarantine'}</strong>
+                        {': '}
+                        {isTh
+                          ? 'ฟิลด์เหล่านี้ไม่ถูกส่งให้โมเดล (บันทึกต้นฉบับใน WORM ไม่ถูกแก้ไข) '
+                          : 'these fields were withheld from the model (the sealed WORM record is unchanged): '}
+                        <span className="font-tabular break-all">{analysisResult.quarantinedFields!.join('; ')}</span>
+                      </div>
+                    )}
+                    {analysisResult.hasUngroundedClaims && (
+                      <div role="alert" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-critical)] text-[var(--state-critical)]">
+                        <strong>{isTh ? 'มีข้อกล่าวอ้างที่ไม่มีหลักฐานรองรับ' : 'Ungrounded Claim'}</strong>
+                        {': '}
+                        {analysisResult.evidenceRefsMissing
+                          ? isTh
+                            ? 'โมเดลไม่ได้อ้างอิงเหตุการณ์ใดในหลักฐาน'
+                            : 'the model cited none of the analyzed events.'
+                          : isTh
+                            ? 'บางการอ้างอิงหรือ IOC ไม่พบในหลักฐานที่ส่งให้โมเดล'
+                            : 'some citations or indicators are not in the evidence sent to the model.'}
+                        {(analysisResult.ungroundedIndicators?.length ?? 0) > 0 && (
+                          <div className="mt-1 font-tabular break-all">
+                            {isTh ? 'IOC ที่ไม่มีหลักฐาน: ' : 'Unverified IOCs: '}
+                            {analysisResult.ungroundedIndicators!.join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {(analysisResult.evidenceRefs?.length ?? 0) > 0 && (
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
+                          {isTh ? 'หลักฐานที่อ้างอิง' : 'Evidence Citations'}
+                          {typeof analysisResult.groundingRatio === 'number' &&
+                            ` (${Math.round(analysisResult.groundingRatio * 100)}% ${isTh ? 'ตรวจสอบได้' : 'verified'})`}
+                        </h4>
+                        <ul className="space-y-1">
+                          {analysisResult.evidenceRefs!.map((ref, idx) => (
+                            <li key={`${ref.logId}-${idx}`} className="text-xs flex items-start gap-2">
+                              {ref.grounded ? (
+                                <a
+                                  href={`/explorer?q=${encodeURIComponent(`logid:${ref.logId}`)}${ref.timestampUtc ? `&at=${encodeURIComponent(ref.timestampUtc)}` : ''}`}
+                                  className="stamp stamp-verified font-tabular shrink-0"
+                                  title={isTh ? 'เปิดเหตุการณ์นี้ใน Log Explorer' : 'Open this event in Log Explorer'}
+                                >
+                                  {ref.logId}
+                                </a>
+                              ) : (
+                                <span className="stamp stamp-critical font-tabular shrink-0" title={isTh ? 'ไม่พบในหลักฐาน' : 'Not in the evidence'}>
+                                  {ref.logId || '?'} ✗
+                                </span>
+                              )}
+                              <span className="text-[var(--ink-primary)]">{ref.claim}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
                     <div className="space-y-2">
                       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
                         {isTh ? 'ดัชนีบ่งชี้การบุกรุก (Indicators of Compromise)' : 'Indicators of Compromise (IOCs)'}
@@ -1193,6 +1265,21 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     )}
                   </div>
                 </div>
+
+                {(analysisResult.containmentProposals?.length ?? 0) > 0 && (
+                  <ContainmentProposalCards
+                    proposals={analysisResult.containmentProposals!}
+                    canDecide={canDecideContainment}
+                    isTh={isTh}
+                    onDecided={(updated) =>
+                      setAnalysisResult((prev) =>
+                        prev
+                          ? { ...prev, containmentProposals: prev.containmentProposals?.map((p) => (p.id === updated.id ? updated : p)) }
+                          : prev,
+                      )
+                    }
+                  />
+                )}
 
                 {/* Suggested Detection Rule YAML */}
                 {analysisResult.suggestedRuleYaml && analysisResult.suggestedRuleYaml.trim() !== '' && (

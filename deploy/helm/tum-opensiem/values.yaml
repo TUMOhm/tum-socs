@@ -39,9 +39,40 @@ service:
   httpPort: 5200
   syslogUdpPort: 514
   syslogTcpPort: 514
-  # Non-root container binds unprivileged port 5514; Service maps 514 -> 5514
+  # Non-root container binds unprivileged port 5514; Service maps 514 -> 5514 (only when syslog.plaintextEnabled)
   syslogContainerPort: 5514
   annotations: {}
+
+syslog:
+  # Plaintext syslog (UDP/TCP 514) carries logs in clear text and accepts any sender. Off for production;
+  # enable only on a trusted, isolated segment.
+  plaintextEnabled: false
+  tls:
+    # Syslog over TLS (RFC 5425) on 6514. Enabled when existingSecret names a Secret holding the server certificate.
+    # The Secret is mounted as a directory (not subPath), so a rotated certificate, CA or CRL reaches the pod and the
+    # client CA/CRL are re-read without a restart.
+    existingSecret: ""
+    port: 6514
+    certKey: "tls.crt"
+    keyKey: "tls.key"
+    # Mutual TLS: senders need a client certificate (clientAuth EKU) from this CA bundle. Empty disables mTLS.
+    clientCaKey: "ca.crt"
+    # Optional CRL(s) signed by that CA; with one set, revoked or CRL-less senders are rejected (fail closed).
+    clientCrlKey: ""
+
+networkPolicy:
+  # Ingress to the embedded ClickHouse (8123 HTTP, 9000 native) only from the SIEM pods of this release.
+  # Requires a CNI that enforces NetworkPolicy (Calico, Cilium, ...).
+  enabled: true
+
+ot:
+  # Purdue L0-L2 networks (PLCs, RTUs, field devices). Automated containment on an address in them is refused (alert
+  # only, OT engineer hand-off). With networkPolicy.enabled=true and a CNI that enforces NetworkPolicy, the SIEM pods
+  # also get no egress to them (any port). NetworkPolicies are additive: another policy selecting the SIEM pods that
+  # allows these networks would reopen them.
+  protectedCidrs: []
+  # Host names of OT assets, for the same containment lock.
+  protectedHosts: []
 
 ingress:
   enabled: true
@@ -61,9 +92,11 @@ resources:
   limits:
     cpu: 4000m
     memory: 8Gi
+    ephemeral-storage: 1Gi
   requests:
     cpu: 1000m
     memory: 2Gi
+    ephemeral-storage: 256Mi
 
 persistence:
   enabled: true
@@ -79,7 +112,7 @@ siemConfig:
   enableThreatDetection: true
   enableMerkleChaining: true
   wormRetentionDays: 90
-  ntpServerHost: "time.navy.mi.th"
+  ntpServerHost: "pool.ntp.org"
   corsOrigins:
     - "https://siem.tum-enterprise.internal"
   # Serve the Swagger/OpenAPI explorer outside Development. Off by default: it publishes the full API surface.
@@ -108,6 +141,12 @@ clickhouse:
     pullPolicy: IfNotPresent
   database: tum_siem
   user: tum_admin
+  # Optional least-privilege users (files/clickhouse-initdb/10-tum-roles.sh), created on a fresh data volume:
+  # tum_hunter_ro (read-only, 15 s / 5M rows / 2 GiB / 2 concurrent, per-minute quota) and tum_ingestor
+  # (INSERT/SELECT on the SIEM database). Empty = not created; with existingSecret use keys
+  # clickhouse-hunter-password / clickhouse-ingestor-password. No single quote or backslash.
+  hunterPassword: ""
+  ingestorPassword: ""
   # Provide an existing Kubernetes Secret name or override via --set clickhouse.password=...
   # If neither clickhouse.existingSecret nor clickhouse.password is set at install time,
   # secret.yaml generates a random 24-character password.
@@ -120,9 +159,11 @@ clickhouse:
     limits:
       cpu: 4000m
       memory: 16Gi
+      ephemeral-storage: 2Gi
     requests:
       cpu: 1000m
       memory: 4Gi
+      ephemeral-storage: 512Mi
 
 nodeSelector: {}
 tolerations: []

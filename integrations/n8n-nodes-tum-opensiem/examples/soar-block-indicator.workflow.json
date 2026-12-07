@@ -1,0 +1,38 @@
+{
+  "name": "TUM-OpenSIEM SOAR: block indicator",
+  "nodes": [
+    {
+      "parameters": { "toleranceSeconds": 300 },
+      "name": "TUM-OpenSIEM Trigger",
+      "type": "n8n-nodes-tum-opensiem.tumOpenSiemTrigger",
+      "typeVersion": 1,
+      "position": [0, 0],
+      "webhookId": "tum-opensiem-soar",
+      "credentials": { "tumOpenSiemApi": { "name": "TUM-OpenSIEM SOAR" } }
+    },
+    {
+      "parameters": {},
+      "name": "Do the action here (firewall, EDR, ticket)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [260, 0]
+    },
+    {
+      "parameters": {
+        "callbackPath": "={{ $(\"TUM-OpenSIEM Trigger\").item.json.callbackPath }}",
+        "deliveryId": "={{ $(\"TUM-OpenSIEM Trigger\").item.json.deliveryId }}",
+        "status": "succeeded",
+        "detail": "blocked on edge firewall"
+      },
+      "name": "Report Outcome",
+      "type": "n8n-nodes-tum-opensiem.tumOpenSiem",
+      "typeVersion": 1,
+      "position": [520, 0],
+      "credentials": { "tumOpenSiemApi": { "name": "TUM-OpenSIEM SOAR" } }
+    }
+  ],
+  "connections": {
+    "TUM-OpenSIEM Trigger": { "main": [[{ "node": "Do the action here (firewall, EDR, ticket)", "type": "main", "index": 0 }]] },
+    "Do the action here (firewall, EDR, ticket)": { "main": [[{ "node": "Report Outcome", "type": "main", "index": 0 }]] }
+  }
+}

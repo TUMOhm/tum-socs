@@ -4,12 +4,18 @@
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Configuration;
 
 namespace Tum.Siem.Server.Controllers;
 
+/// <summary>
+/// Sample datasets for demos and test environments. Answers 404 unless <c>Siem:EnableDemoTools</c> is on. There is no
+/// purge endpoint: the WORM ledger is never erased through the runtime API.
+/// </summary>
 [Authorize]
 [ApiController]
 [Route("api/[controller]")]
@@ -17,11 +23,20 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class DatasetController : ControllerBase
 {
     private readonly IDatasetIngestionService _datasetService;
+    private readonly bool _enabled;
 
-    public DatasetController(IDatasetIngestionService datasetService)
+    public DatasetController(IDatasetIngestionService datasetService, IOptions<SiemServerOptions>? options = null)
     {
         _datasetService = datasetService ?? throw new ArgumentNullException(nameof(datasetService));
+        _enabled = options?.Value.EnableDemoTools ?? false;
     }
+
+    private NotFoundObjectResult Disabled() => NotFound(new ProblemDetails
+    {
+        Title = "Demo tools are disabled",
+        Detail = "Sample datasets are available only when Siem:EnableDemoTools is on (demo and test environments).",
+        Status = StatusCodes.Status404NotFound
+    });
 
     /// <summary>
     /// Lists available authentic security datasets (OpenSSH brute force, CVE exploits, PDPA transactions).
@@ -31,6 +46,11 @@ public sealed class DatasetController : ControllerBase
     [ProducesResponseType(typeof(DatasetCatalogResponse), StatusCodes.Status200OK)]
     public IActionResult GetCatalog()
     {
+        if (!_enabled)
+        {
+            return Disabled();
+        }
+
         var catalog = _datasetService.GetCatalog();
         return Ok(catalog);
     }
@@ -43,19 +63,12 @@ public sealed class DatasetController : ControllerBase
     [ProducesResponseType(typeof(DatasetOperationResult), StatusCodes.Status200OK)]
     public async Task<IActionResult> LoadDataset([FromBody] LoadDatasetRequest? request, CancellationToken cancellationToken)
     {
-        var result = await _datasetService.LoadDatasetAsync(request ?? new LoadDatasetRequest(), cancellationToken);
-        return Ok(result);
-    }
+        if (!_enabled)
+        {
+            return Disabled();
+        }
 
-    /// <summary>
-    /// Purges all test and demonstration telemetry, resetting storage and Merkle seals to pristine state for customer delivery.
-    /// </summary>
-    [Authorize(Policy = SiemPermissions.InfraOperate)]
-    [HttpPost("purge")]
-    [ProducesResponseType(typeof(DatasetOperationResult), StatusCodes.Status200OK)]
-    public async Task<IActionResult> PurgeForProduction(CancellationToken cancellationToken)
-    {
-        var result = await _datasetService.PurgeAllDataAsync(cancellationToken);
+        var result = await _datasetService.LoadDatasetAsync(request ?? new LoadDatasetRequest(), cancellationToken);
         return Ok(result);
     }
 }

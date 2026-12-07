@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -39,8 +40,10 @@ using Tum.Siem.Infrastructure.Ingestion;
 
 namespace Tum.Trust.Security.Tests
 {
-    public class EndpointAgentFimTests
+    public partial class EndpointAgentFimTests
     {
+        [GeneratedRegex("line \\d{3}")]
+        private static partial Regex LineNumberRegex();
         private static string CreateTempDirectory(string prefix)
         {
             string path = Path.Combine(Path.GetTempPath(), $"{prefix}_{Guid.NewGuid():N}");
@@ -431,12 +434,13 @@ namespace Tum.Trust.Security.Tests
                 Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
 
                 // 2. Wrong X-Agent-Token -> 401 Unauthorized (fail-closed)
-                controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = "0000000000000000000000000000000000000000000000000000000000000000";
-                Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
+                const string wrongToken = "0000000000000000000000000000000000000000000000000000000000000000";
+                controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = wrongToken;
+                Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch, agentToken: wrongToken));
 
                 // 3. Valid X-Agent-Token with empty batch -> 400 BadRequest
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrolled.EnrollmentToken;
-                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, new AgentEventBatchRequest { Events = Array.Empty<AgentSubmittedEventDto>() }));
+                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, new AgentEventBatchRequest { Events = Array.Empty<AgentSubmittedEventDto>() }, agentToken: enrolled.EnrollmentToken));
 
                 // 4. Valid X-Agent-Token with oversized batch (> 100 events) -> 400 BadRequest
                 var oversized = new AgentEventBatchRequest
@@ -445,10 +449,10 @@ namespace Tum.Trust.Security.Tests
                         .Select(i => new AgentSubmittedEventDto { EventName = "AGENT.LOG_LINE", Message = $"line {i}" })
                         .ToList()
                 };
-                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, oversized));
+                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, oversized, agentToken: enrolled.EnrollmentToken));
 
                 // 5. Valid X-Agent-Token with valid batch -> 200 OK & persisted into WORM Merkle storage
-                var okResult = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
+                var okResult = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch, agentToken: enrolled.EnrollmentToken));
                 var batchResp = Assert.IsType<AgentEventBatchResponse>(okResult.Value);
 
                 Assert.Equal(enrolled.Agent.AgentId, batchResp.AgentId);
@@ -472,6 +476,57 @@ namespace Tum.Trust.Security.Tests
                 Assert.Contains("aaaa1111bbbb2222", fimEntry.PayloadSanitized, StringComparison.Ordinal);
                 Assert.Contains("9999888877776666", fimEntry.PayloadSanitized, StringComparison.Ordinal);
 
+                Assert.True(await storage.VerifyChainIntegrityAsync());
+            }
+            finally
+            {
+                CleanupDirectory(storageDir);
+            }
+        }
+
+        [Fact]
+        public async Task AgentIngestController_Seals_A_Batch_With_Shared_Fsyncs_In_Submission_Order()
+        {
+            string storageDir = CreateTempDirectory("tum_agent_batch_test");
+            try
+            {
+                var siemOptions = Options.Create(new SiemServerOptions { StorageDirectory = storageDir });
+                var fleetService = new AgentFleetService(siemOptions, NullLogger<AgentFleetService>.Instance);
+                var tumOptions = new TumLogOptions { StorageDirectory = storageDir };
+                var storage = new TamperProofLogChain(tumOptions);
+                var pii = new TumPiiSanitizer();
+                var logEngine = new TumLogEngine(pii, new TumThreatDetector(), new OutboundLeakDetector(pii, tumOptions), storage,
+                    new LogSinkDispatcher(tumOptions, storage), new EndpointRegistry(), tumOptions);
+                var sigma = new SigmaRuleEngine();
+                var pipeline = new EventIngestionPipeline(logEngine, sigma, new DynamicRiskEngine(),
+                    new ThreatAnalyticsEngine(storage, sigma, null, tumOptions), new AlertDispatcher(Array.Empty<AlertChannelConfig>()),
+                    siemOptions, NullLogger<EventIngestionPipeline>.Instance);
+
+                EnrollAgentResponse enrolled = fleetService.EnrollAgent(new EnrollAgentRequest { Hostname = "batch-node", AgentGroup = "production", OsPlatform = "linux" });
+                var controller = new AgentIngestController(fleetService, pipeline)
+                {
+                    ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+                };
+                controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrolled.EnrollmentToken;
+
+                var batch = new AgentEventBatchRequest
+                {
+                    Events = Enumerable.Range(0, AgentIngestController.MaxEventsPerBatch)
+                        .Select(i => new AgentSubmittedEventDto { EventName = "AGENT.LOG_LINE", Message = $"line {i:D3}" })
+                        .ToList()
+                };
+
+                var ok = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, batch, agentToken: enrolled.EnrollmentToken));
+                var response = Assert.IsType<AgentEventBatchResponse>(ok.Value);
+                Assert.Equal(batch.Events.Count, response.IngestedCount);
+
+                // Group commit, as the syslog path: fewer fsynced batches than events.
+                Assert.True(storage.SealedBatchCount < batch.Events.Count, $"{storage.SealedBatchCount} fsync batches for {batch.Events.Count} events");
+
+                // Chain order on disk == submission order, and the chain verifies.
+                var lines = Directory.GetFiles(storageDir, "tumlog_*.jsonl").SelectMany(File.ReadLines)
+                    .Where(l => l.Contains("line ", StringComparison.Ordinal)).ToList();
+                Assert.Equal(batch.Events.Select(e => e.Message), lines.Select(l => LineNumberRegex().Match(l).Value));
                 Assert.True(await storage.VerifyChainIntegrityAsync());
             }
             finally

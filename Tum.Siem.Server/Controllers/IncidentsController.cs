@@ -142,6 +142,42 @@ public sealed class IncidentsController : ControllerBase
     }
 
     /// <summary>
+    /// Pre-filled Thai notification draft for an incident: form=pdpa (PDPA s.37(4), 72 h) or form=csa (Cybersecurity Act,
+    /// CII threat report). The organization completes and submits it; the SIEM never sends it.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.IncidentsRead)]
+    [HttpGet("{incidentId}/notification-draft")]
+    [ProducesResponseType(typeof(ThaiBreachNotificationDraft), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public IActionResult GetNotificationDraft(string incidentId, [FromQuery] string? form = null)
+    {
+        var incident = _incidents.ListIncidents().Items.FirstOrDefault(i => i.IncidentId == incidentId);
+        if (incident == null)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Title = "Incident Not Found",
+                Detail = $"No security incident found with ID '{incidentId}'.",
+                Status = StatusCodes.Status404NotFound
+            });
+        }
+
+        var draft = ThaiBreachNotification.Build(incident, form ?? string.Empty);
+        if (draft == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Form",
+                Detail = $"form must be '{ThaiBreachNotification.PdpaForm}' or '{ThaiBreachNotification.CsaForm}'.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        return Ok(draft);
+    }
+
+    /// <summary>
     /// Deletes a security incident case.
     /// </summary>
     [Authorize(Policy = SiemPermissions.IncidentsDelete)]

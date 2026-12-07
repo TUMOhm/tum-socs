@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useState, useEffect } from 'react';
-import { Database, Trash2, CheckCircle2, AlertTriangle, Play, X } from 'lucide-react';
+import { Database, CheckCircle2, AlertTriangle, Play, X } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
 import type { DatasetCatalogResponse, DatasetOperationResult } from '../../types/auth';
 import { translations, type Language } from '../../i18n/translations';
@@ -25,8 +25,6 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<DatasetOperationResult | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
-  const [isPurging, setIsPurging] = useState<boolean>(false);
-  const [confirmPurge, setConfirmPurge] = useState<boolean>(false);
 
   const t = translations[lang];
   const isTh = lang === 'th';
@@ -64,27 +62,6 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
       setModalError(err instanceof Error ? err.message : 'Error loading dataset');
     } finally {
       setLoadingId(null);
-    }
-  };
-
-  const handlePurge = async () => {
-    if (!confirmPurge) {
-      setConfirmPurge(true);
-      return;
-    }
-
-    setIsPurging(true);
-    setLastResult(null);
-    setModalError(null);
-    try {
-      const res = await siemApi.purgeDataForProduction();
-      setLastResult(res);
-      setConfirmPurge(false);
-      onDatasetChanged();
-    } catch (err: unknown) {
-      setModalError(err instanceof Error ? err.message : 'Error purging data');
-    } finally {
-      setIsPurging(false);
     }
   };
 
@@ -196,44 +173,6 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
             >
               <Database className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
               <span>{loadingId === 'all' ? t.btnLoadingDataset : isTh ? 'โหลดชุดข้อมูลทั้งหมด' : 'Load All Datasets'}</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="px-4 sm:px-5 py-3.5 border-t border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs">
-            <AlertTriangle className="w-4 h-4 text-[var(--state-critical)] shrink-0" />
-            <span className="text-[var(--ink-secondary)]">
-              {confirmPurge
-                ? t.purgeConfirm
-                : isTh
-                ? 'ล้างข้อมูลทดสอบทั้งหมดก่อนเริ่มใช้งานจริง (Admin Role)'
-                : 'Purge all test dataset events before production cutover (Admin Role)'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {confirmPurge && (
-              <button
-                type="button"
-                onClick={() => setConfirmPurge(false)}
-                className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] text-[var(--ink-primary)] text-xs cursor-pointer border border-[var(--border-strong)]"
-              >
-                {isTh ? 'ยกเลิก' : 'Cancel'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handlePurge}
-              disabled={isPurging}
-              className={`px-3 py-1.5 rounded-[3px] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
-                confirmPurge
-                  ? 'bg-[var(--state-critical)] text-white'
-                  : 'bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-white text-[var(--state-critical)] border border-[var(--state-critical-border)]'
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>{confirmPurge ? (isTh ? 'ยืนยันการล้างข้อมูล' : 'Confirm Purge') : t.btnPurgeProd}</span>
             </button>
           </div>
         </div>

@@ -8,6 +8,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Tum.Siem.Server.Middleware;
+using Tum.Siem.Server.Extensions;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Domain.Authorization;
@@ -25,10 +28,12 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class AiController : ControllerBase
 {
     private readonly IAiThreatAnalyzerService _aiService;
+    private readonly IContainmentApprovalService? _containment;
 
-    public AiController(IAiThreatAnalyzerService aiService)
+    public AiController(IAiThreatAnalyzerService aiService, IContainmentApprovalService? containment = null)
     {
         _aiService = aiService ?? throw new ArgumentNullException(nameof(aiService));
+        _containment = containment;
     }
 
     /// <summary>
@@ -65,7 +70,7 @@ public sealed class AiController : ControllerBase
 
         try
         {
-            var updated = await _aiService.UpdateConfigAsync(request, cancellationToken);
+            var updated = await _aiService.UpdateConfigAsync(request, actor: Actor, cancellationToken: cancellationToken);
             return Ok(updated);
         }
         catch (AiProviderValidationException ex)
@@ -84,6 +89,10 @@ public sealed class AiController : ControllerBase
     /// </summary>
     [Authorize(Policy = SiemPermissions.AiConfigure)]
     [HttpPost("test")]
+    [EnableRateLimiting(ServiceCollectionExtensions.AiRateLimitPolicyName)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status502BadGateway)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     [ProducesResponseType(typeof(AiConnectionTestResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> TestConnection(
@@ -93,7 +102,18 @@ public sealed class AiController : ControllerBase
         try
         {
             var result = await _aiService.TestConnectionAsync(request, cancellationToken);
+            SetAuditDetail(
+                $"AI connectivity test: provider={result.Provider} model={result.Model} local={result.IsLocalEndpoint} success={result.Success}");
             return Ok(result);
+        }
+        catch (AiProviderUnconfiguredException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "AI Provider Unconfigured",
+                Detail = ex.Message,
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
         }
         catch (AiProviderValidationException ex)
         {
@@ -104,6 +124,16 @@ public sealed class AiController : ControllerBase
                 Status = StatusCodes.Status400BadRequest
             });
         }
+        catch (AiProviderUpstreamException ex) when (ex.IsLimit)
+        {
+            // Limits keep their status (503 busy / 502 oversized); ordinary failed probes stay HTTP 200 with Success=false.
+            return StatusCode(ex.StatusCode, new ProblemDetails
+            {
+                Title = ex.StatusCode == StatusCodes.Status503ServiceUnavailable ? "AI Provider Busy" : "AI Provider Response Too Large",
+                Detail = ex.Message,
+                Status = ex.StatusCode
+            });
+        }
     }
 
     /// <summary>
@@ -112,6 +142,8 @@ public sealed class AiController : ControllerBase
     /// </summary>
     [Authorize(Policy = SiemPermissions.AiAnalyze)]
     [HttpPost("analyze")]
+    [EnableRateLimiting(ServiceCollectionExtensions.AiRateLimitPolicyName)]
+    [ProducesResponseType(StatusCodes.Status429TooManyRequests)]
     [ProducesResponseType(typeof(AiThreatAnalysisResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
@@ -125,7 +157,16 @@ public sealed class AiController : ControllerBase
 
         try
         {
-            var response = await _aiService.AnalyzeAsync(request, cancellationToken);
+            var response = await _aiService.AnalyzeAsync(request, actor: Actor, cancellationToken: cancellationToken);
+            if (_containment != null)
+            {
+                // Recommended containment becomes pending proposals awaiting an analyst; nothing is executed here.
+                response = await _containment.RegisterAsync(response, Actor, cancellationToken);
+            }
+
+            SetAuditDetail(
+                $"AI analysis: provider={response.Provider} model={response.Model} local={response.IsLocalEndpoint} " +
+                $"events={response.EventsAnalyzedCount} piiSanitized={response.PiiSanitizedBeforeSend} promptSha256={response.PromptSha256}");
             return Ok(response);
         }
         catch (AiProviderUnconfiguredException ex)
@@ -169,6 +210,18 @@ public sealed class AiController : ControllerBase
                 Detail = ex.Message,
                 Status = statusCode
             });
+        }
+    }
+
+    /// <summary>The authenticated operator (null outside an HTTP request, e.g. in unit tests).</summary>
+    private string? Actor => HttpContext?.User?.Identity?.Name;
+
+    /// <summary>Hands a secret-free description of this call to the web audit (WORM) record.</summary>
+    private void SetAuditDetail(string detail)
+    {
+        if (HttpContext != null)
+        {
+            HttpContext.Items[WebAuditMiddleware.AuditDetailKey] = detail;
         }
     }
 }

@@ -14,6 +14,8 @@ interface MobileBottomNavProps {
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   onOpenSimulator: () => void;
+  /** Server has demo tools enabled (Siem:EnableDemoTools). */
+  demoTools: boolean;
   user: UserProfile | null;
   lang: Language;
 }
@@ -22,6 +24,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   activeTab,
   onTabChange,
   onOpenSimulator,
+  demoTools,
   user,
   lang,
 }) => {
@@ -35,7 +38,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   ];
 
   const items = allItems.filter((item) => canAccessTab(user, item.id));
-  const canSimulate = hasPermission(user, PERMISSIONS.LOGS_INGEST);
+  const canSimulate = demoTools && hasPermission(user, PERMISSIONS.LOGS_INGEST);
 
   if (items.length === 0 && !canSimulate) {
     return null;

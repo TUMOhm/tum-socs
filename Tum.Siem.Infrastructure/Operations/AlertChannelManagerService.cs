@@ -12,6 +12,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +23,7 @@ using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Application.Contracts.Persistence;
+using Tum.Siem.Infrastructure.Serialization;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Operations;
@@ -50,28 +52,28 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
 
     private static readonly HashSet<string> BlockedMetadataHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "169.254.169.254",
-        "169.254.170.2",
+        OutboundHttpSecurity.AwsIpv4ImdsAddress.ToString(),
+        OutboundHttpSecurity.AwsEcsMetadataAddress.ToString(),
         "metadata.google.internal",
         "metadata.goog",
-        "fd00:ec2::254"
+        OutboundHttpSecurity.AwsIpv6ImdsAddress.ToString()
     };
 
     private static readonly IPAddress[] BlockedMetadataIps =
     {
-        IPAddress.Parse("169.254.169.254"),
-        IPAddress.Parse("169.254.170.2"),
-        IPAddress.Parse("fd00:ec2::254")
+        OutboundHttpSecurity.AwsIpv4ImdsAddress,
+        OutboundHttpSecurity.AwsEcsMetadataAddress,
+        OutboundHttpSecurity.AwsIpv6ImdsAddress
     };
 
-    private sealed record PersistedAlertChannel
+    internal sealed record PersistedAlertChannel
     {
-        public string Id { get; init; } = string.Empty;
-        public string Name { get; init; } = string.Empty;
-        public string Type { get; init; } = AlertChannelTypes.Webhook;
-        public string EndpointUrl { get; init; } = string.Empty;
-        public bool Enabled { get; init; } = true;
-        public int MinRiskScore { get; init; } = 70;
+        public string Id { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Type { get; set; } = AlertChannelTypes.Webhook;
+        public string EndpointUrl { get; set; } = string.Empty;
+        public bool Enabled { get; set; } = true;
+        public int MinRiskScore { get; set; } = 70;
         public DateTimeOffset CreatedAtUtc { get; init; }
         public DateTimeOffset UpdatedAtUtc { get; init; }
         public DateTimeOffset? LastTestedAtUtc { get; init; }
@@ -520,24 +522,24 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
     {
         return channel.Type switch
         {
-            AlertChannelTypes.Discord => JsonSerializer.Serialize(new
+            AlertChannelTypes.Discord => new JsonObject
             {
-                content = $"[TUM-OpenSIEM] Test alert notification for channel '{channel.Name}' ({timestampUtc:O})."
-            }, PayloadJsonOptions),
+                ["content"] = $"[TUM-OpenSIEM] Test alert notification for channel '{channel.Name}' ({timestampUtc:O})."
+            }.ToJsonString(PayloadJsonOptions),
 
-            AlertChannelTypes.Slack => JsonSerializer.Serialize(new
+            AlertChannelTypes.Slack => new JsonObject
             {
-                text = $"[TUM-OpenSIEM] Test alert notification for channel '{channel.Name}' ({timestampUtc:O})."
-            }, PayloadJsonOptions),
+                ["text"] = $"[TUM-OpenSIEM] Test alert notification for channel '{channel.Name}' ({timestampUtc:O})."
+            }.ToJsonString(PayloadJsonOptions),
 
-            _ => JsonSerializer.Serialize(new
+            _ => new JsonObject
             {
-                source = "TUM-OpenSIEM",
-                type = "TEST",
-                channelId = channel.Id,
-                channelName = channel.Name,
-                timestampUtc
-            }, PayloadJsonOptions)
+                ["source"] = "TUM-OpenSIEM",
+                ["type"] = "TEST",
+                ["channelId"] = channel.Id,
+                ["channelName"] = channel.Name,
+                ["timestampUtc"] = timestampUtc
+            }.ToJsonString(PayloadJsonOptions)
         };
     }
 
@@ -655,7 +657,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         try
         {
             string json = File.ReadAllText(_channelsFilePath, Encoding.UTF8);
-            var persisted = JsonSerializer.Deserialize<List<PersistedAlertChannel>>(json, IndentedJsonOptions);
+            var persisted = AotJson.Deserialize<List<PersistedAlertChannel>>(json, IndentedJsonOptions);
             if (persisted == null)
             {
                 return;
@@ -701,7 +703,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         string tempPath = $"{_channelsFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_channels, IndentedJsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(AotJson.Serialize(_channels, IndentedJsonOptions));
             using (var fs = new FileStream(
                        tempPath,
                        FileMode.CreateNew,

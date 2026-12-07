@@ -19,6 +19,7 @@ using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Endpoint;
 using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Endpoint;
 
@@ -114,6 +115,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
             NetworkInterfaces = (request.NetworkInterfaces ?? Array.Empty<InventoryNetworkInterfaceDto>()).Take(64).ToList(),
             CollectionWarnings = (request.CollectionWarnings ?? Array.Empty<string>()).Take(32).ToList()
         };
+        snapshot = snapshot with { AiRuntimeFindings = AiShadowItDetector.Detect(snapshot) };
 
         lock (_lock)
         {
@@ -122,6 +124,20 @@ public sealed class EndpointDepthService : IEndpointDepthService
         }
 
         return snapshot;
+    }
+
+    public IReadOnlyList<AiShadowItFindingDto> GetAiShadowItFindings()
+    {
+        static int Rank(string severity) => severity switch { "High" => 0, "Medium" => 1, _ => 2 };
+        lock (_lock)
+        {
+            return _inventories.Values
+                .SelectMany(i => i.AiRuntimeFindings ?? Array.Empty<AiShadowItFindingDto>())
+                .OrderBy(f => Rank(f.Severity))
+                .ThenBy(f => f.Hostname, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(f => f.Runtime, StringComparer.Ordinal)
+                .ToList();
+        }
     }
 
     public AgentInventorySnapshotDto? GetInventory(string agentId)
@@ -454,7 +470,8 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     Ecosystem = pkgRes.Ecosystem,
                     Severity = vuln.Severity,
                     Summary = vuln.Summary,
-                    ReferenceUrl = vuln.ReferenceUrl
+                    ReferenceUrl = vuln.ReferenceUrl,
+                    Aliases = vuln.Aliases
                 });
             }
         }
@@ -837,7 +854,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
         try
         {
             string json = File.ReadAllText(path, Encoding.UTF8);
-            var loaded = JsonSerializer.Deserialize<Dictionary<string, T>>(json, JsonOptions);
+            var loaded = AotJson.Deserialize<Dictionary<string, T>>(json, JsonOptions);
             if (loaded == null) return;
 
             foreach (var kvp in loaded)
@@ -857,7 +874,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
         string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(source, JsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(AotJson.Serialize(source, JsonOptions));
             using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 fs.Write(bytes, 0, bytes.Length);

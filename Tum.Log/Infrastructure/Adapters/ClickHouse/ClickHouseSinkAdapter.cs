@@ -93,6 +93,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
 
         [JsonPropertyName("compliance_flags")]
         public uint ComplianceFlags { get; set; }
+
+        /// <summary><c>TumLogEntry.Attributes</c> as a <c>Map(String, String)</c>; empty when the entry has none.</summary>
+        [JsonPropertyName("attributes")]
+        public Dictionary<string, string> Attributes { get; set; } = new();
     }
     /// <summary>
     /// High-throughput Columnar Storage Adapter streaming audit and threat logs to ClickHouse MergeTree tables.
@@ -103,9 +107,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         private const string SelectColumns =
             "log_id, timestamp, event_name, category, severity, application_name, environment, user_id, client_ip, " +
             "request_path, http_method, status_code, execution_duration_ms, payload_sanitized, pii_redacted_count, " +
-            "tamper_proof_hash, previous_entry_hash, merkle_root, correlation_id, standard_action, defense_mode, compliance_flags";
+            "tamper_proof_hash, previous_entry_hash, merkle_root, correlation_id, standard_action, defense_mode, compliance_flags, attributes";
 
         private const string ClickHouseTimestampFormat = "yyyy-MM-dd HH:mm:ss.fff";
+
         private const string UtcTimestampType = "DateTime64(3, 'UTC')";
 
         private readonly ClickHouseSinkOptions _options;
@@ -113,6 +118,31 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         private readonly bool _ownsHttpClient;
         private readonly ILogger<ClickHouseSinkAdapter> _logger;
         private bool _isInitialized;
+
+        // TS-124: a crowd of consoles on the same view sends the same query. Identical queries arriving within
+        // RecentQueryTtl of each other share one ClickHouse round trip, so a result is at most that much older than the ask.
+        private static readonly TimeSpan RecentQueryTtl = TimeSpan.FromSeconds(1);
+        private readonly object _recentLock = new();
+        private readonly Dictionary<string, SharedQuery> _recentQueries = new(StringComparer.Ordinal);
+
+        /// <summary>One ClickHouse round trip shared by every caller that asked the same query while it was recent.</summary>
+        private sealed class SharedQuery(DateTime expires)
+        {
+            public DateTime Expires { get; } = expires;
+
+            /// <summary>Cancelled when every caller has given up, so nobody's query keeps a slot busy.</summary>
+            public CancellationTokenSource Abandoned { get; } = new();
+
+            public Task<EventQueryResult> Result { get; set; } = null!;
+
+            public int Waiters { get; set; }   // guarded by _recentLock
+        }
+
+        // Distinct queries beyond this wait for a slot instead of piling FINAL scans onto ClickHouse until it runs out of
+        // memory. One adapter serves one tenant's table.
+        // ponytail: fixed; make it configurable if one ClickHouse serves many busy tenants.
+        private const int MaxConcurrentQueries = 8;
+        private readonly SemaphoreSlim _querySlots = new(MaxConcurrentQueries);
 
         /// <inheritdoc />
         public StorageSinkType SinkType => StorageSinkType.ClickHouseColumnar;
@@ -204,6 +234,29 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var tableResponse = await _httpClient.PostAsync($"{endpoint}/", tableContent, cancellationToken).ConfigureAwait(false);
                 tableResponse.EnsureSuccessStatusCode();
 
+                // 3. Tables created before structured attributes existed gain the column (no-op when present).
+                using var migrateContent = new StringContent(GetAttributesMigrationSql(), Encoding.UTF8, "text/plain");
+                var migrateResponse = await _httpClient.PostAsync($"{endpoint}/", migrateContent, cancellationToken).ConfigureAwait(false);
+                migrateResponse.EnsureSuccessStatusCode();
+
+                using var indexContent = new StringContent(GetPayloadIndexMigrationSql(), Encoding.UTF8, "text/plain");
+                var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
+                indexResponse.EnsureSuccessStatusCode();
+
+                using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
+                var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
+                if (!ttlResponse.IsSuccessStatusCode)
+                {
+                    string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                    bool noExistingTtl = _options.RetentionDays <= 0 &&
+                        (ttlError.Contains("Table doesn't have any table TTL expression", StringComparison.OrdinalIgnoreCase) ||
+                         ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase));
+                    if (!noExistingTtl)
+                    {
+                        ttlResponse.EnsureSuccessStatusCode();
+                    }
+                }
+
                 _isInitialized = true;
                 _logger.LogInformation("ClickHouse table '{Database}.{TableName}' successfully initialized",
                     _options.Database, _options.TableName);
@@ -216,6 +269,9 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             }
         }
 
+        /// <summary>Maximum number of events accepted in a single <see cref="IngestBatchAsync"/> call.</summary>
+        public const int MaxBatchSize = 100_000;
+
         /// <inheritdoc />
         public async Task<int> IngestBatchAsync(IReadOnlyList<TumLogEntry> batch, CancellationToken cancellationToken = default)
         {
@@ -224,24 +280,87 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 return 0;
             }
 
+            int count = batch.Count;
+            if (count > MaxBatchSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(batch), count,
+                    $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
+            }
+
+            // ClickHouse rejects a single INSERT spanning > max_partitions_per_insert_block (default 100)
+            // when PARTITION BY toYYYYMMDD(timestamp) is active. Split into chunks of <= 50 distinct UTC days
+            // only when needed so normal single-day/multi-day batches still execute as one INSERT.
+            const int maxDaysPerInsert = 50;
+            var distinctDays = new HashSet<DateTime>();
+            var chunk = new List<TumLogEntry>(count);
+
+            for (int i = 0; i < count; i++)
+            {
+                var entry = batch[i];
+                var day = entry.TimestampUtc.UtcDateTime.Date;
+                if (!distinctDays.Contains(day) && distinctDays.Count >= maxDaysPerInsert)
+                {
+                    await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken: cancellationToken).ConfigureAwait(false);
+                    chunk.Clear();
+                    distinctDays.Clear();
+                }
+
+                distinctDays.Add(day);
+                chunk.Add(entry);
+            }
+
+            if (chunk.Count > 0)
+            {
+                await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+
+            return count;
+        }
+
+        /// <summary>The configured database (tables beside the log table live here).</summary>
+        public string Database => _options.Database;
+
+        /// <summary>Whether this adapter may create and alter tables; false means they are provisioned by the operator.</summary>
+        public bool AutoCreateSchema => _options.AutoCreateSchema;
+
+        /// <summary>
+        /// Inserts JSONEachRow <paramref name="rows"/> into <paramref name="table"/> of the configured database.
+        /// </summary>
+        public Task InsertJsonEachRowAsync(string table, string rows, CancellationToken cancellationToken)
+            => InsertJsonEachRowAsync(table, rows, null, cancellationToken);
+
+        /// <summary>
+        /// Inserts JSONEachRow <paramref name="rows"/> into <paramref name="table"/> of the configured database. With a
+        /// <paramref name="deduplicationToken"/>, a retry of an insert ClickHouse already committed is dropped (the table
+        /// needs a deduplication window).
+        /// </summary>
+        public async Task InsertJsonEachRowAsync(string table, string rows, string? deduplicationToken = null, CancellationToken cancellationToken = default)
+        {
+            ValidateIdentifier(table, nameof(table));
             ValidateTransportSecurity(_options);
-            string payload = FormatJsonEachRowPayload(batch);
-            string endpoint = _options.EndpointUri.TrimEnd('/');
-            string insertQuery = $"INSERT INTO {_options.Database}.{_options.TableName} FORMAT JSONEachRow";
-            string requestUrl = $"{endpoint}/?query={Uri.EscapeDataString(insertQuery)}";
+            string insertQuery = $"INSERT INTO {_options.Database}.{table} FORMAT JSONEachRow";
+            string requestUrl = $"{_options.EndpointUri.TrimEnd('/')}/?query={Uri.EscapeDataString(insertQuery)}&max_partitions_per_insert_block=1000" +
+                (deduplicationToken == null ? string.Empty : $"&insert_deduplication_token={Uri.EscapeDataString(deduplicationToken)}");
 
-            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+            using var content = new StringContent(rows, Encoding.UTF8, "application/json");
             var response = await _httpClient.PostAsync(requestUrl, content, cancellationToken).ConfigureAwait(false);
-
             if (!response.IsSuccessStatusCode)
             {
                 string errorBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                _logger.LogError("ClickHouse bulk ingestion failed with status {StatusCode}: {ErrorBody}",
-                    response.StatusCode, errorBody);
-                throw new HttpRequestException($"ClickHouse batch insertion error ({response.StatusCode}): {errorBody}");
+                _logger.LogError("ClickHouse bulk ingestion into {Table} failed with status {StatusCode}: {ErrorBody}",
+                    table, response.StatusCode, errorBody);
+                throw new ClickHouseRequestException(response.StatusCode, ClickHouseRequestException.ErrorCodeOf(response, errorBody),
+                    $"ClickHouse batch insertion error ({response.StatusCode}): {errorBody}");
             }
+        }
 
-            return batch.Count;
+        /// <summary>Runs one statement (DDL from code, never user input) against the configured endpoint.</summary>
+        public async Task ExecuteAsync(string sql, CancellationToken cancellationToken = default)
+        {
+            ValidateTransportSecurity(_options);
+            using var content = new StringContent(sql, Encoding.UTF8, "text/plain");
+            var response = await _httpClient.PostAsync($"{_options.EndpointUri.TrimEnd('/')}/", content, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
         }
 
         /// <inheritdoc />
@@ -273,6 +392,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// </remarks>
         public string GetSchemaDefinitionSql()
         {
+            string ttlClause = _options.RetentionDays > 0
+                ? $"\nTTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE"
+                : string.Empty;
+
             return $@"CREATE TABLE IF NOT EXISTS {_options.Database}.{_options.TableName} (
     log_id String,
     timestamp DateTime64(3, 'UTC'),
@@ -295,11 +418,32 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
     correlation_id String,
     standard_action LowCardinality(String),
     defense_mode LowCardinality(String),
-    compliance_flags UInt32
+    compliance_flags UInt32,
+    attributes Map(String, String),
+    INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4
 ) ENGINE = ReplacingMergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (timestamp, log_id);";
+PARTITION BY toYYYYMMDD(timestamp)
+ORDER BY (timestamp, log_id){ttlClause};";
         }
+
+        /// <summary>Adds the <c>attributes</c> column to a table created by an earlier version.</summary>
+        public string GetAttributesMigrationSql()
+            => $"ALTER TABLE {_options.Database}.{_options.TableName} ADD COLUMN IF NOT EXISTS attributes Map(String, String);";
+
+        /// <summary>
+        /// Adds the 3-gram bloom-filter skip index on <c>lowerUTF8(payload_sanitized)</c> (the form payload predicates use,
+        /// so a case-insensitive substring hunt can use it) to a table created by an earlier version,
+        /// so hunt queries with substring terms skip granules instead of scanning every payload. It covers parts written
+        /// from now on; <c>MATERIALIZE INDEX</c> builds it for older parts and is left to the operator (it rewrites data).
+        /// </summary>
+        public string GetPayloadIndexMigrationSql()
+            => $"ALTER TABLE {_options.Database}.{_options.TableName} ADD INDEX IF NOT EXISTS payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4;";
+
+        /// <summary>Updates the table-level TTL on an existing ClickHouse table to match <see cref="ClickHouseSinkOptions.RetentionDays"/>.</summary>
+        public string GetRetentionMigrationSql()
+            => _options.RetentionDays > 0
+                ? $"ALTER TABLE {_options.Database}.{_options.TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE;"
+                : $"ALTER TABLE {_options.Database}.{_options.TableName} REMOVE TTL;";
 
         /// <summary>
         /// Formats a batch of log entries into newline-delimited ClickHouse JSONEachRow format
@@ -336,7 +480,8 @@ ORDER BY (timestamp, log_id);";
                     CorrelationId = entry.CorrelationId,
                     StandardAction = entry.StandardAction,
                     DefenseMode = entry.DefenseModeApplied.ToString(),
-                    ComplianceFlags = (uint)entry.ComplianceFlags
+                    ComplianceFlags = (uint)entry.ComplianceFlags,
+                    Attributes = entry.Attributes ?? new Dictionary<string, string>()
                 };
                 string json = JsonSerializer.Serialize(row, TumLogJsonSerializerContext.Default.ClickHouseLogRow);
                 sb.Append(json).Append('\n');
@@ -352,12 +497,137 @@ ORDER BY (timestamp, log_id);";
         /// <exception cref="LogStoreUnavailableException">ClickHouse is disabled, unreachable, or returned an error.</exception>
         public async Task<EventQueryResult> QueryAsync(EventQueryRequest request, CancellationToken cancellationToken = default)
         {
-            if (request == null) throw new ArgumentNullException(nameof(request));
+            ArgumentNullException.ThrowIfNull(request);
             if (!_options.IsEnabled)
             {
                 throw new LogStoreUnavailableException("ClickHouse log store is disabled.");
             }
 
+            if (!_isInitialized)
+            {
+                // A query can arrive before the replicator has created the table (the hunt worker's first pass at
+                // start-up, TS-147); ClickHouse would answer 404. Creating it here is idempotent (IF NOT EXISTS).
+                try
+                {
+                    await InitializeAsync(cancellationToken).ConfigureAwait(false);
+                }
+                // Only the caller's own cancellation passes through: HttpClient reports its timeout as a cancellation too.
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    throw new LogStoreUnavailableException("ClickHouse schema is not ready.", ex);
+                }
+            }
+
+            string key = string.Join('\u001f', request.Query, request.FromUtc?.UtcTicks, request.ToUtc?.UtcTicks, request.Category,
+                request.Limit, request.Offset);
+
+            SharedQuery shared;
+            lock (_recentLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                // Join only a query started less than RecentQueryTtl ago, finished or not: a slow query does not hand a later
+                // caller a read that began long before it asked.
+                if (!_recentQueries.TryGetValue(key, out shared!) ||
+                    shared.Result.IsFaulted || shared.Result.IsCanceled || shared.Expires <= now)
+                {
+                    // Not tied to any one caller's token: one caller giving up must not fail the others.
+                    shared = new SharedQuery(now + RecentQueryTtl);
+                    shared.Result = RunQueryAsync(request, shared.Abandoned.Token);
+                    _recentQueries[key] = shared;
+                    _ = ForgetWhenStaleAsync(key, shared);
+                }
+
+                shared.Waiters++;
+            }
+
+            EventQueryResult result;
+            try
+            {
+                result = await shared.Result.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_recentLock)
+                {
+                    // Last caller gone before the answer: cancel it (as the caller's own token used to) and do not reuse it.
+                    if (--shared.Waiters == 0 && !shared.Result.IsCompleted)
+                    {
+                        shared.Abandoned.Cancel();
+                        if (_recentQueries.TryGetValue(key, out var current) && ReferenceEquals(current, shared))
+                        {
+                            _recentQueries.Remove(key);
+                        }
+                    }
+                }
+            }
+
+            // Callers may adjust the result (ReplicationTailLogQueryStore merges the ledger tail in): each gets its own copy.
+            return new EventQueryResult
+            {
+                QueryExecuted = result.QueryExecuted,
+                TotalScanned = result.TotalScanned,
+                TotalMatched = result.TotalMatched,
+                ExecutionDurationMs = result.ExecutionDurationMs,
+                Items = new List<TumLogEntry>(result.Items),
+                TranslatedSqlWhere = result.TranslatedSqlWhere,
+                Backend = result.Backend
+            };
+        }
+
+        /// <summary>Drops a shared result once it is older than <see cref="RecentQueryTtl"/>, so results never pile up.</summary>
+        private async Task ForgetWhenStaleAsync(string key, SharedQuery shared)
+        {
+            try
+            {
+                await shared.Result.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Failures reach the callers; this only observes them.
+            }
+
+            TimeSpan left = shared.Expires - DateTime.UtcNow;
+            if (left > TimeSpan.Zero)
+            {
+                await Task.Delay(left).ConfigureAwait(false);
+            }
+
+            lock (_recentLock)
+            {
+                if (_recentQueries.TryGetValue(key, out var current) && ReferenceEquals(current, shared))
+                {
+                    _recentQueries.Remove(key);
+                }
+            }
+        }
+
+        // A shared query outlives a caller that gave up on it while others still wait; this bounds how long it can run.
+        private static readonly TimeSpan SharedQueryTimeout = TimeSpan.FromSeconds(30);
+
+        private async Task<EventQueryResult> RunQueryAsync(EventQueryRequest request, CancellationToken abandoned)
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(abandoned);
+            limit.CancelAfter(SharedQueryTimeout);
+            try
+            {
+                await _querySlots.WaitAsync(limit.Token).ConfigureAwait(false);
+                try
+                {
+                    return await RunQueryCoreAsync(request, limit.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _querySlots.Release();
+                }
+            }
+            catch (OperationCanceledException ex) when (limit.IsCancellationRequested && !abandoned.IsCancellationRequested)
+            {
+                throw new LogStoreUnavailableException("ClickHouse query timed out.", ex);
+            }
+        }
+
+        private async Task<EventQueryResult> RunQueryCoreAsync(EventQueryRequest request, CancellationToken cancellationToken)
+        {
             var sw = Stopwatch.StartNew();
             var filter = ClickHouseQueryTranslator.Translate(request.Query);
             var parameters = new List<ClickHouseQueryParameter>(filter.Parameters);
@@ -388,13 +658,16 @@ ORDER BY (timestamp, log_id);";
             int offset = Math.Max(0, request.Offset);
             string table = $"{_options.Database}.{_options.TableName}";
 
-            // FINAL: a batch re-sent by the replicator after a crash stays visible twice until ReplacingMergeTree
-            // merges it; FINAL collapses rows per (timestamp, log_id) so counts and pages never show duplicates.
+            // A batch re-sent by the replicator after a crash stays visible twice until ReplacingMergeTree merges it. The
+            // count collapses those with FINAL (cheap: it reads only the sort key).
             var (countBody, countSummaryRows) = await SendQueryAsync(
                 $"SELECT count() FROM {table} FINAL WHERE {where} FORMAT TabSeparated", parameters, cancellationToken).ConfigureAwait(false);
-            // log_id breaks timestamp ties so pages are stable across separate queries.
+            // The page collapses them with LIMIT 1 BY instead: a re-sent row is an identical ledger replay, so the page is the
+            // same, but without FINAL ClickHouse reads in sort-key order and stops after the page instead of merging the whole
+            // window (9M rows, 8 concurrent: p95 0.35 s instead of 11.7 s; TS-124). log_id breaks timestamp ties so pages are
+            // stable across separate queries.
             var (rowsBody, _) = await SendQueryAsync(
-                $"SELECT {SelectColumns} FROM {table} FINAL WHERE {where} ORDER BY timestamp DESC, log_id DESC LIMIT {limit} OFFSET {offset} FORMAT JSONEachRow",
+                $"SELECT {SelectColumns} FROM {table} WHERE {where} ORDER BY timestamp DESC, log_id DESC LIMIT 1 BY timestamp, log_id LIMIT {limit} OFFSET {offset} FORMAT JSONEachRow",
                 parameters, cancellationToken).ConfigureAwait(false);
 
             if (!long.TryParse(countBody.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long totalMatched))
@@ -443,7 +716,12 @@ ORDER BY (timestamp, log_id);";
             CancellationToken cancellationToken)
         {
             ValidateTransportSecurity(_options);
-            var url = new StringBuilder(_options.EndpointUri.TrimEnd('/')).Append("/?readonly=1");
+            // readonly=1 also forbids per-query SETTINGS, so query tuning (use_skip_indexes_if_final for the payload
+            // index under FINAL) lives in the server-side profile (10-tum-roles.sh), not in the SQL.
+            // cancel_http_readonly_queries_on_client_close: when the adapter cancels a query (its last caller left, or the
+            // 30 s cap), ClickHouse stops it too instead of finishing a scan nobody reads, so MaxConcurrentQueries also
+            // bounds the server (TS-124). Allowed in the URL alongside readonly=1, which still forbids query SETTINGS.
+            var url = new StringBuilder(_options.EndpointUri.TrimEnd('/')).Append("/?readonly=1&cancel_http_readonly_queries_on_client_close=1");
             foreach (var p in parameters)
             {
                 url.Append("&param_").Append(p.Name).Append('=').Append(Uri.EscapeDataString(EscapeParameterValue(p.Value)));
@@ -575,7 +853,8 @@ ORDER BY (timestamp, log_id);";
             CorrelationId = row.CorrelationId,
             StandardAction = row.StandardAction,
             DefenseModeApplied = Enum.TryParse<ThreatDefenseMode>(row.DefenseMode, out var mode) ? mode : ThreatDefenseMode.AuditOnly,
-            ComplianceFlags = (ComplianceStandard)row.ComplianceFlags
+            ComplianceFlags = (ComplianceStandard)row.ComplianceFlags,
+            Attributes = row.Attributes is { Count: > 0 } attributes ? new Dictionary<string, string>(attributes, StringComparer.OrdinalIgnoreCase) : null
         };
 
         private static void ValidateTransportSecurity(ClickHouseSinkOptions options)
@@ -674,7 +953,48 @@ ORDER BY (timestamp, log_id);";
         public ValueTask DisposeAsync()
         {
             Dispose();
+            GC.SuppressFinalize(this);
             return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>A ClickHouse HTTP error with its status and ClickHouse error code, so callers can tell a retryable failure from a rejection.</summary>
+    public sealed class ClickHouseRequestException : HttpRequestException
+    {
+        // Data errors: the same rows fail every time (parse and type errors).
+        private static readonly HashSet<int> PermanentCodes = new() { 6, 26, 27, 38, 41, 53, 69, 70, 72, 117 };
+
+        // Code 252 is both "too many partitions for single INSERT block" (the batch's shape: permanent) and "too many
+        // parts" (merges lagging: transient, must be retried). Only the first message makes it permanent.
+        private const int TooManyPartsOrPartitions = 252;
+        private const string PartitionsPerBlockMessage = "partitions for single INSERT block";
+
+        private readonly bool _blockShapeRejected;
+
+        public ClickHouseRequestException(HttpStatusCode status, int? errorCode, string message)
+            : base(message, null, status)
+        {
+            ErrorCode = errorCode;
+            _blockShapeRejected = errorCode == TooManyPartsOrPartitions && message.Contains(PartitionsPerBlockMessage, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The ClickHouse error code (X-ClickHouse-Exception-Code, else "Code: N" in the body), when known.</summary>
+        public int? ErrorCode { get; }
+
+        /// <summary>True when retrying the same request cannot succeed (a rejected batch must not block newer data).</summary>
+        public bool IsPermanent => _blockShapeRejected || (ErrorCode is int code && PermanentCodes.Contains(code));
+
+        /// <summary>Reads the error code from the response header or body.</summary>
+        public static int? ErrorCodeOf(HttpResponseMessage response, string body)
+        {
+            if (response.Headers.TryGetValues("X-ClickHouse-Exception-Code", out var values) &&
+                int.TryParse(values.FirstOrDefault(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int header))
+            {
+                return header;
+            }
+
+            var m = System.Text.RegularExpressions.Regex.Match(body ?? string.Empty, @"Code: (\d{1,5})\.", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromMilliseconds(100));
+            return m.Success ? int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : null;
         }
     }
 }

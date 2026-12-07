@@ -20,6 +20,7 @@ using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Siem.Application.Ports.Audit;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Audit;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Audit;
 
@@ -55,6 +56,12 @@ public sealed class WebAuditService : IWebAuditService
     private readonly List<WebAuditEventRecord> _records = new();
     private string _lastHashSha256 = GenesisHash;
     private bool _hashChainValid = true;
+    private readonly List<(WebAuditEventRecord Record, byte[] Line, TaskCompletionSource<WebAuditEventRecord> Durable)> _pendingLines = new();
+    private bool _flushing;
+    private bool _appendsHalted;
+    private long _haltedAtLength;
+    private bool _chainValidBeforeHalt;
+    private string _lastDurableHashSha256 = GenesisHash;   // head of the chain as written to disk
 
     public WebAuditService(
         IOptions<SiemServerOptions> options,
@@ -76,6 +83,7 @@ public sealed class WebAuditService : IWebAuditService
         _timeProvider = timeProvider ?? TimeProvider.System;
 
         LoadExistingLedger();
+        _lastDurableHashSha256 = _lastHashSha256;
     }
 
     public async Task<WebAuditEventRecord> RecordAsync(
@@ -94,8 +102,23 @@ public sealed class WebAuditService : IWebAuditService
         bool shouldMirrorToWorm = ShouldMirrorToWorm(entry);
 
         WebAuditEventRecord chained;
+        TaskCompletionSource<WebAuditEventRecord> durable = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool writer;
         lock (_lock)
         {
+            // Halted after a failed write that could not be undone: try the restore again; resume only once it succeeds.
+            if (_appendsHalted)
+            {
+                if (!TryTruncate(_haltedAtLength))
+                {
+                    throw new IOException("Web audit appends are halted: an earlier write failed and the file could not be restored.");
+                }
+
+                _appendsHalted = false;
+                _hashChainValid = _chainValidBeforeHalt;   // the file ends at the chain head again; keep any earlier verdict
+                _logger.LogWarning("Web audit file '{Path}' restored to {Length} bytes; appends resumed.", _auditFilePath, _haltedAtLength);
+            }
+
             string prevHash = _lastHashSha256;
             WebAuditEventRecord unsigned = entry with
             {
@@ -117,14 +140,22 @@ public sealed class WebAuditService : IWebAuditService
             string integrityHash = ComputeRecordHash(unsigned);
             chained = unsigned with { IntegrityHashSha256 = integrityHash };
 
-            AppendJsonLineNoLock(chained);
+            // Chained now (in order) but visible to queries and exports only once it is on disk.
+            _pendingLines.Add((chained, SerializeLine(chained), durable));
+            writer = !_flushing;
+            _flushing = true;
             _lastHashSha256 = integrityHash;
-            _records.Add(chained);
-            if (_records.Count > MaxInMemoryCache)
-            {
-                _records.RemoveRange(0, _records.Count - MaxInMemoryCache);
-            }
         }
+
+        if (writer)
+        {
+            // In the background, so this caller waits for its own line only, not for everyone queued behind it.
+            _ = Task.Run(WritePendingLines, CancellationToken.None);
+        }
+
+        // On disk before the request completes, as before. The written record can differ from `chained` only in its
+        // hashes: it is re-chained if an earlier batch failed while it was queued.
+        chained = await durable.Task.ConfigureAwait(false);
 
         if (shouldMirrorToWorm && _wormStorage != null)
         {
@@ -240,7 +271,7 @@ public sealed class WebAuditService : IWebAuditService
 
         if (string.Equals(format?.Trim(), "json", StringComparison.OrdinalIgnoreCase))
         {
-            return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(rows, ExportJsonOptions));
+            return Encoding.UTF8.GetBytes(AotJson.Serialize(rows, ExportJsonOptions));
         }
 
         var sb = new StringBuilder();
@@ -361,7 +392,7 @@ public sealed class WebAuditService : IWebAuditService
                     continue;
                 }
 
-                var rec = JsonSerializer.Deserialize<WebAuditEventRecord>(line, JsonLineOptions);
+                var rec = AotJson.Deserialize<WebAuditEventRecord>(line, JsonLineOptions);
                 if (rec == null)
                 {
                     continue;
@@ -391,13 +422,152 @@ public sealed class WebAuditService : IWebAuditService
         }
     }
 
-    private void AppendJsonLineNoLock(WebAuditEventRecord record)
+    private static byte[] SerializeLine(WebAuditEventRecord record)
+        => Encoding.UTF8.GetBytes(AotJson.Serialize(record, JsonLineOptions) + "\n");
+
+    /// <summary>
+    /// Group commit (TS-124): every API request is audited, and one fsync per request under the lock capped the whole API
+    /// at the disk's fsync rate. A single background writer drains every line queued so far, in chain order, with one
+    /// fsync; each caller still waits for its own line to be on disk. Records become visible to queries and exports only
+    /// after that.
+    /// <para>
+    /// If a write fails, the file is cut back to its length before that batch, so its tail is again the last record on
+    /// disk (a torn line cannot stay behind). The failed batch's callers fail, as a failed append always did; records
+    /// queued behind it were never attempted, so they are re-chained from the last record on disk and written next. If the
+    /// file cannot be restored, appends stop and the chain is reported invalid rather than appending after unknown bytes.
+    /// </para>
+    /// </summary>
+    private void WritePendingLines()
     {
-        string json = JsonSerializer.Serialize(record, JsonLineOptions);
-        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
-        using var fs = new FileStream(_auditFilePath, FileMode.Append, FileAccess.Write, FileShare.Read);
-        fs.Write(bytes, 0, bytes.Length);
-        fs.Flush(flushToDisk: true);
+        while (true)
+        {
+            List<(WebAuditEventRecord Record, byte[] Line, TaskCompletionSource<WebAuditEventRecord> Durable)> batch;
+            lock (_lock)
+            {
+                if (_pendingLines.Count == 0)
+                {
+                    _flushing = false;
+                    return;
+                }
+
+                batch = new List<(WebAuditEventRecord Record, byte[] Line, TaskCompletionSource<WebAuditEventRecord> Durable)>(_pendingLines);
+                _pendingLines.Clear();
+            }
+
+            long lengthBefore = -1;
+            Exception? failure = null;
+            for (int attempt = 1; attempt <= 2; attempt++)   // one retry: a transient error should not fail a whole batch
+            {
+                failure = null;
+                lengthBefore = -1;
+                try
+                {
+                    using (var fs = new FileStream(_auditFilePath, FileMode.Append, FileAccess.Write, FileShare.Read))
+                    {
+                        lengthBefore = fs.Length;
+                        foreach (var (_, line, _) in batch)
+                        {
+                            fs.Write(line, 0, line.Length);
+                        }
+
+                        fs.Flush(flushToDisk: true);
+                    }
+
+                    break;
+                }
+                catch (Exception writeError)
+                {
+                    failure = writeError;
+                    if (lengthBefore >= 0 && !TryTruncate(lengthBefore))
+                    {
+                        break;   // cannot undo it: no retry on top of unknown bytes
+                    }
+                }
+            }
+
+            if (failure is { } ex)
+            {
+                bool restored = lengthBefore < 0 || TryTruncate(lengthBefore);
+                lock (_lock)
+                {
+                    if (restored)
+                    {
+                        string head = _lastDurableHashSha256;
+                        for (int i = 0; i < _pendingLines.Count; i++)
+                        {
+                            var (record, _, done) = _pendingLines[i];
+                            var relinked = record with { PreviousHashSha256 = head, IntegrityHashSha256 = string.Empty };
+                            relinked = relinked with { IntegrityHashSha256 = ComputeRecordHash(relinked) };
+                            _pendingLines[i] = (relinked, SerializeLine(relinked), done);
+                            head = relinked.IntegrityHashSha256;
+                        }
+
+                        _lastHashSha256 = head;
+                    }
+                    else
+                    {
+                        _appendsHalted = true;
+                        _haltedAtLength = lengthBefore;
+                        _chainValidBeforeHalt = _hashChainValid;
+                        _hashChainValid = false;
+                        _lastHashSha256 = _lastDurableHashSha256;   // the failed batch and everything queued behind it are gone
+                        batch.AddRange(_pendingLines);
+                        _pendingLines.Clear();
+                    }
+                }
+
+                if (restored)
+                {
+                    _logger.LogError(ex,
+                        "Failed writing {Count} web audit records to '{Path}'; the file was restored and later records re-chained.",
+                        batch.Count, _auditFilePath);
+                }
+                else
+                {
+                    _logger.LogError(ex,
+                        "Failed writing {Count} web audit records to '{Path}' and could not restore it; audit appends are halted.",
+                        batch.Count, _auditFilePath);
+                }
+                foreach (var (_, _, done) in batch)
+                {
+                    done.SetException(ex);
+                }
+
+                continue;
+            }
+
+            lock (_lock)
+            {
+                _lastDurableHashSha256 = batch[^1].Record.IntegrityHashSha256;
+                _records.AddRange(batch.Select(b => b.Record));
+                if (_records.Count > MaxInMemoryCache)
+                {
+                    _records.RemoveRange(0, _records.Count - MaxInMemoryCache);
+                }
+            }
+
+            foreach (var (record, _, done) in batch)
+            {
+                done.SetResult(record);
+            }
+        }
+    }
+
+    /// <summary>Cuts the audit file back to <paramref name="length"/> bytes; false if that fails.</summary>
+    private bool TryTruncate(long length)
+    {
+        try
+        {
+            using var fs = new FileStream(_auditFilePath, FileMode.Open, FileAccess.Write, FileShare.Read);
+            fs.SetLength(length);
+            fs.Flush(flushToDisk: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Could not restore web audit file '{Path}' to {Length} bytes.", _auditFilePath, length);
+            return false;
+        }
     }
 
     private string SanitizeText(string input)
@@ -451,6 +621,9 @@ public sealed class WebAuditService : IWebAuditService
                entry.RequestPath.StartsWith("/api/incidents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/alerts", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/ai/config", StringComparison.OrdinalIgnoreCase) ||
+               // AI calls send (redacted) telemetry to, or probe, an external endpoint: WORM evidence too.
+               entry.RequestPath.StartsWith("/api/ai/analyze", StringComparison.OrdinalIgnoreCase) ||
+               entry.RequestPath.StartsWith("/api/ai/test", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/deployment", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/infra", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/integrations", StringComparison.OrdinalIgnoreCase);

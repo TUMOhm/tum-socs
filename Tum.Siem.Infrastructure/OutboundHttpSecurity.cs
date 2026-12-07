@@ -13,17 +13,19 @@ namespace Tum.Siem.Infrastructure;
 /// </summary>
 internal static class OutboundHttpSecurity
 {
+    internal static readonly IPAddress AwsIpv4ImdsAddress = new(new byte[] { 169, 254, 169, 254 });
+    internal static readonly IPAddress AwsEcsMetadataAddress = new(new byte[] { 169, 254, 170, 2 });
+    internal static readonly IPAddress AwsIpv6ImdsAddress = new(new byte[] { 0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54 });
+
     private static readonly HashSet<string> BlockedMetadataHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "169.254.169.254",
-        "169.254.170.2",
+        AwsIpv4ImdsAddress.ToString(),
+        AwsEcsMetadataAddress.ToString(),
         "metadata.google.internal",
         "metadata.goog",
         "metadata",
-        "fd00:ec2::254"
+        AwsIpv6ImdsAddress.ToString()
     };
-
-    private static readonly IPAddress AwsIpv6ImdsAddress = IPAddress.Parse("fd00:ec2::254");
 
     public static bool IsBlockedMetadataOrLinkLocalHost(string host, bool allowUniqueLocal = false)
     {
@@ -86,7 +88,10 @@ internal static class OutboundHttpSecurity
     /// metadata/link-local IP blocking apply directly to the target host rather than a proxy server.
     /// </summary>
     /// <param name="addressFilter">Optional extra policy on (host, resolved address); a refused address blocks the request.</param>
-    public static SocketsHttpHandler CreateSsrfProtectedHandler(Func<string, IPAddress, bool>? addressFilter = null)
+    /// <param name="requestFilter">Optional policy on (request that opens the connection, resolved address), checked at connect time.</param>
+    public static SocketsHttpHandler CreateSsrfProtectedHandler(
+        Func<string, IPAddress, bool>? addressFilter = null,
+        Func<HttpRequestMessage?, IPAddress, bool>? requestFilter = null)
     {
         bool allowUniqueLocalForFilter = addressFilter != null;
         return new SocketsHttpHandler
@@ -114,6 +119,11 @@ internal static class OutboundHttpSecurity
                 if (addressFilter != null && addresses.Any(a => !addressFilter(host, a)))
                 {
                     throw new HttpRequestException($"Blocked outbound request: '{host}' resolves to a private-network address that is not allowlisted.");
+                }
+
+                if (requestFilter != null && addresses.Any(a => !requestFilter(context.InitialRequestMessage, a)))
+                {
+                    throw new HttpRequestException($"Blocked outbound request: '{host}' now resolves to an address this request may not reach.");
                 }
 
                 Exception? lastError = null;

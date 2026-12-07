@@ -37,6 +37,13 @@ public interface IControlPlaneStore
     void UpsertUser(ControlPlaneUserRecord user);
     bool DeleteUser(string username);
 
+    /// <summary>
+    /// Replaces only an account's permissions, and only while the stored list still equals <paramref name="expected"/>
+    /// (a compare-and-set): a concurrent change by another instance is never overwritten, and no other column is
+    /// touched. Returns whether it was applied. Stores without support apply nothing.
+    /// </summary>
+    bool TryUpdatePermissions(string username, IReadOnlyList<string> expected, IReadOnlyList<string> updated, DateTimeOffset updatedAtUtc) => false;
+
     IReadOnlyList<ControlPlaneRevokedTokenRecord> LoadRevokedTokens(DateTimeOffset nowUtc);
     void UpsertRevokedToken(ControlPlaneRevokedTokenRecord token);
     int PurgeExpiredRevokedTokens(DateTimeOffset nowUtc);

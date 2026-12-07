@@ -66,11 +66,104 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <inheritdoc />
         public async Task<TumLogEntry> LogAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
-            if (entry == null)
+            ArgumentNullException.ThrowIfNull(entry);
+
+            Prepare(entry);
+            return await DispatchPreparedAsync(entry, cancellationToken).ConfigureAwait(false);
+        }
+
+        // Below this, a batch is prepared on the calling thread: handing off costs more than it saves.
+        private const int ParallelPrepareThreshold = 32;
+
+        // ponytail: half the cores for masking and inspection, so a burst leaves room for queries and replication;
+        // make it configurable if a dedicated ingest node wants all of them.
+        private static readonly int PrepareParallelism = Math.Max(1, Environment.ProcessorCount / 2);
+
+        /// <inheritdoc />
+        /// <remarks>
+        /// Masking, inspection and endpoint profiling are independent per entry and already run concurrently for concurrent
+        /// requests, so a batch prepares them in parallel; only the hand-off to the sinks stays sequential, in list order
+        /// (TS-123: the single syslog consumer spent most of each batch masking one entry after another).
+        /// </remarks>
+        public IReadOnlyList<Task<TumLogEntry>> LogMany(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entries);
+
+            var failures = new Exception?[entries.Count];
+            void PrepareAt(int i)
             {
-                throw new ArgumentNullException(nameof(entry));
+                try
+                {
+                    Prepare(entries[i] ?? throw new ArgumentNullException(nameof(entries), "A batch entry is null."));
+                }
+                catch (Exception ex)
+                {
+                    failures[i] = ex;   // fails that entry only, like LogAsync would
+                }
             }
 
+            if (entries.Count >= ParallelPrepareThreshold && PrepareParallelism > 1)
+            {
+                Parallel.For(0, entries.Count, new ParallelOptions { MaxDegreeOfParallelism = PrepareParallelism }, PrepareAt);
+            }
+            else
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    PrepareAt(i);
+                }
+            }
+
+            var prepared = new List<TumLogEntry>(entries.Count);
+            var preparedIndexes = new List<int>(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (failures[i] == null)
+                {
+                    prepared.Add(entries[i]);
+                    preparedIndexes.Add(i);
+                }
+            }
+
+            var sealing = new Task<TumLogEntry>[entries.Count];
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (failures[i] is { } failure)
+                {
+                    sealing[i] = Task.FromException<TumLogEntry>(failure);
+                }
+            }
+
+            if (prepared.Count > 0)
+            {
+                var dispatchedTasks = _sinkDispatcher.DispatchMany(prepared, cancellationToken);
+                for (int k = 0; k < prepared.Count; k++)
+                {
+                    sealing[preparedIndexes[k]] = CompletePreparedAsync(prepared[k], dispatchedTasks[k]);
+                }
+            }
+
+            return sealing;
+        }
+
+        private async Task<TumLogEntry> DispatchPreparedAsync(TumLogEntry entry, CancellationToken cancellationToken)
+        {
+            // 7. Multi-Destination Dispatching (Local WORM, Syslog RFC 5424, OpenSearch, S3)
+            var dispatched = await _sinkDispatcher.DispatchAsync(entry, cancellationToken).ConfigureAwait(false);
+            entry.DispatchedSinks = dispatched;
+
+            return entry;
+        }
+
+        private static async Task<TumLogEntry> CompletePreparedAsync(TumLogEntry entry, Task<List<StorageSinkType>> dispatchTask)
+        {
+            entry.DispatchedSinks = await dispatchTask.ConfigureAwait(false);
+            return entry;
+        }
+
+        /// <summary>Steps 1-6 of <see cref="LogAsync"/>: everything before the hand-off to the sinks.</summary>
+        private void Prepare(TumLogEntry entry)
+        {
             // 1. Standardize Event Name & Action Taxonomy (ISO 27001 standard length limit)
             entry.EventName = StandardEventAction.Normalize(entry.EventName, _options.MaxEventNameLength);
             if (string.IsNullOrEmpty(entry.StandardAction) || entry.StandardAction == "GENERIC.EVENT")
@@ -86,6 +179,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // Apply defense mode
             entry.DefenseModeApplied = _options.DefenseMode;
+
+            // Structured attributes come from decoders and agents: bound them before anything else reads them.
+            entry.Attributes = TumLogAttributes.Normalize(entry.Attributes);
 
             // 3. Auto Inbound PII Sanitization (Payload, RequestPath query/segments, and UserId)
             bool inboundPiiFound = false;
@@ -132,6 +228,34 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     entry.PiiRedactedCount += userDetections.Count;
                     entry.RedactedDetails.AddRange(userDetections);
                     if (userDetections.Count > 0) inboundPiiFound = true;
+                }
+
+                if (entry.Attributes != null && entry.Attributes.Count > 0)
+                {
+                    List<(string Key, string Value)>? sanitizedUpdates = null;
+                    foreach (var kvp in entry.Attributes)
+                    {
+                        var (sanitizedValue, attributeDetections) = _piiSanitizer.SanitizeText(kvp.Value);
+                        if (attributeDetections.Count > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
+                        {
+                            sanitizedUpdates ??= new List<(string Key, string Value)>();
+                            sanitizedUpdates.Add((kvp.Key, sanitizedValue));
+                            if (attributeDetections.Count > 0)
+                            {
+                                entry.PiiRedactedCount += attributeDetections.Count;
+                                entry.RedactedDetails.AddRange(attributeDetections);
+                                inboundPiiFound = true;
+                            }
+                        }
+                    }
+
+                    if (sanitizedUpdates != null)
+                    {
+                        foreach (var (key, value) in sanitizedUpdates)
+                        {
+                            entry.Attributes[key] = value;
+                        }
+                    }
                 }
             }
 
@@ -214,12 +338,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 entry.Environment = _options.Environment;
             }
-
-            // 7. Multi-Destination Dispatching (Local WORM, Syslog RFC 5424, OpenSearch, S3)
-            var dispatched = await _sinkDispatcher.DispatchAsync(entry, cancellationToken).ConfigureAwait(false);
-            entry.DispatchedSinks = dispatched;
-
-            return entry;
         }
 
         /// <inheritdoc />

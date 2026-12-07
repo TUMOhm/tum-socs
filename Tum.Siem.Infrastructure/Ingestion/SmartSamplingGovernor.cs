@@ -147,7 +147,7 @@ public sealed class SmartSamplingGovernor : ISmartSamplingGovernor
         }
     }
 
-    private bool IsCritical(TumLogEntry entry)
+    private static bool IsCritical(TumLogEntry entry)
     {
         // 1. Any HTTP status code >= 400 (Client or Server Error) must never be sampled
         if (entry.StatusCode.HasValue && entry.StatusCode.Value >= 400)
@@ -159,6 +159,13 @@ public sealed class SmartSamplingGovernor : ISmartSamplingGovernor
         if (!string.Equals(entry.Severity, "Information", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(entry.Severity, "Debug", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(entry.Severity, "Trace", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // 2b. OT writes, setpoints and state changes are never sampled (only telemetry samples may be)
+        if (entry.EventName != null && entry.EventName.StartsWith("OT.", StringComparison.Ordinal) &&
+            !string.Equals(entry.EventName, Tum.Log.Infrastructure.Decoders.OtEventNames.TelemetrySample, StringComparison.Ordinal))
         {
             return true;
         }

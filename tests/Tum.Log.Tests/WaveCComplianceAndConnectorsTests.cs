@@ -36,6 +36,7 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class WaveCComplianceAndConnectorsTests
 {
+    private static readonly string[] ExpectedIsoControlIds = ["A.5.15", "A.5.33", "A.8.12", "A.8.15", "A.8.16", "A.8.17", "A.8.24", "A.8.8"];
     private sealed class StubConnectorHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
@@ -154,7 +155,8 @@ public sealed class WaveCComplianceAndConnectorsTests
                 ["Siem:RulesDirectory"] = "nonexistent_rules_wave_c",
                 ["Auth:SigningKey"] = "wave-c-integration-test-key-32-bytes-minimum!!",
                 ["Auth:AdminPassword"] = "WaveCAdmin!2026",
-                ["Auth:AuditorPassword"] = "WaveCAuditor!2026"
+                ["Auth:AuditorPassword"] = "WaveCAuditor!2026",
+                ["Siem:NtpCheckEnabled"] = "false"
             });
 
             builder.Services.AddSiemInfrastructure(builder.Configuration);
@@ -178,7 +180,46 @@ public sealed class WaveCComplianceAndConnectorsTests
             Assert.Equal(HttpStatusCode.OK, fwResp.StatusCode);
             var frameworks = await fwResp.Content.ReadFromJsonAsync<MultiFrameworkComplianceResponse>();
             Assert.NotNull(frameworks);
-            Assert.Equal(5, frameworks!.Frameworks.Count);
+            Assert.Equal(15, frameworks!.Frameworks.Count);   // 6 security (incl. ISO 27001), 5 AI readiness, NIST CSF, 3 Thai statutory
+
+            // NIST CSF: honest on a fresh install with no rules, no agents and NTP checking off.
+            var iso = frameworks.Frameworks.Single(f => f.FrameworkId == "iso-27001");
+            var csf = frameworks.Frameworks.Single(f => f.FrameworkId == "nist-csf");
+            foreach (var std in new[] { csf })
+            {
+                Assert.Contains("not an ISMS audit, certification or legal assessment", std.Description, StringComparison.Ordinal);
+                Assert.Equal(std.Controls.Count, std.PassedCount + std.WarningCount + std.FailedCount);
+                Assert.Equal(Math.Round((std.PassedCount + std.WarningCount * 0.5) / std.Controls.Count * 100.0, 1), std.ScorePercent);
+                Assert.Equal("Fail", std.OverallStatus);
+            }
+            Assert.Equal(8, csf.Controls.Count);
+            Assert.Equal("Fail", iso.Controls.Single(c => c.ControlId == "A.8.16").Status);    // zero detection rules
+            Assert.Equal("Fail", csf.Controls.Single(c => c.ControlId == "DE.CM-09").Status);
+            Assert.Equal("Warning", csf.Controls.Single(c => c.ControlId == "ID.RA-01").Status); // no agent scanned yet
+            // Thai pack: default 90-day retention passes; unverified clock and unprovable immutability never do.
+            var cca = frameworks.Frameworks.Single(f => f.FrameworkId == "th-cca-26");
+            Assert.Equal("Pass", cca.Controls.Single(c => c.ControlId == "CCA26-RET").Status);
+            Assert.Equal("Fail", cca.Controls.Single(c => c.ControlId == "CCA26-NTP").Status);
+            Assert.Equal("Warning", cca.Controls.Single(c => c.ControlId == "CCA26-IMM").Status);
+            foreach (string id in new[] { "th-cca-26", "th-pdpa-breach", "th-csa-cii" })
+            {
+                Assert.Contains("not a legal opinion or regulator approval", frameworks.Frameworks.Single(f => f.FrameworkId == id).Description, StringComparison.Ordinal);
+            }
+            Assert.Equal("Pass", frameworks.Frameworks.Single(f => f.FrameworkId == "th-pdpa-breach").Controls.Single(c => c.ControlId == "PDPA-37(4)-72H").Status);
+            // ISO 27001 (develop's Annex A readiness checks).
+            Assert.Contains("not a certification", iso.Description, StringComparison.Ordinal);
+            Assert.Equal(ExpectedIsoControlIds, iso.Controls.Select(c => c.ControlId));
+            var clockControl = iso.Controls.Single(c => c.ControlId == "A.8.17");
+            // Network-independent: unsynchronized or unconfigured time is never reported as a Pass.
+            Assert.Contains("NTP", clockControl.Evidence, StringComparison.Ordinal);
+            Assert.True(clockControl.Status != "Pass" || clockControl.Evidence.Contains("synchronized=True", StringComparison.Ordinal));
+            Assert.Contains("HSM key custody: not integrated", iso.Controls.Single(c => c.ControlId == "A.8.24").Evidence, StringComparison.Ordinal);
+            foreach (string id in new[] { "th-pdpc-ai", "eu-ai-act", "iso-42001", "nist-ai-600-1", "owasp-llm-top10" })
+            {
+                var ai = frameworks.Frameworks.Single(f => f.FrameworkId == id);
+                Assert.Contains("not a legal assessment or certification", ai.Description, StringComparison.Ordinal);
+                Assert.NotEmpty(ai.Controls);
+            }
             Assert.Contains(frameworks.Frameworks, f => f.FrameworkId == "pci-dss");
             Assert.Contains(frameworks.Frameworks, f => f.FrameworkId == "gdpr");
             Assert.Contains(frameworks.Frameworks, f => f.FrameworkId == "hipaa");
@@ -208,6 +249,31 @@ public sealed class WaveCComplianceAndConnectorsTests
                 EndpointUrl = "http://169.254.169.254/latest/meta-data"
             });
             Assert.Equal(HttpStatusCode.BadRequest, ssrfResp.StatusCode);
+
+            // 3. Thai notification drafts: a fresh Critical case is proposed 'critical' for CSA and flagged on the CII check.
+            var created = await (await client.PostAsJsonAsync("/api/incidents", new CreateIncidentRequest
+            {
+                Title = "Customer DB exfiltration",
+                Severity = "Critical"
+            })).Content.ReadFromJsonAsync<SecurityIncidentDto>();
+            var pdpaDraft = await client.GetFromJsonAsync<ThaiBreachNotificationDraft>($"/api/incidents/{created!.IncidentId}/notification-draft?form=pdpa");
+            Assert.Equal(created.CreatedAtUtc.AddHours(72), pdpaDraft!.NotifyByUtc);
+            Assert.NotEmpty(pdpaDraft.FieldsToComplete);
+            var csaDraft = await client.GetFromJsonAsync<ThaiBreachNotificationDraft>($"/api/incidents/{created.IncidentId}/notification-draft?form=csa");
+            Assert.Null(csaDraft!.NotifyByUtc);
+            Assert.StartsWith("critical", csaDraft.ProposedCsaLevel, StringComparison.Ordinal);
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/api/incidents/{created.IncidentId}/notification-draft?form=gdpr")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/incidents/nope/notification-draft?form=pdpa")).StatusCode);
+
+            var afterCase = await client.GetFromJsonAsync<MultiFrameworkComplianceResponse>("/api/compliance/frameworks");
+            var level = afterCase!.Frameworks.Single(f => f.FrameworkId == "th-csa-cii").Controls.Single(c => c.ControlId == "CSA-60-LVL");
+            Assert.Equal("Warning", level.Status);
+            Assert.Contains(created.IncidentId, level.Evidence, StringComparison.Ordinal);
+            // Opened just now: not yet past the PDPA 72-hour mark.
+            Assert.Equal("Pass", afterCase.Frameworks.Single(f => f.FrameworkId == "th-pdpa-breach").Controls.Single(c => c.ControlId == "PDPA-37(4)-72H").Status);
+
+            client.DefaultRequestHeaders.Authorization = null;
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync($"/api/incidents/{created.IncidentId}/notification-draft?form=pdpa")).StatusCode);
         }
         finally
         {
@@ -219,5 +285,73 @@ public sealed class WaveCComplianceAndConnectorsTests
 
             CleanupDir(dir);
         }
+    }
+
+    [Theory]
+    [InlineData("Critical", "open", 72, true)]
+    [InlineData("high", "investigating", 100, true)]
+    [InlineData("Critical", "open", 71, false)]      // not yet 72 h
+    [InlineData("Medium", "open", 200, false)]       // below High
+    [InlineData("Critical", "resolved", 200, false)] // closed
+    [InlineData("Critical", "false_positive", 200, false)]
+    public void Pdpa_72_Hour_Flag_Covers_Unresolved_High_Or_Critical_Cases_Only(string severity, string status, int ageHours, bool expected)
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        var incident = new SecurityIncidentDto { Severity = severity, Status = status, CreatedAtUtc = now.AddHours(-ageHours) };
+        Assert.Equal(expected, ThaiBreachNotification.IsPastPdpaDeadline(incident, now));
+    }
+
+    [Theory]
+    [InlineData("Critical", "critical")]
+    [InlineData("High", "serious")]
+    [InlineData("Medium", "non-serious")]
+    [InlineData("Low", "non-serious")]
+    public void Csa_Level_Is_Proposed_From_Severity(string severity, string expectedPrefix)
+        => Assert.StartsWith(expectedPrefix + " (", ThaiBreachNotification.ProposedCsaLevel(severity), StringComparison.Ordinal);
+
+    [Fact]
+    public void The_Draft_Timeline_Does_Not_Present_The_Current_Severity_As_The_Opening_One()
+    {
+        // Opened Critical, later downgraded: only the current value is known, so the opening entry names none.
+        var incident = new SecurityIncidentDto { Title = "Exfil", Severity = "Low", Status = "open", CreatedBy = "analyst", CreatedAtUtc = DateTimeOffset.UtcNow };
+        var draft = ThaiBreachNotification.Build(incident, ThaiBreachNotification.PdpaForm)!;
+        Assert.DoesNotContain("Low", draft.Timeline[0], StringComparison.Ordinal);
+        Assert.Equal("Low", draft.Severity);
+    }
+
+    [Theory]
+    [InlineData("AI Agent Tool Abuse", true)]
+    [InlineData("LLM Prompt Injection", true)]
+    [InlineData("LLM01 jailbreak attempt", true)]
+    [InlineData("Shadow AI/ML endpoint", true)]
+    [InlineData("Suspicious AI", true)]
+    [InlineData("DUBAI network scan", false)]
+    [InlineData("Mail relay abuse", false)]
+    [InlineData("AIRFLOW DAG tampering", false)]
+    [InlineData("Brute force", false)]
+    public void Ai_Coverage_Counts_Only_Whole_AI_Or_LLM_Title_Tokens(string title, bool expected)
+        => Assert.Equal(expected, Tum.Siem.Infrastructure.Operations.ComplianceFrameworksService.IsAiTitle(title));
+
+    [Theory]
+    [InlineData("atlas.ai.prompt_injection", true)]
+    [InlineData("ai_security", true)]
+    [InlineData("owasp.llm-top10", true)]
+    [InlineData("tum.provenance.ai-suggested", false)]   // who wrote the rule, not AI attack coverage
+    [InlineData("attack.reconnaissance", false)]
+    public void Ai_Coverage_Tags_Exclude_Provenance(string tag, bool expected)
+        => Assert.Equal(expected, Tum.Siem.Infrastructure.Operations.ComplianceFrameworksService.IsAiTag(tag));
+
+    [Theory]
+    [InlineData("1\n", true)]
+    [InlineData("0\n", false)]
+    [InlineData(null, null)]
+    public void Linux_Fips_Mode_Is_Read_From_The_Kernel_Flag(string? flag, bool? expected)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return;   // the kernel flag only exists on Linux; Windows reads the registry policy
+        }
+
+        Assert.Equal(expected, Tum.Siem.Infrastructure.Operations.CryptoPosture.OsFipsModeEnabled(_ => flag));
     }
 }

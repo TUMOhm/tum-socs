@@ -23,7 +23,7 @@ public sealed class SystemInventoryCollector
     private const int MaxProcesses = 150;
     private const int MaxPorts = 300;
 
-    public AgentInventoryReportPayload Collect(CancellationToken cancellationToken = default)
+    public static AgentInventoryReportPayload Collect(CancellationToken cancellationToken = default)
     {
         var warnings = new List<string>();
 
@@ -151,6 +151,43 @@ public sealed class SystemInventoryCollector
         }
     }
 
+    /// <summary>
+    /// Parent pid from /proc/&lt;pid&gt;/stat (field 4, after the parenthesised name, which may itself contain spaces or
+    /// parentheses). Null off Linux or when the process is gone.
+    /// ponytail: Linux only; Windows lineage comes from Security 4688 (ParentProcessName). Add NtQueryInformationProcess
+    /// if Windows inventory needs it.
+    /// </summary>
+    internal static int? ReadParentPid(int pid)
+    {
+        if (!OperatingSystem.IsLinux())
+        {
+            return null;
+        }
+
+        try
+        {
+            return ParseParentPid(File.ReadAllText($"/proc/{pid}/stat"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static int? ParseParentPid(string stat)
+    {
+        int close = stat.LastIndexOf(')');
+        if (close < 0)
+        {
+            return null;
+        }
+
+        string[] rest = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return rest.Length >= 2 && int.TryParse(rest[1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int ppid)
+            ? ppid
+            : null;
+    }
+
     private static IReadOnlyList<AgentProcessItem> CollectProcesses(
         List<string> warnings,
         CancellationToken cancellationToken)
@@ -159,6 +196,7 @@ public sealed class SystemInventoryCollector
         {
             Process[] all = Process.GetProcesses();
             var items = new List<AgentProcessItem>(Math.Min(all.Length, MaxProcesses));
+            var names = new Dictionary<int, string>();
             try
             {
                 foreach (Process proc in all)
@@ -167,11 +205,13 @@ public sealed class SystemInventoryCollector
                     try
                     {
                         double mb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 2);
+                        names[proc.Id] = proc.ProcessName;
                         items.Add(new AgentProcessItem
                         {
                             Pid = proc.Id,
                             Name = proc.ProcessName,
-                            WorkingSetMb = mb
+                            WorkingSetMb = mb,
+                            ParentPid = ReadParentPid(proc.Id)
                         });
                     }
                     catch
@@ -189,6 +229,7 @@ public sealed class SystemInventoryCollector
             }
 
             return items
+                .Select(p => p.ParentPid is int ppid && names.TryGetValue(ppid, out string? parent) ? p with { ParentName = parent } : p)
                 .OrderByDescending(p => p.WorkingSetMb)
                 .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                 .Take(MaxProcesses)
@@ -339,7 +380,7 @@ public sealed class SystemInventoryCollector
     }
 
     [SupportedOSPlatform("windows")]
-    private static IReadOnlyList<AgentPackageItem> CollectWindowsPackages(List<string> warnings)
+    private static List<AgentPackageItem> CollectWindowsPackages(List<string> warnings)
     {
         var collected = new Dictionary<string, AgentPackageItem>(StringComparer.OrdinalIgnoreCase);
 

@@ -25,6 +25,7 @@ public sealed class LedgerHmacTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "ledger_hmac_" + Guid.NewGuid().ToString("N"));
     private static readonly byte[] Key = RandomNumberGenerator.GetBytes(32);
+    private static readonly int[] ExpectedHashVersions = [2, 2, 3];
 
     public LedgerHmacTests() => Directory.CreateDirectory(_dir);
 
@@ -131,7 +132,7 @@ public sealed class LedgerHmacTests : IDisposable
         var after = Chain(Key);
         await after.AppendEntryAsync(Entry("new1"));
 
-        Assert.Equal(new[] { 2, 2, 3 }, ReadEntries().Select(e => e.HashVersion));
+        Assert.Equal(ExpectedHashVersions, ReadEntries().Select(e => e.HashVersion));
         Assert.True(await after.VerifyChainIntegrityAsync());
         Assert.True(await Chain(Key).VerifyChainIntegrityAsync());
     }
@@ -170,18 +171,6 @@ public sealed class LedgerHmacTests : IDisposable
         var chain = Chain(Key);                                   // must not throw
         Assert.False(await chain.VerifyChainIntegrityAsync());
         await Assert.ThrowsAsync<InvalidOperationException>(() => chain.AppendEntryAsync(Entry("e2")));
-    }
-
-    [Fact]
-    public async Task Genesis_Reset_Clears_The_Append_Block()
-    {
-        await Chain(Key).AppendEntryAsync(Entry("e1"));
-        var unkeyed = Chain(null);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => unkeyed.AppendEntryAsync(Entry("blocked")));
-
-        await unkeyed.ResetGenesisForAdminPurgeAsync();
-        await unkeyed.AppendEntryAsync(Entry("fresh"));
-        Assert.True(await unkeyed.VerifyChainIntegrityAsync());
     }
 
     [Fact]

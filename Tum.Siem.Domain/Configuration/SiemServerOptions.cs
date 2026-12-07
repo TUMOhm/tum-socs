@@ -16,11 +16,44 @@ public sealed class SiemServerOptions
     public bool EnableAutoPiiMasking { get; set; } = true;
     public bool EnableThreatDetection { get; set; } = true;
     public bool EnableMerkleChaining { get; set; } = true;
+
+    /// <summary>
+    /// Demo and lab tools (sample dataset catalog and loader in the API; attack simulator, dataset loader and cyber
+    /// range in the console). Off by default: on a production node they would inject synthetic events into the
+    /// WORM ledger and fire real alerts. Turn on only for demos and test environments (<c>Siem:EnableDemoTools</c>).
+    /// </summary>
+    public bool EnableDemoTools { get; set; }
     public int WormRetentionDays { get; set; } = 90;
     public string StorageDirectory { get; set; } = "tum_logs";
     public int RecentEntryCacheSize { get; set; } = 10_000;
     public string RulesDirectory { get; set; } = "rules";
+
+    /// <summary>
+    /// HMAC-SHA256 key (at least 32 characters) that signs SOAR automation webhooks and verifies the automation's
+    /// callbacks (<c>Siem:SoarWebhookSigningKey</c>). Unset: webhooks are sent unsigned and callbacks are refused.
+    /// </summary>
+    public string? SoarWebhookSigningKey { get; set; }
     public double AlertRiskThreshold { get; set; } = 70.0;
-    public string NtpServerHost { get; set; } = "time.navy.mi.th";
+    public string NtpServerHost { get; set; } = "pool.ntp.org";
+    public string DisplayCalendar { get; set; } = DisplayCalendarSystems.DefaultCalendar;
+    public string DisplayTimeZone { get; set; } = DisplayCalendarSystems.DefaultTimeZone;
     public string[] CorsOrigins { get; set; } = ["http://localhost:5173", "http://localhost:5200"];
+
+    /// <summary>TTL (seconds) for cached WORM chain verification on <c>GET /api/status</c> (min 1s, default 300s).</summary>
+    public int StatusIntegrityCacheTtlSeconds { get; set; } = 300;
+
+    /// <summary>Upper bound (seconds) on serving a stale WORM integrity snapshot while refreshing (min TTL, default 600s).</summary>
+    public int StatusMaxStaleIntegrityAgeSeconds { get; set; } = 600;
+
+    /// <summary>Cold-start wait budget (seconds) on <c>GET /api/status</c> before failing closed to Degraded (min 1s, default 3s).</summary>
+    public int StatusColdStartVerifyWaitSeconds { get; set; } = 3;
+
+    /// <summary>Deadline (seconds) for detached background WORM verification triggered by <c>GET /api/status</c> (min 5s, default 120s).</summary>
+    public int StatusBackgroundVerifyTimeoutSeconds { get; set; } = 120;
+
+    /// <summary>Default lookback window (hours) for <c>GET /api/logs/query</c> when <c>fromUtc</c> is omitted (1..8760, default 24h).</summary>
+    public int DefaultLogQueryWindowHours { get; set; } = 24;
+
+    /// <summary>Maximum number of log entries accepted per <c>POST /api/logs/ingest/batch</c> request (1..5000, default 500).</summary>
+    public int MaxIngestBatchSize { get; set; } = 500;
 }

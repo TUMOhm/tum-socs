@@ -82,9 +82,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
 
-            var files = Directory.GetFiles(_storageDirectory, LedgerFilePattern)
-                .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var files = LedgerFileOrder.Sort(Directory.GetFiles(_storageDirectory, LedgerFilePattern));
 
             if (!await _verifyChain(_storageDirectory, cancellationToken).ConfigureAwait(false))
             {

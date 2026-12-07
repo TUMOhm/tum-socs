@@ -14,6 +14,8 @@ import type {
   UserProfile,
 } from '../types/auth';
 
+const SHARED_ACTIVITY_STORAGE_KEY = 'tum_siem_last_activity_ms';
+
 export const OAUTH2_CLIENT_ID = 'tum-siem-web';
 export const OAUTH2_DEFAULT_SCOPE = 'openid profile roles permissions offline_access';
 
@@ -21,6 +23,7 @@ export const TOKEN_STORAGE_KEY = 'tum_siem_token';
 export const REFRESH_TOKEN_STORAGE_KEY = 'tum_siem_refresh_token';
 export const ID_TOKEN_STORAGE_KEY = 'tum_siem_id_token';
 export const USER_STORAGE_KEY = 'tum_siem_user';
+export const AUTH_EXPIRED_EVENT = 'tum-siem:auth-expired';
 export const PKCE_VERIFIER_SESSION_KEY = 'tum_siem_pkce_verifier';
 export const PKCE_STATE_SESSION_KEY = 'tum_siem_pkce_state';
 
@@ -61,7 +64,7 @@ function base64UrlEncode(bytes: Uint8Array): string {
   for (let i = 0; i < bytes.length; i++) {
     binary += String.fromCharCode(bytes[i]);
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
 function generateRandomBase64Url(byteLength: number): string {
@@ -106,10 +109,7 @@ export async function generatePkcePair(): Promise<PkcePair> {
 
 async function parseJsonResponse<T>(res: Response): Promise<T> {
   if (res.status === 401) {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
-    localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
-    localStorage.removeItem(USER_STORAGE_KEY);
+    clearAuthSessionStorage(true);
   }
 
   if (!res.ok) {
@@ -145,28 +145,256 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
-export function persistOAuth2Session(tokenResponse: OAuth2TokenResponse): void {
-  localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
-  if (tokenResponse.refresh_token) {
-    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, tokenResponse.refresh_token);
+const SAFE_TOKEN_RE = /^[A-Za-z0-9._~+/=:-]{1,8192}$/;
+const SAFE_USERNAME_RE = /^[^\p{Cc}<>]{1,256}$/u;
+const SAFE_PROFILE_FIELD_RE = /^[\p{L}\p{M}\p{N} _.,:@/()[\]+-]{0,256}$/u;
+const SAFE_PROFILE_DISALLOW_RE = /[^\p{L}\p{M}\p{N} _.,:@/()[\]+-]/gu;
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+function sanitizeProfileText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const cleaned = stripControlChars(value).replace(SAFE_PROFILE_DISALLOW_RE, '').slice(0, maxLen);
+  return SAFE_PROFILE_FIELD_RE.test(cleaned) ? cleaned : '';
+}
+
+export function validateStorageToken(token: unknown): string | null {
+  if (typeof token !== 'string' || !SAFE_TOKEN_RE.test(token)) {
+    return null;
+  }
+  return token;
+}
+
+export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null {
+  if (!user || typeof user !== 'object') {
+    return null;
+  }
+  const candidate = user as Record<string, unknown>;
+  if (typeof candidate.username !== 'string') {
+    return null;
+  }
+  const username = stripControlChars(candidate.username).trim().slice(0, 256);
+  if (!username || !SAFE_USERNAME_RE.test(username)) {
+    return null;
+  }
+  const sanitized: UserProfile = {
+    username,
+    fullName: sanitizeProfileText(candidate.fullName, 256),
+    role: sanitizeProfileText(candidate.role, 128),
+    department: sanitizeProfileText(candidate.department, 128),
+  };
+  if (Array.isArray(candidate.permissions)) {
+    sanitized.permissions = candidate.permissions
+      .filter((p): p is string => typeof p === 'string')
+      .map((p) => sanitizeProfileText(p, 128))
+      .filter(Boolean);
+  }
+  return sanitized;
+}
+
+export function persistSanitizedUserProfile(user: unknown): UserProfile | null {
+  const safeUser = sanitizeUserProfileForStorage(user);
+  if (safeUser) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
+  } else {
+    localStorage.removeItem(USER_STORAGE_KEY);
+  }
+  return safeUser;
+}
+
+export function persistOAuth2Session(
+  tokenResponse: OAuth2TokenResponse,
+  recordInitialActivity = false
+): void {
+  const safeAccessToken = validateStorageToken(tokenResponse.access_token);
+  if (!safeAccessToken) {
+    throw new OidcApiError(500, 'Invalid access token in OAuth2 response');
+  }
+  const hasRefresh = typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token.length > 0;
+  const safeRefreshToken = hasRefresh ? validateStorageToken(tokenResponse.refresh_token) : null;
+  if (hasRefresh && !safeRefreshToken) {
+    throw new OidcApiError(500, 'Invalid refresh token in OAuth2 response');
+  }
+  const hasIdToken = typeof tokenResponse.id_token === 'string' && tokenResponse.id_token.length > 0;
+  const safeIdToken = hasIdToken ? validateStorageToken(tokenResponse.id_token) : null;
+  if (hasIdToken && !safeIdToken) {
+    throw new OidcApiError(500, 'Invalid ID token in OAuth2 response');
+  }
+
+  expiryNotified = false;
+  localStorage.setItem(TOKEN_STORAGE_KEY, safeAccessToken);
+  if (safeRefreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, safeRefreshToken);
   } else {
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.id_token) {
-    localStorage.setItem(ID_TOKEN_STORAGE_KEY, tokenResponse.id_token);
+  if (safeIdToken) {
+    localStorage.setItem(ID_TOKEN_STORAGE_KEY, safeIdToken);
   } else {
     localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.user) {
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
+  persistSanitizedUserProfile(tokenResponse.user);
+  if (recordInitialActivity) {
+    try {
+      localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));
+    } catch {
+      // storage unavailable
+    }
   }
 }
 
-export function clearAuthSessionStorage(): void {
+let sessionEpoch = 0;
+let expiryNotified = false;
+
+export function clearAuthSessionStorage(notify = false): void {
+  sessionEpoch += 1;
   localStorage.removeItem(TOKEN_STORAGE_KEY);
   localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   localStorage.removeItem(USER_STORAGE_KEY);
+  try {
+    localStorage.removeItem(SHARED_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // storage unavailable
+  }
+  try {
+    sessionStorage.removeItem('tum_siem_explorer_state_v1');
+  } catch {
+    // ignore sessionStorage errors
+  }
+  if (notify && !expiryNotified && typeof window !== 'undefined') {
+    expiryNotified = true;
+    window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+  }
+}
+
+export function notifySessionExpired(): void {
+  clearAuthSessionStorage(true);
+}
+
+let activeRefreshPromise: Promise<string | null> | null = null;
+
+async function withCrossTabRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+    return navigator.locks.request('tum-siem-oauth2-refresh', fn);
+  }
+  return fn();
+}
+
+/**
+ * Attempts a single deduplicated OAuth2 refresh-token renewal across concurrent 401 callers
+ * (and across same-origin tabs via Web Locks when available).
+ * Returns the new access token on success, or null when no refresh token exists or renewal fails.
+ */
+export async function tryRefreshAccessToken(): Promise<string | null> {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  const initialAccessToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+  const initialRefreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+  if (!initialRefreshToken) {
+    return null;
+  }
+
+  activeRefreshPromise = (async () => {
+    try {
+      return await withCrossTabRefreshLock(async () => {
+        const currentRefreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+        const currentAccessToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+        if (!currentRefreshToken) {
+          return null;
+        }
+        // Another tab already rotated the token while we waited for the lock.
+        if (currentRefreshToken !== initialRefreshToken || (currentAccessToken && currentAccessToken !== initialAccessToken)) {
+          return currentAccessToken || null;
+        }
+        const refreshed = await refreshOAuth2Token(currentRefreshToken);
+        return refreshed.access_token || null;
+      });
+    } catch {
+      return null;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+/**
+ * Performs a fetch with the stored Bearer token. On HTTP 401, attempts one deduplicated
+ * token refresh and retries once; if still unauthorized, clears session storage and emits
+ * AUTH_EXPIRED_EVENT so the UI transitions cleanly back to Login.
+ */
+function awaitWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+export async function authorizedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const epochAtRequest = sessionEpoch;
+  const headers = new Headers(init.headers);
+  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  const res = await fetch(input, { ...init, headers });
+  if (res.status !== 401) {
+    return res;
+  }
+
+  const nextToken = await awaitWithAbortSignal(tryRefreshAccessToken(), init.signal);
+  if (init.signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError');
+  }
+  if (!nextToken) {
+    if (sessionEpoch === epochAtRequest) {
+      notifySessionExpired();
+    }
+    return res;
+  }
+
+  const retryHeaders = new Headers(init.headers);
+  retryHeaders.set('Authorization', `Bearer ${nextToken}`);
+  const retryRes = await fetch(input, { ...init, headers: retryHeaders });
+  if (retryRes.status === 401 && sessionEpoch === epochAtRequest) {
+    notifySessionExpired();
+  }
+  return retryRes;
 }
 
 export async function loginWithOAuth2Pkce(
@@ -214,7 +442,7 @@ export async function loginWithOAuth2Pkce(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(tokenRes);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
@@ -237,11 +465,12 @@ export async function exchangeAuthorizationCode(
     body: JSON.stringify(tokenReq),
   });
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(res);
-  persistOAuth2Session(tokenData);
+  persistOAuth2Session(tokenData, true);
   return tokenData;
 }
 
 export async function refreshOAuth2Token(refreshToken?: string): Promise<OAuth2TokenResponse> {
+  const epochAtStart = sessionEpoch;
   const effectiveRefresh = refreshToken ?? localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
   if (!effectiveRefresh) {
     throw new OidcApiError(401, 'No refresh token available.', 'missing_refresh_token');
@@ -258,7 +487,13 @@ export async function refreshOAuth2Token(refreshToken?: string): Promise<OAuth2T
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(tokenReq),
   });
+  if (sessionEpoch !== epochAtStart) {
+    throw new OidcApiError(401, 'Session cleared during token refresh.', 'session_cleared');
+  }
   const tokenData = await parseJsonResponse<OAuth2TokenResponse>(res);
+  if (sessionEpoch !== epochAtStart) {
+    throw new OidcApiError(401, 'Session cleared during token refresh.', 'session_cleared');
+  }
   persistOAuth2Session(tokenData);
   return tokenData;
 }
@@ -416,17 +651,15 @@ export async function getOidcProviders(): Promise<OidcProvidersResponse> {
 }
 
 export async function getOidcConfig(): Promise<OidcConfig> {
-  const res = await fetch('/api/auth/oidc/config', {
-    headers: { ...getAuthHeader() },
-  });
+  const res = await authorizedFetch('/api/auth/oidc/config');
   const raw = await parseJsonResponse<BackendExternalOidcConfigDto>(res);
   return mapBackendConfigToUi(raw);
 }
 
 export async function updateOidcConfig(payload: UpdateOidcConfigRequest): Promise<OidcConfig> {
-  const res = await fetch('/api/auth/oidc/config', {
+  const res = await authorizedFetch('/api/auth/oidc/config', {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(mapUiConfigToBackend(payload)),
   });
   const raw = await parseJsonResponse<BackendExternalOidcConfigDto>(res);
@@ -436,13 +669,13 @@ export async function updateOidcConfig(payload: UpdateOidcConfigRequest): Promis
 export async function testOidcDiscovery(
   payload?: Partial<UpdateOidcConfigRequest>
 ): Promise<OidcDiscoveryTestResult> {
-  const headers: Record<string, string> = { ...getAuthHeader() };
+  const headers: Record<string, string> = {};
   let body: string | undefined;
   if (payload) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(mapUiConfigToBackend(payload));
   }
-  const res = await fetch('/api/auth/oidc/test', {
+  const res = await authorizedFetch('/api/auth/oidc/test', {
     method: 'POST',
     headers,
     body,
@@ -451,9 +684,7 @@ export async function testOidcDiscovery(
 }
 
 export async function getPermissionCatalog(): Promise<PermissionCatalogResponse> {
-  const res = await fetch('/api/users/permissions', {
-    headers: { ...getAuthHeader() },
-  });
+  const res = await authorizedFetch('/api/users/permissions');
   return parseJsonResponse<PermissionCatalogResponse>(res);
 }
 

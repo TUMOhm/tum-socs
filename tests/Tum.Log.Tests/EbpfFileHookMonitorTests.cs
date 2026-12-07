@@ -101,6 +101,22 @@ public class EbpfFileHookMonitorTests
     }
 
     [Fact]
+    public void Process_Names_Cannot_Grow_The_Burst_Tracker_Map_Past_Its_Cap()
+    {
+        var monitor = new EbpfFileHookMonitor();
+        var t0 = new DateTime(2026, 11, 27, 12, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i <= 10_000; i++)   // each process sets its own comm
+        {
+            monitor.IngestFileSyscall(new EbpfFileTraceRaw
+            {
+                Pid = 100 + i, ProcessName = $"p{i}", FilePath = $"/tmp/f{i}", Syscall = EbpfFileSyscall.Write, Timestamp = t0
+            });
+        }
+
+        Assert.Equal(1, monitor.GetStatistics().UntrackedWriteEvents);
+    }
+
+    [Fact]
     public void IngestFileSyscall_PermissionManipulation_DetectsSetUidEscalationWithMitreT1548()
     {
         var monitor = new EbpfFileHookMonitor();

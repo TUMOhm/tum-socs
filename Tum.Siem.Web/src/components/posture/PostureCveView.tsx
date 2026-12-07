@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { formatTimestamp } from '../../utils/dateFormat';
 import {
   ShieldCheck,
   Bug,
@@ -31,6 +32,7 @@ import type { UserProfile } from '../../types/auth';
 import type { Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
+import { KevUrgentQueuePanel } from './KevUrgentQueuePanel';
 
 interface PostureCveViewProps {
   lang: Language;
@@ -92,6 +94,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
   const [loadingFleet, setLoadingFleet] = useState<boolean>(false);
   const [scanningAgentId, setScanningAgentId] = useState<string | null>(null);
   const [fleetCveError, setFleetCveError] = useState<string | null>(null);
+  const [kevRefresh, setKevRefresh] = useState(0);
 
   const loadFleetCve = useCallback(async () => {
     setLoadingFleet(true);
@@ -103,6 +106,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
       ]);
       setFleetCve(vulnData);
       setFleetAgents(agentsData.agents ?? []);
+      setKevRefresh((k) => k + 1);   // new findings: the KEV queue reloads too
     } catch (err) {
       setFleetCveError(err instanceof Error ? err.message : 'Unable to load fleet vulnerabilities');
     } finally {
@@ -210,6 +214,8 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
 
   return (
     <div className="space-y-5">
+      <KevUrgentQueuePanel isTh={lang === 'th'} refreshKey={kevRefresh} />
+
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px bg-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
         <div className="dispatch-surface p-4">
@@ -368,13 +374,13 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             {scaReport && (
               <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
                 {lang === 'th' ? 'ประเมินล่าสุด:' : 'Evaluated:'}{' '}
-                {new Date(scaReport.evaluatedAtUtc).toLocaleString()}
+                {formatTimestamp(scaReport.evaluatedAtUtc)}
               </span>
             )}
           </div>
 
           <div className="dispatch-surface border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
-            <div className="overflow-x-auto">
+            <div role="region" aria-label="Fleet posture summary table" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--bg-well)] border-b border-[var(--border-hairline)] text-[var(--ink-muted)]">
@@ -558,7 +564,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   {lang === 'th' ? 'แหล่งข้อมูล:' : 'Source:'} <strong className="text-[var(--ink-primary)]">{cveResult.dataSource}</strong>
                 </span>
                 <span>
-                  {new Date(cveResult.scannedAtUtc).toLocaleString()}
+                  {formatTimestamp(cveResult.scannedAtUtc)}
                 </span>
               </div>
 
@@ -667,7 +673,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             <div className="px-4 py-3 border-b border-[var(--border-hairline)] text-xs font-semibold text-[var(--ink-primary)]">
               {lang === 'th' ? 'สถานะการสแกนรายเครื่อง (Enrolled Agents)' : 'Enrolled Endpoint CVE Coverage'}
             </div>
-            <div className="overflow-x-auto">
+            <div role="region" aria-label="Fleet CVE findings table" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>
@@ -741,7 +747,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   ? `รายการช่องโหว่ที่พบทั้งหมดในฝูงเครื่อง (${fleetCve.findings.length})`
                   : `All Fleet CVE Findings (${fleetCve.findings.length})`}
               </div>
-              <div className="overflow-x-auto">
+              <div role="region" aria-label="SCA package vulnerabilities table" className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                     <tr>

@@ -7,6 +7,7 @@ using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,7 @@ using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
 using Tum.Siem.Infrastructure.Ingestion;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Endpoint;
 
@@ -124,9 +126,7 @@ public sealed class PostureAndCveService : IPostureAndCveService
         int passed = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Pass, StringComparison.Ordinal));
         int warnings = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Warning, StringComparison.Ordinal));
         int failed = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Fail, StringComparison.Ordinal));
-        double score = controls.Count > 0
-            ? Math.Round((passed / (double)controls.Count) * 100.0, 2)
-            : 0.0;
+        double score = Math.Round((passed / (double)controls.Count) * 100.0, 2);
 
         string overallStatus = failed > 0
             ? ScaControlStatus.Fail
@@ -159,20 +159,20 @@ public sealed class PostureAndCveService : IPostureAndCveService
     {
         var validatedPackages = ValidateCveScanRequest(request);
 
-        var queryPayload = new
+        var queryPayload = new JsonObject
         {
-            queries = validatedPackages.Select(p => new
+            ["queries"] = new JsonArray(validatedPackages.Select(p => (JsonNode)new JsonObject
             {
-                version = p.Version,
-                package = new
+                ["version"] = p.Version,
+                ["package"] = new JsonObject
                 {
-                    name = p.Name,
-                    ecosystem = p.Ecosystem
+                    ["name"] = p.Name,
+                    ["ecosystem"] = p.Ecosystem
                 }
-            }).ToArray()
+            }).ToArray())
         };
 
-        string requestJson = JsonSerializer.Serialize(queryPayload);
+        string requestJson = queryPayload.ToJsonString();
 
         using var httpRequest = new HttpRequestMessage(HttpMethod.Post, PinnedOsvBatchUri);
         httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));

@@ -4,6 +4,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Logging;
@@ -168,6 +169,54 @@ namespace Tum.Trust.Security.Tests
 
                 bool chainValid = await engine.VerifyIntegrityAsync();
                 Assert.True(chainValid);
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    try { Directory.Delete(tempDir, true); } catch { }
+                }
+            }
+        }
+
+        [Fact]
+        public async Task LogMany_Masks_In_Parallel_But_Chains_In_List_Order_And_Fails_Only_The_Bad_Entry()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "tumlog_many_" + Guid.NewGuid().ToString("N"));
+            var engine = new TumLogEngine(options: new TumLogOptions { StorageDirectory = tempDir });
+
+            try
+            {
+                // Above the parallel threshold, with a null entry in the middle.
+                var entries = new TumLogEntry[200];
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    entries[i] = new TumLogEntry { LogId = $"m{i:D3}", EventName = "Batch.Item", PayloadSanitized = $"item {i} citizen 1100701234561" };
+                }
+
+                entries[100] = null!;
+
+                var sealing = engine.LogMany(entries);
+                var outcomes = await Task.WhenAll(sealing.Select(async t => { try { return await t; } catch (ArgumentNullException) { return null; } }));
+
+                Assert.Null(outcomes[100]);
+                Assert.Equal(199, outcomes.Count(o => o != null));
+                Assert.All(outcomes.Where(o => o != null), o => Assert.Contains("1-XXXX-XXXXX-XX-1", o!.PayloadSanitized));
+
+                var expected = entries.Where(e => e != null).Select(e => e.LogId).ToList();
+                Assert.Equal(expected, (await engine.GetLogsAsync(500)).Select(e => e.LogId).OrderBy(id => id, StringComparer.Ordinal).ToList());
+                for (int i = 1; i < outcomes.Length; i++)
+                {
+                    // Each sealed entry links to the one before it in the list (skipping the failed one).
+                    var current = outcomes[i];
+                    var previous = outcomes[i - 1] ?? outcomes[i - 2];
+                    if (current != null && previous != null)
+                    {
+                        Assert.Equal(previous.TamperProofHash, current.PreviousEntryHash);
+                    }
+                }
+
+                Assert.True(await engine.VerifyIntegrityAsync());
             }
             finally
             {

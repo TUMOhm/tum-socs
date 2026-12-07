@@ -30,5 +30,8 @@ public sealed record SystemStatusResponse
     /// <summary>Why the clock is not reported as synchronized, if it is not.</summary>
     public string? NtpError { get; init; }
     public int WormRetentionDays { get; init; }
+
+    /// <summary>Whether the console shows demo and lab tools (<c>Siem:EnableDemoTools</c>).</summary>
+    public bool DemoToolsEnabled { get; init; }
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
 }

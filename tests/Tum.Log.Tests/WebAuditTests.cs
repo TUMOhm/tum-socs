@@ -49,6 +49,89 @@ public sealed class WebAuditTests
     }
 
     [Fact]
+    public async Task Concurrent_Requests_Are_All_Written_In_Chain_Order()
+    {
+        string dir = CreateTempDir("web_audit_concurrent");
+        try
+        {
+            var options = Options.Create(new SiemServerOptions { StorageDirectory = dir });
+            var svc = new WebAuditService(options, NullLogger<WebAuditService>.Instance);
+
+            var records = await Task.WhenAll(Enumerable.Range(0, 200).Select(i => Task.Run(() => svc.RecordAsync(new WebAuditEventRecord
+            {
+                EventType = "WEB_API_READ",
+                Username = "analyst",
+                HttpMethod = "GET",
+                RequestPath = $"/api/logs/query/{i}",
+                StatusCode = 200,
+                ClientIp = "10.0.0.7",
+                Outcome = WebAuditOutcomes.Success,
+                ActionSummary = $"GET /api/logs/query/{i} -> HTTP 200"
+            }))));
+
+            // Every caller returned after its line was written: the file holds all 200, each linking to the previous line.
+            var lines = File.ReadAllLines(Path.Combine(dir, "web_audit_logs.jsonl"));
+            Assert.Equal(200, lines.Length);
+            var written = lines.Select(l => System.Text.Json.JsonDocument.Parse(l).RootElement).ToList();
+            Assert.Equal(new string('0', 64), written[0].GetProperty("previousHashSha256").GetString());
+            for (int i = 1; i < written.Count; i++)
+            {
+                Assert.Equal(written[i - 1].GetProperty("integrityHashSha256").GetString(), written[i].GetProperty("previousHashSha256").GetString());
+            }
+
+            Assert.Equal(records.Select(r => r.IntegrityHashSha256).OrderBy(h => h), written.Select(w => w.GetProperty("integrityHashSha256").GetString()).OrderBy(h => h));
+
+            // A fresh service re-reads the file and finds the chain intact.
+            var reloaded = new WebAuditService(options, NullLogger<WebAuditService>.Instance);
+            var summary = reloaded.Query(new WebAuditQueryFilter { Limit = 500 });
+            Assert.True(summary.Summary.HashChainValid);
+            Assert.Equal(200, summary.TotalMatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task A_Failed_Write_Is_Not_Chained_Or_Shown()
+    {
+        string dir = CreateTempDir("web_audit_failed_write");
+        try
+        {
+            var options = Options.Create(new SiemServerOptions { StorageDirectory = dir });
+            var svc = new WebAuditService(options, NullLogger<WebAuditService>.Instance);
+            WebAuditEventRecord Read(string path) => new()
+            {
+                EventType = "WEB_API_READ", Username = "analyst", HttpMethod = "GET", RequestPath = path, StatusCode = 200,
+                ClientIp = "10.0.0.7", Outcome = WebAuditOutcomes.Success, ActionSummary = $"GET {path} -> HTTP 200"
+            };
+
+            var first = await svc.RecordAsync(Read("/api/one"));
+
+            // Make the next append fail: a directory where the file should be.
+            string file = Path.Combine(dir, "web_audit_logs.jsonl");
+            File.Move(file, file + ".bak");
+            Directory.CreateDirectory(file);
+            await Assert.ThrowsAnyAsync<Exception>(() => svc.RecordAsync(Read("/api/lost")));
+            Directory.Delete(file);
+            File.Move(file + ".bak", file);
+
+            var third = await svc.RecordAsync(Read("/api/three"));
+
+            Assert.Equal(first.IntegrityHashSha256, third.PreviousHashSha256);   // the chain skips the record that was never written
+            var view = svc.Query(new WebAuditQueryFilter { Limit = 50 });
+            Assert.Equal(2, view.TotalMatched);
+            Assert.DoesNotContain(view.Events, r => r.RequestPath == "/api/lost");
+            Assert.True(new WebAuditService(options, NullLogger<WebAuditService>.Instance).Query(new WebAuditQueryFilter { Limit = 50 }).Summary.HashChainValid);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task WebAuditService_Should_Chain_Sha256_DetectTampering_MirrorToWorm_And_ExportCsv()
     {
         string dir = CreateTempDir("web_audit_chain");
@@ -367,6 +450,41 @@ public sealed class WebAuditTests
         finally
         {
             CleanupDir(dir);
+        }
+    }
+
+    [Theory]
+    [InlineData("/api/ai/analyze")]
+    [InlineData("/api/ai/test")]
+    public async Task AI_Calls_Are_Mirrored_To_The_WORM_Ledger(string path)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "webaudit_ai_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir });
+            var svc = new WebAuditService(Options.Create(new SiemServerOptions { StorageDirectory = dir }), NullLogger<WebAuditService>.Instance, worm);
+
+            var record = await svc.RecordAsync(new WebAuditEventRecord
+            {
+                EventType = "WEB_API_MUTATION",
+                Username = "bob",
+                UserRole = "SOCAnalyst",
+                HttpMethod = "POST",
+                RequestPath = path,
+                StatusCode = 200,
+                ClientIp = "10.0.0.5",
+                Outcome = WebAuditOutcomes.Success,
+                ActionSummary = $"POST {path} -> HTTP 200",
+                ActionDescription = "AI analysis: provider=ollama model=m local=True events=1 piiSanitized=True promptSha256=abc"
+            });
+
+            Assert.True(record.WormMirrored);
+            Assert.Contains(await worm.GetRecentEntriesAsync(10), e => e.UserId == "bob");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
         }
     }
 }

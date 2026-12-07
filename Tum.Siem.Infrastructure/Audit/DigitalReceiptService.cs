@@ -20,6 +20,7 @@ using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Audit;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Audit;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Audit;
 
@@ -131,7 +132,7 @@ public class DigitalReceiptService : IDigitalReceiptService
                 ReceiptLedgerEntry? entry;
                 try
                 {
-                    entry = JsonSerializer.Deserialize<ReceiptLedgerEntry>(line);
+                    entry = AotJson.Deserialize<ReceiptLedgerEntry>(line);
                 }
                 catch (Exception ex)
                 {
@@ -231,7 +232,7 @@ public class DigitalReceiptService : IDigitalReceiptService
                 RecordedAt = DateTimeOffset.UtcNow
             };
 
-            byte[] serializedLine = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(entry) + "\n");
+            byte[] serializedLine = Encoding.UTF8.GetBytes(AotJson.Serialize(entry) + "\n");
             using (var fs = new FileStream(
                        _ledgerFilePath,
                        FileMode.Append,

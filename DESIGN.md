@@ -36,6 +36,6 @@
 
 1. **Continuous Calibration Strips over Floating Cards:** KPI rows use a single hairline-divided container (`dispatch-surface` + `divide-x`), never 4 floating icon-top-right cards.
 2. **Inline Inspection First:** Event feeds (`LiveAttackFeed`, `LogExplorerView`) expand forensic payloads and SHA-256 hashes inline inside table rows rather than forcing modal jumps.
-3. **Calm Top Bar:** Secondary workflows (`Attack Simulator`, `Datasets`, `Cyber Range`, `Export Audit`) live inside the `Operations` menu rather than crowding the `56px` header.
+3. **Calm Top Bar:** Secondary workflows (`Export Audit`, the guided tour; plus `Attack Simulator`, `Datasets` and `Cyber Range` only on demo/test nodes with `Siem:EnableDemoTools`) live inside the `Operations` menu rather than crowding the `56px` header.
 4. **Stamped States (`.stamp`):** Operational states (`VERIFIED`, `CRITICAL`, `DEGRADED`, `UNAVAILABLE`, `OFFLINE`) use crisp 2px-radius bordered monospace stamps instead of decorative pulsing dots.
 5. **No Nested Cards or Accent Bars on Rounded Boxes:** Elevation is declared once via `1px` borders; `border-radius` stays sharp (`2px`–`3px`); `:focus-visible` uses `2px solid var(--accent-dispatch)`.

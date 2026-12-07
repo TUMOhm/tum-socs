@@ -1,0 +1,22 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: Exposed AI Agent Framework Code Execution Endpoint Hit
+id: 2f6d8a13-9c47-4e2b-8a5d-6c3e1b9f7d24
+status: experimental
+description: A request reached the Langflow code-validation endpoint, exploited without authentication for remote code execution (CVE-2025-3248) on internet-exposed agent builders.
+level: critical
+tags:
+    - attack.initial_access
+    - attack.t1190
+    - cve.2025-3248
+logsource:
+    category: webserver
+    product: tumlog
+detection:
+    selection:
+        PayloadSanitized|contains: '/api/v1/validate/code'
+    condition: selection
+falsepositives:
+    - Authenticated developers testing flows on an internal, patched Langflow instance

@@ -16,6 +16,9 @@ public sealed record UserProfileDto
     public string FullName { get; init; } = string.Empty;
     public string Role { get; init; } = string.Empty; // Administrator, SOCAnalyst, ComplianceAuditor
     public string Department { get; init; } = string.Empty;
+
+    /// <summary>The tenant whose stores this session reads and writes.</summary>
+    public string TenantId { get; init; } = TenantIds.Default;
     public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
 
     /// <summary>Local accounts: the account incarnation (changes when a username is deleted and recreated).</summary>

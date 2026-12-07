@@ -26,6 +26,7 @@ using Microsoft.IdentityModel.Tokens;
 using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Serialization;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Identity;
@@ -59,24 +60,24 @@ public sealed class OidcFederationService : IOidcFederationService
         SecurityAlgorithms.EcdsaSha512
     ];
 
-    private sealed record PersistedFederationConfig
+    internal sealed record PersistedFederationConfig
     {
         public bool Enabled { get; init; }
-        public string ProviderName { get; init; } = "Enterprise SSO";
-        public string ProviderType { get; init; } = ExternalOidcProviderTypes.GenericOidc;
-        public string AuthProtocol { get; init; } = ExternalAuthProtocols.Auto;
-        public string Authority { get; init; } = string.Empty;
+        public string ProviderName { get; set; } = "Enterprise SSO";
+        public string ProviderType { get; set; } = ExternalOidcProviderTypes.GenericOidc;
+        public string AuthProtocol { get; set; } = ExternalAuthProtocols.Auto;
+        public string Authority { get; set; } = string.Empty;
         public string? AuthorizationEndpoint { get; init; }
         public string? TokenEndpoint { get; init; }
         public string? UserInfoEndpoint { get; init; }
-        public string ClientId { get; init; } = string.Empty;
+        public string ClientId { get; set; } = string.Empty;
         public string? ClientSecret { get; init; }
-        public string Scopes { get; init; } = "openid profile email";
-        public string RoleClaimName { get; init; } = "groups";
-        public string[] AdminRoleValues { get; init; } = ["Administrator", "Admin", "siem-admin"];
-        public string[] AnalystRoleValues { get; init; } = ["SOCAnalyst", "siem-analyst"];
-        public string[] AuditorRoleValues { get; init; } = ["ComplianceAuditor", "siem-auditor"];
-        public string DefaultRole { get; init; } = AdminUserRoles.SocAnalyst;
+        public string Scopes { get; set; } = "openid profile email";
+        public string RoleClaimName { get; set; } = "groups";
+        public string[] AdminRoleValues { get; set; } = ["Administrator", "Admin", "siem-admin"];
+        public string[] AnalystRoleValues { get; set; } = ["SOCAnalyst", "siem-analyst"];
+        public string[] AuditorRoleValues { get; set; } = ["ComplianceAuditor", "siem-auditor"];
+        public string DefaultRole { get; set; } = AdminUserRoles.SocAnalyst;
         public DateTimeOffset? UpdatedAtUtc { get; init; }
     }
 
@@ -1227,10 +1228,16 @@ public sealed class OidcFederationService : IOidcFederationService
         HashSet<string> externalRoles = ExtractExternalRoleValues(principal, pending.RoleClaimName);
         string mappedRole = ResolveMappedSiemRole(externalRoles, pending);
 
+        string trimmedFullName = fullName.Trim();
+        if (trimmedFullName.Length > 256)
+        {
+            trimmedFullName = trimmedFullName[..256];
+        }
+
         return new OidcUserIdentity
         {
             Username = username.Trim(),
-            FullName = fullName.Trim(),
+            FullName = trimmedFullName,
             Role = mappedRole,
             Department = department.Trim(),
             Email = email,
@@ -1297,7 +1304,7 @@ public sealed class OidcFederationService : IOidcFederationService
         {
             try
             {
-                var items = JsonSerializer.Deserialize<List<string>>(trimmed);
+                var items = AotJson.Deserialize<List<string>>(trimmed);
                 if (items != null)
                 {
                     foreach (string item in items)
@@ -1357,7 +1364,7 @@ public sealed class OidcFederationService : IOidcFederationService
         return _httpClientFactory!.CreateClient(HttpClientName);
     }
 
-    private PersistedFederationConfig BuildValidatedConfig(
+    private static PersistedFederationConfig BuildValidatedConfig(
         UpdateExternalOidcConfigRequest request,
         PersistedFederationConfig existing,
         DateTimeOffset? updatedAtUtc)
@@ -1629,7 +1636,7 @@ public sealed class OidcFederationService : IOidcFederationService
         try
         {
             string json = File.ReadAllText(_configFilePath, Encoding.UTF8);
-            var persisted = JsonSerializer.Deserialize<PersistedFederationConfig>(json, IndentedJsonOptions);
+            var persisted = AotJson.Deserialize<PersistedFederationConfig>(json, IndentedJsonOptions);
             if (persisted != null)
             {
                 string loadedType = ExternalOidcProviderTypes.Allowed.Contains(persisted.ProviderType)
@@ -1670,7 +1677,7 @@ public sealed class OidcFederationService : IOidcFederationService
         string tempPath = $"{_configFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(config, IndentedJsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(AotJson.Serialize(config, IndentedJsonOptions));
             using (var fs = new FileStream(
                        tempPath,
                        FileMode.CreateNew,

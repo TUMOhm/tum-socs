@@ -62,7 +62,7 @@ namespace Tum.Log.Infrastructure.Decoders
         private static partial Regex DisconnectedAuthRegex();
 
         [GeneratedRegex(
-            @"^(?<user>[^\s:;]+)\s*:\s*(?:(?<err>[^;]+?)\s*;\s*)?TTY=(?<tty>[^;]*)\s*;\s*PWD=(?<pwd>[^;]*)\s*;\s*USER=(?<target>[^;]*)\s*;\s*COMMAND=(?<cmd>.+)$",
+            @"^(?<user>[^\s:;]+)\s*:\s*(?:(?<err>[^;]+?)\s*;\s*)?TTY=(?<tty>[^;]*)\s*;\s*PWD=(?<workingDir>[^;]*)\s*;\s*USER=(?<target>[^;]*)\s*;\s*COMMAND=(?<cmd>.+)$",
             RegexOptions.CultureInvariant,
             matchTimeoutMilliseconds: 100)]
         private static partial Regex SudoExecRegex();
@@ -315,7 +315,7 @@ namespace Tum.Log.Infrastructure.Decoders
                     string user = sudoMatch.Groups["user"].Value.Trim();
                     string? err = sudoMatch.Groups["err"].Success ? sudoMatch.Groups["err"].Value.Trim() : null;
                     string tty = sudoMatch.Groups["tty"].Value.Trim();
-                    string pwd = sudoMatch.Groups["pwd"].Value.Trim();
+                    string workingDir = sudoMatch.Groups["workingDir"].Value.Trim();
                     string targetUser = sudoMatch.Groups["target"].Value.Trim();
                     string command = sudoMatch.Groups["cmd"].Value.Trim();
 
@@ -327,7 +327,7 @@ namespace Tum.Log.Infrastructure.Decoders
                     var fields = CreateBaseFields(hostname, processName ?? "sudo", pid);
                     fields["user"] = user;
                     fields["tty"] = tty;
-                    fields["pwd"] = pwd;
+                    fields["pwd"] = workingDir;
                     fields["target_user"] = targetUser;
                     fields["command"] = command;
                     if (!string.IsNullOrEmpty(err))

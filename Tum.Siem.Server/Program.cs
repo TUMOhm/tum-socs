@@ -31,32 +31,10 @@ bool requireTls = string.Equals(
 
 if (requireTls)
 {
-    string urls = builder.Configuration["ASPNETCORE_URLS"]
-        ?? Environment.GetEnvironmentVariable("ASPNETCORE_URLS")
-        ?? string.Empty;
-    string? certPath = builder.Configuration["Kestrel:Certificates:Default:Path"];
-    string? keyPath = builder.Configuration["Kestrel:Certificates:Default:KeyPath"];
-
-    if (!urls.Contains("https://", StringComparison.OrdinalIgnoreCase))
-    {
-        throw new InvalidOperationException(
-            "Fail-closed TLS boundary violation: TUM_REQUIRE_TLS=true requires an https:// binding in ASPNETCORE_URLS.");
-    }
-
-    if (string.IsNullOrWhiteSpace(certPath) || !File.Exists(certPath))
-    {
-        throw new InvalidOperationException(
-            $"Fail-closed TLS boundary violation: Server TLS certificate not found at '{certPath ?? "(unset)"}'. " +
-            "Generate certificates first with: docker compose -f generate-certs.yml run --rm cert-generator");
-    }
-
-    bool isPemCert = certPath.EndsWith(".pem", StringComparison.OrdinalIgnoreCase)
-        || certPath.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
-    if (isPemCert && (string.IsNullOrWhiteSpace(keyPath) || !File.Exists(keyPath)))
-    {
-        throw new InvalidOperationException(
-            $"Fail-closed TLS boundary violation: Server TLS private key not found at '{keyPath ?? "(unset)"}'.");
-    }
+    TlsBoundary.Validate(
+        TlsBoundary.ListeningUrls(builder.Configuration),
+        builder.Configuration["Kestrel:Certificates:Default:Path"],
+        builder.Configuration["Kestrel:Certificates:Default:KeyPath"]);
 }
 
 // Register Enterprise OpenSIEM Services & Infrastructure
@@ -67,7 +45,7 @@ var app = builder.Build();
 // Configure HTTP Middleware Pipeline & Endpoint Routing
 app.UseSiemPipeline();
 
-app.Run();
+await app.RunAsync();
 return 0;
 
 public partial class Program { }

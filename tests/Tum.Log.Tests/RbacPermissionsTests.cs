@@ -46,6 +46,10 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class RbacPermissionsTests
 {
+    private static readonly string[] NormalizeInputPermissions = ["SETTINGS:MANAGE", "radar:read", "radar:read"];
+    private static readonly string[] UnknownActionPermissions = ["unknown:action"];
+    private static readonly string[] AnalystMember = ["analyst"];
+    private static readonly string[] AdminMember = ["admin"];
     private sealed class InMemoryUsersControlPlaneHarness : IControlPlaneStore
     {
         private readonly Dictionary<string, ControlPlaneUserRecord> _users = new(StringComparer.OrdinalIgnoreCase);
@@ -60,6 +64,21 @@ public sealed class RbacPermissionsTests
 
         public IReadOnlyList<ControlPlaneUserRecord> LoadUsers() => _users.Values.ToList();
         public void UpsertUser(ControlPlaneUserRecord user) => _users[user.Username] = user;
+
+        /// <summary>Runs just before a conditional permissions update, to simulate another instance's write.</summary>
+        public Action<string>? BeforeConditionalUpdate { get; set; }
+
+        public bool TryUpdatePermissions(string username, IReadOnlyList<string> expected, IReadOnlyList<string> updated, DateTimeOffset updatedAtUtc)
+        {
+            BeforeConditionalUpdate?.Invoke(username);
+            if (!_users.TryGetValue(username, out var row) || !row.Permissions.SequenceEqual(expected))
+            {
+                return false;
+            }
+
+            _users[username] = row with { Permissions = updated.ToArray(), UpdatedAtUtc = updatedAtUtc };
+            return true;
+        }
         public bool DeleteUser(string username) => _users.Remove(username);
 
         public IReadOnlyList<ControlPlaneRevokedTokenRecord> LoadRevokedTokens(DateTimeOffset nowUtc)
@@ -154,14 +173,125 @@ public sealed class RbacPermissionsTests
     }
 
     [Fact]
-    public void SiemPermissions_Catalog_And_RoleTemplates_Should_Match_35_Canonical_Permissions()
+    public void A_Name_Recreated_During_The_Upgrade_Gets_A_New_Identity_And_Old_Tokens_Stop_Validating()
     {
-        Assert.Equal(35, SiemPermissions.AllCodes.Count);
-        Assert.Equal(35, SiemPermissions.Catalog.Count);
-        Assert.Equal(35, SiemPermissions.AllCodes.Distinct(StringComparer.Ordinal).Count());
+        byte[] key = RandomNumberGenerator.GetBytes(32);
+        var before = SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst].Where(c => c != SiemPermissions.HuntingRun && c != SiemPermissions.OtRead).ToArray();
+        ControlPlaneUserRecord Row(DateTimeOffset created, string[] permissions)
+        {
+            byte[] salt = RandomNumberGenerator.GetBytes(16);
+            return new ControlPlaneUserRecord
+            {
+                Username = "reused.name", Salt = salt, PasswordHash = Rfc2898DeriveBytes.Pbkdf2("ReusePass!2026", salt, 120_000, HashAlgorithmName.SHA256, 32),
+                FullName = "Reused", Role = AdminUserRoles.SocAnalyst, IsActive = true, Permissions = permissions,
+                CreatedAtUtc = created, UpdatedAtUtc = created
+            };
+        }
 
-        Assert.Equal(35, SiemPermissions.RoleTemplates[AdminUserRoles.Administrator].Count);
-        Assert.Equal(12, SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst].Count);
+        var harness = new InMemoryUsersControlPlaneHarness();
+        harness.UpsertUser(Row(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), before));
+        var replicaB = AuthService.CreateWithUsers(NullLogger<AuthService>.Instance, Array.Empty<AuthBootstrapUser>(), signingKey: key, controlPlaneStore: harness);
+        string oldToken = replicaB.Authenticate(new LoginRequest { Username = "reused.name", Password = "ReusePass!2026" })!.Token;
+
+        // Replica A starts its upgrade from the old row; meanwhile the name is deleted and recreated as a new account.
+        harness.UpsertUser(Row(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero), before));
+        harness.UpsertSettingJson("rbac.templates.version", "2", "test", DateTimeOffset.UtcNow);
+        var recreated = Row(new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero), before.Where(c => c != SiemPermissions.AgentsRead).ToArray());
+        harness.BeforeConditionalUpdate = name => harness.UpsertUser(recreated);
+        var replicaA = AuthService.CreateWithUsers(NullLogger<AuthService>.Instance, Array.Empty<AuthBootstrapUser>(), signingKey: key, controlPlaneStore: harness);
+
+        Assert.Null(replicaA.ValidateToken(oldToken));   // the deleted account's token does not carry over to the new one
+        var fresh = replicaA.Authenticate(new LoginRequest { Username = "reused.name", Password = "ReusePass!2026" });
+        Assert.NotNull(replicaA.ValidateToken(fresh!.Token));
+        Assert.DoesNotContain(SiemPermissions.AgentsRead, fresh.User.Permissions);
+    }
+
+    [Fact]
+    public void The_Postgres_Template_Upgrade_Runs_Once_And_Never_Overwrites_A_Concurrent_Change()
+    {
+        var analystBefore = SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst].Where(c => c != SiemPermissions.HuntingRun && c != SiemPermissions.OtRead).ToArray();
+        ControlPlaneUserRecord Row(string name, string[] permissions)
+        {
+            byte[] salt = RandomNumberGenerator.GetBytes(16);
+            return new ControlPlaneUserRecord
+            {
+                Username = name, Salt = salt, PasswordHash = Rfc2898DeriveBytes.Pbkdf2("UpgradePass!2026", salt, 120_000, HashAlgorithmName.SHA256, 32),
+                FullName = name, Role = AdminUserRoles.SocAnalyst, IsActive = true, Permissions = permissions,
+                CreatedAtUtc = DateTimeOffset.UtcNow, UpdatedAtUtc = DateTimeOffset.UtcNow
+            };
+        }
+
+        var harness = new InMemoryUsersControlPlaneHarness();
+        harness.UpsertUser(Row("old.analyst", analystBefore));
+        harness.UpsertUser(Row("raced.analyst", analystBefore));
+        harness.UpsertUser(Row("raced.second", analystBefore));
+        var revokedByOtherReplica = analystBefore.Where(c => c != SiemPermissions.AgentsRead).ToArray();
+        harness.BeforeConditionalUpdate = name =>
+        {
+            if (name is "raced.analyst" or "raced.second")
+            {
+                harness.UpsertUser(Row(name, revokedByOtherReplica));   // another instance saved a change meanwhile
+            }
+        };
+
+        var first = AuthService.CreateWithUsers(NullLogger<AuthService>.Instance, Array.Empty<AuthBootstrapUser>(), controlPlaneStore: harness);
+        var upgraded = first.Authenticate(new LoginRequest { Username = "old.analyst", Password = "UpgradePass!2026" });
+        Assert.Contains(SiemPermissions.HuntingRun, upgraded!.User.Permissions);
+        Assert.Contains(SiemPermissions.HuntingRun, harness.LoadUsers().Single(u => u.Username == "old.analyst").Permissions);
+        Assert.Contains(SiemPermissions.OtRead, upgraded!.User.Permissions);
+        Assert.Contains(SiemPermissions.OtRead, harness.LoadUsers().Single(u => u.Username == "old.analyst").Permissions);
+        Assert.Equal(revokedByOtherReplica, harness.LoadUsers().Single(u => u.Username == "raced.analyst").Permissions);   // not overwritten
+        // ...and this process authorizes from the row as it is now, so the other replica's revocation applies here too.
+        var raced = first.Authenticate(new LoginRequest { Username = "raced.analyst", Password = "UpgradePass!2026" });
+        Assert.DoesNotContain(SiemPermissions.AgentsRead, raced!.User.Permissions);
+        // A second conflict, changed only after the first was reconciled, is read afresh too.
+        var racedSecond = first.Authenticate(new LoginRequest { Username = "raced.second", Password = "UpgradePass!2026" });
+        Assert.DoesNotContain(SiemPermissions.AgentsRead, racedSecond!.User.Permissions);
+        Assert.Equal("4", harness.LoadSettingJson("rbac.templates.version")!.SettingValueJson);
+
+        // After the marker, an administrator's revocation of the new code is never undone by a reload.
+        harness.BeforeConditionalUpdate = null;
+        harness.UpsertUser(Row("old.analyst", analystBefore));
+        var second = AuthService.CreateWithUsers(NullLogger<AuthService>.Instance, Array.Empty<AuthBootstrapUser>(), controlPlaneStore: harness);
+        Assert.DoesNotContain(SiemPermissions.HuntingRun, second.Authenticate(new LoginRequest { Username = "old.analyst", Password = "UpgradePass!2026" })!.User.Permissions);
+        Assert.DoesNotContain(SiemPermissions.OtRead, second.Authenticate(new LoginRequest { Username = "old.analyst", Password = "UpgradePass!2026" })!.User.Permissions);
+    }
+
+    [Fact]
+    public void Accounts_Saved_With_The_Previous_Role_Template_Gain_Permissions_Added_Since_But_Custom_Lists_Do_Not()
+    {
+        var analystBefore = SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst].Where(c => c != SiemPermissions.HuntingRun && c != SiemPermissions.OtRead).ToList();
+        var promoted = SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.SocAnalyst, analystBefore, promotePreviousTemplate: true);
+        Assert.Contains(SiemPermissions.HuntingRun, promoted);
+        Assert.Contains(SiemPermissions.OtRead, promoted);
+
+        var adminBefore = SiemPermissions.RoleTemplates[AdminUserRoles.Administrator]
+            .Where(c => c != SiemPermissions.HuntingRun && c != SiemPermissions.OtRead && c != SiemPermissions.OtManage && c != SiemPermissions.PurpleOperate).ToList();
+        Assert.Equal(39, SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.Administrator, adminBefore, promotePreviousTemplate: true).Count);
+
+        // Saved at template version 3: only purple:operate (version 4) is added, and a v3 list missing an older code is custom.
+        var adminAtV3 = SiemPermissions.RoleTemplates[AdminUserRoles.Administrator].Where(c => c != SiemPermissions.PurpleOperate).ToList();
+        Assert.Contains(SiemPermissions.PurpleOperate, SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.Administrator, adminAtV3, promotePreviousTemplate: true, savedTemplateVersion: 3));
+        Assert.DoesNotContain(SiemPermissions.PurpleOperate, SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.Administrator, adminBefore, promotePreviousTemplate: true, savedTemplateVersion: 3));
+        Assert.DoesNotContain(SiemPermissions.PurpleOperate, SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst]);   // Administrator template only
+
+        var custom = analystBefore.Skip(1).ToList();   // an administrator trimmed this analyst's grants
+        Assert.Equal(custom.OrderBy(c => c), SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.SocAnalyst, custom, promotePreviousTemplate: true).OrderBy(c => c));
+
+        // Saved by this release (no promotion): an administrator's revocation of hunting:run or ot:read survives every reload.
+        Assert.DoesNotContain(SiemPermissions.HuntingRun, SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.SocAnalyst, analystBefore));
+        Assert.DoesNotContain(SiemPermissions.OtRead, SiemPermissions.ResolveEffectivePermissions(AdminUserRoles.SocAnalyst, analystBefore));
+    }
+
+    [Fact]
+    public void SiemPermissions_Catalog_And_RoleTemplates_Should_Match_39_Canonical_Permissions()
+    {
+        Assert.Equal(39, SiemPermissions.AllCodes.Count);
+        Assert.Equal(39, SiemPermissions.Catalog.Count);
+        Assert.Equal(39, SiemPermissions.AllCodes.Distinct(StringComparer.Ordinal).Count());
+
+        Assert.Equal(39, SiemPermissions.RoleTemplates[AdminUserRoles.Administrator].Count);
+        Assert.Equal(14, SiemPermissions.RoleTemplates[AdminUserRoles.SocAnalyst].Count);
         Assert.Equal(8, SiemPermissions.RoleTemplates[AdminUserRoles.ComplianceAuditor].Count);
 
         string[] expectedAuditor =
@@ -178,7 +308,7 @@ public sealed class RbacPermissionsTests
         Assert.Equal(expectedAuditor, SiemPermissions.RoleTemplates[AdminUserRoles.ComplianceAuditor]);
 
         Assert.True(SiemPermissions.TryNormalizePermissions(
-            new[] { "SETTINGS:MANAGE", "radar:read", "radar:read" },
+            NormalizeInputPermissions,
             out var normalized,
             out var invalid));
         Assert.Empty(invalid);
@@ -273,7 +403,7 @@ public sealed class RbacPermissionsTests
 
             var pgLegacyLogin = pgAuth.Authenticate(new LoginRequest { Username = "pg.legacy.admin", Password = "LegacyPass!2026" });
             Assert.NotNull(pgLegacyLogin);
-            Assert.Equal(35, pgLegacyLogin!.User.Permissions.Count);
+            Assert.Equal(39, pgLegacyLogin!.User.Permissions.Count);
 
             var (_, pgCreateErr) = pgAuth.CreateUser(new CreateUserRequest
             {
@@ -330,7 +460,7 @@ public sealed class RbacPermissionsTests
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/logs/live")).StatusCode);
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/logs/query")).StatusCode);
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/v1/receipts/root")).StatusCode);
-                Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/dataset/catalog")).StatusCode);
+                Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/dataset/catalog")).StatusCode);   // demo tools off by default
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/incidents")).StatusCode);
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/sigma/rules")).StatusCode);
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/posture/sca")).StatusCode);
@@ -348,7 +478,7 @@ public sealed class RbacPermissionsTests
                     SignatureHex = "0000"
                 })).StatusCode);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/dataset/load", new LoadDatasetRequest())).StatusCode);
-                Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/api/dataset/purge", null)).StatusCode);
+                Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/dataset/purge", null)).StatusCode);   // no purge endpoint
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/incidents", new CreateIncidentRequest { Title = "T", Severity = "High" })).StatusCode);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PatchAsJsonAsync("/api/incidents/INC-1", new UpdateIncidentRequest { Status = "investigating" })).StatusCode);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.DeleteAsync("/api/incidents/INC-1")).StatusCode);
@@ -382,7 +512,7 @@ public sealed class RbacPermissionsTests
                 // 2. SOCAnalyst: operational read/triage; 403 on users/settings/alerts/rules:write/agents:manage/deployment/infra
                 // =============================================================
                 var analystLogin = await LoginAsAsync(client, "analyst", "RbacAnalyst!2026");
-                Assert.Equal(12, analystLogin.User.Permissions.Count);
+                Assert.Equal(14, analystLogin.User.Permissions.Count);
 
                 // Allowed
                 Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/dashboard/summary")).StatusCode);
@@ -416,7 +546,7 @@ public sealed class RbacPermissionsTests
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/infra/nodes/register", new HostNodeMetrics { NodeId = "n1" })).StatusCode);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/governor/status")).StatusCode);
                 Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync("/api/governor/configure", new ConfigureGovernorRequest())).StatusCode);
-                Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync("/api/dataset/purge", null)).StatusCode);
+                Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync("/api/dataset/purge", null)).StatusCode);   // no purge endpoint
             }
         }
         finally
@@ -443,14 +573,14 @@ public sealed class RbacPermissionsTests
             using (client)
             {
                 var adminLogin = await LoginAsAsync(client, "admin", "RbacAdmin!2026");
-                Assert.Equal(35, adminLogin.User.Permissions.Count);
+                Assert.Equal(39, adminLogin.User.Permissions.Count);
 
                 // 1. GET /api/users/permissions returns catalog + role templates
                 var catalogResp = await client.GetAsync("/api/users/permissions");
                 Assert.Equal(HttpStatusCode.OK, catalogResp.StatusCode);
                 var catalog = await catalogResp.Content.ReadFromJsonAsync<PermissionCatalogResponse>();
                 Assert.NotNull(catalog);
-                Assert.Equal(35, catalog!.Permissions.Count);
+                Assert.Equal(39, catalog!.Permissions.Count);
                 Assert.Equal(3, catalog.RoleTemplates.Count);
 
                 // 2. Creating a user with an invalid permission code fails closed with 400 Bad Request
@@ -467,7 +597,7 @@ public sealed class RbacPermissionsTests
                 // 3. Updating a user with an invalid permission code fails closed with 400 Bad Request
                 var invalidUpdateResp = await client.PutAsJsonAsync("/api/users/auditor", new UpdateUserRequest
                 {
-                    Permissions = new[] { "unknown:action" }
+                    Permissions = UnknownActionPermissions
                 });
                 Assert.Equal(HttpStatusCode.BadRequest, invalidUpdateResp.StatusCode);
 
@@ -565,7 +695,7 @@ public sealed class RbacPermissionsTests
                     Name = "SOC Tier-2 Audit",
                     Description = "Extended audit and deployment view for tier-2 responders",
                     Permissions = new[] { SiemPermissions.AuditRead, SiemPermissions.DeploymentRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
                 var created = await createResp.Content.ReadFromJsonAsync<PermissionGroupDto>();
@@ -586,7 +716,7 @@ public sealed class RbacPermissionsTests
                     Name = "SOC Tier-2 Audit Updated",
                     Description = "Auditing + System read-only view",
                     Permissions = new[] { SiemPermissions.AuditRead, SiemPermissions.SettingsRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
 
@@ -620,7 +750,7 @@ public sealed class RbacPermissionsTests
                 {
                     Name = "User Directory ReadOnly",
                     Permissions = new[] { SiemPermissions.UsersRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.Created, userReadGroup.StatusCode);
                 var readGrpDto = await userReadGroup.Content.ReadFromJsonAsync<PermissionGroupDto>();
@@ -721,7 +851,7 @@ public sealed class RbacPermissionsTests
                 GroupId = "mgr-group",
                 Name = "Managers Group",
                 Permissions = new[] { SiemPermissions.UsersManage, SiemPermissions.GroupsManage, SiemPermissions.UsersRead },
-                MemberUsernames = new[] { "admin" }
+                MemberUsernames = AdminMember
             }, "admin");
             Assert.Null(mgrGrpErr);
 
@@ -779,7 +909,7 @@ public sealed class RbacPermissionsTests
                     name = "BOM Audit",
                     description = "Loaded from UTF-8 BOM JSON",
                     permissions = new[] { SiemPermissions.AuditRead },
-                    memberUsernames = new[] { "analyst" },
+                    memberUsernames = AnalystMember,
                     createdAtUtc = DateTimeOffset.UtcNow,
                     updatedAtUtc = DateTimeOffset.UtcNow
                 }
@@ -811,7 +941,7 @@ public sealed class RbacPermissionsTests
                 GroupId = "ops-group",
                 Name = "Ops Group",
                 Permissions = new[] { SiemPermissions.AlertsRead },
-                MemberUsernames = new[] { "analyst" }
+                MemberUsernames = AnalystMember
             }, "admin");
             Assert.Null(grpErr);
 
@@ -850,7 +980,7 @@ public sealed class RbacPermissionsTests
             GroupId = "super-group",
             Name = "Super Group",
             Permissions = new[] { SiemPermissions.SettingsManage },
-            MemberUsernames = new[] { "admin" }
+            MemberUsernames = AdminMember
         }, "admin");
         Assert.Null(adminGrpErr);
 
@@ -875,7 +1005,7 @@ public sealed class RbacPermissionsTests
             GroupId = "non-admin-grp-with-admin",
             Name = "Non Admin Grp With Admin",
             Permissions = new[] { SiemPermissions.LogsRead },
-            MemberUsernames = new[] { "admin" }
+            MemberUsernames = AdminMember
         }, "delegated");
         Assert.Contains("Privilege escalation blocked", adminMemberGrpErr!, StringComparison.OrdinalIgnoreCase);
 

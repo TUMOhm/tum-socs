@@ -89,6 +89,9 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
             }
         }
 
+        /// <summary>Maximum number of events accepted in a single batch operation.</summary>
+        public const int MaxBatchSize = 100_000;
+
         /// <inheritdoc />
         public async Task<int> IngestBatchAsync(IReadOnlyList<TumLogEntry> batch, CancellationToken cancellationToken = default)
         {
@@ -97,6 +100,12 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
             if (batch == null || batch.Count == 0 || !_options.IsEnabled)
             {
                 return 0;
+            }
+
+            if (batch.Count > MaxBatchSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(batch), batch.Count,
+                    $"Batch size {batch.Count} exceeds maximum allowed ({MaxBatchSize}).");
             }
 
             if (_options.CustomCommandExecutor != null)
@@ -136,8 +145,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                 return;
             }
 
-            ValidateTableName();
-            string sql = $"DELETE FROM {_options.TableName}";
+            string sql = GetTruncateSql();
             if (_options.CustomCommandExecutor != null)
             {
                 await _options.CustomCommandExecutor(sql, cancellationToken).ConfigureAwait(false);
@@ -201,12 +209,20 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
         /// <returns>SQL INSERT statement.</returns>
         public string FormatBatchInsertSql(IReadOnlyList<TumLogEntry> batch)
         {
+            ArgumentNullException.ThrowIfNull(batch);
+            int count = batch.Count;
+            if (count > MaxBatchSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(batch), count,
+                    $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
+            }
+
             ValidateTableName();
 
-            var sb = new StringBuilder(batch.Count * 256);
+            var sb = new StringBuilder(count * 256);
             sb.Append($"INSERT OR IGNORE INTO {_options.TableName} VALUES ");
 
-            for (int i = 0; i < batch.Count; i++)
+            for (int i = 0; i < count; i++)
             {
                 if (i > 0)
                 {
@@ -294,7 +310,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
             }
             catch
             {
-                connection.Dispose();
+                await connection.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
         }
@@ -308,22 +324,19 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                 throw new InvalidOperationException("Native DuckDB connection is not initialized.");
             }
 
-            using var transaction = _connection.BeginTransaction();
+            int count = batch.Count;
+            if (count > MaxBatchSize)
+            {
+                throw new ArgumentOutOfRangeException(nameof(batch), count,
+                    $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
+            }
+
+            await using var transaction = await _connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 using var command = _connection.CreateCommand();
                 command.Transaction = transaction;
-                command.CommandText = $@"INSERT OR IGNORE INTO {_options.TableName} (
-    log_id, timestamp, event_name, category, severity, application_name, environment,
-    user_id, client_ip, request_path, http_method, status_code, execution_duration_ms,
-    payload_sanitized, pii_redacted_count, tamper_proof_hash, previous_entry_hash,
-    merkle_root, correlation_id, standard_action, defense_mode, compliance_flags
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7,
-    $8, $9, $10, $11, $12, $13,
-    $14, $15, $16, $17,
-    $18, $19, $20, $21, $22
-);";
+                command.CommandText = GetParameterizedInsertSql();
 
                 var pLogId = new DuckDBParameter();
                 var pTimestamp = new DuckDBParameter();
@@ -372,7 +385,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                 command.Parameters.Add(pComplianceFlags);
 
                 int inserted = 0;
-                for (int i = 0; i < batch.Count; i++)
+                for (int i = 0; i < count; i++)
                 {
                     var e = batch[i];
                     pLogId.Value = e.LogId ?? string.Empty;
@@ -402,14 +415,14 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                     inserted++;
                 }
 
-                transaction.Commit();
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 return inserted;
             }
             catch
             {
                 try
                 {
-                    transaction.Rollback();
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -428,6 +441,28 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                 throw new InvalidOperationException(
                     "DuckDB operation failed closed: DatabasePath must be configured when CustomCommandExecutor is not set.");
             }
+        }
+
+        private string GetTruncateSql()
+        {
+            ValidateTableName();
+            return $"DELETE FROM {_options.TableName}";
+        }
+
+        private string GetParameterizedInsertSql()
+        {
+            ValidateTableName();
+            return $@"INSERT OR IGNORE INTO {_options.TableName} (
+    log_id, timestamp, event_name, category, severity, application_name, environment,
+    user_id, client_ip, request_path, http_method, status_code, execution_duration_ms,
+    payload_sanitized, pii_redacted_count, tamper_proof_hash, previous_entry_hash,
+    merkle_root, correlation_id, standard_action, defense_mode, compliance_flags
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, $10, $11, $12, $13,
+    $14, $15, $16, $17,
+    $18, $19, $20, $21, $22
+);";
         }
 
         private void ValidateTableName()

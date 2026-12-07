@@ -1,0 +1,23 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: AI Agent Invoked A Tool Outside Its Allowlist
+id: 7b2e9c41-3d5a-4f86-b0c2-9e1a4d7f3c18
+status: experimental
+description: An LLM gateway or agent runtime reports a tool call the agent was not authorized for (OCSF tool.authorized=false), the typical effect of indirect prompt injection steering an agent's tools.
+level: high
+tags:
+    - attack.execution
+    - attack.t1698
+    - owasp.llm06
+logsource:
+    category: agentic_runtime
+    product: tumlog
+detection:
+    selection:
+        EventName: 'AI.TOOL_CALL'
+        PayloadSanitized|contains: 'authorized=false'
+    condition: selection
+falsepositives:
+    - A newly added tool not yet on the agent's allowlist

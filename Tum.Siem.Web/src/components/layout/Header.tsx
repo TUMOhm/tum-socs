@@ -14,12 +14,14 @@ import {
   ChevronDown,
   Wrench,
   Compass,
+  Search,
 } from 'lucide-react';
 import type { ActiveTab } from './Sidebar';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { translations, type Language } from '../../i18n/translations';
 import { hasAnyPermission, hasPermission, PERMISSIONS } from '../../utils/permissions';
+import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
 
 interface HeaderProps {
   activeTab: ActiveTab;
@@ -37,6 +39,7 @@ interface HeaderProps {
   lang: Language;
   onLanguageChange: (lang: Language) => void;
   onToggleMobileMenu?: () => void;
+  onOpenCommandPalette?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -55,6 +58,7 @@ export const Header: React.FC<HeaderProps> = ({
   lang,
   onLanguageChange,
   onToggleMobileMenu,
+  onOpenCommandPalette,
 }) => {
   const [currentTime, setCurrentTime] = useState<string>(
     () => new Date().toISOString().substring(11, 19) + ' UTC'
@@ -63,8 +67,10 @@ export const Header: React.FC<HeaderProps> = ({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const t = translations[lang];
 
-  const canIngestLogs = hasPermission(user, PERMISSIONS.LOGS_INGEST);
-  const canOperateInfra = hasPermission(user, PERMISSIONS.INFRA_OPERATE);
+  // Demo and lab tools only when the server enables them (Siem:EnableDemoTools); never on a production node.
+  const demoTools = status?.demoToolsEnabled === true;
+  const canIngestLogs = demoTools && hasPermission(user, PERMISSIONS.LOGS_INGEST);
+  const canOperateInfra = demoTools && hasPermission(user, PERMISSIONS.INFRA_OPERATE);
   const canReadCompliance = hasPermission(user, PERMISSIONS.COMPLIANCE_READ);
   const canTriggerScan = hasAnyPermission(user, [PERMISSIONS.RADAR_READ, PERMISSIONS.COMPLIANCE_READ]);
   const hasOperationsSection = canIngestLogs || canOperateInfra;
@@ -105,6 +111,7 @@ export const Header: React.FC<HeaderProps> = ({
     posture: t.postureTitle,
     agents: t.agentsTitle,
     fim: t.fimTitle,
+    ot: t.otTitle,
     ai: t.aiTitle,
     compliance: t.complianceTitle,
     audit: t.auditTitle,
@@ -139,6 +146,20 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Right: Calm Operator Controls */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            aria-label={lang === 'th' ? 'ค้นหาคำสั่ง (Ctrl+K)' : 'Command Palette (Ctrl+K)'}
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-xs bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden lg:inline">{lang === 'th' ? 'ค้นหา...' : 'Jump...'}</span>
+            <kbd className="px-1 py-0.5 text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-[2px]">
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
         <span className="hidden xl:inline-block text-xs font-tabular text-[var(--ink-muted)] mr-1">
           {currentTime}
         </span>
@@ -262,6 +283,11 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden sm:inline">{isScanning ? t.btnScanning : t.btnScan}</span>
           </button>
         )}
+
+        {/* Theme (Dark / Light / High contrast / System) */}
+        <div className="hidden md:block">
+          <ThemeSwitcher lang={lang} compact />
+        </div>
 
         {/* Language Toggle */}
         <div className="flex items-center bg-[var(--bg-well)] border border-[var(--border-hairline)] rounded-[3px] p-0.5">

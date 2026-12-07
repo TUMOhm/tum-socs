@@ -29,6 +29,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             if (Directory.Exists(_dir))
             {
                 try { Directory.Delete(_dir, true); } catch { }
@@ -60,6 +61,40 @@ namespace Tum.Trust.Security.Tests
                 .ToList();
             Assert.Equal(entries.Select(e => e.LogId), onDisk);               // chain order == arrival order
             Assert.True(await storage.VerifyChainIntegrityAsync());
+        }
+
+        /// <summary>Throws for one entry, as the real detector can on a timestamp the site offset cannot convert.</summary>
+        private sealed class ThrowingOtObserver(string badLogId) : Tum.Siem.Infrastructure.Detection.IOtDriftObserver
+        {
+            public System.Collections.Generic.IReadOnlyList<Tum.Siem.Domain.Entities.Detection.OtDriftAlert> Observe(TumLogEntry e)
+                => e.LogId == badLogId ? throw new ArgumentOutOfRangeException(nameof(e), "bad OT timestamp") : [];
+        }
+
+        [Fact]
+        public async Task An_Ot_Observation_Failure_Fails_Only_Its_Own_Entry()
+        {
+            var tumOptions = new TumLogOptions { StorageDirectory = _dir };
+            var storage = new TamperProofLogChain(tumOptions);
+            var pii = new TumPiiSanitizer();
+            var engine = new TumLogEngine(pii, new TumThreatDetector(), new OutboundLeakDetector(pii, tumOptions), storage,
+                new LogSinkDispatcher(tumOptions, storage), new EndpointRegistry(), tumOptions);
+            var sigma = new SigmaRuleEngine();
+            var pipeline = new EventIngestionPipeline(engine, sigma, new DynamicRiskEngine(),
+                new ThreatAnalyticsEngine(storage, sigma, null, tumOptions), new AlertDispatcher(Array.Empty<AlertChannelConfig>()),
+                Options.Create(new SiemServerOptions { StorageDirectory = _dir }), NullLogger<EventIngestionPipeline>.Instance,
+                otDrift: new ThrowingOtObserver("ot-1"));
+
+            var entries = Enumerable.Range(0, 3).Select(i => new TumLogEntry { LogId = $"ot-{i}", EventName = "SYSLOG.TEST" }).ToList();
+            var results = await pipeline.IngestBatchAsync(entries);
+
+            Assert.IsType<ArgumentOutOfRangeException>(results[1].Error);
+            Assert.Null(results[1].SealedEntry);                                // not sealed: a retry may append it
+            Assert.Null(results[0].Error);
+            Assert.Null(results[2].Error);
+            var onDisk = Directory.GetFiles(_dir, "tumlog_*.jsonl").SelectMany(File.ReadLines)
+                .Select(l => JsonSerializer.Deserialize(l, TumLogJsonSerializerContext.Default.TumLogEntry)!.LogId)
+                .ToList();
+            Assert.Equal(["ot-0", "ot-2"], onDisk);
         }
     }
 }

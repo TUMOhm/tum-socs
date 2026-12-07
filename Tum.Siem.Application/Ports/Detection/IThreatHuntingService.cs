@@ -22,7 +22,11 @@ public interface IThreatHuntingService
         int limit = 100,
         CancellationToken cancellationToken = default);
 
-    Task<MitreMatrixResponse> GetMitreMatrixAsync(CancellationToken cancellationToken = default);
+    /// <param name="hours">Count hits only in this many hours (within the newest ledger entries); null = all of them.</param>
+    Task<MitreMatrixResponse> GetMitreMatrixAsync(int? hours = null, CancellationToken cancellationToken = default);
+
+    /// <summary>The recent events that matched a rule mapped to the technique, newest first.</summary>
+    Task<IReadOnlyList<MitreTechniqueHitDto>> GetMitreTechniqueHitsAsync(string techniqueId, int? hours = null, int limit = 50, CancellationToken cancellationToken = default);
 
     Task<MalwareDetectionSummaryResponse> GetMalwareSummaryAsync(
         int limit = 100,

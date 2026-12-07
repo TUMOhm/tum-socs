@@ -117,4 +117,23 @@ public class DeploymentGeneratorTests
         var presetsOk = Assert.IsType<OkObjectResult>(presetsResult);
         Assert.NotNull(presetsOk.Value);
     }
+
+    [Fact]
+    public void GenerateBundle_Should_Use_Global_Defaults_And_Externalize_TimeZone()
+    {
+        var defaultBundle = _service.GenerateBundle(new DeploymentConfigDto { Tier = ArchitectureTier.SingleNodeLab });
+        var defaultCompose = Assert.Single(defaultBundle.Files, f => f.Path == "docker-compose.yml").Content;
+        Assert.Contains("TUM_NTP_SERVER_HOST=pool.ntp.org", defaultCompose, StringComparison.Ordinal);
+        Assert.Contains("TZ=UTC", defaultCompose, StringComparison.Ordinal);
+
+        var customBundle = _service.GenerateBundle(new DeploymentConfigDto
+        {
+            Tier = ArchitectureTier.EnterpriseCluster,
+            NtpServerHost = "0.pool.ntp.org,1.pool.ntp.org",
+            TimeZone = "Europe/Berlin"
+        });
+        var customCompose = Assert.Single(customBundle.Files, f => f.Path == "docker-compose.enterprise.yml").Content;
+        Assert.Contains("TUM_NTP_SERVER_HOST=0.pool.ntp.org,1.pool.ntp.org", customCompose, StringComparison.Ordinal);
+        Assert.Contains("TZ=Europe/Berlin", customCompose, StringComparison.Ordinal);
+    }
 }

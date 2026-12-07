@@ -22,6 +22,7 @@ using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Identity;
+using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Operations;
 
@@ -34,7 +35,7 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
     private const string StoreFileName = "cloud_connectors_config.json";
     public const string HttpClientName = "CloudConnectors";
 
-    private sealed class PersistedConnectorConfig
+    internal sealed class PersistedConnectorConfig
     {
         public string ConnectorId { get; set; } = string.Empty;
         public string DisplayName { get; set; } = string.Empty;
@@ -491,7 +492,7 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
         try
         {
             string json = File.ReadAllText(_storePath, Encoding.UTF8);
-            var loaded = JsonSerializer.Deserialize<Dictionary<string, PersistedConnectorConfig>>(json, JsonOptions);
+            var loaded = AotJson.Deserialize<Dictionary<string, PersistedConnectorConfig>>(json, JsonOptions);
             if (loaded == null) return;
             foreach (var kvp in loaded)
             {
@@ -509,7 +510,7 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
         string tmp = $"{_storePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(_configs, JsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(AotJson.Serialize(_configs, JsonOptions));
             using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 fs.Write(bytes, 0, bytes.Length);

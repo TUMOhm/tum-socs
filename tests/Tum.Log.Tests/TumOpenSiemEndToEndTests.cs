@@ -182,7 +182,7 @@ namespace Tum.Trust.Security.Tests
                 Assert.True(complianceAudit.ThaiPdpaCompliant);
                 Assert.False(complianceAudit.Iso27001Compliant);
                 Assert.False(complianceAudit.NtpStratum1Synchronized);
-                Assert.Equal("time.navy.mi.th", complianceAudit.NtpServerHost);
+                Assert.Equal("pool.ntp.org", complianceAudit.NtpServerHost);
                 Assert.NotEmpty(complianceAudit.ImmutableWormChainHead);
                 Assert.NotEmpty(complianceAudit.GlobalMerkleRoot);
             }

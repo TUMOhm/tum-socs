@@ -12,13 +12,21 @@ namespace Tum.Siem.Infrastructure.Operations;
 
 public sealed class InfraOrchestratorService : IInfraOrchestratorService
 {
-    private static readonly IReadOnlySet<string> AllowlistedDiagnostics = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> AllowlistedDiagnostics = new(StringComparer.OrdinalIgnoreCase)
     {
         "uptime",
         "disk-usage",
         "network-stats",
         "process-info"
     };
+
+    private readonly AwsEc2FleetProvisioner? _ec2;
+
+    /// <param name="ec2">Null when Siem:Infra:AwsEc2 is off: EC2 requests then fail closed without touching AWS.</param>
+    public InfraOrchestratorService(AwsEc2FleetProvisioner? ec2 = null)
+    {
+        _ec2 = ec2;
+    }
 
     public Task<CloudScaleResult> ScaleAsync(CloudScaleRequest request, CancellationToken cancellationToken = default)
     {
@@ -56,6 +64,9 @@ public sealed class InfraOrchestratorService : IInfraOrchestratorService
                 });
             }
 
+            case CloudProviderType.AwsEc2 when _ec2 != null:
+                return ScaleEc2Async(request, cancellationToken);
+
             case CloudProviderType.AwsEc2:
             {
                 return Task.FromResult(new CloudScaleResult
@@ -65,8 +76,8 @@ public sealed class InfraOrchestratorService : IInfraOrchestratorService
                     TargetName = request.TargetDeploymentName,
                     PreviousReplicas = 0,
                     CurrentReplicas = 0,
-                    Message = "AWS EC2 SDK integration is not configured/implemented in this build. No cloud mutation was executed.",
-                    ProviderAttribution = "[UNIMPLEMENTED_AWS_EC2_SDK]"
+                    Message = "AWS EC2 provisioning is not configured (Siem:Infra:AwsEc2:Enabled with ImageId or LaunchTemplateId). No cloud mutation was executed.",
+                    ProviderAttribution = "[OFFLINE_UNCONFIGURED_AWS_EC2]"
                 });
             }
 
@@ -83,6 +94,39 @@ public sealed class InfraOrchestratorService : IInfraOrchestratorService
                     ProviderAttribution = "[UNSUPPORTED_PROVIDER]"
                 });
             }
+        }
+    }
+
+    private async Task<CloudScaleResult> ScaleEc2Async(CloudScaleRequest request, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _ec2!.ScaleAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Amazon.Runtime.AmazonServiceException ex)
+        {
+            // AWS said no (permissions, quota, bad AMI): report it; part of a launch may still have happened.
+            return new CloudScaleResult
+            {
+                Success = false,
+                Provider = CloudProviderType.AwsEc2,
+                TargetName = request.TargetDeploymentName,
+                Message = $"AWS EC2 rejected the request: {ex.ErrorCode} {ex.Message}",
+                ProviderAttribution = "[AWS_EC2_ERROR]"
+            };
+        }
+        catch (Exception ex) when (ex is Amazon.Runtime.AmazonClientException or HttpRequestException or IOException
+            || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            // EC2 never answered (DNS, refused connection, SDK timeout). The caller's own cancellation still propagates.
+            return new CloudScaleResult
+            {
+                Success = false,
+                Provider = CloudProviderType.AwsEc2,
+                TargetName = request.TargetDeploymentName,
+                Message = $"AWS EC2 could not be reached: {ex.GetType().Name}: {ex.Message}",
+                ProviderAttribution = "[AWS_EC2_ERROR]"
+            };
         }
     }
 

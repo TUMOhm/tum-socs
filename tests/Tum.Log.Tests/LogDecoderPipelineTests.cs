@@ -46,15 +46,20 @@ namespace Tum.Trust.Security.Tests
         private readonly LogDecoderPipeline _pipeline = LogDecoderPipeline.CreateDefault();
 
         [Fact]
-        public void CreateDefault_Should_Register_All_Five_Decoders_In_Priority_Order()
+        public void CreateDefault_Should_Register_All_Ten_Decoders_In_Priority_Order()
         {
             var decoders = _pipeline.RegisteredDecoders;
-            Assert.Equal(5, decoders.Count);
+            Assert.Equal(10, decoders.Count);
             Assert.Equal(nameof(WindowsEventXmlDecoder), decoders[0].Name);
-            Assert.Equal(nameof(NginxAccessLogDecoder), decoders[1].Name);
-            Assert.Equal(nameof(OpenSshAuthLogDecoder), decoders[2].Name);
-            Assert.Equal(nameof(FirewallLogDecoder), decoders[3].Name);
-            Assert.Equal(nameof(SyslogRfcDecoder), decoders[4].Name);
+            Assert.Equal(nameof(OtProtocolLogDecoder), decoders[1].Name);
+            Assert.Equal(nameof(OcsfAiTelemetryDecoder), decoders[2].Name);
+            Assert.Equal(nameof(NginxAccessLogDecoder), decoders[3].Name);
+            Assert.Equal(nameof(JavaSpringLogDecoder), decoders[4].Name);
+            Assert.Equal(nameof(PhpFpmErrorLogDecoder), decoders[5].Name);
+            Assert.Equal(nameof(AuditdExecDecoder), decoders[6].Name);
+            Assert.Equal(nameof(OpenSshAuthLogDecoder), decoders[7].Name);
+            Assert.Equal(nameof(FirewallLogDecoder), decoders[8].Name);
+            Assert.Equal(nameof(SyslogRfcDecoder), decoders[9].Name);
 
             for (int i = 1; i < decoders.Count; i++)
             {
@@ -498,7 +503,7 @@ namespace Tum.Trust.Security.Tests
                 // 1. GET /api/decoders
                 var invResult = Assert.IsType<OkObjectResult>(controller.GetDecoders());
                 var inv = Assert.IsType<DecoderInventoryResponse>(invResult.Value);
-                Assert.Equal(5, inv.TotalDecoders);
+                Assert.Equal(10, inv.TotalDecoders);
                 Assert.Equal(DecodersController.MaxBatchSize, inv.MaxBatchSize);
 
                 // 2. POST /api/decoders/parse (dry-run PII-sanitized preview; must NOT write to WORM)
@@ -613,7 +618,7 @@ namespace Tum.Trust.Security.Tests
                 Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
                 var inv = await listResp.Content.ReadFromJsonAsync<DecoderInventoryResponse>();
                 Assert.NotNull(inv);
-                Assert.Equal(5, inv!.TotalDecoders);
+                Assert.Equal(10, inv!.TotalDecoders);
 
                 // POST /api/decoders/ingest with Nginx SQLi log
                 var ingestHttpResp = await client.PostAsJsonAsync("/api/decoders/ingest", new IngestRawLogsRequest

@@ -35,10 +35,7 @@ namespace Tum.Log
             this IServiceCollection services,
             Action<TumLogOptions>? configure = null)
         {
-            if (services is null)
-            {
-                throw new ArgumentNullException(nameof(services));
-            }
+            ArgumentNullException.ThrowIfNull(services);
 
             var options = new TumLogOptions();
             configure?.Invoke(options);

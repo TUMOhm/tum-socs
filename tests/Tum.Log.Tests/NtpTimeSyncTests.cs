@@ -122,6 +122,19 @@ public sealed class NtpTimeSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task Pool_Falls_Back_To_Next_Reachable_Host_And_Reports_Responding_Server()
+    {
+        var serve = ServeOnceAsync(TimeSpan.Zero, stratum: 2);
+        // 0.0.0.0 is unroutable/fails fast; 127.0.0.1 answers on Port.
+        var result = await new NtpTimeSyncService("0.0.0.0, 127.0.0.1", Port, timeout: TimeSpan.FromSeconds(1)).CheckOnceAsync();
+        await serve;
+
+        Assert.True(result.Synchronized, result.Error);
+        Assert.Equal("127.0.0.1", result.Server);
+        Assert.Equal(2, result.Stratum);
+    }
+
+    [Fact]
     public void Ntp_Timestamps_Round_Trip()
     {
         var now = new DateTimeOffset(2026, 11, 29, 7, 30, 15, 250, TimeSpan.Zero);

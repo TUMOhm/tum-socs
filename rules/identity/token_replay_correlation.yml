@@ -1,0 +1,26 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: Session Token Replayed From Several Addresses
+id: 6d0e2f4a-8b1c-4d3e-a5f7-6b8d0f2a4c56
+status: experimental
+description: One identity's session or access token used from three or more distinct client addresses within ten minutes, the impossible-session-binding pattern of a stolen token being replayed.
+level: high
+tags:
+    - attack.defense_evasion
+    - attack.t1550.004
+    - identity.token_replay
+correlation:
+    type: value_count
+    rules:
+        - 3a9c5e7d-2b4f-4a6c-8e0d-4f6a8c0e2b34
+    group-by:
+        - UserId
+    field: ClientIp
+    timespan: 10m
+    condition:
+        gte: 3
+    generate: true
+falsepositives:
+    - Mobile users roaming between networks; corporate egress pools with several public addresses

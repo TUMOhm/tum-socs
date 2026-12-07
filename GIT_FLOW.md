@@ -52,12 +52,12 @@ git checkout -b feature/TS-<id>-<short-description>
 
 ### Public GitHub vs. Internal Jira (`TS`) Dual-Tracking
 
-This repository enforces strict separation between public open-source collaboration on GitHub and internal engineering tracking in Jira (`TS` project, replacing legacy `SCRUM` for SOC):
+This repository enforces clean separation between public open-source collaboration on GitHub and internal engineering tracking in Jira (`TS` project, replacing legacy `SCRUM` for SOC):
 
 - **External / Open-Source Contributors (GitHub-Only):** Work strictly in **GitHub** (`Issues` + `Pull Requests` targeting `develop`). External contributors **never** need Jira access or a Jira account, and must **not** be required to put Jira keys in branch names, commit messages, or PR descriptions. Accepted branch names include `feature/gh-<issue>-<desc>`, `feature/<short-desc>`, `fix/gh-<issue>-<desc>`, `fix/<short-desc>`, and `docs/<short-desc>`.
-- **Issue Granularity:** GitHub Issues are opened for **epic-level or community-ready work** (`bug_report`, `feature_request`, `sigma_rule_submission`). Internal implementation subtasks remain in Jira unless explicitly broken out onto GitHub with `help wanted` or `good first issue`.
+- **Issue Granularity:** GitHub Issues track public bugs, epic-level features, and community-ready work (`bug_report`, `feature_request`, `sigma_rule_submission`, `help wanted`, `good first issue`), linked via `Fixes #<issue>` in PRs targeting `develop`. Internal implementation subtasks remain in Jira.
 - **Internal Maintainer / `Jira PM` Dual-Tracking:** Internal Jira (`TS-*`) tracks internal epics, subtasks, and EI-VS `DoA Level 2` review gates (`doa:level-2`). Maintainers and `Jira PM` link **public GitHub Issue/PR URLs inside `TS-*` Jira tickets** (one-way reference from internal Jira to public GitHub).
-- **Confidentiality & Sanitization:** Public GitHub Issues, PR descriptions, comments, and commits MUST NEVER leak private Jira URLs, internal security findings, credentials, PII, or internal-only governance chatter. Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+- **Confidentiality & Sanitization:** Public GitHub Issues, PR descriptions, comments, docs, and commits MUST NEVER leak private tracker URLs, confidential headers, internal security findings, credentials, PII, or internal-only governance chatter (checked in CI by `scripts/check-leakage.py`). Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for the full contributor and maintainer/agent tracking contract.
 

@@ -59,7 +59,7 @@ flowchart TD
 
     subgraph DetectionIntelligence["Analytics & Threat Detection"]
         R1["Sigma Rule Engine (20 Baseline Rules)"]
-        R2["MITRE ATT&CK 14-Tactic Hunting"]
+        R2["MITRE ATT&CK 15-Tactic Hunting"]
         R3["Alert Dispatch & Incident Workflow"]
     end
 

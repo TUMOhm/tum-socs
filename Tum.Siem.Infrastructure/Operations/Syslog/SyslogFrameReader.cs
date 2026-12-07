@@ -101,7 +101,19 @@ public static class SyslogFrameReader
 
     /// <summary>Normalizes one syslog message: UTF-8, without trailing CR/LF/NUL.</summary>
     public static string Decode(ReadOnlySequence<byte> bytes)
-        => Encoding.UTF8.GetString(bytes).TrimEnd('\r', '\n', '\0');
+        => bytes.IsSingleSegment ? Decode(bytes.FirstSpan) : Encoding.UTF8.GetString(bytes).TrimEnd('\r', '\n', '\0');
+
+    /// <summary>Normalizes one contiguous syslog payload: trims trailing CR/LF/NUL bytes before UTF-8 decoding.</summary>
+    public static string Decode(ReadOnlySpan<byte> bytes)
+    {
+        int end = bytes.Length;
+        while (end > 0 && bytes[end - 1] is (byte)'\r' or (byte)'\n' or 0)
+        {
+            end--;
+        }
+
+        return end == 0 ? string.Empty : Encoding.UTF8.GetString(bytes[..end]);
+    }
 
     private static SyslogFrameStatus TryReadOctetCounted(
         ref SequenceReader<byte> reader,

@@ -49,12 +49,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         public async Task<LedgerReadResult> ReadAsync(LedgerPosition? from, int maxEntries, CancellationToken cancellationToken = default)
         {
-            if (maxEntries < 1) throw new ArgumentOutOfRangeException(nameof(maxEntries));
+            ArgumentOutOfRangeException.ThrowIfLessThan(maxEntries, 1);
 
             var files = Directory.Exists(_directory)
                 ? Directory.GetFiles(_directory, FilePattern)
                     .Select(f => Path.GetFileName(f)!)
-                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(f => f, LedgerFileOrder.Comparer)
                     .ToList()
                 : new List<string>();
 
@@ -109,6 +109,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return new LedgerReadResult(entries, position, skipped);
         }
 
+        /// <param name="files">The ordered list of ledger file names.</param>
+        /// <param name="from">The optional ledger position to resume from.</param>
         /// <param name="resumesInFile">True when the checkpointed file still exists, so its offset must be validated.</param>
         private static int StartIndex(List<string> files, LedgerPosition? from, out bool resumesInFile)
         {
@@ -126,7 +128,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             // Checkpointed file is gone (retention/purge): continue with the first later file.
-            int later = files.FindIndex(f => string.Compare(f, from.FileName, StringComparison.OrdinalIgnoreCase) > 0);
+            int later = files.FindIndex(f => LedgerFileOrder.Comparer.Compare(f, from.FileName) > 0);
             return later >= 0 ? later : files.Count;
         }
 

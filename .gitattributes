@@ -1,3 +1,6 @@
 # GitHub Linguist language overrides
 *.html linguist-documentation=true
 docs/* linguist-documentation=true
+
+# Shell scripts run in Linux containers (some are bind-mounted from a Windows checkout): keep LF.
+*.sh text eol=lf

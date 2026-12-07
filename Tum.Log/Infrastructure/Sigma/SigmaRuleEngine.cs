@@ -29,12 +29,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         private readonly List<CompiledSigmaRule> _rules = new();
-        private readonly Dictionary<string, List<CompiledSigmaRule>> _indexedCategoryRules = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<CompiledSigmaRule> _universalRules = new();
+        private volatile CompiledSigmaRule[] _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
         private readonly object _lock = new();
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaCorrelationEngine _correlations = new();
         private volatile Dictionary<string, string> _aliasMap = new(StringComparer.OrdinalIgnoreCase);
+
+        private static readonly MethodInfo AttributeGetMethod = typeof(TumLogAttributes).GetMethod(nameof(TumLogAttributes.Get))!;
 
         private static readonly MethodInfo StringContainsMethod = typeof(string).GetMethod(
             nameof(string.Contains),
@@ -86,6 +87,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 int removed = _rules.RemoveAll(r =>
                     string.Equals(r.Rule.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
+                if (removed > 0)
+                {
+                    _rulesSnapshot = _rules.ToArray();
+                }
                 var aliasMap = BuildAliasMapUnderLock();
                 if (_correlations.Remove(trimmedId, aliasMap))
                 {
@@ -94,7 +99,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 if (removed > 0)
                 {
-                    RebuildIndicesUnderLock();
                     _correlations.RefreshSuppression(aliasMap);
                     _logger.LogInformation("Removed Sigma rule '{RuleId}' (remaining active: {Count})", SanitizeForLog(trimmedId), _rules.Count(r => r.Rule.Enabled));
                     return true;
@@ -134,7 +138,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
 
                 target.Rule.Enabled = enabled;
-                RebuildIndicesUnderLock();
                 _logger.LogInformation(
                     "Set Sigma rule '{RuleId}' enabled={Enabled} (active: {ActiveCount}/{TotalCount})",
                     SanitizeForLog(trimmedId),
@@ -157,7 +160,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public void RegisterRule(SigmaRule rule)
         {
-            if (rule == null) throw new ArgumentNullException(nameof(rule));
+            ArgumentNullException.ThrowIfNull(rule);
 
             if (rule.Correlation != null)
             {
@@ -167,13 +170,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             try
             {
-                var evaluator = CompileRuleExpression(rule);
+                var evaluator = CompileEvasionResistant(rule);
                 if (evaluator == null)
                 {
                     lock (_lock)
                     {
                         _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                        RebuildIndicesUnderLock();
+                        _rulesSnapshot = _rules.ToArray();
                         _correlations.RefreshSuppression(BuildAliasMapUnderLock());
                     }
                     _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}) because it contains unmapped fields or invalid condition.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
@@ -186,7 +189,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     collidesWith = FindIdentifierCollisionUnderLock(rule);
                     _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
                     _rules.Add(new CompiledSigmaRule { Rule = rule, Evaluator = evaluator });
-                    RebuildIndicesUnderLock();
+                    _rulesSnapshot = _rules.ToArray();
                     var aliasMap = BuildAliasMapUnderLock();
                     _correlations.Remove(rule.Id, aliasMap);
                 }
@@ -213,7 +216,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                RebuildIndicesUnderLock();
+                _rulesSnapshot = _rules.ToArray();
                 var aliasMap = BuildAliasMapUnderLock();
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
@@ -254,7 +257,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public void RegisterRules(IEnumerable<SigmaRule> rules)
         {
-            if (rules == null) throw new ArgumentNullException(nameof(rules));
+            ArgumentNullException.ThrowIfNull(rules);
             foreach (var rule in rules)
             {
                 RegisterRule(rule);
@@ -291,62 +294,30 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
 
-            List<CompiledSigmaRule> candidates;
-            lock (_lock)
-            {
-                // In inverted index mode: if enabled rule set is small (<= 25), test enabled rules directly;
-                // otherwise partition by logsource/category to skip irrelevant rules.
-                var enabledRules = _rules.Where(r => r.Rule.Enabled).ToList();
-                if (enabledRules.Count <= 25)
-                {
-                    candidates = enabledRules;
-                }
-                else
-                {
-                    var candidateSet = new HashSet<CompiledSigmaRule>(_universalRules);
-                    var matchedCategories = ResolveTargetCategories(entry);
+            // Every enabled rule is tested using the lock-free snapshot (rebuilt on register/remove/clear).
+            // A category prefilter guessed from the entry (event name keywords) silently skipped rules once more
+            // than 25 were loaded: a missed detection, not an optimization.
+            // ponytail: linear in rule count; index on a real field (e.g. logsource) if thousands of rules load.
+            var candidates = _rulesSnapshot;
 
-                    foreach (var cat in matchedCategories)
-                    {
-                        if (_indexedCategoryRules.TryGetValue(cat, out var catRules))
-                        {
-                            foreach (var r in catRules) candidateSet.Add(r);
-                        }
-                    }
-
-                    // Anti-Bypass Guard: If payload contains signatures crossing domains
-                    // (e.g. web SQLi/traversal or shell command in a disguised audit log),
-                    // pull in relevant rule buckets defensively.
-                    if (ContainsEvasiveSignatures(entry))
-                    {
-                        if (_indexedCategoryRules.TryGetValue("webserver", out var webRules))
-                        {
-                            foreach (var r in webRules) candidateSet.Add(r);
-                        }
-                        if (_indexedCategoryRules.TryGetValue("process_creation", out var procRules))
-                        {
-                            foreach (var r in procRules) candidateSet.Add(r);
-                        }
-                        if (_indexedCategoryRules.TryGetValue("ai_workload", out var aiRules))
-                        {
-                            foreach (var r in aiRules) candidateSet.Add(r);
-                        }
-                    }
-
-                    candidates = new List<CompiledSigmaRule>(candidateSet);
-                }
-            }
-
-            var matchedEntries = new List<(SigmaRule Rule, SigmaMatchResult Match)>();
-            var matchedIdentifiers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<(SigmaRule Rule, SigmaMatchResult Match)>? matchedEntries = null;
+            HashSet<string>? matchedIdentifiers = null;
             var aliasMap = _aliasMap;
-            for (int i = 0; i < candidates.Count; i++)
+            for (int i = 0; i < candidates.Length; i++)
             {
                 var item = candidates[i];
+                if (!item.Rule.Enabled)
+                {
+                    continue;
+                }
+
                 try
                 {
                     if (item.Evaluator(entry))
                     {
+                        matchedEntries ??= new List<(SigmaRule Rule, SigmaMatchResult Match)>();
+                        matchedIdentifiers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
                         matchedIdentifiers.Add(item.Rule.Id);
                         // Only a name that resolves to this rule counts; a shadowed or ambiguous name must not feed another rule's correlation.
                         if (!string.IsNullOrWhiteSpace(item.Rule.Name) &&
@@ -374,8 +345,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
             }
 
+            // No base rule matched: correlation rules only observe events matching a referenced base rule.
+            if (matchedEntries == null)
+            {
+                return Array.Empty<SigmaMatchResult>();
+            }
+
             // Capture suppression & correlation state from a single atomic snapshot so concurrent removal or toggle cannot desync base matches.
-            var correlated = _correlations.Process(entry, matchedIdentifiers, out var suppressedSnapshot);
+            var correlated = _correlations.Process(entry, matchedIdentifiers!, out var suppressedSnapshot);
             if (correlated.Count == 0 && suppressedSnapshot.Ids.Count == 0 && suppressedSnapshot.Aliases.Count == 0)
             {
                 return matchedEntries.Select(x => x.Match).ToList();
@@ -394,8 +371,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.Clear();
-                _indexedCategoryRules.Clear();
-                _universalRules.Clear();
+                _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
                 _correlations.Clear();
             }
         }
@@ -465,100 +441,21 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return null;
         }
 
-        private void RebuildIndicesUnderLock()
+        /// <summary>
+        /// The rule as written OR the rule evaluated on evasion-normalized text (<see cref="SigmaEvasionNormalizer"/>),
+        /// decided per whole rule: the normalized form can add matches but never suppress one (a normalized `not`
+        /// filter can't hide an event the raw rule matches).
+        /// </summary>
+        private Func<TumLogEntry, bool>? CompileEvasionResistant(SigmaRule rule)
         {
-            _indexedCategoryRules.Clear();
-            _universalRules.Clear();
-
-            foreach (var compiled in _rules)
-            {
-                if (!compiled.Rule.Enabled)
-                {
-                    continue;
-                }
-
-                string? category = compiled.Rule.LogSource?.Category?.Trim().ToLowerInvariant();
-                if (!string.IsNullOrEmpty(category))
-                {
-                    if (!_indexedCategoryRules.TryGetValue(category, out var list))
-                    {
-                        list = new List<CompiledSigmaRule>();
-                        _indexedCategoryRules[category] = list;
-                    }
-                    list.Add(compiled);
-                }
-                else
-                {
-                    // Universal rule without specific category
-                    _universalRules.Add(compiled);
-                }
-            }
+            var raw = CompileRuleExpression(rule, normalized: false);
+            bool hasContains = rule.Selections?.Values.Any(f => f != null && f.Keys.Any(k => k.Split('|').Skip(1)
+                .Any(m => m.Trim().Equals("contains", StringComparison.OrdinalIgnoreCase)))) == true;
+            var normalizedForm = raw != null && hasContains ? CompileRuleExpression(rule, normalized: true) : null;
+            return normalizedForm == null ? raw : entry => raw!(entry) || normalizedForm(entry);
         }
 
-        private static HashSet<string> ResolveTargetCategories(TumLogEntry entry)
-        {
-            var categories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            // 1. Direct category string mapping
-            categories.Add(entry.Category.ToString().ToLowerInvariant());
-
-            // 2. Structural heuristics for Web
-            if (!string.IsNullOrEmpty(entry.RequestPath) || !string.IsNullOrEmpty(entry.HttpMethod))
-            {
-                categories.Add("webserver");
-                categories.Add("web");
-                categories.Add("http");
-            }
-
-            // 3. EventName heuristics
-            if (!string.IsNullOrEmpty(entry.EventName))
-            {
-                string ev = entry.EventName.ToLowerInvariant();
-                if (ev.Contains("process") || ev.Contains("exec") || ev.Contains("cmd"))
-                {
-                    categories.Add("process_creation");
-                    categories.Add("process");
-                }
-                if (ev.Contains("auth") || ev.Contains("login") || ev.Contains("session"))
-                {
-                    categories.Add("auth");
-                    categories.Add("authentication");
-                    categories.Add("identity");
-                }
-                if (ev.Contains("ai") || ev.Contains("chat") || ev.Contains("llm") || ev.Contains("agent"))
-                {
-                    categories.Add("ai_workload");
-                    categories.Add("ai");
-                }
-                if (ev.Contains("file") || ev.Contains("io") || ev.Contains("write") || ev.Contains("read"))
-                {
-                    categories.Add("file_event");
-                    categories.Add("file_access");
-                }
-                if (ev.Contains("net") || ev.Contains("conn") || ev.Contains("dns") || ev.Contains("firewall"))
-                {
-                    categories.Add("network_traffic");
-                    categories.Add("firewall");
-                }
-            }
-
-            return categories;
-        }
-
-        private static bool ContainsEvasiveSignatures(TumLogEntry entry)
-        {
-            if (string.IsNullOrEmpty(entry.PayloadSanitized)) return false;
-            string p = entry.PayloadSanitized;
-            return p.Contains("cmd.exe", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("powershell", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("/bin/sh", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("/bin/bash", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("UNION SELECT", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("OR 1=1", StringComparison.OrdinalIgnoreCase) ||
-                   p.Contains("ignore all previous instructions", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private Func<TumLogEntry, bool>? CompileRuleExpression(SigmaRule rule)
+        private Func<TumLogEntry, bool>? CompileRuleExpression(SigmaRule rule, bool normalized)
         {
             if (rule.Selections == null || rule.Selections.Count == 0)
             {
@@ -612,7 +509,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         var variantExpressions = new List<Expression>();
                         foreach (string variant in modifiers.ExpandValue(val))
                         {
-                            var variantExpr = BuildFieldComparison(propExpr, variant, modifiers, out string? valueError);
+                            var variantExpr = BuildFieldComparison(propExpr, variant, modifiers, normalized, out string? valueError);
                             if (variantExpr == null)
                             {
                                 _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id),
@@ -822,13 +719,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             if (!SigmaFieldMap.TryResolve(fieldName, out string mappedName)) return null;
 
+            if (mappedName.StartsWith(SigmaFieldMap.AttributePrefix, StringComparison.Ordinal))
+            {
+                // A structured attribute: compared as text, like any other string field (null when absent).
+                return Expression.Call(AttributeGetMethod, entryParam, Expression.Constant(mappedName[SigmaFieldMap.AttributePrefix.Length..]));
+            }
+
             var prop = typeof(TumLogEntry).GetProperty(mappedName);
             if (prop == null) return null;
 
             return Expression.Property(entryParam, prop);
         }
 
-        private static Expression? BuildFieldComparison(Expression propExpr, string value, SigmaModifiers modifiers, out string? error)
+        private static BinaryExpression? BuildFieldComparison(Expression propExpr, string value, SigmaModifiers modifiers, bool normalized, out string? error)
         {
             error = null;
             var comparisonConst = Expression.Constant(StringComparison.OrdinalIgnoreCase);
@@ -843,7 +746,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 switch (modifiers.Match)
                 {
                     case SigmaMatch.Contains:
-                        matchExpr = Expression.Call(propExpr, StringContainsMethod, valConst, comparisonConst);
+                        // The normalized rule form compares canonical text with the canonical value. A value that
+                        // normalizes to nothing (e.g. only zero-width characters) keeps its raw comparison, so it
+                        // can't turn into "matches everything".
+                        string canonicalValue = SigmaEvasionNormalizer.Normalize(value);
+                        matchExpr = normalized && (canonicalValue.Length > 0 || value.Length == 0)
+                            ? Expression.Call(
+                                Expression.Call(SigmaEvasionNormalizer.NormalizeMethod, propExpr),
+                                StringContainsMethod,
+                                Expression.Constant(canonicalValue, typeof(string)),
+                                comparisonConst)
+                            : Expression.Call(propExpr, StringContainsMethod, valConst, comparisonConst);
                         break;
                     case SigmaMatch.StartsWith:
                         matchExpr = Expression.Call(propExpr, StringStartsWithMethod, valConst, comparisonConst);

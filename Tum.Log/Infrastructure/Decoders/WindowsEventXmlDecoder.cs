@@ -365,6 +365,31 @@ namespace Tum.Log.Infrastructure.Decoders
                     severity = "Information";
                     action = "PROCESS_CREATE";
                     userId = subjectUser ?? targetUser;
+
+                    // Process lineage under the Sigma names. In 4688 "ProcessId" is the creator (parent), so it is
+                    // kept as CreatorProcessId/ParentProcessId and ProcessId becomes the new process.
+                    if (extracted.TryGetValue("ProcessId", out var creatorId))
+                    {
+                        extracted["CreatorProcessId"] = creatorId;
+                        extracted[TumLogAttributes.ParentProcessId] = creatorId;
+                        extracted.Remove("ProcessId");
+                    }
+
+                    if (extracted.TryGetValue("NewProcessId", out var newProcessId))
+                    {
+                        extracted[TumLogAttributes.ProcessId] = newProcessId;
+                    }
+
+                    if (extracted.TryGetValue("NewProcessName", out var image))
+                    {
+                        extracted[TumLogAttributes.Image] = image;
+                    }
+
+                    if (extracted.TryGetValue("ParentProcessName", out var parentImage))
+                    {
+                        extracted[TumLogAttributes.ParentImage] = parentImage;
+                    }
+
                     break;
 
                 case 4720:

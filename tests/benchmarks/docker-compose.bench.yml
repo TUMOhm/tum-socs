@@ -1,0 +1,79 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+# Throwaway appliance for ei_vs_rule5_bench.py, separate from any real deployment on the same host:
+# its own project, volumes and loopback ports (15200 SIEM, 18123 ClickHouse). Start it with
+#   docker compose -p tum-bench -f tests/benchmarks/docker-compose.bench.yml up --build -d --wait
+# and remove it with "down --volumes". Required environment: BENCH_CLICKHOUSE_PASSWORD, BENCH_HUNTER_PASSWORD,
+# BENCH_SIEM_PASSWORD (the bootstrap admin), BENCH_AUTH_SECRET, BENCH_LEDGER_HMAC_KEY (base64, >= 32 bytes).
+
+networks:
+  bench: {}
+
+volumes:
+  clickhouse_data: {}
+  worm: {}
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    networks: [bench]
+    ports:
+      - "127.0.0.1:18123:8123"
+    environment:
+      CLICKHOUSE_DB: tum_siem
+      CLICKHOUSE_USER: tum_admin
+      CLICKHOUSE_PASSWORD: ${BENCH_CLICKHOUSE_PASSWORD:?required}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_HUNTER_PASSWORD: ${BENCH_HUNTER_PASSWORD:?required}
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+      - ../../deploy/helm/tum-opensiem/files/clickhouse-initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot: the WORM volume belongs to the image's runtime UID 1000.
+  worm-permissions:
+    image: busybox:1.36
+    user: "0:0"
+    command: ["sh", "-c", "chown 1000:1000 /ledger"]
+    volumes:
+      - worm:/ledger
+    restart: "no"
+
+  siem:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: tum-opensiem-bench:local
+    networks: [bench]
+    ports:
+      - "127.0.0.1:15200:5200"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5200
+      Siem__StorageDirectory: /app/tum_logs
+      Siem__Storage__ClickHouse__Endpoint: http://clickhouse:8123
+      Siem__Storage__ClickHouse__Database: tum_siem
+      Siem__Storage__ClickHouse__Username: tum_admin
+      Siem__Storage__ClickHouse__Password: ${BENCH_CLICKHOUSE_PASSWORD:?required}
+      Siem__Storage__ClickHouse__AllowInsecureTransport: "true"
+      Siem__Ledger__HmacKey: ${BENCH_LEDGER_HMAC_KEY:?required}
+      TUM_AUTH_SECRET: ${BENCH_AUTH_SECRET:?required}
+      TUM_ADMIN_PASSWORD: ${BENCH_SIEM_PASSWORD:?required}
+    volumes:
+      - worm:/app/tum_logs
+    depends_on:
+      worm-permissions:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5200/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12

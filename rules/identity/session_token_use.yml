@@ -1,0 +1,22 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+title: Session Or Access Token Used
+id: 3a9c5e7d-2b4f-4a6c-8e0d-4f6a8c0e2b34
+status: experimental
+description: Base event for token-replay correlation. Informational on its own; the correlation rule raises the alert.
+level: informational
+tags:
+    - identity.session
+logsource:
+    category: authentication
+    product: tumlog
+detection:
+    selection:
+        EventName:
+            - 'AUTH.TOKEN_USED'
+            - 'AUTH.SESSION_REFRESH'
+    condition: selection
+falsepositives:
+    - Every legitimate token use (this rule only feeds the correlation)

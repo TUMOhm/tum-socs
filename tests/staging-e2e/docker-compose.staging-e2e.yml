@@ -1,0 +1,247 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+#
+# ==============================================================================
+# TUM-OpenSIEM End-to-End QA Staging Stack (Env-A — 100% Free Local Simulators)
+#
+# Usage:
+#   1. Copy .env.qa.example to .env.qa and set throwaway local passwords.
+#   2. docker compose --env-file .env.qa -f tests/staging-e2e/docker-compose.staging-e2e.yml up -d --build
+#
+# Security:
+#   - Every published port is bound to 127.0.0.1 (loopback only, never LAN).
+#   - Strictly segregated under tests/ (zero test/mock artifacts in production).
+#   - Uses separate named volumes so production volumes are never touched.
+# ==============================================================================
+
+networks:
+  tum-staging-e2e:
+    name: tum-staging-e2e-mesh
+    driver: bridge
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    container_name: tum-qa-clickhouse
+    hostname: clickhouse
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    environment:
+      - CLICKHOUSE_DB=tum_siem_qa
+      - CLICKHOUSE_USER=${QA_CLICKHOUSE_USER:-tum_qa_admin}
+      - CLICKHOUSE_PASSWORD=${QA_CLICKHOUSE_PASSWORD:?Set QA_CLICKHOUSE_PASSWORD in .env.qa}
+      - CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1
+      - CLICKHOUSE_HUNTER_PASSWORD=${QA_CLICKHOUSE_HUNTER_PASSWORD:?Set QA_CLICKHOUSE_HUNTER_PASSWORD in .env.qa}
+      - CLICKHOUSE_INGESTOR_PASSWORD=${QA_CLICKHOUSE_INGESTOR_PASSWORD:?Set QA_CLICKHOUSE_INGESTOR_PASSWORD in .env.qa}
+    volumes:
+      - qa_clickhouse_data:/var/lib/clickhouse
+      - ../../deploy/helm/tum-opensiem/files/clickhouse-initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  # One-shot: applies the least-privilege roles (tum_hunter_ro, tum_ingestor) on every start. The image's initdb hook
+  # runs only on a fresh data volume, so an existing volume, or a password changed in .env.qa, would otherwise leave
+  # the hunter user missing or stale (HTTP 403 for ei_vs_rule5_bench.py --hunter-user tum_hunter_ro).
+  clickhouse-roles:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    networks:
+      - tum-staging-e2e
+    entrypoint: ["sh", "/roles/10-tum-roles.sh"]
+    environment:
+      - CLICKHOUSE_HOST=clickhouse
+      - CLICKHOUSE_DB=tum_siem_qa
+      - CLICKHOUSE_USER=${QA_CLICKHOUSE_USER:-tum_qa_admin}
+      - CLICKHOUSE_PASSWORD=${QA_CLICKHOUSE_PASSWORD:?Set QA_CLICKHOUSE_PASSWORD in .env.qa}
+      - CLICKHOUSE_HUNTER_PASSWORD=${QA_CLICKHOUSE_HUNTER_PASSWORD:?Set QA_CLICKHOUSE_HUNTER_PASSWORD in .env.qa}
+      - CLICKHOUSE_INGESTOR_PASSWORD=${QA_CLICKHOUSE_INGESTOR_PASSWORD:?Set QA_CLICKHOUSE_INGESTOR_PASSWORD in .env.qa}
+    volumes:
+      - ../../deploy/helm/tum-opensiem/files/clickhouse-initdb:/roles:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    restart: "no"
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: tum-qa-postgres
+    hostname: postgres
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      - POSTGRES_DB=tum_siem_qa_cp
+      - POSTGRES_USER=${QA_POSTGRES_USER:-tum_qa_pg}
+      - POSTGRES_PASSWORD=${QA_POSTGRES_PASSWORD:?Set QA_POSTGRES_PASSWORD in .env.qa}
+    volumes:
+      - qa_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${QA_POSTGRES_USER:-tum_qa_pg} -d tum_siem_qa_cp"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
+
+  ledger-permissions:
+    image: busybox:1.36
+    user: "0:0"
+    command: ["sh", "-c", "find /ledger ! -user 1000 -exec chown 1000:1000 {} +"]
+    volumes:
+      - qa_worm_storage:/ledger
+    restart: "no"
+
+  tum-siem-staging:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: tum-trust/tum-opensiem:qa-staging
+    container_name: tum-qa-siem
+    hostname: tum-siem
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:5200:5200"
+      - "127.0.0.1:5514:5514/udp"
+      - "127.0.0.1:5514:5514/tcp"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:5200
+      - ConnectionStrings__AppDatabase=Host=postgres;Port=5432;Database=tum_siem_qa_cp;Username=${QA_POSTGRES_USER:-tum_qa_pg};Password=${QA_POSTGRES_PASSWORD:?Set QA_POSTGRES_PASSWORD in .env.qa}
+      - Auth__SigningKey=${QA_AUTH_SIGNING_KEY:?Set QA_AUTH_SIGNING_KEY (32+ chars) in .env.qa}
+      - Auth__AdminPassword=${QA_ADMIN_PASSWORD:?Set QA_ADMIN_PASSWORD in .env.qa}
+      - Auth__AnalystPassword=${QA_ANALYST_PASSWORD:?Set QA_ANALYST_PASSWORD in .env.qa}
+      - Siem__Syslog__UdpPort=5514
+      # Demo/lab tools (sample datasets, attack simulator) are for test stacks only (off on production nodes).
+      - Siem__EnableDemoTools=${QA_ENABLE_DEMO_TOOLS:-true}
+      - Siem__Syslog__TcpPort=5514
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem_qa
+      - Siem__Storage__ClickHouse__Username=${QA_CLICKHOUSE_USER:-tum_qa_admin}
+      - Siem__Storage__ClickHouse__Password=${QA_CLICKHOUSE_PASSWORD:?Set QA_CLICKHOUSE_PASSWORD in .env.qa}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true
+      - Siem__NtpServerHost=chrony
+      - Siem__Tenancy__Enabled=${QA_TENANCY_ENABLED:-false}
+      - Ai__AllowedPrivateHosts=ollama,webhook-receiver
+      - Siem__CorsOrigins__0=http://localhost:5200
+      - Siem__CorsOrigins__1=http://127.0.0.1:5200
+      - TUM_RISK_THRESHOLD=70.0
+      - TUM_DEFENSE_MODE=AuditOnly
+      - TZ=Asia/Bangkok
+    volumes:
+      - qa_worm_storage:/app/tum_logs
+      - ../../rules:/app/rules:ro
+    depends_on:
+      ledger-permissions:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+      clickhouse-roles:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5200/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    container_name: tum-qa-ollama
+    hostname: ollama
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - qa_ollama_data:/root/.ollama
+    restart: unless-stopped
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: tum-qa-keycloak
+    hostname: keycloak
+    command: ["start-dev"]
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - KC_BOOTSTRAP_ADMIN_USERNAME=${QA_KEYCLOAK_ADMIN:-admin}
+      - KC_BOOTSTRAP_ADMIN_PASSWORD=${QA_KEYCLOAK_PASSWORD:?Set QA_KEYCLOAK_PASSWORD in .env.qa}
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: tum-qa-mosquitto
+    hostname: mosquitto
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ./config/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./config/mosquitto/acl.conf:/mosquitto/config/acl.conf:ro
+    restart: unless-stopped
+
+  chrony:
+    image: cturra/ntp@sha256:7224d4e7c7833aabbcb7dd70c46c8a8dcccda365314c6db047b9b10403ace3bc
+    container_name: tum-qa-chrony
+    hostname: chrony
+    networks:
+      - tum-staging-e2e
+    environment:
+      - NTP_SERVERS=pool.ntp.org
+      - ENABLE_SYSCLK=false
+    restart: unless-stopped
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.9.0
+    container_name: tum-qa-toxiproxy
+    hostname: toxiproxy
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:8474:8474"
+    restart: unless-stopped
+
+  webhook-receiver:
+    image: node:20-alpine
+    container_name: tum-qa-webhook
+    hostname: webhook-receiver
+    working_dir: /srv
+    command: ["node", "webhook-receiver.mjs"]
+    networks:
+      - tum-staging-e2e
+    ports:
+      - "127.0.0.1:8099:8099"
+    volumes:
+      - ./webhook-receiver.mjs:/srv/webhook-receiver.mjs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8099/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  qa_clickhouse_data:
+    name: tum_qa_clickhouse_data
+  qa_postgres_data:
+    name: tum_qa_postgres_data
+  qa_worm_storage:
+    name: tum_qa_worm_storage
+  qa_ollama_data:
+    name: tum_qa_ollama_data

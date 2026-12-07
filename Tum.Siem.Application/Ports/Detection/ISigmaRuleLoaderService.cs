@@ -23,11 +23,17 @@ public interface ISigmaRuleLoaderService
     SigmaRule RegisterFromYaml(string yamlContent);
 
     /// <summary>
-    /// Registers an AI-suggested Sigma rule after a stricter gate: detection rules only (no correlations), no
-    /// selection made only of wildcards, and a sandbox dry-run in an isolated engine that must not match benign
-    /// baseline events. The rule is tagged <c>tum.provenance.ai-suggested</c>.
+    /// Registers an AI-suggested Sigma rule after a stricter gate, in an isolated sandbox engine: detection rules only
+    /// (no correlations), no wildcard-only selection, at least one match on the lab capture
+    /// (<paramref name="positiveSamples"/>, so dead rules fail), no evasion by Windows <c>/</c> flags, no evaluation
+    /// slower than 50 ms (ReDoS), and no match on a benign corpus of at least 200 events. A Markdown code fence around
+    /// the YAML is stripped. The rule is tagged <c>tum.provenance.ai-suggested</c> and staged as experimental and
+    /// disabled: it never goes live until an operator enables it.
     /// </summary>
-    SigmaRule RegisterAiSuggestedFromYaml(string yamlContent);
+    SigmaRule RegisterAiSuggestedFromYaml(string yamlContent, IReadOnlyList<Tum.Trust.Security.Core.Models.Logging.TumLogEntry>? positiveSamples);
+
+    /// <summary>The approved benign corpus shipped with the rules (empty if it is missing or empty).</summary>
+    IReadOnlyList<Tum.Trust.Security.Core.Models.Logging.TumLogEntry> GetBenignBaseline();
 
     /// <summary>
     /// Imports and compiles one or more Sigma rules from an uploaded configuration file (.yml, .yaml, .json, .zip).

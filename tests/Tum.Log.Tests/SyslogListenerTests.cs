@@ -6,6 +6,7 @@ using System;
 using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -20,6 +21,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tum.Log.Core.Interfaces;
@@ -27,15 +29,39 @@ using Tum.Log.Infrastructure.Decoders;
 using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Infrastructure.Detection;
+using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Server.Extensions;
+using Tum.Trust.Security.Core.Interfaces.Logging;
+using Tum.Trust.Security.Core.Models.Alerts;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Analytics;
+using Tum.Trust.Security.Infrastructure.Logging;
+using Tum.Trust.Security.Infrastructure.Risk;
+using Tum.Trust.Security.Infrastructure.Sigma;
 using Xunit;
 
 namespace Tum.Trust.Security.Tests
 {
+    /// <summary>A real-time UDP throughput test: reported as skipped unless TUM_TEST_SYSLOG_PERF=1.</summary>
+    public sealed class SyslogPerfFactAttribute : FactAttribute
+    {
+        public SyslogPerfFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("TUM_TEST_SYSLOG_PERF") != "1")
+            {
+                Skip = "Sustained 5,000 EPS UDP perf test: set TUM_TEST_SYSLOG_PERF=1 and run in isolation to avoid kernel UDP buffer contention from parallel tests.";
+            }
+        }
+    }
+
     public class SyslogFrameReaderTests
     {
+        private static readonly string[] ExpectedOctetFrames = ["<13>1 a\nb", "<13>x"];
+        private static readonly string[] ExpectedNewlineFrames = ["<13>first", "<13>second"];
+        private static readonly string[] ExpectedSplitFrames = ["<13>hello", "<13>next"];
+        private static readonly string[] ExpectedFallbackFrames = ["1234567 too many digits", "2026-11-28 plain line"];
         private const int Max = 1024;
 
         private static List<string> ReadAll(ref ReadOnlySequence<byte> buffer, out SyslogFrameStatus last)
@@ -57,7 +83,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = Bytes("9 <13>1 a\nb5 <13>x");
             var messages = ReadAll(ref buffer, out var last);
 
-            Assert.Equal(new[] { "<13>1 a\nb", "<13>x" }, messages);
+            Assert.Equal(ExpectedOctetFrames, messages);
             Assert.Equal(SyslogFrameStatus.Incomplete, last);
             Assert.True(buffer.IsEmpty);
         }
@@ -68,7 +94,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = Bytes("<13>first\r\n<13>second\n<13>partial");
             var messages = ReadAll(ref buffer, out var last);
 
-            Assert.Equal(new[] { "<13>first", "<13>second" }, messages);
+            Assert.Equal(ExpectedNewlineFrames, messages);
             Assert.Equal(SyslogFrameStatus.Incomplete, last);
             Assert.Equal("<13>partial", Encoding.UTF8.GetString(buffer));
         }
@@ -92,7 +118,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
 
             var messages = ReadAll(ref buffer, out _);
-            Assert.Equal(new[] { "<13>hello", "<13>next" }, messages);
+            Assert.Equal(ExpectedSplitFrames, messages);
         }
 
         [Fact]
@@ -100,7 +126,7 @@ namespace Tum.Trust.Security.Tests
         {
             var buffer = Bytes("1234567 too many digits\n2026-11-28 plain line\n");
             var messages = ReadAll(ref buffer, out _);
-            Assert.Equal(new[] { "1234567 too many digits", "2026-11-28 plain line" }, messages);
+            Assert.Equal(ExpectedFallbackFrames, messages);
         }
 
         [Fact]
@@ -138,6 +164,11 @@ namespace Tum.Trust.Security.Tests
 
     public class SyslogListenerServiceTests
     {
+        private static readonly string[] ExpectedTenantRunNames = ["acme", "beta", "acme", "beta"];
+        private static readonly int[] ExpectedTenantRunIndexes = [0, 1, 2, 3, 4];
+        private static readonly int[] ExpectedThirdRunIndexes = [2, 3];
+        private static readonly string[] ExpectedClientIps = ["127.0.0.1", "203.0.113.9", "127.0.0.1"];
+        private static readonly string[] ExpectedObservedTenants = ["acme", "acme"];
         private const string SshdWithIp =
             "<38>Nov 28 10:15:30 web01 sshd[1234]: Failed password for root from 203.0.113.9 port 22 ssh2";
 
@@ -161,6 +192,58 @@ namespace Tum.Trust.Security.Tests
                 NullLogger<SyslogListenerService>.Instance);
             return (service, pipeline);
         }
+
+        [Fact]
+        public void Interleaved_Tenants_Are_Submitted_As_Runs_In_Arrival_Order()
+        {
+            string[] tenants = ["acme", "beta", "acme", "acme", "beta"];
+
+            var runs = SyslogListenerService.TenantRuns(tenants.Length, i => tenants[i]);
+
+            // A1,B1,A2 stays A1,B1,A2: with tenancy off every run lands in one ledger, so regrouping would reorder it.
+            Assert.Equal(ExpectedTenantRunNames, runs.Select(r => r.Tenant));
+            Assert.Equal(ExpectedTenantRunIndexes, runs.SelectMany(r => r.Indexes));
+            Assert.Equal(ExpectedThirdRunIndexes, runs[2].Indexes);
+        }
+
+        [Fact]
+        public async Task Senders_In_A_Tenant_Range_Are_Ingested_As_That_Tenant()
+        {
+            var (service, pipeline) = Create(o =>
+            {
+                o.TcpPort = null;
+                o.TenantSources = [new SyslogTenantSource { Cidr = "127.0.0.0/8", TenantId = "acme" }, new SyslogTenantSource { Cidr = "127.0.0.2/32", TenantId = "beta" },
+                                   new SyslogTenantSource { Cidr = "::ffff:127.0.0.3/128", TenantId = "gamma" }];   // IPv4-mapped range
+            });
+
+            Assert.Equal("acme", service.TenantFor(IPAddress.Parse("127.0.0.1")));
+            Assert.Equal("beta", service.TenantFor(IPAddress.Parse("127.0.0.2")));                   // most specific range wins
+            Assert.Equal("acme", service.TenantFor(IPAddress.Parse("::ffff:127.0.0.1")));            // dual-mode sockets
+            Assert.Equal("default", service.TenantFor(IPAddress.Parse("203.0.113.9")));
+            Assert.Equal("gamma", service.TenantFor(IPAddress.Parse("127.0.0.3")));
+            Assert.Equal("gamma", service.TenantFor(IPAddress.Parse("::ffff:127.0.0.3")));
+
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                using var udp = new UdpClient();
+                byte[] payload = Encoding.UTF8.GetBytes(SshdWithIp);
+                await udp.SendAsync(payload, payload.Length, service.UdpEndpoint!);
+
+                await pipeline.WaitForAsync(1);
+                Assert.Equal(["acme"], pipeline.Tenants);
+            }
+            finally
+            {
+                await service.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Theory]
+        [InlineData("not-a-cidr", "acme")]
+        [InlineData("10.0.0.0/8", "../etc")]
+        public void Bad_Tenant_Sources_Stop_Startup(string cidr, string tenant)
+            => Assert.Throws<InvalidOperationException>(() => Create(o => o.TenantSources = [new SyslogTenantSource { Cidr = cidr, TenantId = tenant }]));
 
         [Fact]
         public async Task Udp_Message_Is_Decoded_And_Ingested_With_Its_Own_Client_Ip()
@@ -223,7 +306,7 @@ namespace Tum.Trust.Security.Tests
                 }
 
                 var entries = await pipeline.WaitForAsync(3);
-                Assert.Equal(new[] { "127.0.0.1", "203.0.113.9", "127.0.0.1" }, entries.Select(e => e.ClientIp));
+                Assert.Equal(ExpectedClientIps, entries.Select(e => e.ClientIp));
             }
             finally
             {
@@ -385,6 +468,32 @@ namespace Tum.Trust.Security.Tests
 
             Assert.Equal(3, pipeline.Entries.Count);
             Assert.True(service.ExecuteTask!.IsCompletedSuccessfully);
+        }
+
+        [Fact]
+        public async Task Messages_Left_Queued_Past_The_Drain_Deadline_Are_Counted()
+        {
+            var (service, pipeline) = Create(o => o.UdpPort = null);
+            pipeline.Block();
+            await service.StartAsync(CancellationToken.None);
+
+            using (var tcp = new TcpClient())
+            {
+                await tcp.ConnectAsync(service.TcpEndpoint!);
+                var stream = tcp.GetStream();
+                await stream.WriteAsync(Encoding.UTF8.GetBytes($"{NoIp}\n{NoIp}\n{NoIp}\n"));
+                await Task.Delay(300);   // the consumer takes these and waits on the blocked pipeline
+                await stream.WriteAsync(Encoding.UTF8.GetBytes($"{NoIp}\n{NoIp}\n{NoIp}\n"));
+                await Task.Delay(300);   // these stay queued
+            }
+
+            var stopping = service.StopAsync(CancellationToken.None);
+            await Task.Delay(TimeSpan.FromSeconds(6));   // past the 5 s drain deadline
+            pipeline.Unblock();
+            await stopping;
+
+            Assert.True(service.AbortedOnShutdown > 0);
+            Assert.Equal(6, pipeline.Entries.Count + service.AbortedOnShutdown);   // nothing accepted goes uncounted
         }
 
         [Fact]
@@ -692,6 +801,175 @@ namespace Tum.Trust.Security.Tests
             }
         }
 
+        /// <summary>A CA that may sign CRLs, and leaf client certificates it issues (PKCS#12 round-tripped for SslStream).</summary>
+        private sealed class CrlCa : IDisposable
+        {
+            private readonly AsymmetricAlgorithm _key;
+            public X509Certificate2 Certificate { get; }
+
+            public CrlCa(string name, bool ecdsa = false)
+            {
+                CertificateRequest request;
+                if (ecdsa)
+                {
+                    var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                    _key = ec;
+                    request = new CertificateRequest($"CN={name}", ec, HashAlgorithmName.SHA256);
+                }
+                else
+                {
+                    var rsa = RSA.Create(2048);
+                    _key = rsa;
+                    request = new CertificateRequest($"CN={name}", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+                request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+                request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+                Certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
+            }
+
+            public X509Certificate2 Issue(string cn)
+            {
+                using var key = RSA.Create(2048);
+                var request = new CertificateRequest($"CN={cn}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.2") }, false));
+                using var issued = _key is ECDsa ec
+                    ? request.Create(Certificate.SubjectName, X509SignatureGenerator.CreateForECDsa(ec), DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12))
+                    : request.Create(Certificate, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12));
+                return new X509Certificate2(issued.CopyWithPrivateKey(key).Export(X509ContentType.Pkcs12));
+            }
+
+            public byte[] Crl(DateTimeOffset nextUpdate, params X509Certificate2[] revoked)
+            {
+                var builder = new CertificateRevocationListBuilder();
+                foreach (var cert in revoked)
+                {
+                    builder.AddEntry(cert, DateTimeOffset.UtcNow.AddMinutes(-1));
+                }
+
+                return builder.Build(Certificate, System.Numerics.BigInteger.One, nextUpdate, HashAlgorithmName.SHA256,
+                    _key is RSA ? RSASignaturePadding.Pkcs1 : null, DateTimeOffset.UtcNow.AddMinutes(-2));
+            }
+
+            public void Dispose()
+            {
+                Certificate.Dispose();
+                _key.Dispose();
+            }
+        }
+
+        private static string Pem(byte[] crl) => new string(PemEncoding.Write("X509 CRL", crl));
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void A_Crl_Is_Parsed_And_Verified_Against_Its_Issuing_Ca(bool ecdsa)
+        {
+            using var ca = new CrlCa("Syslog CRL CA", ecdsa);
+            using var other = new CrlCa("Other CA");
+            using var revoked = ca.Issue("revoked-forwarder");
+            using var good = ca.Issue("good-forwarder");
+            byte[] crl = ca.Crl(DateTimeOffset.UtcNow.AddDays(1), revoked);
+            var roots = new X509Certificate2Collection { ca.Certificate };
+
+            var parsed = ClientCertificateTrust.ParseAndVerify(crl, roots);
+            var snapshot = new ClientCertificateTrust.Snapshot(roots, new Dictionary<string, ClientCertificateTrust.Crl> { [parsed.SignerKeyId] = parsed }, null);
+            Assert.False(snapshot.IsAllowed(revoked, ca.Certificate, DateTimeOffset.UtcNow, out string why));
+            Assert.Contains("revoked", why, StringComparison.Ordinal);
+            Assert.True(snapshot.IsAllowed(good, ca.Certificate, DateTimeOffset.UtcNow, out _));
+
+            // Past nextUpdate: fail closed. A leaf from an issuer without a CRL: fail closed.
+            Assert.False(snapshot.IsAllowed(good, ca.Certificate, DateTimeOffset.UtcNow.AddDays(2), out why));
+            Assert.Contains("expired", why, StringComparison.Ordinal);
+            using var foreign = other.Issue("foreign");
+            Assert.False(snapshot.IsAllowed(foreign, other.Certificate, DateTimeOffset.UtcNow, out why));
+            Assert.Contains("no CRL", why, StringComparison.Ordinal);
+
+            // A tampered CRL, or one signed by a CA that is not configured, does not load.
+            byte[] tampered = (byte[])crl.Clone();
+            tampered[^5] ^= 0x01;
+            Assert.ThrowsAny<CryptographicException>(() => ClientCertificateTrust.ParseAndVerify(tampered, roots));
+            Assert.ThrowsAny<CryptographicException>(() => ClientCertificateTrust.ParseAndVerify(other.Crl(DateTimeOffset.UtcNow.AddDays(1)), roots));
+        }
+
+        [Fact]
+        public async Task Mutual_Tls_Rejects_Revoked_Senders_And_Picks_Up_A_New_Crl_Without_A_Restart()
+        {
+            using var server = SelfSignedCertificate(out var serverKey);
+            using var _ = serverKey;
+            string pfx = WritePfx(server, "pfx-pass");
+            using var ca = new CrlCa("Syslog CRL CA");
+            using var revoked = ca.Issue("stolen-forwarder");
+            using var good = ca.Issue("forwarder01");
+            string caPath = Path.Combine(Path.GetTempPath(), "syslog_ca_" + Guid.NewGuid().ToString("N") + ".pem");
+            string crlPath = Path.Combine(Path.GetTempPath(), "syslog_crl_" + Guid.NewGuid().ToString("N") + ".pem");
+            File.WriteAllText(caPath, ca.Certificate.ExportCertificatePem());
+            File.WriteAllText(crlPath, Pem(ca.Crl(DateTimeOffset.UtcNow.AddDays(1), revoked)));
+
+            var (service, pipeline) = Create(o =>
+            {
+                o.UdpPort = null;
+                o.TcpPort = null;
+                o.TlsPort = 0;
+                o.TlsCertificatePath = pfx;
+                o.TlsCertificatePassword = "pfx-pass";
+                o.TlsClientCaPath = caPath;
+                o.TlsClientCrlPath = crlPath;
+            });
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                await TlsSendAsync(service.TlsEndpoint!, server, revoked, NoIp);
+                Assert.True(await TlsSendAsync(service.TlsEndpoint!, server, good, SshdWithIp));
+                var entry = Assert.Single(await pipeline.WaitForAsync(1));
+                Assert.Equal("203.0.113.9", entry.ClientIp);   // only the non-revoked sender got through
+
+                // Revoke the good sender too: the new CRL applies on the next handshake after the file changes.
+                File.WriteAllText(crlPath, Pem(ca.Crl(DateTimeOffset.UtcNow.AddDays(1), revoked, good)));
+                File.SetLastWriteTimeUtc(crlPath, DateTime.UtcNow.AddSeconds(5));
+                await Task.Delay(1200);   // reload check runs at most once a second
+                await TlsSendAsync(service.TlsEndpoint!, server, good, SshdWithIp);
+                await Task.Delay(300);
+                Assert.Single(pipeline.Entries);
+            }
+            finally
+            {
+                await service.StopAsync(CancellationToken.None);
+                File.Delete(pfx);
+                File.Delete(caPath);
+                File.Delete(crlPath);
+            }
+        }
+
+        [Fact]
+        public async Task A_Crl_Path_Without_A_Client_Ca_Or_A_Bad_Crl_Fails_Start_Up()
+        {
+            using var server = SelfSignedCertificate(out var serverKey);
+            using var _ = serverKey;
+            string pfx = WritePfx(server, "pfx-pass");
+            using var ca = new CrlCa("Syslog CRL CA");
+            using var other = new CrlCa("Other CA");
+            string caPath = Path.Combine(Path.GetTempPath(), "syslog_ca_" + Guid.NewGuid().ToString("N") + ".pem");
+            string crlPath = Path.Combine(Path.GetTempPath(), "syslog_crl_" + Guid.NewGuid().ToString("N") + ".pem");
+            File.WriteAllText(caPath, ca.Certificate.ExportCertificatePem());
+            File.WriteAllText(crlPath, Pem(other.Crl(DateTimeOffset.UtcNow.AddDays(1))));   // signed by a CA we do not trust
+            try
+            {
+                var (noCa, _) = Create(o => { o.UdpPort = null; o.TcpPort = null; o.TlsPort = 0; o.TlsCertificatePath = pfx; o.TlsCertificatePassword = "pfx-pass"; o.TlsClientCrlPath = crlPath; });
+                await Assert.ThrowsAsync<InvalidOperationException>(() => noCa.StartAsync(CancellationToken.None));
+
+                var (badCrl, _) = Create(o => { o.UdpPort = null; o.TcpPort = null; o.TlsPort = 0; o.TlsCertificatePath = pfx; o.TlsCertificatePassword = "pfx-pass"; o.TlsClientCaPath = caPath; o.TlsClientCrlPath = crlPath; });
+                await Assert.ThrowsAnyAsync<CryptographicException>(() => badCrl.StartAsync(CancellationToken.None));
+            }
+            finally
+            {
+                File.Delete(pfx);
+                File.Delete(caPath);
+                File.Delete(crlPath);
+            }
+        }
+
         [Fact]
         public void ClientAuth_Eku_Must_Be_Explicit()
         {
@@ -764,6 +1042,538 @@ namespace Tum.Trust.Security.Tests
             await Assert.ThrowsAsync<InvalidOperationException>(() => service.StartAsync(CancellationToken.None));
         }
 
+        [Fact]
+        public async Task Parallel_Batch_Decode_Preserves_Arrival_Order_Over_Tcp()
+        {
+            var (service, pipeline) = Create(o => o.UdpPort = null);
+            pipeline.Block();
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                // Queue > ParallelDecodeThreshold (32) messages while the consumer is blocked so they decode as one parallel batch.
+                const int count = 120;
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(service.TcpEndpoint!);
+                    var sb = new StringBuilder();
+                    for (int i = 0; i < count; i++)
+                    {
+                        sb.Append($"<134>1 2026-12-04T12:00:00Z host01 app 1001 - - order_check seq={i}\n");
+                    }
+
+                    await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()));
+                }
+
+                await Task.Delay(200);
+                pipeline.Unblock();
+
+                var entries = await pipeline.WaitForAsync(count);
+                Assert.Equal(count, entries.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    Assert.Contains($"seq={i}", entries[i].PayloadSanitized, StringComparison.Ordinal);
+                }
+            }
+            finally
+            {
+                pipeline.Unblock();
+                await service.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Udp_Drops_When_Byte_Budget_Is_Exceeded_Even_With_Large_QueueCapacity()
+        {
+            var (service, pipeline) = Create(o =>
+            {
+                o.TcpPort = null;
+                o.QueueCapacity = 50_000;
+                o.MaxQueueBytes = 256;   // fits ~1-2 messages at UTF-16 length * 2
+            });
+            pipeline.Block();
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                using var udp = new UdpClient();
+                byte[] payload = Encoding.UTF8.GetBytes(NoIp);
+                for (int i = 0; i < 50; i++)
+                {
+                    await udp.SendAsync(payload, payload.Length, service.UdpEndpoint!);
+                }
+
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (service.DroppedMessages == 0 && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                }
+
+                Assert.True(service.DroppedMessages > 0);
+            }
+            finally
+            {
+                pipeline.Unblock();
+                await service.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Uncontended_LogMany_Batch_Seals_In_A_Single_Group_Commit_Fsync()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ts123_batch_fsync_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var options = new TumLogOptions
+                {
+                    StorageDirectory = tempDir,
+                    EnableAutoPiiMasking = true,
+                    EnableThreatDetection = true,
+                    EnableMerkleChaining = true
+                };
+                var ledger = new TamperProofLogChain(options);
+                var dispatcher = new LogSinkDispatcher(options, ledger);
+                var engine = new TumLogEngine(storage: ledger, sinkDispatcher: dispatcher, options: options);
+
+                var entries = Enumerable.Range(0, 128).Select(i => new TumLogEntry
+                {
+                    EventName = "SYSLOG.EVENT",
+                    ClientIp = "10.0.0.1",
+                    PayloadSanitized = $"batch group commit check seq={i}",
+                    TimestampUtc = DateTimeOffset.UtcNow
+                }).ToList();
+
+                var sealedEntries = await Task.WhenAll(engine.LogMany(entries));
+
+                Assert.Equal(128, sealedEntries.Length);
+                Assert.Equal(128, ledger.TotalEntryCount);
+                Assert.Equal(1, ledger.SealedBatchCount);
+                Assert.True(await ledger.VerifyChainIntegrityAsync());
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task Syslog_Real_Pipeline_Ingests_Batch_With_Zero_Drops_And_Intact_Worm_Chain()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ts123_real_tcp_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var (service, ledger, _) = CreateRealPipelineService(tempDir, o =>
+                {
+                    o.BindAddress = "127.0.0.1";
+                    o.UdpPort = null;
+                    o.TcpPort = 0;
+                });
+
+                const int totalMessages = 500;
+                await service.StartAsync(CancellationToken.None);
+                try
+                {
+                    using (var tcp = new TcpClient())
+                    {
+                        await tcp.ConnectAsync(service.TcpEndpoint!);
+                        var sb = new StringBuilder(totalMessages * 80);
+                        for (int i = 0; i < totalMessages; i++)
+                        {
+                            sb.Append($"<134>1 2026-12-04T12:00:00Z qa-host app 1001 - - TS123_DETERMINISTIC seq={i}\n");
+                        }
+
+                        await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()));
+                    }
+
+                    var deadline = DateTime.UtcNow.AddSeconds(15);
+                    while (service.IngestedMessages < totalMessages && DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(20);
+                    }
+                }
+                finally
+                {
+                    await service.StopAsync(CancellationToken.None);
+                }
+
+                Assert.Equal(0, service.DroppedMessages);
+                Assert.Equal(0, service.AbortedOnShutdown);
+                Assert.Equal(totalMessages, service.IngestedMessages);
+                Assert.Equal(totalMessages, ledger.TotalEntryCount);
+                Assert.True(await ledger.VerifyChainIntegrityAsync());
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [SyslogPerfFact]
+        [Trait("Category", "SyslogPerf")]
+        public async Task Sustained_Udp_5000_Eps_Ingests_With_Zero_Queue_Drops_And_Intact_Worm_Chain()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ts123_udp_5k_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var (service, ledger, pipeline) = CreateRealPipelineService(tempDir, o =>
+                {
+                    o.BindAddress = "127.0.0.1";
+                    o.UdpPort = 0;
+                });
+
+                var decoder = LogDecoderPipeline.CreateDefault();
+
+                // Warm up JIT before measuring sustained 5,000 EPS over 5 s.
+                await pipeline.IngestBatchAsync(
+                    Enumerable.Range(0, 32)
+                        .Select(i => decoder.Decode($"<134>1 2026-12-04T12:00:00Z qa-host app 1001 - - warmup seq={i}").ToTumLogEntry("syslog"))
+                        .ToList());
+
+                const int totalDatagrams = 25_000;
+                const double durationSeconds = 5.0;
+                var payloads = Enumerable.Range(0, totalDatagrams)
+                    .Select(i => Encoding.UTF8.GetBytes($"<134>1 2026-12-04T12:00:00Z qa-host app 1001 - - TS123UDP seq={i}"))
+                    .ToArray();
+
+                await service.StartAsync(CancellationToken.None);
+                try
+                {
+                    using var udp = new UdpClient();
+                    var sw = Stopwatch.StartNew();
+                    for (int i = 0; i < totalDatagrams; i++)
+                    {
+                        await udp.SendAsync(payloads[i], payloads[i].Length, service.UdpEndpoint!);
+                        if ((i + 1) % 10 == 0)
+                        {
+                            double targetMs = (i + 1) * (durationSeconds * 1000.0 / totalDatagrams);
+                            while (sw.Elapsed.TotalMilliseconds < targetMs)
+                            {
+                                Thread.SpinWait(50);
+                            }
+                        }
+                    }
+
+                    // Give the loopback socket a brief window to deliver the final in-flight datagrams before StopAsync cancels ReceiveUdpAsync.
+                    var receiveDeadline = DateTime.UtcNow.AddSeconds(5);
+                    while (service.IngestedMessages < totalDatagrams && DateTime.UtcNow < receiveDeadline)
+                    {
+                        await Task.Delay(20);
+                    }
+                }
+                finally
+                {
+                    await service.StopAsync(CancellationToken.None);
+                }
+
+                Assert.Equal(0, service.DroppedMessages);
+                Assert.Equal(0, service.AbortedOnShutdown);
+                Assert.Equal(totalDatagrams, service.IngestedMessages);
+                Assert.Equal(totalDatagrams + 32, ledger.TotalEntryCount);
+                Assert.True(await ledger.VerifyChainIntegrityAsync());
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task Post_Seal_Error_Inside_Real_Pipeline_Resumes_Without_Duplicate_Worm_Append()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ts126_real_resume_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var canary = new FaultOnceCanaryService();
+                var (service, ledger, _) = CreateRealPipelineService(tempDir, o =>
+                {
+                    o.BindAddress = "127.0.0.1";
+                    o.UdpPort = null;
+                    o.TcpPort = 0;
+                    o.TenantSources = new List<SyslogTenantSource> { new SyslogTenantSource { Cidr = "127.0.0.1/32", TenantId = "acme" } };
+                }, canary);
+
+                await service.StartAsync(CancellationToken.None);
+                try
+                {
+                    using (var tcp = new TcpClient())
+                    {
+                        await tcp.ConnectAsync(service.TcpEndpoint!);
+                        var line = "<134>1 2026-12-04T12:00:00Z edge-fw app 1001 - - GET /admin CANARY-TS126\n";
+                        await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(line));
+                    }
+
+                    var deadline = DateTime.UtcNow.AddSeconds(10);
+                    while (service.IngestedMessages < 1 && DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(20);
+                    }
+                }
+                finally
+                {
+                    await service.StopAsync(CancellationToken.None);
+                }
+
+                Assert.Equal(1, service.IngestedMessages);
+                Assert.Equal(0, service.FailedSeals);
+                Assert.Equal(0, service.UnprocessedSealedMessages);
+                Assert.Equal(0, service.AbortedOnShutdown);
+                Assert.Equal(1, ledger.TotalEntryCount);
+                Assert.True(await ledger.VerifyChainIntegrityAsync());
+                Assert.Equal(2, canary.Attempts);
+                Assert.Equal(1, canary.Succeeded);
+                Assert.Equal(ExpectedObservedTenants, canary.ObservedTenants);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task Post_Seal_Error_Inside_Real_Pipeline_Preserves_List_Order_When_Resumed()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "ts126_real_order_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tempDir);
+            try
+            {
+                var canary = new FaultOnceCanaryService();
+                var (service, ledger, _) = CreateRealPipelineService(tempDir, o =>
+                {
+                    o.BindAddress = "127.0.0.1";
+                    o.UdpPort = null;
+                    o.TcpPort = 0;
+                    o.TenantSources = new List<SyslogTenantSource> { new SyslogTenantSource { Cidr = "127.0.0.1/32", TenantId = "acme" } };
+                }, canary);
+
+                await service.StartAsync(CancellationToken.None);
+                try
+                {
+                    using (var tcp = new TcpClient())
+                    {
+                        await tcp.ConnectAsync(service.TcpEndpoint!);
+                        var batch =
+                            "<134>1 2026-12-04T12:00:00Z edge-fw app 1001 - - FIRST CANARY-TS126\n" +
+                            "<134>1 2026-12-04T12:00:00Z edge-fw app 1002 - - SECOND CANARY-TS126\n";
+                        await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(batch));
+                    }
+
+                    var deadline = DateTime.UtcNow.AddSeconds(10);
+                    while (service.IngestedMessages < 2 && DateTime.UtcNow < deadline)
+                    {
+                        await Task.Delay(20);
+                    }
+                }
+                finally
+                {
+                    await service.StopAsync(CancellationToken.None);
+                }
+
+                Assert.Equal(2, service.IngestedMessages);
+                Assert.Equal(0, service.FailedSeals);
+                Assert.Equal(0, service.UnprocessedSealedMessages);
+                Assert.Equal(2, ledger.TotalEntryCount);
+                Assert.True(await ledger.VerifyChainIntegrityAsync());
+
+                // First entry's initial attempt failed; both entries must then succeed in list order (FIRST then SECOND).
+                Assert.Equal(3, canary.Attempts);
+                Assert.Equal(2, canary.Succeeded);
+                Assert.Equal(canary.AttemptedLogIds.Distinct().ToList(), canary.SucceededLogIds);
+            }
+            finally
+            {
+                try { Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        [Fact]
+        public async Task Persistent_Post_Seal_And_Pre_Seal_Failures_Are_Counted_And_Logged_Separately()
+        {
+            var pipeline = new SplitFailurePipeline();
+            var logger = new RecordingLogger<SyslogListenerService>();
+            var services = new ServiceCollection();
+            services.AddScoped<IEventIngestionPipeline>(_ => pipeline);
+            var provider = services.BuildServiceProvider();
+
+            var service = new SyslogListenerService(
+                Options.Create(new SyslogListenerOptions { BindAddress = "127.0.0.1", UdpPort = null, TcpPort = 0 }),
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                LogDecoderPipeline.CreateDefault(),
+                logger);
+
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                using (var tcp = new TcpClient())
+                {
+                    await tcp.ConnectAsync(service.TcpEndpoint!);
+                    var batch = new StringBuilder()
+                        .Append("<134>1 2026-12-04T12:00:00Z host app 1 - - PRE_SEAL_FAIL\n")
+                        .Append("<134>1 2026-12-04T12:00:00Z host app 2 - - POST_SEAL_FAIL\n")
+                        .Append("<134>1 2026-12-04T12:00:00Z host app 3 - - OK_MSG\n")
+                        .ToString();
+                    await tcp.GetStream().WriteAsync(Encoding.UTF8.GetBytes(batch));
+                }
+
+                var deadline = DateTime.UtcNow.AddSeconds(10);
+                while ((service.IngestedMessages + service.FailedSeals + service.UnprocessedSealedMessages) < 3
+                    && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                }
+            }
+            finally
+            {
+                await service.StopAsync(CancellationToken.None);
+            }
+
+            Assert.Equal(1, service.IngestedMessages);
+            Assert.Equal(1, service.FailedSeals);
+            Assert.Equal(1, service.UnprocessedSealedMessages);
+            Assert.Equal(0, service.AbortedOnShutdown);
+            Assert.Equal(1, pipeline.ResumedCount);
+            Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("before sealing in ledger", StringComparison.Ordinal));
+            Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("post-seal resume failed", StringComparison.Ordinal));
+        }
+
+        [Fact]
+        public async Task Post_Seal_Cancellation_During_Shutdown_Drain_Counts_Unprocessed_Without_Dropping_Remaining_Results()
+        {
+            var pipeline = new ShutdownPostSealCancelPipeline();
+            var services = new ServiceCollection();
+            services.AddScoped<IEventIngestionPipeline>(_ => pipeline);
+            var provider = services.BuildServiceProvider();
+
+            var service = new SyslogListenerService(
+                Options.Create(new SyslogListenerOptions { BindAddress = "127.0.0.1", UdpPort = null, TcpPort = 0 }),
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                LogDecoderPipeline.CreateDefault(),
+                NullLogger<SyslogListenerService>.Instance);
+
+            await service.StartAsync(CancellationToken.None);
+            using (var tcp = new TcpClient())
+            {
+                await tcp.ConnectAsync(service.TcpEndpoint!);
+                var stream = tcp.GetStream();
+                await stream.WriteAsync(Encoding.UTF8.GetBytes("<134>1 2026-12-04T12:00:00Z host app 1 - - HOLD_BATCH_1\n"));
+                await pipeline.HoldingBatch.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(
+                    "<134>1 2026-12-04T12:00:00Z host app 1 - - CANCEL_AFTER_SEAL\n" +
+                    "<134>1 2026-12-04T12:00:00Z host app 2 - - SUCCEEDED_IN_SAME_BATCH\n"));
+            }
+
+            // Wait for the already-accepted TCP connection handler to finish reading and queueing both frames.
+            var drainQueueDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (service.OpenTcpConnections > 0 && DateTime.UtcNow < drainQueueDeadline)
+            {
+                await Task.Delay(10);
+            }
+
+            Assert.Equal(0, service.OpenTcpConnections);
+            pipeline.ReleaseHold.TrySetResult();
+            await pipeline.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var stopping = service.StopAsync(CancellationToken.None);
+            await pipeline.Cancelled.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            pipeline.Release.TrySetResult();
+            await stopping;
+
+            Assert.Equal(1, service.UnprocessedSealedMessages);
+            Assert.Equal(2, service.IngestedMessages);
+            Assert.Equal(0, service.FailedSeals);
+            Assert.Equal(0, pipeline.ResumedCount);
+        }
+
+        private static (SyslogListenerService Service, TamperProofLogChain Ledger, EventIngestionPipeline Pipeline) CreateRealPipelineService(
+            string storageDir,
+            Action<SyslogListenerOptions> configure,
+            Tum.Siem.Application.Ports.Detection.ICanaryTokenService? canaryService = null)
+        {
+            var tumOptions = new TumLogOptions
+            {
+                StorageDirectory = storageDir,
+                EnableAutoPiiMasking = true,
+                EnableThreatDetection = true,
+                EnableMerkleChaining = true,
+                Environment = "Production",
+                ApplicationName = "TUM-OpenSIEM-Core"
+            };
+            var siemOptions = Options.Create(new SiemServerOptions
+            {
+                StorageDirectory = storageDir,
+                RulesDirectory = FindRulesDirectory() ?? "nonexistent_rules",
+                EnableAutoPiiMasking = true,
+                EnableThreatDetection = true,
+                EnableMerkleChaining = true,
+                AlertRiskThreshold = 70.0
+            });
+
+            var pii = new TumPiiSanitizer(tumOptions);
+            var threat = new TumThreatDetector(tumOptions);
+            var outbound = new OutboundLeakDetector(pii, tumOptions);
+            var ledger = new TamperProofLogChain(tumOptions);
+            var dispatcher = new LogSinkDispatcher(tumOptions, ledger);
+            var engine = new TumLogEngine(pii, threat, outbound, ledger, dispatcher, new EndpointRegistry(), tumOptions);
+
+            var sigma = new SigmaRuleEngine();
+            var ruleLoader = new SigmaRuleLoaderService(sigma, siemOptions, NullLogger<SigmaRuleLoaderService>.Instance);
+            ruleLoader.LoadAllRules();
+
+            var pipeline = new EventIngestionPipeline(
+                engine,
+                sigma,
+                new DynamicRiskEngine(),
+                new ThreatAnalyticsEngine(ledger, sigma, options: tumOptions),
+                new NoopAlertDispatcher(),
+                siemOptions,
+                NullLogger<EventIngestionPipeline>.Instance,
+                new SmartSamplingGovernor(),
+                new IdentityRiskScorer(),
+                new BehavioralAnalyzer(lineage: new ProcessLineageTracker()),
+                canaryService ?? new CanaryTokenService(siemOptions, NullLogger<CanaryTokenService>.Instance),
+                piiSanitizer: pii);
+
+            var services = new ServiceCollection();
+            services.AddScoped<IEventIngestionPipeline>(_ => pipeline);
+            var provider = services.BuildServiceProvider();
+
+            var options = new SyslogListenerOptions();
+            configure(options);
+            var service = new SyslogListenerService(
+                Options.Create(options),
+                provider.GetRequiredService<IServiceScopeFactory>(),
+                LogDecoderPipeline.CreateDefault(),
+                NullLogger<SyslogListenerService>.Instance);
+
+            return (service, ledger, pipeline);
+        }
+
+        private static string? FindRulesDirectory()
+        {
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null)
+            {
+                string candidate = Path.Combine(dir.FullName, "rules");
+                if (Directory.Exists(candidate))
+                {
+                    return candidate;
+                }
+
+                dir = dir.Parent;
+            }
+
+            return null;
+        }
+
+        private sealed class NoopAlertDispatcher : IAlertDispatcher
+        {
+            public void RegisterChannel(AlertChannelConfig config) { }
+            public Task<int> DispatchAlertAsync(AlertNotification alert, CancellationToken cancellationToken = default) => Task.FromResult(0);
+            public void Dispose() { }
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+        }
+
         private static async Task<bool> ServerClosedAsync(NetworkStream stream)
         {
             var buffer = new byte[16];
@@ -781,6 +1591,10 @@ namespace Tum.Trust.Security.Tests
         private sealed class RecordingPipeline : IEventIngestionPipeline
         {
             private readonly ConcurrentQueue<TumLogEntry> _entries = new();
+            private readonly ConcurrentQueue<string> _tenants = new();
+
+            /// <summary>The tenant scope each entry was ingested under, in order.</summary>
+            public IReadOnlyList<string> Tenants => _tenants.ToList();
             private readonly SemaphoreSlim _signal = new(0);
             private volatile TaskCompletionSource _gate = CompletedGate();
 
@@ -793,6 +1607,7 @@ namespace Tum.Trust.Security.Tests
             public async Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
             {
                 await _gate.Task;
+                _tenants.Enqueue(Tum.Siem.Domain.Entities.Identity.TenantScope.Current ?? "default");
                 _entries.Enqueue(entry);
                 _signal.Release();
                 return new IngestLogResponse();
@@ -815,6 +1630,156 @@ namespace Tum.Trust.Security.Tests
                 tcs.SetResult();
                 return tcs;
             }
+        }
+
+        private sealed class FaultOnceCanaryService : Tum.Siem.Application.Ports.Detection.ICanaryTokenService
+        {
+            private readonly Tum.Siem.Domain.Entities.Detection.CanaryTokenDto _token = new()
+            {
+                Id = "canary-ts126",
+                Kind = Tum.Siem.Domain.Entities.Detection.CanaryTokenKinds.ApiKey,
+                Label = "ts126-test",
+                Value = "CANARY-TS126"
+            };
+            private int _attempts;
+            private int _succeeded;
+            private readonly ConcurrentQueue<string> _observedTenants = new();
+            private readonly ConcurrentQueue<string> _attemptedLogIds = new();
+            private readonly ConcurrentQueue<string> _succeededLogIds = new();
+
+            public int Attempts => Volatile.Read(ref _attempts);
+            public int Succeeded => Volatile.Read(ref _succeeded);
+            public IReadOnlyList<string> ObservedTenants => _observedTenants.ToList();
+            public IReadOnlyList<string> AttemptedLogIds => _attemptedLogIds.ToList();
+            public IReadOnlyList<string> SucceededLogIds => _succeededLogIds.ToList();
+
+            public Tum.Siem.Domain.Entities.Detection.CanaryTokenDto Mint(Tum.Siem.Domain.Entities.Detection.MintCanaryTokenRequest request, string? actor) => _token;
+            public IReadOnlyList<Tum.Siem.Domain.Entities.Detection.CanaryTokenDto> List() => new[] { _token };
+            public bool Revoke(string id) => false;
+            public Tum.Siem.Domain.Entities.Detection.CanaryTokenDto? FindDecoyRoute(string? path) => null;
+            public Tum.Siem.Domain.Entities.Detection.CanaryTokenDto? FindIn(string? text)
+                => text != null && text.Contains(_token.Value, StringComparison.Ordinal) ? _token : null;
+
+            public Task ReportTriggerAsync(Tum.Siem.Domain.Entities.Detection.CanaryTokenDto token, string channel, string sourceIp, string context, CancellationToken cancellationToken = default)
+            {
+                _observedTenants.Enqueue(Tum.Siem.Domain.Entities.Identity.TenantScope.Current ?? "default");
+                // context format from EventIngestionPipeline: "event {sealedEntry.LogId} {sealedEntry.EventName}"
+                var parts = context.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                string? logId = parts.Length >= 2 ? parts[1] : null;
+                if (logId != null)
+                {
+                    _attemptedLogIds.Enqueue(logId);
+                }
+
+                if (Interlocked.Increment(ref _attempts) == 1)
+                {
+                    throw new InvalidOperationException("Simulated transient canary dispatch failure after seal.");
+                }
+
+                if (logId != null)
+                {
+                    _succeededLogIds.Enqueue(logId);
+                }
+
+                Interlocked.Increment(ref _succeeded);
+                return Task.CompletedTask;
+            }
+        }
+
+        private sealed class SplitFailurePipeline : IEventIngestionPipeline
+        {
+            private int _resumed;
+            public int ResumedCount => Volatile.Read(ref _resumed);
+
+            public Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+                => throw new NotSupportedException();
+
+            public Task<IReadOnlyList<IngestBatchResult>> IngestBatchAsync(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
+            {
+                var results = new List<IngestBatchResult>(entries.Count);
+                foreach (var entry in entries)
+                {
+                    string raw = entry.PayloadSanitized ?? string.Empty;
+                    if (raw.Contains("PRE_SEAL_FAIL", StringComparison.Ordinal))
+                    {
+                        results.Add(new IngestBatchResult(null, new InvalidOperationException("pre-seal storage error")));
+                    }
+                    else if (raw.Contains("POST_SEAL_FAIL", StringComparison.Ordinal))
+                    {
+                        results.Add(new IngestBatchResult(null, new InvalidOperationException("post-seal canary error")) { SealedEntry = entry });
+                    }
+                    else
+                    {
+                        results.Add(new IngestBatchResult(new IngestLogResponse { LogId = entry.LogId }, null));
+                    }
+                }
+
+                return Task.FromResult<IReadOnlyList<IngestBatchResult>>(results);
+            }
+
+            public Task<IngestLogResponse> ResumeSealedAsync(TumLogEntry raw, TumLogEntry sealedEntry, CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref _resumed);
+                throw new InvalidOperationException("persistent post-seal resume error");
+            }
+        }
+
+        private sealed class ShutdownPostSealCancelPipeline : IEventIngestionPipeline
+        {
+            private int _call;
+            private int _resumed;
+            public int ResumedCount => Volatile.Read(ref _resumed);
+            public TaskCompletionSource HoldingBatch { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource ReleaseHold { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+                => throw new NotSupportedException();
+
+            public async Task<IReadOnlyList<IngestBatchResult>> IngestBatchAsync(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
+            {
+                if (Interlocked.Increment(ref _call) == 1)
+                {
+                    HoldingBatch.TrySetResult();
+                    await ReleaseHold.Task;
+                    return entries.Select(e => new IngestBatchResult(new IngestLogResponse { LogId = e.LogId }, null)).ToList();
+                }
+
+                Started.TrySetResult();
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    Cancelled.TrySetResult();
+                }
+
+                await Release.Task;
+                return entries.Select((e, i) => i == 0
+                    ? new IngestBatchResult(null, new OperationCanceledException(cancellationToken)) { SealedEntry = e }
+                    : new IngestBatchResult(new IngestLogResponse { LogId = e.LogId }, null)).ToList();
+            }
+
+            public Task<IngestLogResponse> ResumeSealedAsync(TumLogEntry raw, TumLogEntry sealedEntry, CancellationToken cancellationToken = default)
+            {
+                Interlocked.Increment(ref _resumed);
+                return Task.FromResult(new IngestLogResponse { LogId = sealedEntry.LogId });
+            }
+        }
+
+        private sealed class RecordingLogger<T> : ILogger<T>
+        {
+            private readonly ConcurrentQueue<(LogLevel Level, string Message)> _entries = new();
+            public IReadOnlyList<(LogLevel Level, string Message)> Entries => _entries.ToList();
+
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+                => _entries.Enqueue((logLevel, formatter(state, exception)));
         }
     }
 }

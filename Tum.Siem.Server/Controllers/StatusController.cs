@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.Authorization;
@@ -10,9 +11,12 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Server.Authentication;
 using Tum.Siem.Server.DTOs.Responses;
 using Tum.Siem.Server.Extensions;
 
@@ -29,6 +33,7 @@ public sealed class StatusController : ControllerBase
     private readonly SiemServerOptions _options;
     private readonly IControlPlaneStore? _controlPlaneStore;
     private readonly ITimeSyncStatus? _timeSync;
+    private readonly ITenantContext? _tenantContext;
 
     public StatusController(
         ITamperProofLogStorage storage,
@@ -36,7 +41,8 @@ public sealed class StatusController : ControllerBase
         TumLogOptions tumLogOptions,
         IOptions<SiemServerOptions> options,
         IControlPlaneStore? controlPlaneStore = null,
-        ITimeSyncStatus? timeSync = null)
+        ITimeSyncStatus? timeSync = null,
+        ITenantContext? tenantContext = null)
     {
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
         _sigmaEngine = sigmaEngine ?? throw new ArgumentNullException(nameof(sigmaEngine));
@@ -44,20 +50,25 @@ public sealed class StatusController : ControllerBase
         _options = options?.Value ?? new SiemServerOptions();
         _controlPlaneStore = controlPlaneStore;
         _timeSync = timeSync;
+        _tenantContext = tenantContext;
     }
 
     /// <summary>
     /// Checks the operational status, Merkle integrity seal, control-plane backend health, and active rule engine metrics.
     /// </summary>
-    private static readonly TimeSpan IntegrityCacheTtl = TimeSpan.FromSeconds(5);
-    private static readonly ConditionalWeakTable<ITamperProofLogStorage, IntegrityCacheEntry> IntegrityCache = new();
+    private TimeSpan IntegrityCacheTtl => TimeSpan.FromSeconds(Math.Clamp(_options.StatusIntegrityCacheTtlSeconds, 1, 86_400));
+    private TimeSpan MaxStaleIntegrityAge => TimeSpan.FromSeconds(Math.Clamp(_options.StatusMaxStaleIntegrityAgeSeconds, (int)IntegrityCacheTtl.TotalSeconds, 86_400));
+    private TimeSpan ColdStartVerifyWait => TimeSpan.FromSeconds(Math.Clamp(_options.StatusColdStartVerifyWaitSeconds, 1, 60));
+    private TimeSpan BackgroundVerifyTimeout => TimeSpan.FromSeconds(Math.Clamp(_options.StatusBackgroundVerifyTimeoutSeconds, 5, 3_600));
+    private static readonly ConditionalWeakTable<ITamperProofLogStorage, ConcurrentDictionary<string, IntegrityCacheEntry>> IntegrityCache = new();
 
     private sealed record IntegritySnapshot(bool Intact, long VerifiedAtTimestamp);
 
     private sealed class IntegrityCacheEntry
     {
-        public readonly SemaphoreSlim Gate = new(1, 1);
+        public readonly object Sync = new();
         public volatile IntegritySnapshot? Snapshot;
+        public Task<bool>? InFlight;
     }
 
     [AllowAnonymous]
@@ -67,7 +78,7 @@ public sealed class StatusController : ControllerBase
     public async Task<IActionResult> GetStatus(CancellationToken cancellationToken)
     {
         bool intact = await GetCachedChainIntegrityAsync(cancellationToken);
-        var recent = await _storage.GetRecentEntriesAsync(1);
+        var recent = await _storage.GetRecentEntriesAsync(1, cancellationToken);
         string lastHash = recent.Count > 0 ? recent[0].TamperProofHash : "GENESIS_LEGAL_SEAL";
         string merkleRoot = recent.Count > 0 ? recent[0].MerkleRoot : "GENESIS_MERKLE_ROOT";
 
@@ -100,6 +111,7 @@ public sealed class StatusController : ControllerBase
             NtpCheckedAtUtc = time?.CheckedAtUtc,
             NtpError = time?.Error,
             WormRetentionDays = _tumLogOptions.WormRetentionDays,
+            DemoToolsEnabled = _options.EnableDemoTools,
             TimestampUtc = DateTimeOffset.UtcNow
         };
 
@@ -108,29 +120,78 @@ public sealed class StatusController : ControllerBase
 
     private async Task<bool> GetCachedChainIntegrityAsync(CancellationToken cancellationToken)
     {
-        var entry = IntegrityCache.GetOrCreateValue(_storage);
+        string tenantId = _tenantContext?.TenantId ?? TenantIds.Default;
+        var byTenant = IntegrityCache.GetValue(_storage, static _ => new ConcurrentDictionary<string, IntegrityCacheEntry>(StringComparer.Ordinal));
+        var entry = byTenant.GetOrAdd(tenantId, static _ => new IntegrityCacheEntry());
+
         var snapshot = entry.Snapshot;
-        if (snapshot != null && Stopwatch.GetElapsedTime(snapshot.VerifiedAtTimestamp) < IntegrityCacheTtl)
+        TimeSpan? snapshotAge = snapshot != null ? Stopwatch.GetElapsedTime(snapshot.VerifiedAtTimestamp) : null;
+        if (snapshot != null && snapshotAge < IntegrityCacheTtl)
         {
             return snapshot.Intact;
         }
 
-        await entry.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var inFlight = StartOrGetInFlightVerification(entry, _storage, tenantId, IntegrityCacheTtl, BackgroundVerifyTimeout);
+
+        // Re-read after StartOrGetInFlightVerification in case another caller just completed a fresh snapshot.
+        snapshot = entry.Snapshot;
+        snapshotAge = snapshot != null ? Stopwatch.GetElapsedTime(snapshot.VerifiedAtTimestamp) : null;
+
+        // Stale-while-refresh: serve the last verified state within the bounded max-stale window while refreshing.
+        if (snapshot != null && snapshotAge < MaxStaleIntegrityAge)
+        {
+            return snapshot.Intact;
+        }
+
+        // Cold start or stale window exceeded: wait briefly for exact state; fail closed (Degraded) on timeout.
         try
         {
-            snapshot = entry.Snapshot;
-            if (snapshot != null && Stopwatch.GetElapsedTime(snapshot.VerifiedAtTimestamp) < IntegrityCacheTtl)
+            return await inFlight.WaitAsync(ColdStartVerifyWait, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return false;
+        }
+    }
+
+    private static Task<bool> StartOrGetInFlightVerification(
+        IntegrityCacheEntry entry,
+        ITamperProofLogStorage storage,
+        string tenantId,
+        TimeSpan cacheTtl,
+        TimeSpan backgroundTimeout)
+    {
+        lock (entry.Sync)
+        {
+            if (entry.Snapshot is { } fresh && Stopwatch.GetElapsedTime(fresh.VerifiedAtTimestamp) < cacheTtl)
             {
-                return snapshot.Intact;
+                return Task.FromResult(fresh.Intact);
             }
 
-            bool verified = await _storage.VerifyChainIntegrityAsync(cancellationToken).ConfigureAwait(false);
-            entry.Snapshot = new IntegritySnapshot(verified, Stopwatch.GetTimestamp());
-            return verified;
-        }
-        finally
-        {
-            entry.Gate.Release();
+            if (entry.InFlight is { IsCompleted: false } existing)
+            {
+                return existing;
+            }
+
+            var task = Task.Run(async () =>
+            {
+                using var tenantScope = TenantScope.Use(tenantId);
+                using var timeoutCts = new CancellationTokenSource(backgroundTimeout);
+                try
+                {
+                    bool verified = await storage.VerifyChainIntegrityAsync(timeoutCts.Token).ConfigureAwait(false);
+                    entry.Snapshot = new IntegritySnapshot(verified, Stopwatch.GetTimestamp());
+                    return verified;
+                }
+                catch
+                {
+                    // Fail closed on verification failure/timeout so an unverified ledger never stays cached as intact.
+                    entry.Snapshot = new IntegritySnapshot(false, Stopwatch.GetTimestamp());
+                    return false;
+                }
+            });
+            entry.InFlight = task;
+            return task;
         }
     }
 }

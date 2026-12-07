@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { formatTimeOnly } from '../../utils/dateFormat';
 import {
   Boxes,
   Server,
@@ -95,7 +96,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
   // Generator Config State
   const [config, setConfig] = useState<DeploymentConfig>({
     tier: 3 as ArchitectureTier,
-    domainName: 'siem.ocsc.go.th',
+    domainName: 'siem.tum-enterprise.internal',
     httpPort: 5200,
     syslogUdpPort: 514,
     syslogTcpPort: 514,
@@ -106,8 +107,9 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
     enableSmartSamplingSurge: true,
     replicaCount: 6,
     storageSizeGb: 500,
-    ntpServerHost: 'time.navy.mi.th',
+    ntpServerHost: 'pool.ntp.org',
   });
+  const [wormRetentionInput, setWormRetentionInput] = useState<string>('90');
 
   // Bundle & UI State
   const [bundle, setBundle] = useState<DeploymentBundle | null>(null);
@@ -215,7 +217,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
   }, []);
 
   const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
+    void navigator.clipboard.writeText(text).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -452,8 +454,10 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
           {/* ClickHouse & Bundle Credentials Input */}
           <div className="bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] p-4 grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">Domain Name</label>
+              <label htmlFor="deploy-domain" className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">Domain Name</label>
               <input
+                id="deploy-domain"
+                aria-label="Domain Name"
                 type="text"
                 value={config.domainName}
                 onChange={(e) => setConfig({ ...config, domainName: e.target.value })}
@@ -461,8 +465,9 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
               />
             </div>
             <div>
-              <label className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">ClickHouse Password (Required for Bundle)</label>
+              <label htmlFor="deploy-ch-pass" className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">ClickHouse Password (Required for Bundle)</label>
               <input
+                id="deploy-ch-pass"
                 type="password"
                 value={config.clickHousePassword}
                 onChange={(e) => setConfig({ ...config, clickHousePassword: e.target.value })}
@@ -471,12 +476,26 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
               />
             </div>
             <div>
-              <label className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">WORM Retention (Days)</label>
+              <label htmlFor="deploy-worm-days" className="text-[11px] font-mono text-[var(--ink-secondary)] block mb-1">WORM Retention (Days)</label>
               <input
+                id="deploy-worm-days"
+                aria-label="WORM Retention (Days)"
                 type="number"
                 min={90}
-                value={config.wormRetentionDays}
-                onChange={(e) => setConfig({ ...config, wormRetentionDays: parseInt(e.target.value, 10) || 90 })}
+                value={wormRetentionInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWormRetentionInput(raw);
+                  const parsed = Number.parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed >= 90) {
+                    setConfig((prev) => ({ ...prev, wormRetentionDays: parsed }));
+                  }
+                }}
+                onBlur={() => {
+                  const clamped = Math.max(90, Number.parseInt(wormRetentionInput, 10) || 90);
+                  setWormRetentionInput(String(clamped));
+                  setConfig((prev) => ({ ...prev, wormRetentionDays: clamped }));
+                }}
                 className="w-full bg-[var(--bg-well)] border border-[var(--border-strong)] rounded px-3 py-1.5 text-xs font-mono text-[var(--ink-primary)]"
               />
             </div>
@@ -493,9 +512,11 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
             <h2 className="text-xs font-mono uppercase tracking-wider text-[var(--ink-secondary)] mb-3">{t.tierSelectTitle}</h2>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {/* Tier 1 */}
-              <div
+              <button
+                type="button"
+                aria-pressed={config.tier === 1}
                 onClick={() => setConfig({ ...config, tier: 1 as ArchitectureTier })}
-                className={`p-4 rounded-[3px] border transition-all cursor-pointer ${
+                className={`text-left p-4 rounded-[3px] border transition-all cursor-pointer ${
                   config.tier === 1
                     ? 'bg-[var(--accent-dispatch)]/10 border-[var(--accent-dispatch)] '
                     : 'bg-[var(--bg-surface)] border-[var(--border-strong)] hover:border-[var(--ink-secondary)]/50'
@@ -509,12 +530,14 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 </div>
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">{t.tier1Name}</h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-1">{t.tier1Desc}</p>
-              </div>
+              </button>
 
               {/* Tier 2 */}
-              <div
+              <button
+                type="button"
+                aria-pressed={config.tier === 2}
                 onClick={() => setConfig({ ...config, tier: 2 as ArchitectureTier })}
-                className={`p-4 rounded-[3px] border transition-all cursor-pointer ${
+                className={`text-left p-4 rounded-[3px] border transition-all cursor-pointer ${
                   config.tier === 2
                     ? 'bg-[var(--accent-dispatch)]/10 border-[var(--accent-dispatch)] '
                     : 'bg-[var(--bg-surface)] border-[var(--border-strong)] hover:border-[var(--ink-secondary)]/50'
@@ -528,18 +551,20 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 </div>
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">{t.tier2Name}</h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-1">{t.tier2Desc}</p>
-              </div>
+              </button>
 
               {/* Tier 3 */}
-              <div
+              <button
+                type="button"
+                aria-pressed={config.tier === 3}
                 onClick={() => setConfig({ ...config, tier: 3 as ArchitectureTier })}
-                className={`p-4 rounded-[3px] border transition-all cursor-pointer relative overflow-hidden ${
+                className={`text-left p-4 rounded-[3px] border transition-all cursor-pointer relative overflow-hidden ${
                   config.tier === 3
                     ? 'bg-[var(--accent-dispatch)]/10 border-[var(--accent-dispatch)] '
                     : 'bg-[var(--bg-surface)] border-[var(--border-strong)] hover:border-[var(--ink-secondary)]/50'
                 }`}
               >
-                <div className="absolute top-0 right-0 bg-[var(--state-warning)] text-black font-bold text-[9px] px-2 py-0.5 rounded-bl">
+                <div className="absolute top-0 right-0 bg-[var(--state-warning)] text-[var(--bg-ground)] font-bold text-[9px] px-2 py-0.5 rounded-bl">
                   {lang === 'th' ? 'OCSC / ก.พ. READY' : 'OCSC / CIVIL SERVICE READY'}
                 </div>
                 <div className="flex items-center justify-between mb-2">
@@ -550,7 +575,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 </div>
                 <h3 className="text-sm font-bold text-[var(--ink-primary)]">{t.tier3Name}</h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-1">{t.tier3Desc}</p>
-              </div>
+              </button>
             </div>
           </div>
 
@@ -874,7 +899,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                     min={1}
                     max={32}
                     value={k8sReplicas}
-                    onChange={(e) => setK8sReplicas(parseInt(e.target.value, 10))}
+                    onChange={(e) => setK8sReplicas(Number.parseInt(e.target.value, 10) || 1)}
                     className="w-full accent-[var(--accent-dispatch)] cursor-pointer"
                   />
                   <div className="flex justify-between gap-2 text-[10px] text-[var(--ink-secondary)] font-mono">
@@ -908,8 +933,9 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs font-mono">
                   <div>
-                    <label className="text-[var(--ink-secondary)] block mb-1">Instance Type:</label>
+                    <label htmlFor="aws-instance-type" className="text-[var(--ink-secondary)] block mb-1">Instance Type:</label>
                     <select
+                      id="aws-instance-type"
                       value={awsInstanceType}
                       onChange={(e) => setAwsInstanceType(e.target.value)}
                       className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded p-1.5 text-[var(--ink-primary)]"
@@ -921,13 +947,14 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                   </div>
 
                   <div>
-                    <label className="text-[var(--ink-secondary)] block mb-1">Instance Count:</label>
+                    <label htmlFor="aws-instance-count" className="text-[var(--ink-secondary)] block mb-1">Instance Count:</label>
                     <input
+                      id="aws-instance-count"
                       type="number"
                       min={1}
                       max={8}
                       value={awsCount}
-                      onChange={(e) => setAwsCount(parseInt(e.target.value, 10))}
+                      onChange={(e) => setAwsCount(Math.max(1, Number.parseInt(e.target.value, 10) || 1))}
                       className="w-full bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded p-1.5 text-[var(--ink-primary)]"
                     />
                   </div>
@@ -956,7 +983,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 <div className="flex items-center justify-between">
                   <span className="font-bold">{scaleResult.providerAttribution}</span>
                   <span className="text-[10px] text-[var(--ink-secondary)]">
-                    {new Date(scaleResult.executedAtUtc).toLocaleTimeString()}
+                    {formatTimeOnly(scaleResult.executedAtUtc)}
                   </span>
                 </div>
                 <p className="mt-1">{scaleResult.message}</p>

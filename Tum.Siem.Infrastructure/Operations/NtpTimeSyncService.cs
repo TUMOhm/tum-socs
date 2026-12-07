@@ -25,7 +25,7 @@ public sealed class NtpTimeSyncService : BackgroundService, ITimeSyncStatus
     public static readonly TimeSpan DefaultInterval = TimeSpan.FromMinutes(5);
     private static readonly DateTime NtpEpoch = new(1900, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    private readonly string _server;
+    private readonly IReadOnlyList<string> _servers;
     private readonly int _port;
     private readonly TimeSpan _maxDrift;
     private readonly TimeSpan _interval;
@@ -43,7 +43,15 @@ public sealed class NtpTimeSyncService : BackgroundService, ITimeSyncStatus
         TimeProvider? timeProvider = null,
         ILogger<NtpTimeSyncService>? logger = null)
     {
-        _server = string.IsNullOrWhiteSpace(server) ? throw new ArgumentException("NTP server is required.", nameof(server)) : server.Trim();
+        var parsed = string.IsNullOrWhiteSpace(server)
+            ? Array.Empty<string>()
+            : server.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parsed.Length == 0)
+        {
+            throw new ArgumentException("NTP server is required.", nameof(server));
+        }
+
+        _servers = parsed;
         _port = port;
         _maxDrift = maxDrift ?? DefaultMaxDrift;
         _interval = interval ?? DefaultInterval;
@@ -70,42 +78,50 @@ public sealed class NtpTimeSyncService : BackgroundService, ITimeSyncStatus
         }
     }
 
-    /// <summary>Runs one SNTP exchange and publishes the result.</summary>
+    /// <summary>Runs one SNTP exchange (trying configured pool hosts in order) and publishes the result.</summary>
     public async Task<TimeSyncSnapshot> CheckOnceAsync(CancellationToken cancellationToken = default)
     {
-        TimeSyncSnapshot snapshot;
-        try
+        TimeSyncSnapshot? snapshot = null;
+        string? lastFailure = null;
+        for (int i = 0; i < _servers.Count; i++)
         {
-            var (offset, stratum, leap) = await QueryAsync(cancellationToken).ConfigureAwait(false);
-            string? problem = leap == 3
-                ? "server reported leap indicator 3 (clock not synchronized)"
-                : stratum is 0 or > 15
-                ? $"server reported unsynchronized stratum {stratum}"
-                : offset.Duration() > _maxDrift ? $"clock offset {offset.TotalMilliseconds:F0} ms exceeds {_maxDrift.TotalMilliseconds:F0} ms" : null;
-            snapshot = new TimeSyncSnapshot(_server, _time.GetUtcNow(), offset, stratum, problem == null, problem);
-            if (problem != null)
+            string candidate = _servers[i];
+            try
             {
-                _logger.LogWarning("NTP check against {Server}: {Problem}.", _server, problem);
+                var (offset, stratum, leap) = await QueryAsync(candidate, cancellationToken).ConfigureAwait(false);
+                string? problem = leap == 3
+                    ? "server reported leap indicator 3 (clock not synchronized)"
+                    : stratum is 0 or > 15
+                    ? $"server reported unsynchronized stratum {stratum}"
+                    : offset.Duration() > _maxDrift ? $"clock offset {offset.TotalMilliseconds:F0} ms exceeds {_maxDrift.TotalMilliseconds:F0} ms" : null;
+                snapshot = new TimeSyncSnapshot(candidate, _time.GetUtcNow(), offset, stratum, problem == null, problem);
+                if (problem != null)
+                {
+                    _logger.LogWarning("NTP check against {Server}: {Problem}.", candidate, problem);
+                }
+
+                break;
+            }
+            catch (Exception ex) when (ex is SocketException or OperationCanceledException or InvalidDataException or ArgumentException && !cancellationToken.IsCancellationRequested)
+            {
+                lastFailure = $"NTP query failed: {ex.GetType().Name}";
+                _logger.LogWarning("NTP check against {Server} failed: {Reason}.", candidate, ex.GetType().Name);
             }
         }
-        catch (Exception ex) when (ex is SocketException or OperationCanceledException or InvalidDataException or ArgumentException && !cancellationToken.IsCancellationRequested)
-        {
-            snapshot = new TimeSyncSnapshot(_server, _time.GetUtcNow(), null, null, false, $"NTP query failed: {ex.GetType().Name}");
-            _logger.LogWarning("NTP check against {Server} failed: {Reason}.", _server, ex.GetType().Name);
-        }
 
+        snapshot ??= new TimeSyncSnapshot(string.Join(", ", _servers), _time.GetUtcNow(), null, null, false, lastFailure ?? "NTP query failed.");
         _current = snapshot;
         return snapshot;
     }
 
     /// <summary>SNTP v4 client request; offset = ((T2 - T1) + (T3 - T4)) / 2 per RFC 4330.</summary>
-    private async Task<(TimeSpan Offset, int Stratum, int Leap)> QueryAsync(CancellationToken cancellationToken)
+    private async Task<(TimeSpan Offset, int Stratum, int Leap)> QueryAsync(string server, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_timeout);
 
         // WaitAsync bounds the lookup even where the resolver ignores cancellation (blocking getaddrinfo on Unix).
-        var addresses = await Dns.GetHostAddressesAsync(_server, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+        var addresses = await Dns.GetHostAddressesAsync(server, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
         var address = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork) ?? addresses.First();
         using var udp = new UdpClient(address.AddressFamily);
 

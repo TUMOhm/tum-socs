@@ -22,6 +22,7 @@ import {
 } from '../../api/auditApi';
 import type { Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
+import { formatTimestamp } from '../../utils/dateFormat';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
 interface WebAuditViewProps {
@@ -61,9 +62,7 @@ function getMethodColor(method: string): string {
 }
 
 function formatLocalTimestamp(iso: string): string {
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return iso;
-  return dt.toLocaleString('sv-SE', { hour12: false });
+  return formatTimestamp(iso);
 }
 
 export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
@@ -305,6 +304,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           />
 
           <select
+            aria-label={isTh ? 'กรองตามระดับความสำคัญ' : 'Filter by severity'}
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -317,6 +317,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
 
           <select
+            aria-label={isTh ? 'กรองตาม HTTP Method' : 'Filter by HTTP method'}
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -330,6 +331,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
 
           <select
+            aria-label={isTh ? 'กรองตามผลลัพธ์' : 'Filter by outcome'}
             value={outcomeFilter}
             onChange={(e) => setOutcomeFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -342,7 +344,11 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label={isTh ? 'ตารางบันทึกตรวจสอบ' : 'Audit events table'}
+          className="overflow-x-auto"
+        >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
               <tr>
@@ -441,12 +447,17 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setSelectedEvent(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
         >
+          <button
+            type="button"
+            aria-label="Close detail backdrop"
+            tabIndex={-1}
+            onClick={() => setSelectedEvent(null)}
+            className="fixed inset-0 bg-black/60 cursor-default"
+          />
           <div
-            className="dispatch-surface w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5 space-y-4 text-xs"
-            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 dispatch-surface w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5 space-y-4 text-xs"
           >
             <div className="flex items-start justify-between gap-3 border-b border-[var(--border-hairline)] pb-3">
               <div>

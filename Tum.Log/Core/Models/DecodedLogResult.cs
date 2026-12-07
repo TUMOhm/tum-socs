@@ -162,7 +162,7 @@ namespace Tum.Log.Core.Models
 
             string payload = !string.IsNullOrWhiteSpace(Message) ? Message : RawLog;
 
-            return new TumLogEntry
+            var entry = new TumLogEntry
             {
                 TimestampUtc = TimestampUtc ?? DateTimeOffset.UtcNow,
                 EventName = normalizedEventName,
@@ -175,8 +175,39 @@ namespace Tum.Log.Core.Models
                 HttpMethod = HttpMethod,
                 RequestPath = RequestPath,
                 StatusCode = StatusCode,
-                PayloadSanitized = payload
+                PayloadSanitized = payload,
+                Attributes = BuildAttributes()
             };
+            OtSampleProvenance.MarkIfSample(this, entry);
+            return entry;
+        }
+
+        /// <summary>
+        /// Decoder fields that <see cref="TumLogEntry"/> has no column for, so detection and storage can still use them.
+        /// Typed values win over a same-named <see cref="ExtractedFields"/> entry.
+        /// </summary>
+        private Dictionary<string, string>? BuildAttributes()
+        {
+            var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            void Put(string key, string? value)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    attributes[key] = value;
+                }
+            }
+
+            foreach (var (key, value) in ExtractedFields)
+            {
+                Put(key, value);
+            }
+
+            Put(TumLogAttributes.DestinationIp, DestinationIp);
+            Put(TumLogAttributes.DestinationPort, DestinationPort?.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Put(TumLogAttributes.SourcePort, SourcePort?.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Put(TumLogAttributes.Protocol, Protocol);
+            Put(TumLogAttributes.Hostname, Hostname);
+            return TumLogAttributes.Normalize(attributes);
         }
     }
 }

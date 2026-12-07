@@ -23,7 +23,9 @@ import {
   ChevronDown,
   ChevronRight,
   FolderLock,
+  Palette,
 } from 'lucide-react';
+import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
 import {
   operationsApi,
   ApiError,
@@ -38,6 +40,14 @@ import { oidcApi } from '../../api/oidcApi';
 import type { PermissionDefinition, UserProfile } from '../../types/auth';
 import type { Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
+import {
+  COMMON_IANA_TIMEZONES,
+  SUPPORTED_DISPLAY_CALENDARS,
+  formatTimestamp,
+  isValidIanaTimeZone,
+  setDisplayDateSettings,
+  type DisplayCalendar,
+} from '../../utils/dateFormat';
 import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
@@ -286,6 +296,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [wormRetentionDays, setWormRetentionDays] = useState<number>(90);
   const [ntpServerHost, setNtpServerHost] = useState<string>('time.nist.gov');
   const [defenseMode, setDefenseMode] = useState<DefenseMode>('AuditOnly');
+  const [displayCalendar, setDisplayCalendar] = useState<DisplayCalendar>('Gregorian');
+  const [displayTimeZone, setDisplayTimeZone] = useState<string>('UTC');
   const [enableThreatDetection, setEnableThreatDetection] = useState<boolean>(true);
   const [enableMerkleChaining, setEnableMerkleChaining] = useState<boolean>(true);
 
@@ -296,6 +308,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setWormRetentionDays(typeof cfg.wormRetentionDays === 'number' ? cfg.wormRetentionDays : 90);
     setNtpServerHost(cfg.ntpServerHost || 'time.nist.gov');
     setDefenseMode(cfg.defenseMode || 'AuditOnly');
+    const cal = (SUPPORTED_DISPLAY_CALENDARS.find((c) => c.id === cfg.displayCalendar)?.id ?? 'Gregorian') as DisplayCalendar;
+    const tz = cfg.displayTimeZone || 'UTC';
+    setDisplayCalendar(cal);
+    setDisplayTimeZone(tz);
+    setDisplayDateSettings({ displayCalendar: cal, displayTimeZone: tz });
     setEnableThreatDetection(Boolean(cfg.enableThreatDetection));
     setEnableMerkleChaining(Boolean(cfg.enableMerkleChaining));
   }, []);
@@ -634,6 +651,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       return;
     }
+    if (!isValidIanaTimeZone(displayTimeZone)) {
+      setSettingsNotice({
+        type: 'error',
+        text: isTh
+          ? 'รหัสเขตเวลา IANA Timezone ไม่ถูกต้อง (ตัวอย่าง: UTC, Asia/Bangkok, Europe/Berlin)'
+          : 'Invalid IANA timezone identifier (e.g. UTC, Asia/Bangkok, Europe/Berlin).',
+      });
+      return;
+    }
     setSavingSettings(true);
     setSettingsNotice(null);
     try {
@@ -644,6 +670,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         wormRetentionDays: Math.max(90, Number(wormRetentionDays) || 90),
         ntpServerHost: ntpServerHost.trim() || 'time.nist.gov',
         defenseMode,
+        displayCalendar,
+        displayTimeZone: displayTimeZone.trim() || 'UTC',
         enableThreatDetection,
         enableMerkleChaining,
       });
@@ -684,6 +712,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Appearance: every user, whatever their permissions */}
+      <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+          <Palette className="w-4 h-4 text-[var(--accent-dispatch)]" />
+          {isTh ? 'ธีมการแสดงผล' : 'Appearance'}
+          <span className="text-xs font-normal text-[var(--ink-muted)]">
+            {isTh ? 'บันทึกในเบราว์เซอร์นี้' : 'Saved in this browser'}
+          </span>
+        </div>
+        <ThemeSwitcher lang={lang} />
+      </section>
+
       {/* Sub-navigation bar */}
       <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div
@@ -1209,6 +1249,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {isTh ? 'ชุดสิทธิ์เริ่มต้น (Role Preset)' : 'Role Preset'}
                         </label>
                         <select
+                          aria-label={isTh ? 'ชุดสิทธิ์เริ่มต้น (Role Preset)' : 'Role Preset'}
                           value={newRole}
                           onChange={(e) => handleNewRoleChange(e.target.value)}
                           className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -1403,11 +1444,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               : `Edit user and permissions for ${editingUser.username}`
           }
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
-          onClick={() => setEditingUser(null)}
         >
+          <button
+            type="button"
+            aria-label={isTh ? 'ปิดหน้าต่าง' : 'Close modal'}
+            tabIndex={-1}
+            className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
+            onClick={() => setEditingUser(null)}
+          />
           <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
+            className="relative w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
           >
             <div className="px-5 py-3.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2005,6 +2051,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     placeholder="time.nist.gov"
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                   />
+                </div>
+
+                <div>
+                  <label htmlFor="settings-display-calendar" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    {isTh ? 'ระบบปฏิทิน / ศักราชที่แสดงผล (Display Calendar)' : 'Display Calendar / Year Era'}
+                  </label>
+                  <select
+                    id="settings-display-calendar"
+                    value={displayCalendar}
+                    onChange={(e) => setDisplayCalendar(e.target.value as DisplayCalendar)}
+                    className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
+                  >
+                    {SUPPORTED_DISPLAY_CALENDARS.map((cal) => (
+                      <option key={cal.id} value={cal.id}>
+                        {isTh ? cal.labelTh : cal.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
+                    {isTh
+                      ? 'มีผลเฉพาะการแสดงผล UI (WORM Ledger และ API ยังคงใช้ UTC ISO-8601 เสมอ)'
+                      : 'UI display only — WORM ledger & API contracts remain Gregorian UTC ISO-8601.'}
+                  </span>
+                </div>
+
+                <div>
+                  <label htmlFor="settings-display-timezone" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    {isTh ? 'เขตเวลาขององค์กร (IANA Display Timezone)' : 'Organization Display Timezone (IANA)'}
+                  </label>
+                  <input
+                    id="settings-display-timezone"
+                    type="text"
+                    list="tum-iana-timezones"
+                    value={displayTimeZone}
+                    onChange={(e) => setDisplayTimeZone(e.target.value)}
+                    placeholder="UTC"
+                    className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
+                  />
+                  <datalist id="tum-iana-timezones">
+                    {COMMON_IANA_TIMEZONES.map((tz) => (
+                      <option key={tz} value={tz} />
+                    ))}
+                  </datalist>
+                  <span className="block text-[10px] text-[var(--ink-muted)] mt-1 font-tabular">
+                    {isTh ? 'ตัวอย่างการแสดงผล:' : 'Preview:'}{' '}
+                    {formatTimestamp(new Date(), {
+                      locale: lang,
+                      calendar: displayCalendar,
+                      timeZone: isValidIanaTimeZone(displayTimeZone) ? displayTimeZone : 'UTC',
+                      includeTimeZoneName: true,
+                    })}
+                  </span>
                 </div>
               </div>
 

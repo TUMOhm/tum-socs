@@ -18,6 +18,7 @@ namespace Tum.Trust.Security.Tests
     {
         private const string RawId = "1100500123451";
         private const string RawKey = "sk_live_LEAKED_KEY";
+        private static readonly string[] ExpectedRemovedCheckpoints = ["clickhouse.checkpoint.json"];
 
         private readonly string _root = Path.Combine(Path.GetTempPath(), "scrub_" + Guid.NewGuid().ToString("N"));
         private string Ledger => Path.Combine(_root, "ledger");
@@ -27,6 +28,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             if (Directory.Exists(_root))
             {
                 try { Directory.Delete(_root, true); } catch { }
@@ -202,17 +204,22 @@ namespace Tum.Trust.Security.Tests
             var result = await new LedgerPiiScrubber(Ledger).ScrubAsync(Backup, false);
 
             Assert.True(result.Succeeded);
-            Assert.Equal(new[] { "clickhouse.checkpoint.json" }, result.RemovedCheckpoints);
+            Assert.Equal(ExpectedRemovedCheckpoints, result.RemovedCheckpoints);
             Assert.False(File.Exists(Path.Combine(replication, "clickhouse.checkpoint.json")));
         }
 
+        public static TheoryData<string[], int> InvalidCliArgumentCases { get; } = new()
+        {
+            { [], 2 },
+            { ["unknown"], 2 },
+            { ["scrub-raw-pii"], 2 },
+            { ["scrub-raw-pii", "--storage", "x"], 2 },
+            { ["scrub-raw-pii", "--storage", "x", "--backup", "y", "--dry-run"], 2 },
+            { ["scrub-raw-pii", "--storage", "x", "--bogus"], 2 },
+        };
+
         [Theory]
-        [InlineData(new string[0], 2)]
-        [InlineData(new[] { "unknown" }, 2)]
-        [InlineData(new[] { "scrub-raw-pii" }, 2)]
-        [InlineData(new[] { "scrub-raw-pii", "--storage", "x" }, 2)]
-        [InlineData(new[] { "scrub-raw-pii", "--storage", "x", "--backup", "y", "--dry-run" }, 2)]
-        [InlineData(new[] { "scrub-raw-pii", "--storage", "x", "--bogus" }, 2)]
+        [MemberData(nameof(InvalidCliArgumentCases))]
         public async Task Cli_Rejects_Invalid_Arguments(string[] args, int expectedExitCode)
         {
             var stdout = new StringWriter();

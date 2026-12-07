@@ -11,6 +11,8 @@
 **/dist/
 **/dist-desktop/
 **/.vite/
+**/playwright-report/
+**/test-results/
 artifacts/
 npm-debug.log*
 yarn-debug.log*
@@ -41,3 +43,19 @@ tum_logs/
 # Local search/index caches
 graft/
 .ignore
+
+# QA / E2E Staging secrets, local certs, Allure reports, and raw evidence (keep off Git per EI-VS Rule 5)
+**/.env.qa
+!**/.env.qa.example
+tests/staging-e2e/certs/
+tests/staging-e2e/evidence/
+**/allure-results/
+**/allure-report/
+qa-evidence/
+**/__pycache__/
+*.pyc
+
+# Local private / internal notes (not for public repository)
+docs/internal/
+**/*.private.md
+**/*.confidential.md

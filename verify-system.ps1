@@ -58,8 +58,10 @@ Write-Host "  [OK] Authenticated User:   $($auth.user.fullName) ($($auth.user.ro
 
 # Step 3: Injecting Live Attack & Verifying PII Masking + Sigma Detection
 Write-Host "`n[STEP 3] Ingesting SQLi test event with sensitive Thai National ID..." -ForegroundColor Yellow
-$rawNationalId = "1100500123456"
-$marker = "verify-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)
+# Must pass the Thai Modulo-11 checksum: the sanitizer (correctly) leaves invalid IDs alone.
+$rawNationalId = "1100500123451"
+# A caller can fix the marker (CI greps the container ledger for it afterwards).
+$marker = if ($env:SIEM_VERIFY_MARKER) { $env:SIEM_VERIFY_MARKER } else { "verify-" + [Guid]::NewGuid().ToString("N").Substring(0, 8) }
 $testEvent = @{
     eventName = "HTTP.EXPLOIT.SQLI"
     clientIp = "185.220.101.5"
@@ -119,10 +121,21 @@ if (-not $inspectedDisk) {
 }
 
 # Step 5: Query Engine Verification & Redaction Check
-Write-Host "`n[STEP 5] Verifying Forensic Event Query (q=$marker)..." -ForegroundColor Yellow
-$queryRes = Invoke-RestMethod -Uri "$BaseUrl/api/logs/query?q=$marker" -Headers $headers -TimeoutSec 5
-if ([int]$queryRes.totalMatched -lt 1) {
-    Write-Error "Query engine assertion failed: expected totalMatched >= 1 for marker '$marker', got $($queryRes.totalMatched)."
+Write-Host "`n[STEP 5] Verifying Forensic Event Query (query=$marker)..." -ForegroundColor Yellow
+# The query store (e.g. ClickHouse) is fed asynchronously from the ledger: allow it a short catch-up window.
+# Wait for this run's own event (its logId), not any older event that shares a fixed marker.
+# QueryLogsRequest binds "query" (an unknown key such as "q" would be ignored and run "*"); the quoted marker is one
+# free-text term matched against the payload.
+$queryUri = "$BaseUrl/api/logs/query?query=$([Uri]::EscapeDataString('"' + $marker + '"'))"
+$deadline = (Get-Date).AddSeconds(45)
+do {
+    $queryRes = Invoke-RestMethod -Uri $queryUri -Headers $headers -TimeoutSec 5
+    $currentHits = @($queryRes.items | Where-Object { $_.logId -eq $ingestRes.logId })
+    if ($currentHits.Count -ge 1) { break }
+    Start-Sleep -Seconds 2
+} while ((Get-Date) -lt $deadline)
+if ($currentHits.Count -lt 1) {
+    Write-Error "Query engine assertion failed: event $($ingestRes.logId) (marker '$marker') not returned; totalMatched=$($queryRes.totalMatched)."
     exit 1
 }
 

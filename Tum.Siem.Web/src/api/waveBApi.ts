@@ -77,11 +77,26 @@ export interface MitreTacticColumn {
 }
 
 export interface MitreMatrixResponse {
+  /** The hit window asked for, or null for every scanned entry. */
+  windowHours?: number | null;
+  /** Newest ledger entries evaluated for hits. */
+  entriesScanned?: number;
   totalRulesMapped: number;
   distinctTechniquesCovered: number;
   tacticsCovered: number;
   totalObservedHits: number;
   tactics: MitreTacticColumn[];
+}
+
+/** One recent event behind a technique's live hits (drill-down). */
+export interface MitreTechniqueHit {
+  logId: string;
+  timestampUtc: string;
+  eventName: string;
+  clientIp: string;
+  severity: string;
+  ruleId: string;
+  ruleTitle: string;
 }
 
 export interface MalwareDetectionFinding {
@@ -104,6 +119,35 @@ export interface MalwareDetectionSummaryResponse {
   evaluatedProcessCount: number;
   topTriggeredIndicators: ThreatBucketStat[];
   findings: MalwareDetectionFinding[];
+}
+
+export interface HuntFinding {
+  template: string;
+  summary: string;
+  entity: string;
+  firstSeenUtc: string;
+  lastSeenUtc: string;
+  evidenceLogIds: string[];
+  proposedContainmentId?: string | null;
+}
+
+export interface HuntRunRecord {
+  id: string;
+  tenantId?: string | null;
+  template: string;
+  trigger: string;
+  requestedBy?: string | null;
+  startedAtUtc: string;
+  finishedAtUtc: string;
+  windowFromUtc: string;
+  windowToUtc: string;
+  backend: string;
+  eventsScanned: number;
+  truncated: boolean;
+  status: string;
+  error?: string | null;
+  findings: HuntFinding[];
+  auditPersisted?: boolean;
 }
 
 function getAuthHeader(): Record<string, string> {
@@ -133,8 +177,30 @@ export const waveBApi = {
     return fetchJson<ThreatHuntingSummaryResponse>(`/api/threat-hunting/summary${qs ? `?${qs}` : ''}`);
   },
 
-  getMitreMatrix: () => fetchJson<MitreMatrixResponse>('/api/mitre/matrix'),
+  getMitreMatrix: (hours?: number) =>
+    fetchJson<MitreMatrixResponse>(`/api/mitre/matrix${hours ? `?hours=${hours}` : ''}`),
+
+  getMitreTechniqueHits: (techniqueId: string, hours?: number, limit = 50) =>
+    fetchJson<MitreTechniqueHit[]>(
+      `/api/mitre/techniques/${encodeURIComponent(techniqueId)}/hits?limit=${limit}${hours ? `&hours=${hours}` : ''}`
+    ),
 
   getMalwareSummary: (limit = 100) =>
     fetchJson<MalwareDetectionSummaryResponse>(`/api/malware/summary?limit=${limit}`),
+
+  getHuntTemplates: () => fetchJson<string[]>('/api/hunting/autonomous/templates'),
+
+  getHuntRuns: (limit = 50) => fetchJson<HuntRunRecord[]>(`/api/hunting/autonomous/runs?limit=${limit}`),
+
+  runHunt: async (template: string, fromUtc: string, toUtc: string): Promise<HuntRunRecord> => {
+    const sp = new URLSearchParams({ fromUtc, toUtc });
+    const res = await fetch(`/api/hunting/autonomous/${encodeURIComponent(template)}/run?${sp.toString()}`, {
+      method: 'POST',
+      headers: { ...getAuthHeader() },
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    }
+    return (await res.json()) as HuntRunRecord;
+  },
 };

@@ -87,6 +87,20 @@ public sealed class WaveBThreatHuntingMitreTests
                 Condition = "selection"
             });
 
+            // An ATT&CK v20 AI technique: the matrix must name it from the catalog, not just echo the id.
+            sigmaEngine.RegisterRule(new SigmaRule
+            {
+                Id = "test-ai-egress-01",
+                Title = "AI Egress",
+                Level = SigmaRuleLevel.High,
+                Tags = ["attack.initial_access", "attack.exfiltration", "attack.t1700", "attack.t1190"],
+                Selections = new Dictionary<string, Dictionary<string, List<string>>>
+                {
+                    ["selection"] = new() { ["PayloadSanitized|contains"] = ["egress_volume=high"] }
+                },
+                Condition = "selection"
+            });
+
             var storage = app.Services.GetRequiredService<ITamperProofLogStorage>();
             await storage.AppendEntryAsync(new TumLogEntry
             {
@@ -133,16 +147,21 @@ public sealed class WaveBThreatHuntingMitreTests
             Assert.True(hunting.CriticalCount >= 1);
             Assert.Contains(hunting.Alerts, a => a.MatchedRuleIds.Contains("test-mimikatz-01"));
 
-            // 2. MITRE ATT&CK 14-Tactic Matrix
+            // 2. MITRE ATT&CK 15-Tactic Matrix
             var mitreResp = await client.GetAsync("/api/mitre/matrix");
             Assert.Equal(HttpStatusCode.OK, mitreResp.StatusCode);
             var mitre = await mitreResp.Content.ReadFromJsonAsync<MitreMatrixResponse>();
             Assert.NotNull(mitre);
-            Assert.Equal(14, mitre!.Tactics.Count);
+            Assert.Equal(15, mitre!.Tactics.Count);   // the 14 classic tactics + v20 Defense Impairment (TA0112)
             var credCol = mitre.Tactics.Single(t => t.TacticKey == "credential_access");
             var cell = Assert.Single(credCol.Techniques, c => c.TechniqueId == "T1003.001");
             Assert.True(cell.AlertHitCount >= 1);
             Assert.Contains(cell.Rules, r => r.RuleId == "test-mimikatz-01");
+            var aiCell = Assert.Single(mitre.Tactics.Single(t => t.TacticKey == "exfiltration").Techniques, c => c.TechniqueId == "T1700");
+            Assert.Equal("AI-Enabled Exfiltration", aiCell.TechniqueName);
+            // Each technique under its own tactic, not the rule's first tactic tag.
+            Assert.Contains(mitre.Tactics.Single(t => t.TacticKey == "initial_access").Techniques, c => c.TechniqueId == "T1190");
+            Assert.DoesNotContain(mitre.Tactics.Single(t => t.TacticKey == "initial_access").Techniques, c => c.TechniqueId == "T1700");
 
             // 3. Malware & Process Anomaly Summary
             var malwareResp = await client.GetAsync("/api/malware/summary");

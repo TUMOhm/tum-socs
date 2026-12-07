@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,12 +19,17 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Ingestion;
+using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Server.Controllers;
 using Tum.Siem.Server.Extensions;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Core.Models.Sigma;
+using Tum.Trust.Security.Infrastructure.Sigma;
 using Xunit;
 
 namespace Tum.Trust.Security.Tests;
@@ -31,16 +37,47 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>
 /// Detection accuracy through the real server: the versioned golden corpus (Fixtures/golden-corpus.jsonl) is replayed
 /// over POST /api/logs/ingest and Syslog TCP against the shipped rules/ directory. Every attack must match its rule,
-/// no benign entry may match anything, and the WORM chain must stay intact.
+/// no benign entry may match anything, and the WORM chain must stay intact. Verdicts are the ones the ingestion pipeline
+/// computed (recorded by a pass-through engine), never a re-evaluation of what was stored.
 /// </summary>
 public sealed class GoldenCorpusReplayTests : IAsyncLifetime
 {
-    private sealed record CorpusEntry(string Id, string Kind, string Channel, string? EventName, string ClientIp, string Payload, string? ExpectRuleId, string? ExpectRule);
+    private sealed record CorpusEntry(string Id, string Kind, string Channel, string? EventName, string ClientIp, string Payload, string? ExpectRuleId, string? ExpectRule, string? RequestPath = null, Dictionary<string, string>? Attributes = null);
+
+    private const string AuthFailureRuleId = "f6a7b8c9-d0e1-2345-fabc-456789012345";
+    private const string BurstCorrelationRuleId = "02b4861b-318c-45f2-aafb-ed5e2796e45f";
 
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "golden_corpus_" + Guid.NewGuid().ToString("N"));
     private WebApplication? _app;
     private HttpClient? _client;
-    private int _syslogPort;
+    private IPEndPoint? _syslogEndpoint;
+    private RecordingSigmaEngine? _verdicts;
+
+    /// <summary>Delegates to the real engine and records every verdict the ingestion pipeline computes.</summary>
+    private sealed class RecordingSigmaEngine(SigmaRuleEngine inner) : ISigmaRuleEngine
+    {
+        private readonly ConcurrentQueue<(TumLogEntry Entry, IReadOnlyList<SigmaMatchResult> Matches)> _verdicts = new();
+
+        public int ActiveRuleCount => inner.ActiveRuleCount;
+        public IReadOnlyList<SigmaRule> GetRules() => inner.GetRules();
+        public bool RemoveRule(string ruleId) => inner.RemoveRule(ruleId);
+        public bool SetRuleEnabled(string ruleId, bool enabled) => inner.SetRuleEnabled(ruleId, enabled);
+        public void RegisterRule(SigmaRule rule) => inner.RegisterRule(rule);
+        public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
+        public int WarmUpCorrelations(IEnumerable<TumLogEntry> history, DateTimeOffset nowUtc) => inner.WarmUpCorrelations(history, nowUtc);
+        public void ClearRules() => inner.ClearRules();
+
+        public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry)
+        {
+            var matches = inner.Evaluate(entry);
+            _verdicts.Enqueue((entry, matches));
+            return matches;
+        }
+
+        /// <summary>Rule IDs of the last ingestion-time verdict for the entry, or null if it was never evaluated.</summary>
+        public List<string>? RulesFor(Func<TumLogEntry, bool> pick)
+            => _verdicts.LastOrDefault(v => pick(v.Entry)).Matches?.Select(m => m.RuleId).ToList();
+    }
 
     private static string FindRepoPath(string relative)
     {
@@ -68,10 +105,6 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         Directory.CreateDirectory(_dir);
-        var probe = new TcpListener(IPAddress.Loopback, 0);
-        probe.Start();
-        _syslogPort = ((IPEndPoint)probe.LocalEndpoint).Port;
-        probe.Stop();
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -79,16 +112,23 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         {
             ["Siem:StorageDirectory"] = _dir,
             ["Siem:RulesDirectory"] = FindRepoPath("rules"),
-            ["Siem:Syslog:TcpPort"] = _syslogPort.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["Siem:Syslog:TcpPort"] = "0", // the listener binds an ephemeral port and keeps it; read back after start
             ["Siem:Syslog:BindAddress"] = "127.0.0.1",
             ["Auth:SigningKey"] = "golden-corpus-test-signing-key-32-bytes-minimum!!",
             ["Auth:AdminPassword"] = "GoldenCorpusAdmin!2026"
         });
         builder.Services.AddSiemInfrastructure(builder.Configuration);
+        builder.Services.AddSingleton<SigmaRuleEngine>();
+        builder.Services.AddSingleton(sp => new RecordingSigmaEngine(sp.GetRequiredService<SigmaRuleEngine>()));
+        builder.Services.Replace(ServiceDescriptor.Singleton<ISigmaRuleEngine>(sp => sp.GetRequiredService<RecordingSigmaEngine>()));
         builder.Services.AddMvcCore().AddApplicationPart(typeof(LogsController).Assembly);
         _app = builder.Build();
         _app.UseSiemPipeline();
         await _app.StartAsync();
+
+        _verdicts = _app.Services.GetRequiredService<RecordingSigmaEngine>();
+        _syslogEndpoint = _app.Services.GetServices<IHostedService>().OfType<SyslogListenerService>().Single().TcpEndpoint
+            ?? throw new InvalidOperationException("Syslog TCP listener did not bind");
 
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
         var login = await _client.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = "admin", Password = "GoldenCorpusAdmin!2026" });
@@ -108,54 +148,62 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         try { Directory.Delete(_dir, true); } catch { }
     }
 
-    private IReadOnlyList<string> RulesMatching(TumLogEntry entry)
-        => _app!.Services.GetRequiredService<ISigmaRuleEngine>().Evaluate(entry)
-            .Where(m => !m.IsCorrelation)
-            .Select(m => m.RuleId)
-            .ToList();
+    private static bool Carries(TumLogEntry entry, string id)
+        => (entry.PayloadSanitized ?? string.Empty).Contains($"cid={id}", StringComparison.Ordinal);
 
     [Fact]
     public async Task Golden_Corpus_Attacks_Match_Their_Rules_And_Benign_Traffic_Raises_Nothing()
     {
         var corpus = LoadCorpus();
         Assert.True(corpus.Count(e => e.Kind == "benign") >= 20);
-        Assert.True(corpus.Count(e => e.Kind == "attack") >= 15);
+
+        // Every loaded detection rule has a replay case, so deleting a row cannot silently drop a rule.
+        var detectionRules = _verdicts!.GetRules().Where(r => r.Correlation == null).Select(r => r.Id).OrderBy(id => id).ToList();
+        var covered = corpus.Where(e => e.Kind == "attack").Select(e => e.ExpectRuleId!).Distinct().OrderBy(id => id).ToList();
+        Assert.Equal(detectionRules, covered);
         var failures = new List<string>();
 
-        // 1. HTTP ingestion: the pipeline's own verdict (SigmaMatchesCount) plus the rule that fired.
+        // 1. HTTP ingestion: the response count and the rule IDs the pipeline evaluated for that entry.
         var storage = _app!.Services.GetRequiredService<ITamperProofLogStorage>();
-        foreach (var item in corpus.Where(e => e.Channel == "http"))
+        var httpItems = corpus.Where(e => e.Channel == "http").ToList();
+        foreach (var item in httpItems)
         {
             var response = await _client!.PostAsJsonAsync("/api/logs/ingest", new TumLogEntry
             {
                 LogId = item.Id,
                 EventName = item.EventName ?? "GENERIC.EVENT",
                 ClientIp = item.ClientIp,
+                RequestPath = item.RequestPath,
+                Attributes = item.Attributes,
                 PayloadSanitized = item.Payload
             });
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var result = (await response.Content.ReadFromJsonAsync<IngestLogResponse>())!;
+            var rules = _verdicts.RulesFor(e => e.LogId == item.Id);
 
-            if (item.Kind == "benign" && result.SigmaMatchesCount != 0)
+            if (rules == null)
             {
-                failures.Add($"{item.Id}: benign entry raised {result.SigmaMatchesCount} Sigma match(es)");
+                failures.Add($"{item.Id}: the pipeline never evaluated it");
             }
-
-            if (item.Kind == "attack")
+            else if (item.Kind == "benign" && (result.SigmaMatchesCount != 0 || rules.Count != 0))
             {
-                var stored = (await storage.GetRecentEntriesAsync(500)).Single(e => e.LogId == item.Id);
-                if (result.SigmaMatchesCount == 0 || !RulesMatching(stored).Contains(item.ExpectRuleId))
-                {
-                    failures.Add($"{item.Id} ({item.ExpectRule}): expected rule {item.ExpectRuleId} did not fire");
-                }
+                failures.Add($"{item.Id}: benign entry matched {string.Join(", ", rules)}");
+            }
+            else if (item.Kind == "attack" && (result.SigmaMatchesCount == 0 || !rules.Contains(item.ExpectRuleId!)))
+            {
+                failures.Add($"{item.Id} ({item.ExpectRule}): expected rule {item.ExpectRuleId} did not fire");
             }
         }
 
-        // 2. Syslog TCP (newline framing): what the listener decoded and sealed is evaluated by the same engine.
+        // Benign entries too: an OK response with no match must still mean the entry was sealed.
+        var sealedIds = (await storage.GetRecentEntriesAsync(1000)).Select(e => e.LogId).ToHashSet();
+        failures.AddRange(httpItems.Where(i => !sealedIds.Contains(i.Id)).Select(i => $"{i.Id}: not sealed"));
+
+        // 2. Syslog TCP (newline framing): the verdict the pipeline computed for each decoded message, plus its sealing.
         var syslogItems = corpus.Where(e => e.Channel == "syslog").ToList();
         using (var tcp = new TcpClient())
         {
-            await tcp.ConnectAsync(IPAddress.Loopback, _syslogPort);
+            await tcp.ConnectAsync(_syslogEndpoint!);
             var stream = tcp.GetStream();
             foreach (var item in syslogItems)
             {
@@ -167,15 +215,25 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         }
 
         var deadline = DateTime.UtcNow.AddSeconds(20);
-        Dictionary<string, TumLogEntry> sealedSyslog = new();
+        var syslogVerdicts = new Dictionary<string, IReadOnlyList<string>>();
+        var sealedSyslog = new HashSet<string>();
         while (DateTime.UtcNow < deadline)
         {
             var recent = await storage.GetRecentEntriesAsync(1000);
-            sealedSyslog = syslogItems
-                .Select(i => (i.Id, Entry: recent.FirstOrDefault(e => (e.PayloadSanitized ?? string.Empty).Contains($"cid={i.Id}", StringComparison.Ordinal))))
-                .Where(p => p.Entry != null)
-                .ToDictionary(p => p.Id, p => p.Entry!);
-            if (sealedSyslog.Count == syslogItems.Count)
+            foreach (var item in syslogItems)
+            {
+                if (_verdicts.RulesFor(e => Carries(e, item.Id)) is { } verdict)
+                {
+                    syslogVerdicts[item.Id] = verdict;
+                }
+
+                if (recent.Any(e => Carries(e, item.Id)))
+                {
+                    sealedSyslog.Add(item.Id);
+                }
+            }
+
+            if (syslogVerdicts.Count == syslogItems.Count && sealedSyslog.Count == syslogItems.Count)
             {
                 break;
             }
@@ -184,15 +242,16 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         }
 
         Assert.Equal(syslogItems.Count, sealedSyslog.Count);
+        Assert.Equal(syslogItems.Count, syslogVerdicts.Count);
         foreach (var item in syslogItems)
         {
-            var matched = RulesMatching(sealedSyslog[item.Id]);
+            var matched = syslogVerdicts[item.Id];
             if (item.Kind == "benign" && matched.Count > 0)
             {
                 failures.Add($"{item.Id}: benign syslog entry matched {string.Join(", ", matched)}");
             }
 
-            if (item.Kind == "attack" && !matched.Contains(item.ExpectRuleId))
+            if (item.Kind == "attack" && !matched.Contains(item.ExpectRuleId!))
             {
                 failures.Add($"{item.Id} ({item.ExpectRule}): expected rule {item.ExpectRuleId} did not fire over syslog");
             }
@@ -206,9 +265,8 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_Authentication_Failure_Burst_Triggers_The_Correlation_Rule()
+    public async Task An_Authentication_Failure_Burst_Triggers_The_Correlation_Rule_On_The_Tenth_Failure()
     {
-        var counts = new List<int>();
         for (int i = 0; i < 10; i++)
         {
             var response = await _client!.PostAsJsonAsync("/api/logs/ingest", new TumLogEntry
@@ -219,10 +277,19 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
                 UserId = "root",
                 PayloadSanitized = "sshd: invalid_credentials for root from 198.51.100.77"
             });
-            counts.Add((await response.Content.ReadFromJsonAsync<IngestLogResponse>())!.SigmaMatchesCount);
-        }
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
-        Assert.All(counts.Take(9), c => Assert.Equal(1, c));   // base rule only
-        Assert.True(counts[9] >= 2, $"10th failure: {counts[9]} match(es), expected the burst correlation too");
+            var rules = _verdicts!.RulesFor(e => e.LogId == $"burst-{i}");
+            Assert.NotNull(rules);
+            Assert.Contains(AuthFailureRuleId, rules);
+            if (i < 9)
+            {
+                Assert.DoesNotContain(BurstCorrelationRuleId, rules);  // below the threshold
+            }
+            else
+            {
+                Assert.Contains(BurstCorrelationRuleId, rules);        // the tenth failure crosses it
+            }
+        }
     }
 }

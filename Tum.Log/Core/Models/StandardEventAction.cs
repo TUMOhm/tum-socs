@@ -11,7 +11,7 @@ namespace Tum.Trust.Security.Core.Models.Logging
     /// Standardized event naming taxonomy and action definitions conforming to ISO/IEC 27001 (A.12.4)
     /// and OWASP Logging Guidelines. Enforces structured 'NOUN.VERB' format with strict character length limits.
     /// </summary>
-    public static class StandardEventAction
+    public static partial class StandardEventAction
     {
         /// <summary>
         /// Default maximum allowed characters for an event name to ensure efficient SIEM indexing and display.
@@ -63,7 +63,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
         /// <summary>Core business or payment transaction event.</summary>
         public const string BizTransaction = "BIZ.TRANSACTION";
 
-        private static readonly Regex ValidNamePattern = new(@"[^A-Z0-9_\.]", RegexOptions.Compiled);
+        [GeneratedRegex(@"[^A-Z0-9_\.]")]
+        private static partial Regex ValidNamePattern();
 
         /// <summary>
         /// Normalizes an event name to uppercase standard dot notation and truncates to the maximum allowed length.
@@ -80,7 +81,7 @@ namespace Tum.Trust.Security.Core.Models.Logging
 
             string clean = rawEventName.Trim().ToUpperInvariant();
             clean = clean.Replace(" ", "_").Replace("-", "_");
-            clean = ValidNamePattern.Replace(clean, string.Empty);
+            clean = ValidNamePattern().Replace(clean, string.Empty);
 
             if (clean.Length > maxLength)
             {

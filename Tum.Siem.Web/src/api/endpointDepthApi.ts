@@ -2,8 +2,45 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi';
+import { TOKEN_STORAGE_KEY } from './oidcApi.ts';
 import type { AgentItem } from './operationsApi';
+
+export interface KevUrgentItem {
+  agentId: string;
+  hostname: string;
+  cveId: string;
+  packageName: string;
+  installedVersion: string;
+  fixedVersion?: string | null;
+  vulnerabilityName: string;
+  dateAdded: string;
+  dueDate: string;
+  daysRemaining: number;
+  overdue: boolean;
+  knownRansomwareUse: boolean;
+  requiredAction: string;
+}
+
+export interface KevUrgentQueue {
+  catalogVersion: string;
+  catalogEntryCount: number;
+  catalogSyncedAtUtc?: string | null;
+  affectedHostCount: number;
+  overdueCount: number;
+  items: KevUrgentItem[];
+  /** Hosts whose stored scan predates alias capture: rescan them so GHSA/OSV findings can match KEV CVEs. */
+  rescanRecommendedHosts?: string[];
+}
+
+export interface AiShadowItFinding {
+  agentId: string;
+  hostname: string;
+  runtime: string;
+  severity: 'High' | 'Medium' | 'Low' | string;
+  exposed: boolean;
+  listenAddress?: string | null;
+  evidence: string;
+}
 
 export interface InventoryPackageItem {
   ecosystem: string;
@@ -198,8 +235,17 @@ function getAuthHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const origin =
+    typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin
+      ? window.location.origin
+      : 'http://localhost';
+  const parsed = new URL(url, origin);
+  if (parsed.origin !== origin || !parsed.pathname.startsWith('/api/') || url.includes('\\')) {
+    throw new Error('Blocked non-API request path');
+  }
+  const safeUrl = `${parsed.pathname}${parsed.search}`;
+  const res = await fetch(safeUrl, {
     ...init,
     headers: {
       ...(init?.headers ?? {}),
@@ -231,6 +277,12 @@ export const endpointDepthApi = {
     fetchJson<AgentVulnerabilityScanResult>(`/api/agents/${encodeURIComponent(agentId)}/vulnerabilities/scan`, {
       method: 'POST',
     }),
+
+  getKevUrgentQueue: () =>
+    fetchJson<KevUrgentQueue>('/api/vulnerabilities/kev'),
+
+  getAiRuntimeFindings: () =>
+    fetchJson<AiShadowItFinding[]>('/api/agents/ai-runtimes'),
 
   getFleetVulnerabilities: () =>
     fetchJson<FleetVulnerabilitySummaryResponse>('/api/vulnerabilities/fleet'),

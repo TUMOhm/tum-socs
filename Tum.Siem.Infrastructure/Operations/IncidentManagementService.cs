@@ -11,6 +11,7 @@ using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Application.Contracts.Persistence;
+using Tum.Siem.Infrastructure.Serialization;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Operations;
@@ -28,7 +29,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
-    private sealed class PersistedIncidentRecord
+    internal sealed class PersistedIncidentRecord
     {
         public string IncidentId { get; set; } = string.Empty;
         public string Title { get; set; } = string.Empty;
@@ -139,7 +140,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         }
 
         DateTimeOffset now = _timeProvider.GetUtcNow();
-        string incidentId = $"INC-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
+        string incidentId = $"INC-{now.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}";
 
         var record = new PersistedIncidentRecord
         {
@@ -419,7 +420,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         try
         {
             string json = File.ReadAllText(_incidentsFilePath, Encoding.UTF8);
-            var loaded = JsonSerializer.Deserialize<List<PersistedIncidentRecord>>(json, JsonOptions);
+            var loaded = AotJson.Deserialize<List<PersistedIncidentRecord>>(json, JsonOptions);
             if (loaded != null)
             {
                 _incidents.Clear();
@@ -441,7 +442,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         }
 
         string tempPath = $"{_incidentsFilePath}.{Guid.NewGuid():N}.tmp";
-        string json = JsonSerializer.Serialize(_incidents, JsonOptions);
+        string json = AotJson.Serialize(_incidents, JsonOptions);
         File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tempPath, _incidentsFilePath, overwrite: true);
     }

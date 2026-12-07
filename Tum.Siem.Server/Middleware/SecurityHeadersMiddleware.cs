@@ -24,13 +24,13 @@ public sealed class SecurityHeadersMiddleware
         {
             var headers = context.Response.Headers;
 
-            headers["X-Content-Type-Options"] = "nosniff";
-            headers["X-Frame-Options"] = "DENY";
-            headers["X-XSS-Protection"] = "1; mode=block";
+            headers.XContentTypeOptions = "nosniff";
+            headers.XFrameOptions = "DENY";
+            headers.XXSSProtection = "1; mode=block";
             headers["Referrer-Policy"] = "strict-origin-when-cross-origin";
             headers["X-Permitted-Cross-Domain-Policies"] = "none";
-            headers["Content-Security-Policy"] =
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
+            headers.ContentSecurityPolicy =
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'";
         }
 
         await _next(context);

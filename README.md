@@ -9,6 +9,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/Core_License-AGPLv3-DC2626?style=flat-square" alt="Core GNU AGPLv3 License" /></a>
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
   <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-454%20Passing-16A34A?style=flat-square" alt="454 Passing Tests" /></a>
+  <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
 </p>
 
 <h2 align="center">Sovereign SIEM telemetry, cryptographic integrity, and detection in one architecture.</h2>
@@ -71,14 +72,14 @@ Bounded `Channel<T>` ring-buffer ingestion pairs with a non-blocking UDP/TCP Sys
 
 ### Sigma Rules, Risk Scoring & MITRE Hunting
 
-Run real-time rule matching across 22 baseline Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 14-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
+Run real-time rule matching across 22 baseline Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 15-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
 
 [Detection Engine](docs/features/DETECTION_ENGINE.md) &middot; [Sigma Integration](docs/features/SIGMA_INTEGRATION.md) &middot; [Incidents](docs/features/INCIDENT_MANAGEMENT.md)
 
 </td>
 <td width="50%">
   <a href="docs/features/DETECTION_ENGINE.md">
-    <img src="docs/assets/screenshot-mitre-hunting.jpg" alt="TUM-OpenSIEM 14-tactic MITRE ATT&CK Enterprise coverage matrix with observed live Sigma hits" width="100%" />
+    <img src="docs/assets/screenshot-mitre-hunting.jpg" alt="TUM-OpenSIEM 15-tactic MITRE ATT&CK Enterprise coverage matrix with observed live Sigma hits" width="100%" />
   </a>
 </td>
 </tr>
@@ -100,6 +101,10 @@ Protect console and API boundaries with PBKDF2-SHA256 credentials, OAuth 2.0 PKC
 </tr>
 </table>
 
+### SOC-First Web Console (`Tum.Siem.Web`)
+
+Bilingual Thai/English operations console built for 24/7 triage: 5-domain grouped navigation, `Ctrl+K` / `Cmd+K` Command Palette, consecutive-event clustering (`×N` burst grouping) with a slide-over Event Investigation Drawer, and WCAG-verified `Dark`, `Light`, `High Contrast` (AAA), and `System` modes with customizable accent presets and `Compact` triage density.
+
 ---
 
 ## Verified Baseline (`develop`)
@@ -108,13 +113,13 @@ TUM-OpenSIEM strictly distinguishes verified runtime behavior from opt-in or in-
 
 | Component / Area | Status | Verified Reality & Engineering Scope |
 | :--- | :--- | :--- |
-| **4-Layer Clean Architecture & SDK** | `IMPLEMENTED` | Strict `Server -> Infrastructure -> Application -> Domain` layering verified by `CleanArchitectureTests`, standalone `Tum.Log` SDK, `Tum.Siem.Agent`, and `Tum.Siem.Web` (React 19). |
+| **4-Layer Clean Architecture & SDK** | `IMPLEMENTED` | Strict `Server -> Infrastructure -> Application -> Domain` layering verified by `CleanArchitectureTests`, standalone `Tum.Log` SDK, `Tum.Siem.Agent`, and `Tum.Siem.Web` (React 19, grouped 5-domain console, `Ctrl+K` palette, clustered feed, investigation drawer, and WCAG-checked custom accent/density themes). |
 | **WORM Ledger, Syslog & Decoders** | `IMPLEMENTED` | Append-only SHA-256 Merkle chain, PII boundary redaction, UDP/TCP Syslog listener, 5 structured parsers, and offline `ledger scrub-raw-pii` CLI. *(Third-party legal certification not yet performed.)* |
-| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 22 baseline Sigma rules (with correlation) + sandbox, 14-tactic MITRE hunting, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 35 granular RBAC permissions in single-instance scope. |
+| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 22 baseline Sigma rules (with correlation) + sandbox, 15-tactic MITRE hunting, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 35 granular RBAC permissions in single-instance scope. |
 | **ClickHouse Storage & Pushdown** | `PARTIAL` | Parameterized `ReplacingMergeTree FINAL` query pushdown & background replicator unit/integration-tested; sustained multi-hour live ClickHouse disk soak remains uncertified. |
 | **DuckDB, Native AOT & BYOM AI** | `PARTIAL` | the DuckDB analytical projection is opt-in (`Siem:Storage:DuckDb:DatabasePath`, replicated from the WORM ledger like ClickHouse; not yet a query store); `PublishAot` is not enabled on `Tum.Siem.Server`; BYOM AI triage works locally or via cloud APIs without automated fine-tuning loops. |
 | **Kernel eBPF Monitors** | `IN_PROGRESS` | `EbpfPacketSniffer` and `EbpfFileHookMonitor` operate as user-space prototype monitors rather than attached OS kernel probes. |
-| **Multi-Tenant `TenantId` Isolation** | `PLANNED` | Current server & persistence layers operate at single-instance RBAC scope; row/partition-level `tenant_id` isolation is specified in [`RBAC.md`](docs/security/RBAC.md). |
+| **Multi-Tenant `TenantId` Isolation** | `PARTIAL` | Store per tenant behind `Siem:Tenancy:Enabled` (off by default): accounts, WORM ledger, agents and their inventory/FIM data, incidents, alert channels, detection state, AI provider settings, OT drift baselines and ClickHouse tables (logs and OT samples) are kept per tenant. Known limits and the Level 2 review required before untrusted tenants are in [`RBAC.md`](docs/security/RBAC.md). |
 
 > **Benchmark Calibration (`EI-VS Rule 5`):** Any micro-benchmark reference to `"8.8M EPS"` / `"737k EPS/core"` originates solely from isolated in-memory `Channel<T>` ring-buffer burst tests (~11ms RAM burst, **no disk write-flush**). Multi-hour disk-flushed soak performance is documented transparently under [`TESTING.md`](docs/development/TESTING.md).
 

@@ -24,35 +24,35 @@ public static class WebAuditOutcomes
 /// </summary>
 public sealed record WebAuditEventRecord
 {
-    public string EventId { get; init; } = Guid.NewGuid().ToString("N");
-    public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
-    public string EventType { get; init; } = "WEB_API_REQUEST";
-    public string Username { get; init; } = "anonymous";
+    public string EventId { get; set; } = Guid.NewGuid().ToString("N");
+    public DateTimeOffset TimestampUtc { get; set; } = DateTimeOffset.UtcNow;
+    public string EventType { get; set; } = "WEB_API_REQUEST";
+    public string Username { get; set; } = "anonymous";
     public string? UserRole { get; init; }
-    public string AuthScheme { get; init; } = "Anonymous";
-    public string HttpMethod { get; init; } = "GET";
-    public string RequestPath { get; init; } = "/";
+    public string AuthScheme { get; set; } = "Anonymous";
+    public string HttpMethod { get; set; } = "GET";
+    public string RequestPath { get; set; } = "/";
     public string? QueryStringMasked { get; init; }
     public string? ControllerName { get; init; }
     public string? ActionName { get; init; }
-    public string ActionCategory { get; init; } = "General";
-    public string ActionSummary { get; init; } = string.Empty;
+    public string ActionCategory { get; set; } = "General";
+    public string ActionSummary { get; set; } = string.Empty;
     public string? ActionDescription { get; init; }
     public string? TargetResource { get; init; }
-    public string EventSeverity { get; init; } = "Informational";
+    public string EventSeverity { get; set; } = "Informational";
     public string? SessionId { get; init; }
     public bool IsNoisePolling { get; init; }
     public int StatusCode { get; init; }
     public double DurationMs { get; init; }
-    public string ClientIp { get; init; } = "unknown";
+    public string ClientIp { get; set; } = "unknown";
     public string? UserAgent { get; init; }
-    public string TraceId { get; init; } = string.Empty;
-    public string Outcome { get; init; } = WebAuditOutcomes.Success;
+    public string TraceId { get; set; } = string.Empty;
+    public string Outcome { get; set; } = WebAuditOutcomes.Success;
     public string? ExceptionType { get; init; }
     public bool WormMirrored { get; init; }
-    public int HashVersion { get; init; } = 1;
-    public string PreviousHashSha256 { get; init; } = string.Empty;
-    public string IntegrityHashSha256 { get; init; } = string.Empty;
+    public int HashVersion { get; set; } = 1;
+    public string PreviousHashSha256 { get; set; } = string.Empty;
+    public string IntegrityHashSha256 { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -66,12 +66,12 @@ public sealed record WebAuditQueryFilter
     public string? ActionCategory { get; init; }
     public string? Outcome { get; init; }
     public string? EventSeverity { get; init; }
-    public bool IncludePolling { get; init; } = true;
+    public bool IncludePolling { get; set; } = true;
     public int? MinStatus { get; init; }
     public int? MaxStatus { get; init; }
     public DateTimeOffset? FromUtc { get; init; }
     public DateTimeOffset? ToUtc { get; init; }
-    public int Limit { get; init; } = 100;
+    public int Limit { get; set; } = 100;
     public int Offset { get; init; }
 }
 
@@ -80,7 +80,7 @@ public sealed record WebAuditQueryFilter
 /// </summary>
 public sealed record WebAuditBucketCount
 {
-    public string Key { get; init; } = string.Empty;
+    public string Key { get; set; } = string.Empty;
     public int Count { get; init; }
 }
 
@@ -98,9 +98,9 @@ public sealed record WebAuditSummaryStats
     public int WormMirroredCount { get; init; }
     public int HighSeverityCount { get; init; }
     public int PollingFilteredCount { get; init; }
-    public bool HashChainValid { get; init; } = true;
-    public IReadOnlyList<WebAuditBucketCount> TopUsers { get; init; } = Array.Empty<WebAuditBucketCount>();
-    public IReadOnlyList<WebAuditBucketCount> TopCategories { get; init; } = Array.Empty<WebAuditBucketCount>();
+    public bool HashChainValid { get; set; } = true;
+    public IReadOnlyList<WebAuditBucketCount> TopUsers { get; set; } = Array.Empty<WebAuditBucketCount>();
+    public IReadOnlyList<WebAuditBucketCount> TopCategories { get; set; } = Array.Empty<WebAuditBucketCount>();
 }
 
 /// <summary>
@@ -111,8 +111,8 @@ public sealed record WebAuditQueryResponse
     public int TotalMatched { get; init; }
     public int Limit { get; init; }
     public int Offset { get; init; }
-    public WebAuditSummaryStats Summary { get; init; } = new();
-    public IReadOnlyList<WebAuditEventRecord> Events { get; init; } = Array.Empty<WebAuditEventRecord>();
+    public WebAuditSummaryStats Summary { get; set; } = new();
+    public IReadOnlyList<WebAuditEventRecord> Events { get; set; } = Array.Empty<WebAuditEventRecord>();
 }
 
 /// <summary>

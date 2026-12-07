@@ -460,7 +460,7 @@
             <div class="panel-box">
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem">
                     <h3 style="font-size:1rem; font-weight:700">Live Cryptographic Audit Trail (ISO 27001 / OWASP Taxonomy)</h3>
-                    <div style="font-size:0.75rem; color:var(--text-muted); font-family:'JetBrains Mono'">
+                    <div style="font-size:0.75rem; color:var(--text-muted); font-family:'JetBrains Mono', monospace">
                         Merkle Root: <strong style="color:var(--accent-cyan)">7f82a17cb42d...</strong>
                     </div>
                 </div>
@@ -534,7 +534,7 @@
                                 <span>SQL Injection: UNION SELECT Attack</span>
                                 <span>Critical</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Route: /api/v1/auth/login &bull; IP: 203.0.113.19 &bull; Action: Sanitized &amp; Audited
                             </div>
                         </div>
@@ -544,7 +544,7 @@
                                 <span>Path Traversal: Relative Directory Escape</span>
                                 <span>High</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Route: /api/v1/documents/download &bull; IP: 198.51.100.82 &bull; Match: ../../etc/passwd
                             </div>
                         </div>
@@ -554,7 +554,7 @@
                                 <span>Stored XSS: Script Tag Payload</span>
                                 <span>High</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Route: /api/v1/feedback/submit &bull; IP: 192.0.2.44 &bull; Match: &lt;script&gt;alert(1)&lt;/script&gt;
                             </div>
                         </div>
@@ -573,7 +573,7 @@
                                 <span>Outbound PII Exfiltration Masked</span>
                                 <span>High</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Prevented return of Thai ID: 1-XXXX-XXXXX-XX-1 to unauthenticated client
                             </div>
                         </div>
@@ -583,7 +583,7 @@
                                 <span>Database Syntax Error Suppressed</span>
                                 <span>High</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Suppressed internal SQL Server error dump; replaced with secure error token
                             </div>
                         </div>
@@ -593,7 +593,7 @@
                                 <span>Private Key Leak Blocked</span>
                                 <span>Critical</span>
                             </div>
-                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono'; margin-top:0.25rem">
+                            <div style="font-size:0.7rem; color:var(--text-secondary); font-family:'JetBrains Mono', monospace; margin-top:0.25rem">
                                 Intercepted accidental JSON dump containing RSA Private Key header
                             </div>
                         </div>
@@ -619,7 +619,7 @@
                             <strong style="color:var(--accent-emerald)">Local Sovereign WORM</strong>
                             <span class="badge badge-biz">PRIMARY ACTIVE</span>
                         </div>
-                        <div style="font-size:0.75rem; font-family:'JetBrains Mono'; color:var(--text-secondary); line-height:1.6">
+                        <div style="font-size:0.75rem; font-family:'JetBrains Mono', monospace; color:var(--text-secondary); line-height:1.6">
                             <div>Target: <code>./tum_logs/tumlog_*.jsonl</code></div>
                             <div>Policy: <strong>90-Day WORM (Sec 26)</strong></div>
                             <div>Chain: <strong>SHA-256 Merkle Root</strong></div>
@@ -632,7 +632,7 @@
                             <strong style="color:var(--accent-cyan)">Syslog (RFC 5424)</strong>
                             <span class="badge badge-audit">TLS CONNECTED</span>
                         </div>
-                        <div style="font-size:0.75rem; font-family:'JetBrains Mono'; color:var(--text-secondary); line-height:1.6">
+                        <div style="font-size:0.75rem; font-family:'JetBrains Mono', monospace; color:var(--text-secondary); line-height:1.6">
                             <div>Target: <code>syslog://siem.corp:514</code></div>
                             <div>Format: <strong>RFC 5424 Structured Data</strong></div>
                             <div>Security: <strong>Mutual TLS v1.3</strong></div>
@@ -645,7 +645,7 @@
                             <strong style="color:var(--accent-purple)">Elasticsearch / OpenSearch</strong>
                             <span class="badge badge-biz">CLUSTER GREEN</span>
                         </div>
-                        <div style="font-size:0.75rem; font-family:'JetBrains Mono'; color:var(--text-secondary); line-height:1.6">
+                        <div style="font-size:0.75rem; font-family:'JetBrains Mono', monospace; color:var(--text-secondary); line-height:1.6">
                             <div>Index: <code>tumlog-audit-events-2026</code></div>
                             <div>Batch Size: <strong>100 docs / flush</strong></div>
                             <div>Index Rate: <strong>2,400 docs/sec</strong></div>
@@ -658,7 +658,7 @@
                             <strong style="color:var(--accent-amber)">AWS S3 Object Lock</strong>
                             <span class="badge badge-leak">WORM COMPLIANT</span>
                         </div>
-                        <div style="font-size:0.75rem; font-family:'JetBrains Mono'; color:var(--text-secondary); line-height:1.6">
+                        <div style="font-size:0.75rem; font-family:'JetBrains Mono', monospace; color:var(--text-secondary); line-height:1.6">
                             <div>Bucket: <code>s3://tum-compliance-audit-vault</code></div>
                             <div>Retention: <strong>Compliance Mode (365d)</strong></div>
                             <div>Sync Interval: <strong>Daily Batch Seal</strong></div>
@@ -679,7 +679,7 @@
 
                 <div class="sandbox-panel">
                     <div>
-                        <div style="font-size:0.75rem; font-weight:600; margin-bottom:0.4rem; color:var(--text-secondary)">INPUT PAYLOAD / RAW HTTP BODY:</div>
+                        <label for="sandInput" style="display:block; font-size:0.75rem; font-weight:600; margin-bottom:0.4rem; color:var(--text-secondary)">INPUT PAYLOAD / RAW HTTP BODY:</label>
                         <textarea class="code-area" id="sandInput">{
   "action": "user.verify",
   "nationalId": "1100701234561",
@@ -716,7 +716,7 @@
 
             <div style="border:2px solid var(--accent-emerald); padding:1.25rem; border-radius:12px; background:rgba(16,185,129,0.03); margin-top:1rem; text-align:center">
                 <h3 style="color:var(--accent-emerald); margin-bottom:0.5rem; font-size:1.1rem">VERIFIED COMPLIANT</h3>
-                <div style="text-align:left; font-size:0.75rem; font-family:'JetBrains Mono'; background:rgba(0,0,0,0.5); padding:1rem; border-radius:8px; line-height:1.6">
+                <div style="text-align:left; font-size:0.75rem; font-family:'JetBrains Mono', monospace; background:rgba(0,0,0,0.5); padding:1rem; border-radius:8px; line-height:1.6">
                     <div><strong>Organization:</strong> TUM Trust Security (Powered by TUM)</div>
                     <div><strong>Standard 1:</strong> Thai Computer Crime Act B.E. 2560 Section 26 (90-Day WORM)</div>
                     <div><strong>Standard 2:</strong> ISO/IEC 27001:2022 Annex A.12.4 (Logging &amp; Monitoring)</div>
@@ -745,7 +745,7 @@
                 badge: "badge-audit",
                 corrId: "corr_9b4e1822a10",
                 route: "/api/v1/customers/profile",
-                ip: "203.144.144.1",
+                ip: "203.0.113.1",
                 payload: "Customer profile queried: Citizen ID 1-XXXX-XXXXX-XX-1 (Modulo-11 masked)",
                 sinks: "LocalWorm, Syslog"
             },
@@ -765,7 +765,7 @@
                 badge: "badge-leak",
                 corrId: "corr_1028ba491a0",
                 route: "/api/v1/billing/invoice",
-                ip: "171.96.12.8",
+                ip: "198.51.100.8",
                 payload: "Outbound leak prevented: Database syntax error and PAN 4111-XXXX-XXXX-1111 concealed",
                 sinks: "LocalWorm, S3ObjectLock"
             },
@@ -775,7 +775,7 @@
                 badge: "badge-audit",
                 corrId: "corr_4401bb22f81",
                 route: "/api/v1/auth/thaid/callback",
-                ip: "180.180.20.9",
+                ip: "198.51.100.9",
                 payload: "User authenticated via ThaID OpenID Connect assertion",
                 sinks: "LocalWorm, Syslog"
             },
@@ -785,7 +785,7 @@
                 badge: "badge-biz",
                 corrId: "corr_331002aa11e",
                 route: "/api/v1/payments/checkout",
-                ip: "192.168.1.104",
+                ip: "192.0.2.104",
                 payload: "Payment 4,500 THB processed successfully via PromptPay QR",
                 sinks: "LocalWorm, Syslog, S3ObjectLock"
             }
@@ -873,8 +873,8 @@
                 const d = m.replace(/-/g, "");
                 if (d.length === 13) {
                     let s = 0;
-                    for (let i = 0; i < 12; i++) s += parseInt(d[i]) * (13 - i);
-                    if ((11 - (s % 11)) % 10 === parseInt(d[12])) {
+                    for (let i = 0; i < 12; i++) s += Number.parseInt(d[i], 10) * (13 - i);
+                    if ((11 - (s % 11)) % 10 === Number.parseInt(d[12], 10)) {
                         telemetry.push(`[INBOUND PII] Thai ID Modulo-11 Verified: ${m} -> ${d[0]}-XXXX-XXXXX-XX-${d[12]}`);
                         return `${d[0]}-XXXX-XXXXX-XX-${d[12]}`;
                     }
@@ -888,7 +888,7 @@
                 const d = m.replace(/[ -]/g, "");
                 let s = 0, alt = false;
                 for (let i = d.length - 1; i >= 0; i--) {
-                    let n = parseInt(d[i]);
+                    let n = Number.parseInt(d[i], 10);
                     if (alt) { n *= 2; if (n > 9) n = (n % 10) + 1; }
                     s += n; alt = !alt;
                 }

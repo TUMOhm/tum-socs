@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Tum.Trust.Security.Core.Models.Logging;
 
 namespace Tum.Trust.Security.Infrastructure.Query
 {
@@ -110,10 +111,23 @@ namespace Tum.Trust.Security.Infrastructure.Query
             QueryField.StandardAction => "standard_action",
             QueryField.ApplicationName => "application_name",
             QueryField.Environment => "environment",
+            QueryField.LogId => "log_id",
             QueryField.StatusCode => "status_code",
             QueryField.Payload => "payload_sanitized",
+            QueryField.ParentImage => AttributeColumn(TumLogAttributes.ParentImage),
+            QueryField.Image => AttributeColumn(TumLogAttributes.Image),
+            QueryField.DestinationIp => AttributeColumn(TumLogAttributes.DestinationIp),
+            QueryField.DestinationPort => AttributeColumn(TumLogAttributes.DestinationPort),
+            QueryField.BytesReceived => AttributeColumn(TumLogAttributes.BytesReceived),
             _ => throw new ArgumentOutOfRangeException(nameof(field), field, null)
         };
+
+        /// <summary>
+        /// The attribute under any spelling of the key (in-memory matching is case-insensitive, and rows written before
+        /// keys were canonicalized may hold another case); '' when absent, like the ifNull columns. Keys are constants.
+        /// </summary>
+        private static string AttributeColumn(string key)
+            => $"arrayElement(mapValues(mapFilter((k, v) -> lower(k) = '{key.ToLowerInvariant()}', attributes)), 1)";
 
         private sealed class Builder
         {
@@ -139,7 +153,21 @@ namespace Tum.Trust.Security.Infrastructure.Query
             private string EmitFreeText(string term)
             {
                 string p = Bind("String", "%" + EscapeLike(term) + "%");
-                return $"(ilike(payload_sanitized, {p}) OR ilike(event_name, {p}) OR ilike(ifNull(request_path, ''), {p}) OR ilike(client_ip, {p}))";
+                return $"({PayloadContains(term)} OR ilike(event_name, {p}) OR ilike(ifNull(request_path, ''), {p}) OR ilike(client_ip, {p}))";
+            }
+
+            /// <summary>
+            /// Case-insensitive substring on the payload as like() over lowerUTF8(): the n-gram skip index is built on that
+            /// expression and supports like, not ilike. .NET's invariant lowering and ClickHouse's lowerUTF8 agree on ASCII
+            /// but not on every other letter (the Kelvin sign becomes k in .NET only), so a non-ASCII term also tries
+            /// ilike() on the term as typed; that OR gives up the index for such terms only.
+            /// </summary>
+            private string PayloadContains(string term)
+            {
+                string indexed = $"like(lowerUTF8(payload_sanitized), {Bind("String", "%" + EscapeLike(term.ToLowerInvariant()) + "%")})";
+                return System.Text.Ascii.IsValid(term)
+                    ? indexed
+                    : $"({indexed} OR ilike(payload_sanitized, {Bind("String", "%" + EscapeLike(term) + "%")}))";
             }
 
             private string EmitField(FieldNode node)
@@ -158,7 +186,11 @@ namespace Tum.Trust.Security.Infrastructure.Query
                         string wildcard = $"ilike({column}, {Bind("String", WildcardToLikePattern(node.Value))})";
                         return node.Value.Length == 0 ? wildcard : $"({column} != '' AND {wildcard})";
                     case MatchKind.Contains:
-                        return $"ilike({column}, {Bind("String", "%" + EscapeLike(node.Value) + "%")})";
+                        return node.Field == QueryField.Payload
+                            ? PayloadContains(node.Value)
+                            : $"ilike({column}, {Bind("String", "%" + EscapeLike(node.Value) + "%")})";
+                    case MatchKind.Exact:
+                        return $"{column} = {Bind("String", node.Value)}";
                     default:
                         return $"ilike({column}, {Bind("String", EscapeLike(node.Value))})";
                 }

@@ -36,6 +36,9 @@ public sealed record AgentHeartbeatResponse
 /// </summary>
 public sealed record AgentEventDto
 {
+    /// <summary>Set once when the event is created, so every retry of it carries the same id and the server can skip
+    /// an event it already sealed.</summary>
+    public string EventId { get; init; } = Guid.NewGuid().ToString("N");
     public string EventName { get; init; } = string.Empty;
     public string Severity { get; init; } = "Information";
     public string Message { get; init; } = string.Empty;
@@ -210,6 +213,12 @@ public sealed record AgentProcessItem
     public int Pid { get; init; }
     public string Name { get; init; } = string.Empty;
     public double WorkingSetMb { get; init; }
+
+    /// <summary>Parent process id where the platform exposes it (Linux /proc); null otherwise.</summary>
+    public int? ParentPid { get; init; }
+
+    /// <summary>Parent process name, when the parent was alive in the same snapshot.</summary>
+    public string? ParentName { get; init; }
 }
 
 /// <summary>

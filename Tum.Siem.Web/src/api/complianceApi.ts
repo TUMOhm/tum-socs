@@ -72,6 +72,49 @@ export interface RedactedEventSummary {
   tamperProofHash: string;
 }
 
+export interface PersonaReportKpi {
+  key: string;
+  label: string;
+  value: number;
+  display: string;
+  status: 'green' | 'amber' | 'red';
+  previousValue?: number | null;
+  trendPercent?: number | null;
+  meaning: string;
+}
+
+export interface PersonaReport {
+  generatedAtUtc: string;
+  windowDays: number;
+  executive: { headline: string; kpis: PersonaReportKpi[]; brief: string[]; decisionsRequired: string[] };
+  itOps: {
+    assets: {
+      hostname: string;
+      businessArea: string;
+      businessImpact: string;
+      urgentFixes: number;
+      overdue: boolean;
+      earliestDeadline?: string | null;
+      checklist: string[];
+    }[];
+  };
+  technical: {
+    ledgerChainIntact: boolean;
+    eventsInWindow: number;
+    findings: {
+      logId: string;
+      timestampUtc: string;
+      eventName: string;
+      severity: string;
+      clientIp: string;
+      sigmaRuleIds: string[];
+      mitreTechniques: string[];
+      tamperProofHash: string;
+      previousEntryHash: string;
+    }[];
+  };
+}
+
 function getAuthHeader(): Record<string, string> {
   const token = localStorage.getItem('tum_siem_token');
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -94,6 +137,11 @@ async function handleJson<T>(res: Response): Promise<T> {
 }
 
 export const complianceApi = {
+  async getPersonaReport(days = 30): Promise<PersonaReport> {
+    const res = await fetch(`/api/reports/persona?days=${days}`, { headers: { ...getAuthHeader() } });
+    return handleJson<PersonaReport>(res);
+  },
+
   async getPolicy(): Promise<CompliancePolicyState> {
     const res = await fetch('/api/compliance/policy', {
       headers: { ...getAuthHeader() },

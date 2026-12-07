@@ -1,0 +1,41 @@
+{{- if and .Values.networkPolicy.enabled .Values.ot.protectedCidrs -}}
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+# The SIEM (Purdue L4) never talks to L0-L2: egress is allowed everywhere except the OT networks, on any port
+# (Modbus 502, BACnet 47808, S7 102, DNP3 20000, EtherNet/IP 44818 and the rest).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "tum-opensiem.fullname" . }}-siem-ot-egress
+  labels:
+    {{- include "tum-opensiem.labels" . | nindent 4 }}
+    app.kubernetes.io/component: siem
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "tum-opensiem.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: siem
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        {{- $v4 := list }}{{- $v6 := list }}
+        {{- range .Values.ot.protectedCidrs }}{{- if contains ":" . }}{{- $v6 = append $v6 . }}{{- else }}{{- $v4 = append $v4 . }}{{- end }}{{- end }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- if $v4 }}
+            except:
+              {{- range $v4 }}
+              - {{ . }}
+              {{- end }}
+            {{- end }}
+        - ipBlock:
+            cidr: ::/0
+            {{- if $v6 }}
+            except:
+              {{- range $v6 }}
+              - {{ . }}
+              {{- end }}
+            {{- end }}
+{{- end }}

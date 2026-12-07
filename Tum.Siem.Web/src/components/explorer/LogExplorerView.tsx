@@ -2,68 +2,170 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, Copy, Check, ChevronDown, ChevronRight, Cpu, Briefcase } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
 import type { EventQueryResult, TumLogEntry } from '../../types/siem';
 import type { Language } from '../../i18n/translations';
 import { TIME_RANGES, TIME_RANGE_STORAGE_KEY, fromUtcFor, loadTimeRange, type TimeRangeKey } from './timeRange';
+import { formatTimestamp } from '../../utils/dateFormat';
+import { ExplorerActionDrawer, type ExplorerDrawerMode } from './ExplorerActionDrawer';
+import {
+  areAllVisibleSelected,
+  loadExplorerSessionState,
+  retainValidSelection,
+  saveExplorerSessionState,
+  toggleSelectAll,
+  toggleSelection,
+} from './explorerState';
 
 interface LogExplorerViewProps {
   lang?: Language;
   onAnalyzeEvent?: (event: TumLogEntry) => void;
+  onAnalyzeEvents?: (events: TumLogEntry[]) => void;
   onCreateIncident?: (event: TumLogEntry) => void;
+  onCreateIncidents?: (events: TumLogEntry[]) => void;
+}
+
+/** Deep link (e.g. from a Sigma backtest sample): ?q=<query>&at=<ISO time>&logid=<id> opens that event, expanded, in a +-1 min window. */
+function readDeepLink(): { q: string; hasExplicitQuery: boolean; fromUtc?: string; toUtc?: string; logId: string | null } {
+  const params = new URLSearchParams(window.location.search);
+  const at = Date.parse(params.get('at') ?? '');
+  return {
+    q: params.get('q') || '*',
+    hasExplicitQuery: params.has('q'),
+    fromUtc: Number.isNaN(at) ? undefined : new Date(at - 60_000).toISOString(),
+    toUtc: Number.isNaN(at) ? undefined : new Date(at + 60_000).toISOString(),
+    logId: params.get('logid'),
+  };
+}
+
+/** One page of results; a pinned (deep-linked) event that the page missed is fetched by id and put first. */
+async function fetchLogs(q: string, fromUtc: string, toUtc: string | undefined, pinnedLogId: string | null): Promise<EventQueryResult> {
+  const data = await siemApi.queryLogs(q, 100, 0, fromUtc, toUtc);
+  if (!pinnedLogId || data.items.some((e) => e.logId === pinnedLogId)) return data;
+  try {
+    const pinned = await siemApi.queryLogs(`logid:${pinnedLogId}`, 1, 0, fromUtc, toUtc);
+    return pinned.items.length > 0 ? { ...data, items: [...pinned.items, ...data.items] } : data;
+  } catch {
+    return data; // the pinned lookup is a supplement: its failure must not discard the page we have
+  }
 }
 
 export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   lang = 'th',
   onAnalyzeEvent,
+  onAnalyzeEvents,
   onCreateIncident,
+  onCreateIncidents,
 }) => {
   const isTh = lang === 'th';
-  const [query, setQuery] = useState<string>('*');
-  const [timeRange, setTimeRange] = useState<TimeRangeKey>(loadTimeRange);
+  const [deepLink] = useState(readDeepLink);
+  const hasDeepLink = Boolean(deepLink.logId || deepLink.fromUtc || deepLink.hasExplicitQuery);
+  const [initialSession] = useState(() => (hasDeepLink ? null : loadExplorerSessionState()));
+  const [query, setQuery] = useState<string>(initialSession?.query ?? deepLink.q);
+  const [timeRange, setTimeRange] = useState<TimeRangeKey>(
+    (initialSession?.timeRange as TimeRangeKey | undefined) ?? loadTimeRange(),
+  );
+  // Explicit bounds from a deep link win over the relative range until the user picks a range.
+  const [bounds, setBounds] = useState<{ fromUtc: string; toUtc?: string } | null>(
+    deepLink.fromUtc ? { fromUtc: deepLink.fromUtc, toUtc: deepLink.toUtc } : null,
+  );
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<EventQueryResult | null>(null);
-  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(deepLink.logId);
   const [copiedHash, setCopiedHash] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialSession?.selectedIds ?? []);
+  const [drawerMode, setDrawerMode] = useState<ExplorerDrawerMode | null>(null);
+  const handleCloseDrawer = useCallback(() => setDrawerMode(null), []);
+
+  const visibleEntries = useMemo(() => result?.items ?? [], [result]);
+  const visibleIds = useMemo(() => visibleEntries.map((e) => e.logId), [visibleEntries]);
+  const allVisibleSelected = useMemo(
+    () => areAllVisibleSelected(selectedIds, visibleIds),
+    [selectedIds, visibleIds],
+  );
+  const selectedEntries = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const selectedSet = new Set(selectedIds);
+    return visibleEntries.filter((e) => selectedSet.has(e.logId));
+  }, [selectedIds, visibleEntries]);
+
+  const scrollTopRef = useRef<number>(initialSession?.scrollTop ?? 0);
+  const restoredScrollRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    saveExplorerSessionState({ query, timeRange, selectedIds, scrollTop: scrollTopRef.current });
+  }, [query, timeRange, selectedIds]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      scrollTopRef.current = window.scrollY;
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      saveExplorerSessionState({ query, timeRange, selectedIds, scrollTop: scrollTopRef.current });
+    };
+  }, [query, timeRange, selectedIds]);
+
+  useEffect(() => {
+    if (loading || !result || restoredScrollRef.current) return;
+    restoredScrollRef.current = true;
+    if (scrollTopRef.current > 0) {
+      const targetY = scrollTopRef.current;
+      requestAnimationFrame(() => window.scrollTo(0, targetY));
+    }
+  }, [loading, result]);
 
   // Responses can arrive out of order: only the latest search (by generation) may update result, error or loading.
   const searchGeneration = useRef(0);
 
-  const executeSearch = useCallback(async (searchTerm: string, range: TimeRangeKey = timeRange) => {
+  const executeSearch = useCallback(async (searchTerm: string, range: TimeRangeKey = timeRange, window = bounds) => {
     const generation = ++searchGeneration.current;
     const isLatest = () => generation === searchGeneration.current;
     setLoading(true);
     setError(null);
     try {
-      const data = await siemApi.queryLogs(searchTerm, 100, 0, fromUtcFor(range));
-      if (isLatest()) setResult(data);
+      // Pin the deep-linked event only for the deep link's own query: another query must not show it unmatched.
+      const pin = window && searchTerm === deepLink.q ? deepLink.logId : null;
+      const data = await fetchLogs(searchTerm, window?.fromUtc ?? fromUtcFor(range), window?.toUtc, pin);
+      if (isLatest()) {
+        setResult(data);
+        setSelectedIds((prev) => retainValidSelection(prev, data.items.map((i) => i.logId)));
+      }
     } catch (err) {
       if (isLatest()) setError(err instanceof Error ? err.message : 'Unable to execute log query');
     } finally {
       if (isLatest()) setLoading(false);
     }
-  }, [timeRange]);
+  }, [timeRange, bounds, deepLink]);
 
   const changeTimeRange = (range: TimeRangeKey) => {
     setTimeRange(range);
     try {
-      localStorage.setItem(TIME_RANGE_STORAGE_KEY, range);
+      const allowedRange = TIME_RANGES.find((r) => r.key === range);
+      if (allowedRange) {
+        // Store the static allowlist key rather than the parameter reference (tssecurity:S8475).
+        localStorage.setItem(TIME_RANGE_STORAGE_KEY, allowedRange.key);
+      }
     } catch {
       // storage unavailable (private mode): the choice just isn't remembered
     }
-    void executeSearch(query, range);
+    setBounds(null);
+    void executeSearch(query, range, null);
   };
 
   useEffect(() => {
     const generations = searchGeneration;
     const generation = ++generations.current; // the initial search is a generation too: a newer search supersedes it
-    siemApi
-      .queryLogs('*', 100, 0, fromUtcFor(loadTimeRange()))
+    fetchLogs(query, bounds?.fromUtc ?? fromUtcFor(timeRange), bounds?.toUtc, deepLink.logId)
       .then((data) => {
-        if (generation === generations.current) setResult(data);
+        if (generation === generations.current) {
+          setResult(data);
+          setSelectedIds((prev) => retainValidSelection(prev, data.items.map((i) => i.logId)));
+        }
       })
       .catch((err) => {
         if (generation === generations.current) setError(err instanceof Error ? err.message : 'Unable to execute log query');
@@ -71,10 +173,12 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
     return () => {
       generations.current++; // unmounted: drop whatever is still in flight
     };
+    // Initial mount query only; subsequent searches use executeSearch
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
+    void navigator.clipboard.writeText(text).catch(() => {});
     setCopiedHash(text);
     setTimeout(() => setCopiedHash(null), 2000);
   };
@@ -88,7 +192,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
 
   const renderEntryDetails = (entry: TumLogEntry) => (
     <tr className="bg-[var(--bg-well)]">
-      <td colSpan={6} className="p-4 border-b border-[var(--border-hairline)]">
+      <td colSpan={7} className="p-4 border-b border-[var(--border-hairline)]">
         <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-3 font-tabular text-xs">
           <div>
             <span className="text-[var(--ink-muted)] block text-[11px]">Log ID</span>
@@ -122,30 +226,6 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               {entry.tamperProofHash || 'PENDING'}
             </code>
           </div>
-          {(onAnalyzeEvent || onCreateIncident) && (
-            <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap justify-end gap-2">
-              {onCreateIncident && (
-                <button
-                  type="button"
-                  onClick={() => onCreateIncident(entry)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
-                >
-                  <Briefcase className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
-                  <span>{lang === 'th' ? 'เปิดเคส (Incident)' : 'Open Incident'}</span>
-                </button>
-              )}
-              {onAnalyzeEvent && (
-                <button
-                  type="button"
-                  onClick={() => onAnalyzeEvent(entry)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
-                >
-                  <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                  <span>{lang === 'th' ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}</span>
-                </button>
-              )}
-            </div>
-          )}
         </div>
       </td>
     </tr>
@@ -177,10 +257,19 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
           </div>
           <select
             aria-label={lang === 'th' ? 'ช่วงเวลา' : 'Time range'}
-            value={timeRange}
+            value={bounds?.fromUtc ? '__citation' : timeRange}
             onChange={(e) => changeTimeRange(e.target.value as TimeRangeKey)}
             className="px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none cursor-pointer"
           >
+            {bounds?.fromUtc && (
+              <option value="__citation" disabled>
+                {bounds.toUtc
+                  ? `${formatTimestamp(bounds.fromUtc)} – ${formatTimestamp(bounds.toUtc)}`
+                  : lang === 'th'
+                    ? `ตั้งแต่ ${formatTimestamp(bounds.fromUtc)}`
+                    : `Since ${formatTimestamp(bounds.fromUtc)}`}
+              </option>
+            )}
             {TIME_RANGES.map((r) => (
               <option key={r.key} value={r.key}>
                 {lang === 'th' ? `ย้อนหลัง ${r.th}` : `Last ${r.en}`}
@@ -245,6 +334,76 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
       </section>
 
       <section className="dispatch-surface overflow-hidden">
+        {/* Fixed Single Action Toolbar (zero layout shift; permanent disabled/active actions) */}
+        <div className="px-3.5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                disabled={visibleIds.length === 0}
+                onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
+                aria-label={isTh ? 'เลือกทั้งหมด' : 'Select all events'}
+                className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
+              />
+              <span>{isTh ? 'เลือกทั้งหมด' : 'Select All'}</span>
+            </label>
+            <span className="font-tabular text-xs text-[var(--ink-muted)]">
+              {selectedEntries.length > 0
+                ? isTh
+                  ? `เลือกแล้ว ${selectedEntries.length} รายการ`
+                  : `${selectedEntries.length} selected`
+                : isTh
+                  ? 'ยังไม่ได้เลือกเหตุการณ์'
+                  : '0 selected'}
+            </span>
+            {selectedEntries.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedIds([]);
+                  setDrawerMode(null);
+                }}
+                className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline cursor-pointer"
+              >
+                {isTh ? 'ล้างที่เลือก' : 'Clear'}
+              </button>
+            )}
+          </div>
+
+          {/* App passes each callback only to roles that hold the permission; no callback, no action. */}
+          <div className="flex items-center gap-2">
+            {onCreateIncident && (
+            <button
+              type="button"
+              disabled={selectedEntries.length === 0}
+              onClick={() => setDrawerMode('incident')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
+              <span>
+                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
+                {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
+              </span>
+            </button>
+            )}
+            {onAnalyzeEvent && (
+            <button
+              type="button"
+              disabled={selectedEntries.length === 0}
+              onClick={() => setDrawerMode('ai')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <Bot className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
+                {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
+              </span>
+            </button>
+            )}
+          </div>
+        </div>
+
         {/* Mobile stacked list (< md) */}
         <div className="md:hidden divide-y divide-[var(--border-hairline)]">
           {!result || result.items.length === 0 ? (
@@ -257,17 +416,26 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               const isWarning = entry.severity === 'Warning';
               const isExpanded = expandedId === entry.logId;
               const isCopied = copiedHash === entry.tamperProofHash;
+              const isSelected = selectedIds.includes(entry.logId);
 
               return (
-                <div key={entry.logId}>
-                  <button
-                    type="button"
-                    onClick={() => setExpandedId(isExpanded ? null : entry.logId)}
-                    aria-expanded={isExpanded}
-                    className={`w-full text-left px-3.5 py-3 space-y-1.5 cursor-pointer transition-colors ${
-                      isExpanded ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-elevated)]/60'
-                    }`}
-                  >
+                <div key={entry.logId} className={isSelected ? 'bg-[var(--accent-dispatch)]/5' : undefined}>
+                  <div className="flex items-start gap-2 px-3.5 py-3">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onChange={() => setSelectedIds((prev) => toggleSelection(prev, entry.logId))}
+                      aria-label={`Select ${entry.eventName}`}
+                      className="mt-1 w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer shrink-0"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : entry.logId)}
+                      aria-expanded={isExpanded}
+                      className={`flex-1 text-left space-y-1.5 cursor-pointer transition-colors min-w-0 ${
+                        isExpanded ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-elevated)]/60'
+                      }`}
+                    >
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-tabular text-[11px] text-[var(--ink-secondary)] min-w-0">
                         {isExpanded ? (
@@ -311,6 +479,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                       </div>
                     </div>
                   </button>
+                  </div>
 
                   {isExpanded && (
                     <div className="px-3.5 py-3 bg-[var(--bg-well)] border-t border-[var(--border-hairline)] space-y-2.5 text-xs">
@@ -357,30 +526,6 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                           {entry.tamperProofHash || 'PENDING'}
                         </code>
                       </div>
-                      {(onAnalyzeEvent || onCreateIncident) && (
-                        <div className="pt-2 border-t border-[var(--border-hairline)] flex flex-wrap justify-end gap-2">
-                          {onCreateIncident && (
-                            <button
-                              type="button"
-                              onClick={() => onCreateIncident(entry)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
-                            >
-                              <Briefcase className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
-                              <span>{lang === 'th' ? 'เปิดเคส (Incident)' : 'Open Incident'}</span>
-                            </button>
-                          )}
-                          {onAnalyzeEvent && (
-                            <button
-                              type="button"
-                              onClick={() => onAnalyzeEvent(entry)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
-                            >
-                              <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                              <span>{lang === 'th' ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
@@ -394,6 +539,16 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
           <table className="w-full text-left border-collapse">
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-muted)]">
               <tr>
+                <th className="py-2.5 px-3 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    disabled={visibleIds.length === 0}
+                    onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
+                    aria-label={isTh ? 'เลือกทั้งหมดในตาราง' : 'Select all rows'}
+                    className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
+                  />
+                </th>
                 <th className="py-2.5 px-3.5">Timestamp (UTC)</th>
                 <th className="py-2.5 px-3.5">Severity</th>
                 <th className="py-2.5 px-3.5">Client IP</th>
@@ -405,7 +560,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             <tbody className="divide-y divide-[var(--border-hairline)] text-xs font-tabular">
               {!result || result.items.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-10 text-center text-[var(--ink-muted)] font-sans">
+                  <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)] font-sans">
                     {isTh ? 'ไม่พบข้อมูลเหตุการณ์ที่ตรงกับเงื่อนไขการค้นหา' : 'No log events matched your query.'}
                   </td>
                 </tr>
@@ -415,15 +570,32 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                   const isWarning = entry.severity === 'Warning';
                   const isExpanded = expandedId === entry.logId;
                   const isCopied = copiedHash === entry.tamperProofHash;
+                  const isSelected = selectedIds.includes(entry.logId);
 
                   return (
                     <React.Fragment key={entry.logId}>
                       <tr
                         onClick={() => setExpandedId(isExpanded ? null : entry.logId)}
                         className={`cursor-pointer transition-colors ${
-                          isExpanded ? 'bg-[var(--bg-elevated)]' : 'hover:bg-[var(--bg-elevated)]/60'
+                          isSelected
+                            ? 'bg-[var(--accent-dispatch)]/10 hover:bg-[var(--accent-dispatch)]/15'
+                            : isExpanded
+                              ? 'bg-[var(--bg-elevated)]'
+                              : 'hover:bg-[var(--bg-elevated)]/60'
                         }`}
                       >
+                        <td
+                          className="py-2.5 px-3 w-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => setSelectedIds((prev) => toggleSelection(prev, entry.logId))}
+                            aria-label={`Select ${entry.eventName}`}
+                            className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer"
+                          />
+                        </td>
                         <td className="py-2.5 px-3.5 text-[var(--ink-secondary)] whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5">
                             {isExpanded ? (
@@ -495,6 +667,37 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
           </table>
         </div>
       </section>
+
+      {drawerMode !== null && selectedEntries.length > 0 && (
+        <ExplorerActionDrawer
+          key={selectedEntries.map((e) => e.logId).join(',')}
+          mode={drawerMode}
+          selectedEntries={selectedEntries}
+          lang={lang}
+          onModeChange={setDrawerMode}
+          onClose={handleCloseDrawer}
+          canAnalyze={Boolean(onAnalyzeEvents || onAnalyzeEvent)}
+          canCreateIncident={Boolean(onCreateIncidents || onCreateIncident)}
+          onOpenFullAi={
+            onAnalyzeEvents
+              ? onAnalyzeEvents
+              : onAnalyzeEvent
+                ? (entries) => {
+                    if (entries[0]) onAnalyzeEvent(entries[0]);
+                  }
+                : undefined
+          }
+          onOpenFullIncident={
+            onCreateIncidents
+              ? onCreateIncidents
+              : onCreateIncident
+                ? (entries) => {
+                    if (entries[0]) onCreateIncident(entries[0]);
+                  }
+                : undefined
+          }
+        />
+      )}
     </div>
   );
 };

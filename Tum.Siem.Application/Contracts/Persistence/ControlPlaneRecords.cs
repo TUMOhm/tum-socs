@@ -18,6 +18,7 @@ public sealed record ControlPlaneUserRecord
     public string FullName { get; init; } = string.Empty;
     public string Role { get; init; } = AdminUserRoles.SocAnalyst;
     public string Department { get; init; } = string.Empty;
+    public string TenantId { get; init; } = TenantIds.Default;
     public bool IsActive { get; init; } = true;
     public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
     public DateTimeOffset CreatedAtUtc { get; init; }
@@ -53,6 +54,10 @@ public sealed record ControlPlaneAiConfigRecord
     public int MaxTokens { get; init; } = 1500;
     public string? UpdatedBy { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
+    public bool PseudonymizeIdentifiers { get; init; } = true;
+    public string? CrossBorderBasis { get; init; }
+    public string? CrossBorderAttestedBy { get; init; }
+    public DateTimeOffset? CrossBorderAttestedAtUtc { get; init; }
 }
 
 public sealed record ControlPlaneAiHistoryRecord
@@ -105,6 +110,7 @@ public sealed record ControlPlaneAgentRecord
     public int? InstalledPackagesCount { get; init; }
     public DateTimeOffset? LastHeartbeatUtc { get; init; }
     public DateTimeOffset EnrolledAtUtc { get; init; }
+    public string TenantId { get; init; } = TenantIds.Default;
 }
 
 public sealed record ControlPlaneIncidentRecord

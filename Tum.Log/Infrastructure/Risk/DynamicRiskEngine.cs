@@ -38,7 +38,7 @@ namespace Tum.Trust.Security.Infrastructure.Risk
         /// <inheritdoc />
         public RiskScoreResult EvaluateRisk(TumLogEntry entry, IReadOnlyList<SigmaMatchResult>? sigmaMatches = null)
         {
-            if (entry == null) throw new ArgumentNullException(nameof(entry));
+            ArgumentNullException.ThrowIfNull(entry);
 
             var factors = new List<RiskFactor>();
             double rawScore = 0.0;

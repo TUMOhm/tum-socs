@@ -19,6 +19,7 @@ import {
 import type { Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
+import { AutonomousHuntPanel } from './AutonomousHuntPanel';
 
 interface ThreatHuntingViewProps {
   lang: Language;
@@ -36,8 +37,10 @@ function getSeverityStamp(sev: string): string {
 export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user }) => {
   const isTh = lang === 'th';
   const canReadMalware = hasPermission(user, PERMISSIONS.AGENTS_READ);
+  const canRunHunts = hasPermission(user, PERMISSIONS.HUNTING_RUN);
 
-  const [subTab, setSubTab] = useState<'hunting' | 'malware'>('hunting');
+  const [subTab, setSubTab] = useState<'hunting' | 'malware' | 'autonomous'>('hunting');
+  const [huntRefreshKey, setHuntRefreshKey] = useState<number>(0);
   const [hunting, setHunting] = useState<ThreatHuntingSummaryResponse | null>(null);
   const [malware, setMalware] = useState<MalwareDetectionSummaryResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -179,11 +182,26 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                 : `Malware & Process Anomaly (${malware?.totalDetections ?? 0})`}
             </span>
           </button>
+
+          {canRunHunts && (
+            <button
+              type="button"
+              onClick={() => setSubTab('autonomous')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium cursor-pointer border ${
+                subTab === 'autonomous'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] border-[var(--border-strong)]'
+                  : 'bg-[var(--bg-surface)] text-[var(--ink-secondary)] border-[var(--border-hairline)]'
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span>{isTh ? 'ล่าภัยคุกคามอัตโนมัติ (H1/H2)' : 'Autonomous Hunts (H1/H2)'}</span>
+            </button>
+          )}
         </div>
 
         <button
           type="button"
-          onClick={() => void loadData()}
+          onClick={() => (subTab === 'autonomous' ? setHuntRefreshKey((k) => k + 1) : void loadData())}
           disabled={loading}
           className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
@@ -296,6 +314,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
               </div>
 
               <select
+                aria-label={isTh ? 'กรองตามความรุนแรง' : 'Filter by severity'}
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value)}
                 className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
@@ -316,7 +335,11 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
               />
             </div>
 
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Hunting alerts table"
+              className="overflow-x-auto"
+            >
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>
@@ -376,6 +399,8 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
         </div>
       )}
 
+      {subTab === 'autonomous' && canRunHunts && <AutonomousHuntPanel lang={lang} refreshKey={huntRefreshKey} />}
+
       {subTab === 'malware' && (
         <section className="dispatch-surface overflow-hidden">
           {!canReadMalware ? (
@@ -385,7 +410,11 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                 : 'Permission agents:read is required to inspect endpoint process & malware findings.'}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div
+              role="region"
+              aria-label="Endpoint malware findings table"
+              className="overflow-x-auto"
+            >
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>

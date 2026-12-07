@@ -33,6 +33,8 @@ namespace Tum.Trust.Security.Tests
 {
     public class SiemOperationsTests
     {
+        private static readonly string[] ExpectedIncidentLogIds = ["log-1001", "log-1002"];
+        private static readonly string[] ExpectedIncidentMitreTechniques = ["T1190"];
         private sealed class FakeTimeProvider : TimeProvider
         {
             private DateTimeOffset _utcNow;
@@ -377,7 +379,7 @@ detection:
 
                 // 3. Heartbeat with invalid X-Agent-Token -> 401 Unauthorized (fail-closed)
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = "deadbeef-wrong-token";
-                Assert.IsType<UnauthorizedObjectResult>(controller.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest()));
+                Assert.IsType<UnauthorizedObjectResult>(controller.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest(), "deadbeef-wrong-token"));
 
                 // 4. Heartbeat with valid X-Agent-Token -> 200 OK & status transitions pending -> active
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrollResp.EnrollmentToken;
@@ -389,7 +391,7 @@ detection:
                     MemoryUsagePercent = 58.1,
                     DiskUsagePercent = 41.0,
                     InstalledPackagesCount = 512
-                }));
+                }, enrollResp.EnrollmentToken));
                 var updatedAgent = Assert.IsType<AgentSummaryDto>(hbOk.Value);
                 Assert.Equal("active", updatedAgent.Status);
                 Assert.Equal("10.20.30.40", updatedAgent.IpAddress);
@@ -426,7 +428,7 @@ detection:
                 Assert.IsType<NotFoundObjectResult>(reloadedController.DeleteAgent(enrollResp.Agent.AgentId));
 
                 reloadedController.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrollResp.EnrollmentToken;
-                Assert.IsType<UnauthorizedObjectResult>(reloadedController.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest()));
+                Assert.IsType<UnauthorizedObjectResult>(reloadedController.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest(), enrollResp.EnrollmentToken));
             }
             finally
             {
@@ -471,8 +473,8 @@ detection:
                     Description = "Multiple UNION SELECT attempts detected on /api/v1/login",
                     AssignedTo = "soc.analyst1",
                     SourceIp = "185.220.101.5",
-                    RelatedLogIds = new[] { "log-1001", "log-1002" },
-                    MitreTechniques = new[] { "T1190" }
+                    RelatedLogIds = ExpectedIncidentLogIds,
+                    MitreTechniques = ExpectedIncidentMitreTechniques
                 }));
                 var created = Assert.IsType<SecurityIncidentDto>(createResult.Value);
                 Assert.StartsWith("INC-", created.IncidentId);

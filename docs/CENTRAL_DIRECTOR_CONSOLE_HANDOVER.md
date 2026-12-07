@@ -2,7 +2,7 @@
 
 - **Status:** Historical Integration Note (`DEPRECATED` / Superseded by React Console `Tum.Siem.Web/`)
 - **Destination Team:** TUM-OpenSIEM Contributors (`TUMOhm/tum-socs`)
-- **Associated Tracking:** [`SCRUM-6`](internal-tracker-archived) · [`TUMOhm/tum-socs#2`](https://github.com/TUMOhm/tum-socs/issues/2)
+- **Associated Tracking:** [`TUMOhm/tum-socs#2`](https://github.com/TUMOhm/tum-socs/issues/2)
 
 ---
 

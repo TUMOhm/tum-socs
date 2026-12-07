@@ -11,13 +11,18 @@ using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure;
 using Tum.Siem.Server.Authentication;
+using Tum.Siem.Server.Serialization;
 
 namespace Tum.Siem.Server.Extensions;
 
 public static class ServiceCollectionExtensions
 {
     public const string AuthRateLimitPolicyName = "auth-endpoint-limit";
+
+    // ASP.NET Core's web defaults, which WriteAsJsonAsync used when given no options.
+    private static readonly System.Text.Json.JsonSerializerOptions WebJsonOptions = new(System.Text.Json.JsonSerializerDefaults.Web);
     public const string StatusRateLimitPolicyName = "status-endpoint-limit";
+    public const string AiRateLimitPolicyName = "ai-endpoint-limit";
 
     public static IServiceCollection AddSiemInfrastructure(
         this IServiceCollection services,
@@ -27,6 +32,11 @@ public static class ServiceCollectionExtensions
         var siemSection = configuration.GetSection(SiemServerOptions.SectionName);
         services.Configure<SiemServerOptions>(siemSection);
         var siemOptions = siemSection.Get<SiemServerOptions>() ?? new SiemServerOptions();
+
+        // Tenant of the current request (store-per-tenant routing reads it).
+        services.AddHttpContextAccessor();
+        bool tenancyEnabled = bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyFlag) && tenancyFlag;
+        services.AddSingleton<Tum.Siem.Application.Ports.Identity.ITenantContext>(sp => new HttpTenantContext(sp.GetRequiredService<IHttpContextAccessor>(), tenancyEnabled));
 
         // 2-4. Wire Clean Architecture Infrastructure Layer & TumLog Core
         services.AddSiemInfrastructureLayer(configuration, siemOptions);
@@ -132,12 +142,12 @@ public static class ServiceCollectionExtensions
                 var problem = new ProblemDetails
                 {
                     Title = "Too Many Requests",
-                    Detail = "Authentication rate limit exceeded. Please retry later.",
+                    Detail = "Rate limit exceeded. Please retry later.",
                     Status = StatusCodes.Status429TooManyRequests
                 };
                 await context.HttpContext.Response.WriteAsJsonAsync(
                     problem,
-                    options: null,
+                    ServerAotJson.Info<ProblemDetails>(WebJsonOptions),
                     contentType: "application/problem+json",
                     cancellationToken: cancellationToken).ConfigureAwait(false);
             };
@@ -149,6 +159,26 @@ public static class ServiceCollectionExtensions
                     _ => new FixedWindowRateLimiterOptions
                     {
                         PermitLimit = authPermitLimit,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0,
+                        AutoReplenishment = true
+                    });
+            });
+
+            // AI calls spend provider tokens: per caller (user, else client IP), Ai:RateLimitPerMinute (default 10).
+            int aiPermitLimit = int.TryParse(configuration["Ai:RateLimitPerMinute"], out int configuredAiLimit) && configuredAiLimit > 0
+                ? configuredAiLimit
+                : 10;
+            options.AddPolicy(AiRateLimitPolicyName, httpContext =>
+            {
+                string partitionKey = httpContext.User?.Identity?.IsAuthenticated == true && !string.IsNullOrEmpty(httpContext.User.Identity.Name)
+                    ? "user:" + httpContext.User.Identity.Name
+                    : "ip:" + (httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    partitionKey,
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = aiPermitLimit,
                         Window = TimeSpan.FromMinutes(1),
                         QueueLimit = 0,
                         AutoReplenishment = true

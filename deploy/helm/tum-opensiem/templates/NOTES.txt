@@ -13,9 +13,16 @@ TUM-OpenSIEM Appliance deployed.
   echo "Visit http://127.0.0.1:5200"
 {{- end }}
 
-2. Syslog Service Endpoints (mapped to unprivileged containerPort {{ .Values.service.syslogContainerPort }}):
-  UDP Port: {{ .Values.service.syslogUdpPort }} -> {{ .Values.service.syslogContainerPort }}
-  TCP Port: {{ .Values.service.syslogTcpPort }} -> {{ .Values.service.syslogContainerPort }}
+2. Syslog Service Endpoints:
+{{- if .Values.syslog.tls.existingSecret }}
+  TLS (RFC 5425): {{ .Values.syslog.tls.port }}{{ if .Values.syslog.tls.clientCaKey }} - mutual TLS, client certificates from '{{ .Values.syslog.tls.clientCaKey }}'{{ if .Values.syslog.tls.clientCrlKey }}, revocation via '{{ .Values.syslog.tls.clientCrlKey }}'{{ end }}{{ end }}
+{{- end }}
+{{- if .Values.syslog.plaintextEnabled }}
+  WARNING plaintext UDP/TCP {{ .Values.service.syslogUdpPort }} -> {{ .Values.service.syslogContainerPort }} is enabled (clear text, any sender).
+{{- end }}
+{{- if and (not .Values.syslog.tls.existingSecret) (not .Values.syslog.plaintextEnabled) }}
+  None: set syslog.tls.existingSecret (TLS on {{ .Values.syslog.tls.port }}) to receive syslog.
+{{- end }}
 
 3. Telemetry ClickHouse Storage:
 {{- if .Values.clickhouse.enabled }}

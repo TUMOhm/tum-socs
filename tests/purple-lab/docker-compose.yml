@@ -1,0 +1,112 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+# Ephemeral purple-team lab. Start it with ./run-lab.sh, which generates lab-only secrets and tears everything down.
+# Isolation (checked by check-isolation.py):
+#   - one internal network: no route to the host network, the LAN or the internet, and no published ports
+#   - the WORM ledger and ClickHouse data live in tmpfs: nothing survives `down`
+#   - its own ClickHouse database (tum_siem_purple_lab), user and secrets; no production volume is mounted
+name: tum-purple-lab
+
+networks:
+  lab:
+    internal: true
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3-alpine
+    networks: [lab]
+    environment:
+      CLICKHOUSE_DB: tum_siem_purple_lab
+      CLICKHOUSE_USER: purple_lab
+      CLICKHOUSE_PASSWORD: ${LAB_CLICKHOUSE_PASSWORD:?start the lab with run-lab.sh}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    tmpfs:
+      - /var/lib/clickhouse
+      - /var/log/clickhouse-server
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  siem:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: tum-opensiem-purple-lab:local
+    networks: [lab]
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:5200
+      Siem__StorageDirectory: /app/tum_logs
+      Siem__Storage__ClickHouse__Endpoint: http://clickhouse:8123
+      Siem__Storage__ClickHouse__Database: tum_siem_purple_lab
+      Siem__Storage__ClickHouse__Username: purple_lab
+      Siem__Storage__ClickHouse__Password: ${LAB_CLICKHOUSE_PASSWORD:?start the lab with run-lab.sh}
+      Siem__Storage__ClickHouse__AllowInsecureTransport: "true"   # plain HTTP never leaves the internal network
+      Siem__Ledger__HmacKey: ${LAB_LEDGER_HMAC_KEY:?start the lab with run-lab.sh}
+      TUM_AUTH_SECRET: ${LAB_AUTH_SECRET:?start the lab with run-lab.sh}
+      TUM_RECEIPT_HMAC_KEY: ${LAB_RECEIPT_HMAC_KEY:?start the lab with run-lab.sh}
+      TUM_ADMIN_PASSWORD: ${LAB_ADMIN_PASSWORD:?start the lab with run-lab.sh}
+      # Threat defense stays at its default, AuditOnly: the lab detects and alerts, it never blocks.
+    tmpfs:
+      - /app/tum_logs:uid=1000,gid=1000,mode=0700
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5200/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  # Targets. Both are reachable only on the internal lab network and drive nothing real.
+  nginx:
+    image: nginx:1.27-alpine
+    networks: [lab]
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ot-honeypot:
+    image: node:22-alpine
+    networks: [lab]
+    working_dir: /lab
+    volumes:
+      - ./ot-honeypot.mjs:/lab/ot-honeypot.mjs:ro
+    environment:
+      PURPLE_EXERCISE_ID: ${PURPLE_EXERCISE_ID:?start the lab with run-lab.sh}
+    command: ["node", "ot-honeypot.mjs"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 502 || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  exercise:
+    image: node:22-alpine
+    networks: [lab]
+    working_dir: /lab
+    volumes:
+      - ./exercise.mjs:/lab/exercise.mjs:ro
+    environment:
+      SIEM_URL: http://siem:5200
+      NGINX_HOST: nginx
+      OT_HONEYPOT_HOST: ot-honeypot
+      SIEM_PASSWORD: ${LAB_ADMIN_PASSWORD:?start the lab with run-lab.sh}
+      PURPLE_EXERCISE_ID: ${PURPLE_EXERCISE_ID:?start the lab with run-lab.sh}
+    command: ["node", "exercise.mjs"]
+    depends_on:
+      siem:
+        condition: service_healthy
+      nginx:
+        condition: service_healthy
+      ot-honeypot:
+        condition: service_healthy

@@ -35,7 +35,7 @@ public static class Program
             }
             else
             {
-                Console.Error.WriteLine($"Unknown argument: {arg}");
+                await Console.Error.WriteLineAsync($"Unknown argument: {arg}").ConfigureAwait(false);
                 PrintUsage();
                 return 2;
             }
@@ -48,7 +48,7 @@ public static class Program
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[ERROR] Failed to load agent configuration: {ex.Message}");
+            await Console.Error.WriteLineAsync($"[ERROR] Failed to load agent configuration: {ex.Message}").ConfigureAwait(false);
             return 2;
         }
 
@@ -73,7 +73,7 @@ public static class Program
         {
             foreach (string err in validationErrors)
             {
-                Console.Error.WriteLine($"[CONFIG ERROR] {err}");
+                await Console.Error.WriteLineAsync($"[CONFIG ERROR] {err}").ConfigureAwait(false);
             }
 
             return 2;
@@ -94,8 +94,7 @@ public static class Program
             options.FimIncludeSubdirectories);
 
         int baselinedFiles = fim.BuildBaseline();
-        var inventoryCollector = new SystemInventoryCollector();
-        AgentInventoryReportPayload inventory = inventoryCollector.Collect(cancellationToken);
+        AgentInventoryReportPayload inventory = SystemInventoryCollector.Collect(cancellationToken);
         telemetry = telemetry with { InstalledPackagesCount = inventory.Packages.Count > 0 ? inventory.Packages.Count : telemetry.InstalledPackagesCount };
 
         AgentFimSnapshotPayload fimSnapshot = new()
@@ -125,7 +124,7 @@ public static class Program
         {
             foreach (string err in errors)
             {
-                Console.Error.WriteLine($"[CONFIG ERROR] {err}");
+                await Console.Error.WriteLineAsync($"[CONFIG ERROR] {err}").ConfigureAwait(false);
             }
 
             return 2;
@@ -135,7 +134,7 @@ public static class Program
         SiemPostResult hbResult = await client.SendHeartbeatAsync(telemetry, cancellationToken).ConfigureAwait(false);
         if (!hbResult.Success)
         {
-            Console.Error.WriteLine($"[TUM-AGENT --once] Heartbeat failed (HTTP {hbResult.StatusCode}): {hbResult.ErrorMessage}");
+            await Console.Error.WriteLineAsync($"[TUM-AGENT --once] Heartbeat failed (HTTP {hbResult.StatusCode}): {hbResult.ErrorMessage}").ConfigureAwait(false);
             return 1;
         }
 
@@ -160,7 +159,6 @@ public static class Program
     private static async Task<int> RunDaemonAsync(AgentOptions options, CancellationToken cancellationToken)
     {
         var telemetryCollector = new SystemTelemetryCollector();
-        var inventoryCollector = new SystemInventoryCollector();
         using var fim = new FileIntegrityMonitor(
             options.FimPaths,
             options.MaxFimFileSizeBytes,
@@ -203,7 +201,7 @@ public static class Program
                     }
                     else
                     {
-                        Console.Error.WriteLine($"[TUM-AGENT] Heartbeat failed (HTTP {hbResult.StatusCode}): {hbResult.ErrorMessage}");
+                        await Console.Error.WriteLineAsync($"[TUM-AGENT] Heartbeat failed (HTTP {hbResult.StatusCode}): {hbResult.ErrorMessage}").ConfigureAwait(false);
                     }
 
                     nextHeartbeatUtc = DateTimeOffset.UtcNow.Add(heartbeatInterval);
@@ -211,7 +209,7 @@ public static class Program
 
                 if (now >= nextInventoryUtc)
                 {
-                    AgentInventoryReportPayload inventory = inventoryCollector.Collect(cancellationToken);
+                    AgentInventoryReportPayload inventory = SystemInventoryCollector.Collect(cancellationToken);
                     _ = await client.SendInventorySnapshotAsync(inventory, cancellationToken).ConfigureAwait(false);
 
                     AgentFimSnapshotPayload fimSnapshot = new()
@@ -299,7 +297,7 @@ public static class Program
             if (!result.Success)
             {
                 allSucceeded = false;
-                Console.Error.WriteLine($"[TUM-AGENT] Failed to send batch of {count} events (HTTP {result.StatusCode}): {result.ErrorMessage}");
+                await Console.Error.WriteLineAsync($"[TUM-AGENT] Failed to send batch of {count} events (HTTP {result.StatusCode}): {result.ErrorMessage}").ConfigureAwait(false);
             }
         }
 

@@ -19,17 +19,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly ITumPiiSanitizer _piiSanitizer;
         private readonly TumLogOptions _options;
 
+        private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
+
         private static readonly Regex DatabaseErrorRegex = new(
             @"(?i)(?:Microsoft OLE DB Provider|SQL Server Native Client|syntax error at or near|ORA-\d{5}|PostgreSQL query failed|SQLiteException|MySqlException|Unclosed quotation mark after the character string|com\.mysql\.jdbc\.exceptions)",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         private static readonly Regex StackTraceRegex = new(
             @"(?i)(?:at\s+[a-zA-Z0-9_\.]+\([a-zA-Z0-9_\.\s,:]*\)\s+in\s+[a-zA-Z]:\\|Traceback \(most recent call last\):|NullReferenceException:|ArgumentNullException:|System\.Exception:)",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         private static readonly Regex PrivateKeyRegex = new(
             @"-----BEGIN (?:RSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA )?PRIVATE KEY-----",
-            RegexOptions.Compiled);
+            RegexOptions.Compiled,
+            RegexTimeout);
 
         /// <summary>
         /// Initializes a new instance of the <see cref="OutboundLeakDetector"/> class.
@@ -40,6 +45,45 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             _options = options ?? new TumLogOptions();
             _piiSanitizer = piiSanitizer ?? new TumPiiSanitizer();
+        }
+
+        private static string SafeReplace(
+            Regex regex,
+            string input,
+            OutboundLeakType leakType,
+            string matchedPattern,
+            string redactedSnippet,
+            string severity,
+            List<OutboundLeakDetection> leaks)
+        {
+            try
+            {
+                return regex.Replace(input, _ =>
+                {
+                    leaks.Add(new OutboundLeakDetection
+                    {
+                        LeakType = leakType,
+                        MatchedPattern = matchedPattern,
+                        RedactedSnippet = redactedSnippet,
+                        Severity = severity,
+                        TimestampUtc = DateTimeOffset.UtcNow
+                    });
+                    return redactedSnippet;
+                });
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                const string timeoutPlaceholder = "[SEC_BLOCKED: Outbound leak inspection timed out]";
+                leaks.Add(new OutboundLeakDetection
+                {
+                    LeakType = leakType,
+                    MatchedPattern = $"{matchedPattern} (regex inspection timed out)",
+                    RedactedSnippet = timeoutPlaceholder,
+                    Severity = severity,
+                    TimestampUtc = DateTimeOffset.UtcNow
+                });
+                return timeoutPlaceholder;
+            }
         }
 
         /// <inheritdoc />
@@ -54,48 +98,36 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string sanitized = responseBody;
 
             // 1. Private Key Exfiltration Prevention
-            sanitized = PrivateKeyRegex.Replace(sanitized, match =>
-            {
-                leaks.Add(new OutboundLeakDetection
-                {
-                    LeakType = OutboundLeakType.SecretTokenExposed,
-                    MatchedPattern = "Cryptographic Private Key block detected in response body",
-                    RedactedSnippet = "[SEC_BLOCKED: Cryptographic Private Key exfiltration prevented]",
-                    Severity = "Critical",
-                    TimestampUtc = DateTimeOffset.UtcNow
-                });
-                return "[SEC_BLOCKED: Cryptographic Private Key exfiltration prevented]";
-            });
+            sanitized = SafeReplace(
+                PrivateKeyRegex,
+                sanitized,
+                OutboundLeakType.SecretTokenExposed,
+                "Cryptographic Private Key block detected in response body",
+                "[SEC_BLOCKED: Cryptographic Private Key exfiltration prevented]",
+                "Critical",
+                leaks);
 
             // 2. Database Syntax Error Suppression
             if (_options.MaskOutboundStackTraces)
             {
-                sanitized = DatabaseErrorRegex.Replace(sanitized, match =>
-                {
-                    leaks.Add(new OutboundLeakDetection
-                    {
-                        LeakType = OutboundLeakType.DatabaseErrorSuppressed,
-                        MatchedPattern = "Database dialect syntax error disclosure intercepted",
-                        RedactedSnippet = "[SEC_SUPPRESSED: Database internal error detail concealed]",
-                        Severity = "High",
-                        TimestampUtc = DateTimeOffset.UtcNow
-                    });
-                    return "[SEC_SUPPRESSED: Database internal error detail concealed]";
-                });
+                sanitized = SafeReplace(
+                    DatabaseErrorRegex,
+                    sanitized,
+                    OutboundLeakType.DatabaseErrorSuppressed,
+                    "Database dialect syntax error disclosure intercepted",
+                    "[SEC_SUPPRESSED: Database internal error detail concealed]",
+                    "High",
+                    leaks);
 
                 // 3. Stack Trace Redaction
-                sanitized = StackTraceRegex.Replace(sanitized, match =>
-                {
-                    leaks.Add(new OutboundLeakDetection
-                    {
-                        LeakType = OutboundLeakType.StackTraceRedacted,
-                        MatchedPattern = "Application exception stack trace dump intercepted",
-                        RedactedSnippet = "[SEC_SUPPRESSED: Internal application stack trace concealed]",
-                        Severity = "Medium",
-                        TimestampUtc = DateTimeOffset.UtcNow
-                    });
-                    return "[SEC_SUPPRESSED: Internal application stack trace concealed]";
-                });
+                sanitized = SafeReplace(
+                    StackTraceRegex,
+                    sanitized,
+                    OutboundLeakType.StackTraceRedacted,
+                    "Application exception stack trace dump intercepted",
+                    "[SEC_SUPPRESSED: Internal application stack trace concealed]",
+                    "Medium",
+                    leaks);
             }
 
             // 4. Outbound PII Sanitization (e.g. accidental Citizen ID / Credit Card return)

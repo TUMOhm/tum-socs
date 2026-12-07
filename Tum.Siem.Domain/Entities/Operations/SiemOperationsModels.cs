@@ -15,7 +15,7 @@ public sealed record ToggleSigmaRuleRequest
 
 public sealed record ToggleSigmaRuleResponse
 {
-    public string RuleId { get; init; } = string.Empty;
+    public string RuleId { get; set; } = string.Empty;
     public bool Enabled { get; init; }
     public int ActiveRuleCount { get; init; }
     public int TotalRuleCount { get; init; }
@@ -33,21 +33,21 @@ public sealed record TestSigmaRulesRequest
 
 public sealed record TestSigmaRuleMatchDto
 {
-    public string RuleId { get; init; } = string.Empty;
-    public string Title { get; init; } = string.Empty;
-    public string Level { get; init; } = string.Empty;
-    public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
-    public string Condition { get; init; } = string.Empty;
+    public string RuleId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Level { get; set; } = string.Empty;
+    public IReadOnlyList<string> MitreTechniques { get; set; } = Array.Empty<string>();
+    public string Condition { get; set; } = string.Empty;
 }
 
 public sealed record TestSigmaRulesResponse
 {
-    public string SanitizedPayload { get; init; } = string.Empty;
+    public string SanitizedPayload { get; set; } = string.Empty;
     public int PiiRedactedCount { get; init; }
     public double RiskScore { get; init; }
-    public string SeverityBand { get; init; } = "Informational";
+    public string SeverityBand { get; set; } = "Informational";
     public int MatchedCount { get; init; }
-    public IReadOnlyList<TestSigmaRuleMatchDto> Matches { get; init; } = Array.Empty<TestSigmaRuleMatchDto>();
+    public IReadOnlyList<TestSigmaRuleMatchDto> Matches { get; set; } = Array.Empty<TestSigmaRuleMatchDto>();
 }
 
 // =========================================================================
@@ -63,7 +63,7 @@ public static class AgentStatusValues
 
 public sealed record EnrollAgentRequest
 {
-    public string Hostname { get; init; } = string.Empty;
+    public string Hostname { get; set; } = string.Empty;
     public string? AgentGroup { get; init; }
     public string? OsPlatform { get; init; }
 }
@@ -80,19 +80,22 @@ public sealed record AgentHeartbeatRequest
 
 public sealed record AgentSummaryDto
 {
-    public string AgentId { get; init; } = string.Empty;
-    public string Hostname { get; init; } = string.Empty;
-    public string AgentGroup { get; init; } = "default";
-    public string OsPlatform { get; init; } = "linux";
+    public string AgentId { get; set; } = string.Empty;
+    public string Hostname { get; set; } = string.Empty;
+    public string AgentGroup { get; set; } = "default";
+    public string OsPlatform { get; set; } = "linux";
     public string? OsVersion { get; init; }
     public string? IpAddress { get; init; }
-    public string Status { get; init; } = AgentStatusValues.Pending;
+    public string Status { get; set; } = AgentStatusValues.Pending;
     public double? CpuUsagePercent { get; init; }
     public double? MemoryUsagePercent { get; init; }
     public double? DiskUsagePercent { get; init; }
     public int? InstalledPackagesCount { get; init; }
     public DateTimeOffset EnrolledAtUtc { get; init; }
     public DateTimeOffset? LastHeartbeatUtc { get; init; }
+
+    /// <summary>The tenant that enrolled the agent; its events go to that tenant's stores.</summary>
+    public string TenantId { get; init; } = Tum.Siem.Domain.Entities.Identity.TenantIds.Default;
 }
 
 public sealed record AgentFleetSummaryResponse
@@ -101,22 +104,22 @@ public sealed record AgentFleetSummaryResponse
     public int ActiveAgents { get; init; }
     public int DisconnectedAgents { get; init; }
     public int PendingAgents { get; init; }
-    public IReadOnlyList<AgentSummaryDto> Agents { get; init; } = Array.Empty<AgentSummaryDto>();
+    public IReadOnlyList<AgentSummaryDto> Agents { get; set; } = Array.Empty<AgentSummaryDto>();
 }
 
 public sealed record EnrollAgentResponse
 {
-    public AgentSummaryDto Agent { get; init; } = new();
-    public string EnrollmentToken { get; init; } = string.Empty;
-    public string HeartbeatEndpoint { get; init; } = string.Empty;
-    public string CurlCommand { get; init; } = string.Empty;
-    public string PowerShellCommand { get; init; } = string.Empty;
+    public AgentSummaryDto Agent { get; set; } = new();
+    public string EnrollmentToken { get; set; } = string.Empty;
+    public string HeartbeatEndpoint { get; set; } = string.Empty;
+    public string CurlCommand { get; set; } = string.Empty;
+    public string PowerShellCommand { get; set; } = string.Empty;
 }
 
 public sealed record DeleteAgentResponse
 {
     public bool Deleted { get; init; }
-    public string AgentId { get; init; } = string.Empty;
+    public string AgentId { get; set; } = string.Empty;
 }
 
 // =========================================================================
@@ -175,25 +178,25 @@ public static class IncidentTaxonomy
 
 public sealed record IncidentNoteDto
 {
-    public string NoteId { get; init; } = string.Empty;
-    public string Author { get; init; } = string.Empty;
-    public string Content { get; init; } = string.Empty;
+    public string NoteId { get; set; } = string.Empty;
+    public string Author { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
     public DateTimeOffset CreatedAtUtc { get; init; }
 }
 
 public sealed record SecurityIncidentDto
 {
-    public string IncidentId { get; init; } = string.Empty;
-    public string Title { get; init; } = string.Empty;
-    public string Severity { get; init; } = "Medium";
-    public string Status { get; init; } = "open";
-    public string Description { get; init; } = string.Empty;
+    public string IncidentId { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Severity { get; set; } = "Medium";
+    public string Status { get; set; } = "open";
+    public string Description { get; set; } = string.Empty;
     public string? AssignedTo { get; init; }
-    public string CreatedBy { get; init; } = "system";
+    public string CreatedBy { get; set; } = "system";
     public string? SourceIp { get; init; }
-    public IReadOnlyList<string> RelatedLogIds { get; init; } = Array.Empty<string>();
-    public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
-    public IReadOnlyList<IncidentNoteDto> Notes { get; init; } = Array.Empty<IncidentNoteDto>();
+    public IReadOnlyList<string> RelatedLogIds { get; set; } = Array.Empty<string>();
+    public IReadOnlyList<string> MitreTechniques { get; set; } = Array.Empty<string>();
+    public IReadOnlyList<IncidentNoteDto> Notes { get; set; } = Array.Empty<IncidentNoteDto>();
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
@@ -205,13 +208,13 @@ public sealed record IncidentListResponse
     public int InvestigatingCount { get; init; }
     public int ContainedCount { get; init; }
     public int ResolvedCount { get; init; }
-    public IReadOnlyList<SecurityIncidentDto> Items { get; init; } = Array.Empty<SecurityIncidentDto>();
+    public IReadOnlyList<SecurityIncidentDto> Items { get; set; } = Array.Empty<SecurityIncidentDto>();
 }
 
 public sealed record CreateIncidentRequest
 {
-    public string Title { get; init; } = string.Empty;
-    public string Severity { get; init; } = "Medium";
+    public string Title { get; set; } = string.Empty;
+    public string Severity { get; set; } = "Medium";
     public string? Description { get; init; }
     public string? AssignedTo { get; init; }
     public IReadOnlyList<string>? RelatedLogIds { get; init; }
@@ -230,5 +233,5 @@ public sealed record UpdateIncidentRequest
 public sealed record DeleteIncidentResponse
 {
     public bool Deleted { get; init; }
-    public string IncidentId { get; init; } = string.Empty;
+    public string IncidentId { get; set; } = string.Empty;
 }

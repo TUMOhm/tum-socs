@@ -34,6 +34,19 @@ Pop-Location
 
 ---
 
+### Kernel eBPF probes (Linux, privileged container)
+
+CI runners cannot load eBPF programs, so `KernelProbeTests`' live tests return immediately unless `TUM_TEST_EBPF=1`.
+On any Docker host whose kernel has BTF (Docker Desktop's WSL2 kernel does), run them in a privileged container:
+
+```powershell
+docker build -t tum-ebpf-test tests/ebpf
+docker run --rm --privileged --user root --pid=host -v /sys:/sys -v "${PWD}:/src:ro" tum-ebpf-test sh /src/tests/ebpf/run-live.sh
+```
+
+The benchmark test prints received/lost kernel events for 20,000 file creations. It is a development check of the
+probe path on that machine, not a production capacity figure (see section 3).
+
 ## 2. Automated CI & Security Workflows (`.github/workflows/`)
 
 | Workflow | Trigger | Jobs & Gates |

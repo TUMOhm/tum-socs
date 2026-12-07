@@ -16,6 +16,7 @@ using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Application.Contracts.Persistence;
+using Tum.Siem.Infrastructure.Serialization;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Identity;
@@ -25,11 +26,11 @@ namespace Tum.Siem.Infrastructure.Identity;
 /// </summary>
 public sealed record AuthBootstrapUser
 {
-    public string Username { get; init; } = string.Empty;
-    public string Password { get; init; } = string.Empty;
-    public string FullName { get; init; } = string.Empty;
-    public string Role { get; init; } = string.Empty;
-    public string Department { get; init; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public string Department { get; set; } = string.Empty;
     public IReadOnlyList<string>? Permissions { get; init; }
 }
 
@@ -76,6 +77,9 @@ public sealed class AuthService : IAuthService, IDisposable
     private readonly string? _registryFilePath;
     private readonly string? _groupsFilePath;
     private readonly IControlPlaneStore? _controlPlaneStore;
+
+    /// <summary>Control-plane setting recording that role templates were upgraded to <see cref="SiemPermissions.TemplateVersion"/>.</summary>
+    internal const string TemplateVersionSettingKey = "rbac.templates.version";
     private readonly List<AuthBootstrapUser> _pendingBootstrapUsers = new();
     private readonly object _usersLock = new();
     private bool _storeLoaded;
@@ -90,24 +94,26 @@ public sealed class AuthService : IAuthService, IDisposable
         bool IsActive,
         IReadOnlyList<string> Permissions,
         DateTimeOffset CreatedAtUtc,
-        DateTimeOffset UpdatedAtUtc);
+        DateTimeOffset UpdatedAtUtc,
+        string TenantId = TenantIds.Default);
 
-    private sealed record PersistedUserRecord
+    internal sealed record PersistedUserRecord
     {
         public int SchemaVersion { get; init; }
-        public string Username { get; init; } = string.Empty;
-        public string SaltBase64 { get; init; } = string.Empty;
-        public string PasswordHashBase64 { get; init; } = string.Empty;
-        public string FullName { get; init; } = string.Empty;
-        public string Role { get; init; } = string.Empty;
-        public string Department { get; init; } = string.Empty;
-        public bool IsActive { get; init; } = true;
+        public string Username { get; set; } = string.Empty;
+        public string SaltBase64 { get; set; } = string.Empty;
+        public string PasswordHashBase64 { get; set; } = string.Empty;
+        public string FullName { get; set; } = string.Empty;
+        public string Role { get; set; } = string.Empty;
+        public string Department { get; set; } = string.Empty;
+        public string? TenantId { get; set; }
+        public bool IsActive { get; set; } = true;
         public List<string>? Permissions { get; init; }
         public DateTimeOffset CreatedAtUtc { get; init; }
         public DateTimeOffset UpdatedAtUtc { get; init; }
     }
 
-    private sealed record TokenPayload(
+    internal sealed record TokenPayload(
         string Username,
         string FullName,
         string Role,
@@ -134,11 +140,11 @@ public sealed class AuthService : IAuthService, IDisposable
         DateTimeOffset CreatedAtUtc,
         DateTimeOffset UpdatedAtUtc);
 
-    private sealed record PersistedGroupRecord
+    internal sealed record PersistedGroupRecord
     {
-        public string GroupId { get; init; } = string.Empty;
-        public string Name { get; init; } = string.Empty;
-        public string Description { get; init; } = string.Empty;
+        public string GroupId { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Description { get; set; } = string.Empty;
         public List<string>? Permissions { get; init; }
         public List<string>? MemberUsernames { get; init; }
         public DateTimeOffset CreatedAtUtc { get; init; }
@@ -153,6 +159,12 @@ public sealed class AuthService : IAuthService, IDisposable
     private readonly Dictionary<string, PermissionGroupRecord> _groups = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _revokedTokens = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Siem:Tenancy:Enabled. Off by default: only the WORM ledger is per-tenant so far, so accounts in other tenants
+    /// are refused until the remaining stores (Postgres, ClickHouse, agents) are tenant-scoped too.
+    /// </summary>
+    private readonly bool _tenancyEnabled;
+
     public AuthService(
         ILogger<AuthService>? logger = null,
         IConfiguration? configuration = null,
@@ -165,6 +177,7 @@ public sealed class AuthService : IAuthService, IDisposable
         _timeProvider = TimeProvider.System;
         _tokenLifetimeSeconds = ResolveTokenLifetime(configuration);
         _tokenSigningSecret = ResolveSigningKey(configuration);
+        _tenancyEnabled = bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancy) && tenancy;
         _registryFilePath = _controlPlaneStore != null
             ? null
             : ResolveRegistryFilePath(configuration["Siem:StorageDirectory"]);
@@ -557,6 +570,15 @@ public sealed class AuthService : IAuthService, IDisposable
         var persistedUsers = _controlPlaneStore.LoadUsers();
         var persistedRevoked = _controlPlaneStore.LoadRevokedTokens(_timeProvider.GetUtcNow());
 
+        // Rows carry no schema version, so the template upgrade runs once per database, marked by a setting; after it,
+        // a revocation an administrator saves is never undone by a reload.
+        string templateVersion = SiemPermissions.TemplateVersion.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string? savedMarker = _controlPlaneStore.LoadSettingJson(TemplateVersionSettingKey)?.SettingValueJson?.Trim();
+        bool promoteTemplates = savedMarker != templateVersion;
+        // No marker: the database predates the upgrades (release 2.0 templates).
+        int savedTemplateVersion = int.TryParse(savedMarker, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int marker) ? marker : 2;
+        var upgraded = new List<(UserRecord User, IReadOnlyList<string> Loaded)>();
+
         _users.Clear();
         foreach (var entry in persistedUsers)
         {
@@ -586,9 +608,55 @@ public sealed class AuthService : IAuthService, IDisposable
                 Role: role,
                 Department: (entry.Department ?? string.Empty).Trim(),
                 IsActive: entry.IsActive,
-                Permissions: SiemPermissions.ResolveEffectivePermissions(role, entry.Permissions),
+                Permissions: SiemPermissions.ResolveEffectivePermissions(role, entry.Permissions, promotePreviousTemplate: promoteTemplates, savedTemplateVersion: savedTemplateVersion),
                 CreatedAtUtc: entry.CreatedAtUtc,
-                UpdatedAtUtc: entry.UpdatedAtUtc);
+                UpdatedAtUtc: entry.UpdatedAtUtc,
+                TenantId: TenantIds.Normalize(entry.TenantId));
+            if (promoteTemplates && !_users[username].Permissions.OrderBy(c => c, StringComparer.Ordinal).SequenceEqual(entry.Permissions.OrderBy(c => c, StringComparer.Ordinal)))
+            {
+                upgraded.Add((_users[username], entry.Permissions));
+            }
+        }
+
+        if (promoteTemplates)
+        {
+            foreach (var (user, _loaded) in upgraded)
+            {
+                // Permissions only, and only if nobody changed them since this load: another instance's newer change
+                // (a revocation, a password reset, a deactivation) is never overwritten.
+                if (_controlPlaneStore.TryUpdatePermissions(user.Username, _loaded, user.Permissions, _timeProvider.GetUtcNow()))
+                {
+                    continue;
+                }
+
+                // The row changed meanwhile: this process must authorize from what the database says now, not from the
+                // list it loaded before that change (a revocation must take effect here too). Gone means not cached.
+                // Read again for every conflict: a snapshot taken for an earlier conflict can predate this account's change.
+                var fresh = _controlPlaneStore.LoadUsers().FirstOrDefault(u => string.Equals(u.Username?.Trim(), user.Username, StringComparison.OrdinalIgnoreCase));
+                if (fresh == null || fresh.Salt.Length == 0 || fresh.PasswordHash.Length == 0)
+                {
+                    _users.Remove(user.Username);
+                    continue;
+                }
+
+                string freshRole = AdminUserRoles.TryNormalize(fresh.Role, out var normalizedFreshRole) ? normalizedFreshRole : AdminUserRoles.SocAnalyst;
+                // The whole record comes from the row, identity included: if the name was deleted and recreated, the
+                // account id (derived from CreatedAtUtc) changes, so the deleted account's tokens stop validating.
+                _users[user.Username] = new UserRecord(
+                    Username: user.Username,
+                    Salt: fresh.Salt.ToArray(),
+                    PasswordHash: fresh.PasswordHash.ToArray(),
+                    FullName: string.IsNullOrWhiteSpace(fresh.FullName) ? user.Username : fresh.FullName.Trim(),
+                    Role: freshRole,
+                    Department: (fresh.Department ?? string.Empty).Trim(),
+                    IsActive: fresh.IsActive,
+                    Permissions: SiemPermissions.ResolveEffectivePermissions(freshRole, fresh.Permissions),
+                    CreatedAtUtc: fresh.CreatedAtUtc,
+                    UpdatedAtUtc: fresh.UpdatedAtUtc,
+                    TenantId: TenantIds.Normalize(fresh.TenantId));
+            }
+
+            _controlPlaneStore.UpsertSettingJson(TemplateVersionSettingKey, templateVersion, "rbac-template-upgrade", _timeProvider.GetUtcNow());
         }
 
         _revokedTokens.Clear();
@@ -653,6 +721,7 @@ public sealed class AuthService : IAuthService, IDisposable
         FullName = user.FullName,
         Role = user.Role,
         Department = user.Department,
+        TenantId = user.TenantId,
         IsActive = user.IsActive,
         Permissions = user.Permissions.ToArray(),
         CreatedAtUtc = user.CreatedAtUtc,
@@ -704,7 +773,7 @@ public sealed class AuthService : IAuthService, IDisposable
         try
         {
             string json = File.ReadAllText(_registryFilePath, Encoding.UTF8);
-            var persisted = JsonSerializer.Deserialize<List<PersistedUserRecord>>(json, RegistryJsonOptions);
+            var persisted = AotJson.Deserialize<List<PersistedUserRecord>>(json, RegistryJsonOptions);
             if (persisted == null)
             {
                 loadFailed = true;
@@ -761,9 +830,12 @@ public sealed class AuthService : IAuthService, IDisposable
                     Role: role,
                     Department: (entry.Department ?? string.Empty).Trim(),
                     IsActive: entry.IsActive,
-                    Permissions: SiemPermissions.ResolveEffectivePermissions(role, entry.Permissions, allowLegacyMigration: entry.SchemaVersion < 2),
+                    Permissions: SiemPermissions.ResolveEffectivePermissions(role, entry.Permissions, allowLegacyMigration: entry.SchemaVersion < 2,
+                        promotePreviousTemplate: entry.SchemaVersion < SiemPermissions.TemplateVersion,
+                        savedTemplateVersion: Math.Max(2, entry.SchemaVersion)),
                     CreatedAtUtc: created,
-                    UpdatedAtUtc: updated));
+                    UpdatedAtUtc: updated,
+                    TenantId: TenantIds.Normalize(entry.TenantId)));
             }
         }
         catch (Exception ex)
@@ -776,7 +848,7 @@ public sealed class AuthService : IAuthService, IDisposable
         return records;
     }
 
-    private string Fingerprint(UserRecord user) => JsonSerializer.Serialize(ToPersisted(user), RegistryJsonOptions);
+    private static string Fingerprint(UserRecord user) => AotJson.Serialize(ToPersisted(user), RegistryJsonOptions);
 
     private void RememberSyncedUsersLocked(IEnumerable<UserRecord> users)
     {
@@ -921,13 +993,14 @@ public sealed class AuthService : IAuthService, IDisposable
 
     private static PersistedUserRecord ToPersisted(UserRecord u) => new()
         {
-            SchemaVersion = 2,
+            SchemaVersion = SiemPermissions.TemplateVersion,
             Username = u.Username,
             SaltBase64 = Convert.ToBase64String(u.Salt),
             PasswordHashBase64 = Convert.ToBase64String(u.PasswordHash),
             FullName = u.FullName,
             Role = u.Role,
             Department = u.Department,
+            TenantId = u.TenantId,
             IsActive = u.IsActive,
             Permissions = u.Permissions.ToList(),
             CreatedAtUtc = u.CreatedAtUtc,
@@ -958,7 +1031,7 @@ public sealed class AuthService : IAuthService, IDisposable
         string tempPath = $"{_registryFilePath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(snapshot, RegistryJsonOptions));
+            byte[] bytes = Encoding.UTF8.GetBytes(AotJson.Serialize(snapshot, RegistryJsonOptions));
             WriteTempFileDurably(tempPath, bytes);
             File.Move(tempPath, _registryFilePath, overwrite: true);
             RememberSyncedUsersLocked(_users.Values);
@@ -998,8 +1071,8 @@ public sealed class AuthService : IAuthService, IDisposable
 
         using FileStream? registryLock = _registryLockHeld ? null : AcquireRegistryLock();
         MergeRegistryChangesLocked();
-        byte[] usersBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(BuildUsersSnapshotLocked(), RegistryJsonOptions));
-        byte[] groupsBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(BuildGroupsSnapshotLocked(), RegistryJsonOptions));
+        byte[] usersBytes = Encoding.UTF8.GetBytes(AotJson.Serialize(BuildUsersSnapshotLocked(), RegistryJsonOptions));
+        byte[] groupsBytes = Encoding.UTF8.GetBytes(AotJson.Serialize(BuildGroupsSnapshotLocked(), RegistryJsonOptions));
         string writtenGroupsHash = Convert.ToHexString(SHA256.HashData(groupsBytes)).ToLowerInvariant();
 
         string usersTemp = $"{_registryFilePath}.{Guid.NewGuid():N}.tmp";
@@ -1155,6 +1228,13 @@ public sealed class AuthService : IAuthService, IDisposable
             return null;
         }
 
+        if (user.TenantId != TenantIds.Default && !_tenancyEnabled)
+        {
+            // With tenancy off its tenant would route nowhere and the account would see platform data.
+            _logger.LogWarning("Authentication rejected for {Username}: tenant accounts need Siem:Tenancy:Enabled.", user.Username);
+            return null;
+        }
+
         byte[] incomingHash = HashPassword(request.Password, user.Salt);
         bool matched = CryptographicOperations.FixedTimeEquals(incomingHash, user.PasswordHash);
 
@@ -1170,6 +1250,7 @@ public sealed class AuthService : IAuthService, IDisposable
             FullName = user.FullName,
             Role = user.Role,
             Department = user.Department,
+            TenantId = user.TenantId,
             Permissions = effectivePermissions,
             AccountId = AccountIdOf(user)
         };
@@ -1216,7 +1297,8 @@ public sealed class AuthService : IAuthService, IDisposable
 
         // Bound to the account incarnation that logged in: a token of a deleted account (or one minted before account
         // binding existed) never authenticates a recreated account with the same username.
-        if (currentUser == null || !currentUser.IsActive || !string.Equals(payload.Aid, AccountIdOf(currentUser), StringComparison.Ordinal))
+        if (currentUser == null || !currentUser.IsActive || !string.Equals(payload.Aid, AccountIdOf(currentUser), StringComparison.Ordinal)
+            || (currentUser.TenantId != TenantIds.Default && !_tenancyEnabled))
         {
             return null;
         }
@@ -1227,6 +1309,7 @@ public sealed class AuthService : IAuthService, IDisposable
             FullName = currentUser.FullName,
             Role = currentUser.Role,
             Department = currentUser.Department,
+            TenantId = currentUser.TenantId,
             Permissions = effectivePermissions,
             AccountId = AccountIdOf(currentUser)
         };
@@ -1323,6 +1406,23 @@ public sealed class AuthService : IAuthService, IDisposable
                 return (null, "Department cannot exceed 128 characters.");
             }
 
+            // A tenant admin creates in its own tenant; only default-tenant (platform) admins pick another one.
+            string tenantId = request.TenantId == null && actorUser != null ? actorUser.TenantId : TenantIds.Normalize(request.TenantId);
+            if (!TenantIds.IsValid(tenantId))
+            {
+                return (null, "TenantId must be 1-32 lowercase letters, digits or '-'.");
+            }
+
+            if (tenantId != TenantIds.Default && !_tenancyEnabled)
+            {
+                return (null, "Multi-tenancy is not enabled (Siem:Tenancy:Enabled).");
+            }
+
+            if (CrossTenantErrorLocked(actorUser, tenantId) is { } tenantError)
+            {
+                return (null, tenantError);
+            }
+
             IReadOnlyList<string> resolvedPermissions;
             if (request.Permissions == null)
             {
@@ -1377,7 +1477,7 @@ public sealed class AuthService : IAuthService, IDisposable
                 }
             }
 
-            var created = BuildNewUserRecord(username, request.Password, fullName, canonicalRole, department, request.IsActive, resolvedPermissions);
+            var created = BuildNewUserRecord(username, request.Password, fullName, canonicalRole, department, request.IsActive, resolvedPermissions) with { TenantId = tenantId };
             if (_controlPlaneStore != null)
             {
                 _controlPlaneStore.UpsertUser(ToControlPlaneUserRecord(created));
@@ -1516,6 +1616,11 @@ public sealed class AuthService : IAuthService, IDisposable
             if (!_users.TryGetValue(trimmedUsername, out var existing))
             {
                 return (null, $"User '{trimmedUsername}' not found.");
+            }
+
+            if (CrossTenantErrorLocked(actorUser, existing.TenantId) is { } tenantError)
+            {
+                return (null, tenantError);
             }
 
             string resolvedRole = nextRole ?? existing.Role;
@@ -1752,6 +1857,11 @@ public sealed class AuthService : IAuthService, IDisposable
                 return (false, $"User '{trimmedUsername}' not found.");
             }
 
+            if (CrossTenantErrorLocked(LocalActorLocked(actorUsername), existing.TenantId) is { } tenantError)
+            {
+                return (false, tenantError);
+            }
+
             if (existing.IsActive && IsAdministrator(existing.Role) && CountActiveAdministratorsLocked() <= 1)
             {
                 return (false, "Cannot delete the last active Administrator.");
@@ -1885,6 +1995,16 @@ public sealed class AuthService : IAuthService, IDisposable
         return false;
     }
 
+    /// <summary>A local actor's record, or null for system calls and federated actors (platform-level).</summary>
+    private UserRecord? LocalActorLocked(string? actorUsername)
+        => !string.IsNullOrWhiteSpace(actorUsername) && _users.TryGetValue(actorUsername.Trim(), out var actor) ? actor : null;
+
+    /// <summary>Tenant admins manage only their own tenant's accounts; default-tenant (platform) admins manage all.</summary>
+    private static string? CrossTenantErrorLocked(UserRecord? actor, string targetTenantId)
+        => actor == null || actor.TenantId == TenantIds.Default || actor.TenantId == targetTenantId
+            ? null
+            : "Cross-tenant user management is not allowed.";
+
     private static bool IsAdministrator(string role)
         => string.Equals(role, AdminUserRoles.Administrator, StringComparison.OrdinalIgnoreCase);
 
@@ -1894,6 +2014,7 @@ public sealed class AuthService : IAuthService, IDisposable
         FullName = user.FullName,
         Role = user.Role,
         Department = user.Department,
+        TenantId = user.TenantId,
         IsActive = user.IsActive,
         Permissions = ResolveEffectivePermissionsForUserLocked(user),
         DirectPermissions = user.Permissions,
@@ -2680,7 +2801,7 @@ public sealed class AuthService : IAuthService, IDisposable
             return;
         }
 
-        var persisted = JsonSerializer.Deserialize<List<PersistedGroupRecord>>(json, RegistryJsonOptions);
+        var persisted = AotJson.Deserialize<List<PersistedGroupRecord>>(json, RegistryJsonOptions);
         if (persisted == null)
         {
             return;
@@ -2745,7 +2866,7 @@ public sealed class AuthService : IAuthService, IDisposable
 
     private void PersistGroupsLocked(string? actorUsername)
     {
-        string json = JsonSerializer.Serialize(BuildGroupsSnapshotLocked(), RegistryJsonOptions);
+        string json = AotJson.Serialize(BuildGroupsSnapshotLocked(), RegistryJsonOptions);
 
         if (_controlPlaneStore != null)
         {
@@ -2802,7 +2923,7 @@ public sealed class AuthService : IAuthService, IDisposable
                 return null;
             }
 
-            var payload = JsonSerializer.Deserialize<TokenPayload>(payloadBytes);
+            var payload = AotJson.Deserialize<TokenPayload>(payloadBytes);
             if (payload == null ||
                 string.IsNullOrWhiteSpace(payload.Username) ||
                 string.IsNullOrWhiteSpace(payload.Jti) ||
@@ -2833,7 +2954,7 @@ public sealed class AuthService : IAuthService, IDisposable
             Exp: nowUnix + _tokenLifetimeSeconds,
             Aid: profile.AccountId);
 
-        byte[] payloadBytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        byte[] payloadBytes = AotJson.SerializeToUtf8Bytes(payload);
         using var hmac = new HMACSHA256(_tokenSigningSecret);
         byte[] signatureBytes = hmac.ComputeHash(payloadBytes);
 

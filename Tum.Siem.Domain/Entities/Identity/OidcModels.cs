@@ -14,40 +14,40 @@ namespace Tum.Siem.Domain.Entities.Identity;
 public sealed record OidcDiscoveryDocument
 {
     [JsonPropertyName("issuer")]
-    public string Issuer { get; init; } = string.Empty;
+    public string Issuer { get; set; } = string.Empty;
 
     [JsonPropertyName("authorization_endpoint")]
-    public string AuthorizationEndpoint { get; init; } = string.Empty;
+    public string AuthorizationEndpoint { get; set; } = string.Empty;
 
     [JsonPropertyName("token_endpoint")]
-    public string TokenEndpoint { get; init; } = string.Empty;
+    public string TokenEndpoint { get; set; } = string.Empty;
 
     [JsonPropertyName("userinfo_endpoint")]
-    public string UserinfoEndpoint { get; init; } = string.Empty;
+    public string UserinfoEndpoint { get; set; } = string.Empty;
 
     [JsonPropertyName("jwks_uri")]
-    public string JwksUri { get; init; } = string.Empty;
+    public string JwksUri { get; set; } = string.Empty;
 
     [JsonPropertyName("revocation_endpoint")]
-    public string RevocationEndpoint { get; init; } = string.Empty;
+    public string RevocationEndpoint { get; set; } = string.Empty;
 
     [JsonPropertyName("response_types_supported")]
-    public IReadOnlyList<string> ResponseTypesSupported { get; init; } = ["code"];
+    public IReadOnlyList<string> ResponseTypesSupported { get; set; } = ["code"];
 
     [JsonPropertyName("subject_types_supported")]
-    public IReadOnlyList<string> SubjectTypesSupported { get; init; } = ["public"];
+    public IReadOnlyList<string> SubjectTypesSupported { get; set; } = ["public"];
 
     [JsonPropertyName("id_token_signing_alg_values_supported")]
-    public IReadOnlyList<string> IdTokenSigningAlgValuesSupported { get; init; } = ["RS256"];
+    public IReadOnlyList<string> IdTokenSigningAlgValuesSupported { get; set; } = ["RS256"];
 
     [JsonPropertyName("scopes_supported")]
-    public IReadOnlyList<string> ScopesSupported { get; init; } = ["openid", "profile", "email", "roles", "permissions", "offline_access"];
+    public IReadOnlyList<string> ScopesSupported { get; set; } = ["openid", "profile", "email", "roles", "permissions", "offline_access"];
 
     [JsonPropertyName("token_endpoint_auth_methods_supported")]
-    public IReadOnlyList<string> TokenEndpointAuthMethodsSupported { get; init; } = ["none", "client_secret_post"];
+    public IReadOnlyList<string> TokenEndpointAuthMethodsSupported { get; set; } = ["none", "client_secret_post"];
 
     [JsonPropertyName("revocation_endpoint_auth_methods_supported")]
-    public IReadOnlyList<string> RevocationEndpointAuthMethodsSupported { get; init; } = ["none"];
+    public IReadOnlyList<string> RevocationEndpointAuthMethodsSupported { get; set; } = ["none"];
 
     [JsonPropertyName("claims_supported")]
     public IReadOnlyList<string> ClaimsSupported { get; init; } =
@@ -67,10 +67,10 @@ public sealed record OidcDiscoveryDocument
     ];
 
     [JsonPropertyName("code_challenge_methods_supported")]
-    public IReadOnlyList<string> CodeChallengeMethodsSupported { get; init; } = ["S256"];
+    public IReadOnlyList<string> CodeChallengeMethodsSupported { get; set; } = ["S256"];
 
     [JsonPropertyName("grant_types_supported")]
-    public IReadOnlyList<string> GrantTypesSupported { get; init; } = ["authorization_code", "refresh_token"];
+    public IReadOnlyList<string> GrantTypesSupported { get; set; } = ["authorization_code", "refresh_token"];
 }
 
 /// <summary>
@@ -80,7 +80,7 @@ public sealed record OidcDiscoveryDocument
 public sealed record JsonWebKeySetDocument
 {
     [JsonPropertyName("keys")]
-    public IReadOnlyList<JsonWebKeyDto> Keys { get; init; } = Array.Empty<JsonWebKeyDto>();
+    public IReadOnlyList<JsonWebKeyDto> Keys { get; set; } = Array.Empty<JsonWebKeyDto>();
 }
 
 /// <summary>
@@ -89,22 +89,22 @@ public sealed record JsonWebKeySetDocument
 public sealed record JsonWebKeyDto
 {
     [JsonPropertyName("kty")]
-    public string Kty { get; init; } = "RSA";
+    public string Kty { get; set; } = "RSA";
 
     [JsonPropertyName("use")]
-    public string Use { get; init; } = "sig";
+    public string Use { get; set; } = "sig";
 
     [JsonPropertyName("alg")]
-    public string Alg { get; init; } = "RS256";
+    public string Alg { get; set; } = "RS256";
 
     [JsonPropertyName("kid")]
-    public string Kid { get; init; } = string.Empty;
+    public string Kid { get; set; } = string.Empty;
 
     [JsonPropertyName("n")]
-    public string N { get; init; } = string.Empty;
+    public string N { get; set; } = string.Empty;
 
     [JsonPropertyName("e")]
-    public string E { get; init; } = string.Empty;
+    public string E { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -113,16 +113,16 @@ public sealed record JsonWebKeyDto
 public sealed record OAuth2AuthorizeRequest
 {
     [JsonPropertyName("client_id")]
-    public string ClientId { get; init; } = string.Empty;
+    public string ClientId { get; set; } = string.Empty;
 
     [JsonPropertyName("redirect_uri")]
-    public string RedirectUri { get; init; } = string.Empty;
+    public string RedirectUri { get; set; } = string.Empty;
 
     [JsonPropertyName("response_type")]
-    public string ResponseType { get; init; } = "code";
+    public string ResponseType { get; set; } = "code";
 
     [JsonPropertyName("scope")]
-    public string Scope { get; init; } = "openid profile roles offline_access";
+    public string Scope { get; set; } = "openid profile roles offline_access";
 
     [JsonPropertyName("state")]
     public string? State { get; init; }
@@ -131,16 +131,16 @@ public sealed record OAuth2AuthorizeRequest
     public string? Nonce { get; init; }
 
     [JsonPropertyName("code_challenge")]
-    public string CodeChallenge { get; init; } = string.Empty;
+    public string CodeChallenge { get; set; } = string.Empty;
 
     [JsonPropertyName("code_challenge_method")]
-    public string CodeChallengeMethod { get; init; } = "S256";
+    public string CodeChallengeMethod { get; set; } = "S256";
 
     [JsonPropertyName("username")]
-    public string Username { get; init; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
 
     [JsonPropertyName("password")]
-    public string Password { get; init; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -149,13 +149,13 @@ public sealed record OAuth2AuthorizeRequest
 public sealed record OAuth2AuthorizeResponse
 {
     [JsonPropertyName("code")]
-    public string Code { get; init; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
 
     [JsonPropertyName("state")]
     public string? State { get; init; }
 
     [JsonPropertyName("redirect_uri")]
-    public string RedirectUri { get; init; } = string.Empty;
+    public string RedirectUri { get; set; } = string.Empty;
 
     [JsonPropertyName("expires_in")]
     public int ExpiresIn { get; init; }
@@ -167,7 +167,7 @@ public sealed record OAuth2AuthorizeResponse
 public sealed record OAuth2TokenRequest
 {
     [JsonPropertyName("grant_type")]
-    public string GrantType { get; init; } = string.Empty;
+    public string GrantType { get; set; } = string.Empty;
 
     [JsonPropertyName("code")]
     public string? Code { get; init; }
@@ -197,23 +197,23 @@ public sealed record OAuth2TokenRequest
 public sealed record OAuth2TokenResponse
 {
     [JsonPropertyName("access_token")]
-    public string AccessToken { get; init; } = string.Empty;
+    public string AccessToken { get; set; } = string.Empty;
 
     [JsonPropertyName("token_type")]
-    public string TokenType { get; init; } = "Bearer";
+    public string TokenType { get; set; } = "Bearer";
 
     [JsonPropertyName("expires_in")]
     public int ExpiresIn { get; init; }
 
     [JsonPropertyName("id_token")]
-    public string IdToken { get; init; } = string.Empty;
+    public string IdToken { get; set; } = string.Empty;
 
     [JsonPropertyName("refresh_token")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RefreshToken { get; init; }
 
     [JsonPropertyName("scope")]
-    public string Scope { get; init; } = string.Empty;
+    public string Scope { get; set; } = string.Empty;
 
     [JsonPropertyName("user")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -226,7 +226,7 @@ public sealed record OAuth2TokenResponse
 public sealed record OAuth2RevokeRequest
 {
     [JsonPropertyName("token")]
-    public string Token { get; init; } = string.Empty;
+    public string Token { get; set; } = string.Empty;
 
     [JsonPropertyName("token_type_hint")]
     public string? TokenTypeHint { get; init; }
@@ -238,10 +238,10 @@ public sealed record OAuth2RevokeRequest
 public sealed record OAuth2ErrorResponse
 {
     [JsonPropertyName("error")]
-    public string Error { get; init; } = string.Empty;
+    public string Error { get; set; } = string.Empty;
 
     [JsonPropertyName("error_description")]
-    public string ErrorDescription { get; init; } = string.Empty;
+    public string ErrorDescription { get; set; } = string.Empty;
 }
 
 /// <summary>
@@ -249,12 +249,12 @@ public sealed record OAuth2ErrorResponse
 /// </summary>
 public sealed record OidcUserIdentity
 {
-    public string Username { get; init; } = string.Empty;
-    public string FullName { get; init; } = string.Empty;
-    public string Role { get; init; } = AdminUserRoles.SocAnalyst;
-    public string Department { get; init; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+    public string Role { get; set; } = AdminUserRoles.SocAnalyst;
+    public string Department { get; set; } = string.Empty;
     public string? Email { get; init; }
-    public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Permissions { get; set; } = Array.Empty<string>();
     public bool IsLocalAccount { get; init; }
 
     /// <summary>Local accounts only: the account incarnation that authenticated (see <c>ManagedUserDto.AccountId</c>).</summary>
@@ -268,14 +268,14 @@ public sealed record OidcUserIdentity
 /// </summary>
 public sealed record OidcTokenPrincipal
 {
-    public string Subject { get; init; } = string.Empty;
-    public string Username { get; init; } = string.Empty;
-    public string FullName { get; init; } = string.Empty;
-    public string Role { get; init; } = string.Empty;
-    public string Department { get; init; } = string.Empty;
-    public string Jti { get; init; } = string.Empty;
-    public string Scope { get; init; } = string.Empty;
-    public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
+    public string Subject { get; set; } = string.Empty;
+    public string Username { get; set; } = string.Empty;
+    public string FullName { get; set; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
+    public string Department { get; set; } = string.Empty;
+    public string Jti { get; set; } = string.Empty;
+    public string Scope { get; set; } = string.Empty;
+    public IReadOnlyList<string> Permissions { get; set; } = Array.Empty<string>();
     public bool IsLocalAccount { get; init; }
 
     /// <summary>Local accounts only: the account incarnation the token was issued to (<c>aid</c> claim).</summary>
@@ -290,22 +290,22 @@ public sealed record OidcTokenPrincipal
 public sealed record OidcUserInfoResponse
 {
     [JsonPropertyName("sub")]
-    public string Sub { get; init; } = string.Empty;
+    public string Sub { get; set; } = string.Empty;
 
     [JsonPropertyName("preferred_username")]
-    public string PreferredUsername { get; init; } = string.Empty;
+    public string PreferredUsername { get; set; } = string.Empty;
 
     [JsonPropertyName("name")]
-    public string Name { get; init; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
 
     [JsonPropertyName("role")]
-    public string Role { get; init; } = string.Empty;
+    public string Role { get; set; } = string.Empty;
 
     [JsonPropertyName("department")]
-    public string Department { get; init; } = string.Empty;
+    public string Department { get; set; } = string.Empty;
 
     [JsonPropertyName("permissions")]
-    public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Permissions { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>
@@ -314,7 +314,7 @@ public sealed record OidcUserInfoResponse
 public sealed record OAuth2OperationResult<T>
 {
     public bool Succeeded { get; init; }
-    public int StatusCode { get; init; } = 200;
+    public int StatusCode { get; set; } = 200;
     public T? Value { get; init; }
     public string? Error { get; init; }
     public string? ErrorDescription { get; init; }
@@ -388,22 +388,22 @@ public static class ExternalAuthProtocols
 public sealed record ExternalOidcConfigDto
 {
     public bool Enabled { get; init; }
-    public string ProviderName { get; init; } = "Enterprise SSO";
-    public string ProviderType { get; init; } = ExternalOidcProviderTypes.GenericOidc;
-    public string AuthProtocol { get; init; } = ExternalAuthProtocols.Auto;
-    public string Authority { get; init; } = string.Empty;
+    public string ProviderName { get; set; } = "Enterprise SSO";
+    public string ProviderType { get; set; } = ExternalOidcProviderTypes.GenericOidc;
+    public string AuthProtocol { get; set; } = ExternalAuthProtocols.Auto;
+    public string Authority { get; set; } = string.Empty;
     public string? AuthorizationEndpoint { get; init; }
     public string? TokenEndpoint { get; init; }
     public string? UserInfoEndpoint { get; init; }
-    public string ClientId { get; init; } = string.Empty;
+    public string ClientId { get; set; } = string.Empty;
     public bool HasClientSecret { get; init; }
     public string? ClientSecretMasked { get; init; }
-    public string Scopes { get; init; } = "openid profile email";
-    public string RoleClaimName { get; init; } = "groups";
-    public IReadOnlyList<string> AdminRoleValues { get; init; } = ["Administrator", "Admin", "siem-admin"];
-    public IReadOnlyList<string> AnalystRoleValues { get; init; } = ["SOCAnalyst", "siem-analyst"];
-    public IReadOnlyList<string> AuditorRoleValues { get; init; } = ["ComplianceAuditor", "siem-auditor"];
-    public string DefaultRole { get; init; } = AdminUserRoles.SocAnalyst;
+    public string Scopes { get; set; } = "openid profile email";
+    public string RoleClaimName { get; set; } = "groups";
+    public IReadOnlyList<string> AdminRoleValues { get; set; } = ["Administrator", "Admin", "siem-admin"];
+    public IReadOnlyList<string> AnalystRoleValues { get; set; } = ["SOCAnalyst", "siem-analyst"];
+    public IReadOnlyList<string> AuditorRoleValues { get; set; } = ["ComplianceAuditor", "siem-auditor"];
+    public string DefaultRole { get; set; } = AdminUserRoles.SocAnalyst;
     public bool IsConfigured { get; init; }
     public DateTimeOffset? UpdatedAtUtc { get; init; }
 }
@@ -438,9 +438,9 @@ public sealed record UpdateExternalOidcConfigRequest
 /// </summary>
 public sealed record OidcPublicProvidersResponse
 {
-    public bool LocalOAuth2Enabled { get; init; } = true;
+    public bool LocalOAuth2Enabled { get; set; } = true;
     public bool ExternalOidcEnabled { get; init; }
-    public IReadOnlyList<OidcPublicProviderItem> Providers { get; init; } = Array.Empty<OidcPublicProviderItem>();
+    public IReadOnlyList<OidcPublicProviderItem> Providers { get; set; } = Array.Empty<OidcPublicProviderItem>();
 }
 
 /// <summary>
@@ -448,10 +448,10 @@ public sealed record OidcPublicProvidersResponse
 /// </summary>
 public sealed record OidcPublicProviderItem
 {
-    public string Id { get; init; } = string.Empty;
-    public string Name { get; init; } = string.Empty;
-    public string ProviderType { get; init; } = string.Empty;
-    public string LoginUrl { get; init; } = "/api/auth/oidc/login";
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string ProviderType { get; set; } = string.Empty;
+    public string LoginUrl { get; set; } = "/api/auth/oidc/login";
 }
 
 /// <summary>
@@ -460,8 +460,8 @@ public sealed record OidcPublicProviderItem
 public sealed record OidcDiscoveryTestResponse
 {
     public bool Success { get; init; }
-    public string AuthProtocol { get; init; } = ExternalAuthProtocols.Oidc;
-    public string Authority { get; init; } = string.Empty;
+    public string AuthProtocol { get; set; } = ExternalAuthProtocols.Oidc;
+    public string Authority { get; set; } = string.Empty;
     public string? Issuer { get; init; }
     public string? AuthorizationEndpoint { get; init; }
     public string? TokenEndpoint { get; init; }
@@ -469,7 +469,7 @@ public sealed record OidcDiscoveryTestResponse
     public string? JwksUri { get; init; }
     public int SigningKeyCount { get; init; }
     public long LatencyMs { get; init; }
-    public string Message { get; init; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
     public DateTimeOffset TestedAtUtc { get; init; }
 }
 
@@ -478,8 +478,8 @@ public sealed record OidcDiscoveryTestResponse
 /// </summary>
 public sealed record OidcFederationAuthorizationRedirect
 {
-    public string AuthorizationUrl { get; init; } = string.Empty;
-    public string State { get; init; } = string.Empty;
+    public string AuthorizationUrl { get; set; } = string.Empty;
+    public string State { get; set; } = string.Empty;
     public int ExpiresInSeconds { get; init; }
 }
 
@@ -489,7 +489,7 @@ public sealed record OidcFederationAuthorizationRedirect
 public sealed record OidcFederationCallbackResult
 {
     public bool Succeeded { get; init; }
-    public int StatusCode { get; init; } = 200;
+    public int StatusCode { get; set; } = 200;
     public string? Error { get; init; }
     public string? ErrorDescription { get; init; }
     public OAuth2TokenResponse? Tokens { get; init; }

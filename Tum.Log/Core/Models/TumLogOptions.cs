@@ -63,14 +63,22 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public int WormRetentionDays { get; set; } = 90;
 
         /// <summary>
-        /// Gets or sets the configured NTP server host reference recorded in audit metadata (default: 'time.navy.mi.th'; does not execute an in-process NTP client sync).
+        /// Gets or sets the configured NTP server host or comma-separated pool recorded in audit metadata (default: 'pool.ntp.org'; does not execute an in-process NTP client sync).
         /// </summary>
-        public string NtpServerHost { get; set; } = "time.navy.mi.th";
+        public string NtpServerHost { get; set; } = "pool.ntp.org";
 
         /// <summary>
         /// Gets or sets the local or mounted directory path where immutable log files are securely appended.
         /// </summary>
         public string StorageDirectory { get; set; } = "./tum_logs";
+
+        /// <summary>A copy of these options writing to another directory (e.g. one tenant's ledger).</summary>
+        public TumLogOptions WithStorageDirectory(string storageDirectory)
+        {
+            var copy = (TumLogOptions)MemberwiseClone();
+            copy.StorageDirectory = storageDirectory;
+            return copy;
+        }
 
         /// <summary>
         /// Gets or sets how many of the most recent ledger entries are returned to live feeds and dashboards.

@@ -8,6 +8,7 @@ using System.Linq;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
+using Tum.Siem.Server.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -101,11 +102,13 @@ public sealed class OAuth2OidcController : ControllerBase
     [Consumes("application/x-www-form-urlencoded", "application/json")]
     [ProducesResponseType(typeof(OAuth2TokenResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(OAuth2ErrorResponse), StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> Token(CancellationToken cancellationToken)
+    public async Task<IActionResult> Token(
+        [FromHeader(Name = "Authorization")] string? authorizationHeader = null,
+        CancellationToken cancellationToken = default)
     {
         SetNoStoreHeaders();
 
-        OAuth2TokenRequest? tokenRequest = await ReadTokenRequestAsync(cancellationToken).ConfigureAwait(false);
+        OAuth2TokenRequest? tokenRequest = await ReadTokenRequestAsync(authorizationHeader, cancellationToken).ConfigureAwait(false);
         if (tokenRequest == null)
         {
             return BadRequest(new OAuth2ErrorResponse
@@ -135,12 +138,11 @@ public sealed class OAuth2OidcController : ControllerBase
     [HttpGet("/oauth2/userinfo")]
     [ProducesResponseType(typeof(OidcUserInfoResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(OAuth2ErrorResponse), StatusCodes.Status401Unauthorized)]
-    public IActionResult UserInfo()
+    public IActionResult UserInfo([FromHeader(Name = "Authorization")] string? authorizationHeader = null)
     {
         SetNoStoreHeaders();
 
-        string? authHeader = Request?.Headers["Authorization"].FirstOrDefault();
-        OidcTokenPrincipal? principal = _oidcProvider.ValidateAccessToken(authHeader);
+        OidcTokenPrincipal? principal = _oidcProvider.ValidateAccessToken(authorizationHeader);
 
         if (principal == null && User?.Identity?.IsAuthenticated == true)
         {
@@ -212,9 +214,9 @@ public sealed class OAuth2OidcController : ControllerBase
         }
     }
 
-    private async Task<OAuth2TokenRequest?> ReadTokenRequestAsync(CancellationToken cancellationToken)
+    private async Task<OAuth2TokenRequest?> ReadTokenRequestAsync(string? authorizationHeader, CancellationToken cancellationToken)
     {
-        (string? basicClientId, string? basicClientSecret) = TryParseBasicAuthHeader();
+        (string? basicClientId, string? basicClientSecret) = TryParseBasicAuthHeader(authorizationHeader);
 
         if (Request.HasFormContentType)
         {
@@ -235,7 +237,7 @@ public sealed class OAuth2OidcController : ControllerBase
 
         try
         {
-            var jsonRequest = await JsonSerializer.DeserializeAsync<OAuth2TokenRequest>(
+            var jsonRequest = await ServerAotJson.DeserializeAsync<OAuth2TokenRequest>(
                 Request.Body,
                 RequestJsonOptions,
                 cancellationToken).ConfigureAwait(false);
@@ -275,7 +277,7 @@ public sealed class OAuth2OidcController : ControllerBase
 
         try
         {
-            return await JsonSerializer.DeserializeAsync<OAuth2RevokeRequest>(
+            return await ServerAotJson.DeserializeAsync<OAuth2RevokeRequest>(
                 Request.Body,
                 RequestJsonOptions,
                 cancellationToken).ConfigureAwait(false);
@@ -286,9 +288,8 @@ public sealed class OAuth2OidcController : ControllerBase
         }
     }
 
-    private (string? ClientId, string? ClientSecret) TryParseBasicAuthHeader()
+    private static (string? ClientId, string? ClientSecret) TryParseBasicAuthHeader(string? auth)
     {
-        string? auth = Request.Headers["Authorization"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(auth) || !auth.StartsWith("Basic ", StringComparison.OrdinalIgnoreCase))
         {
             return (null, null);

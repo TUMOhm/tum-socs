@@ -96,11 +96,29 @@ public sealed record MitreTacticColumnDto
 
 public sealed record MitreMatrixResponse
 {
+    /// <summary>The hit window asked for, or null for every scanned entry.</summary>
+    public int? WindowHours { get; init; }
+
+    /// <summary>Ledger entries evaluated for hits (the newest ones, within the window).</summary>
+    public int EntriesScanned { get; init; }
+
     public int TotalRulesMapped { get; init; }
     public int DistinctTechniquesCovered { get; init; }
     public int TacticsCovered { get; init; }
     public int TotalObservedHits { get; init; }
     public IReadOnlyList<MitreTacticColumnDto> Tactics { get; init; } = Array.Empty<MitreTacticColumnDto>();
+}
+
+/// <summary>One recent event that matched a rule mapped to a technique (MITRE drill-down).</summary>
+public sealed record MitreTechniqueHitDto
+{
+    public string LogId { get; init; } = string.Empty;
+    public DateTimeOffset TimestampUtc { get; init; }
+    public string EventName { get; init; } = string.Empty;
+    public string ClientIp { get; init; } = string.Empty;
+    public string Severity { get; init; } = string.Empty;
+    public string RuleId { get; init; } = string.Empty;
+    public string RuleTitle { get; init; } = string.Empty;
 }
 
 // ============================================================================

@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import type { IngestLogResponse } from '../types/siem';
+import { authorizedFetch, notifySessionExpired } from './oidcApi';
 
 const API_BASE = '/api';
 
@@ -25,8 +26,7 @@ function getAuthHeader(): Record<string, string> {
 
 async function handleResponse<T>(res: Response): Promise<T> {
   if (res.status === 401) {
-    localStorage.removeItem('tum_siem_token');
-    localStorage.removeItem('tum_siem_user');
+    notifySessionExpired();
   }
 
   if (!res.ok) {
@@ -198,12 +198,12 @@ export interface CveScanResponse {
 
 export const phase3Api = {
   async getDecoders(): Promise<DecoderInventoryResponse> {
-    const res = await fetch(`${API_BASE}/decoders`, { headers: getAuthHeader() });
+    const res = await authorizedFetch(`${API_BASE}/decoders`, { headers: getAuthHeader() });
     return handleResponse<DecoderInventoryResponse>(res);
   },
 
   async parseRawLog(request: ParseRawLogRequest): Promise<ParseRawLogResponse> {
-    const res = await fetch(`${API_BASE}/decoders/parse`, {
+    const res = await authorizedFetch(`${API_BASE}/decoders/parse`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(request),
@@ -212,7 +212,7 @@ export const phase3Api = {
   },
 
   async ingestRawLogs(request: IngestRawLogsRequest): Promise<IngestRawLogsResponse> {
-    const res = await fetch(`${API_BASE}/decoders/ingest`, {
+    const res = await authorizedFetch(`${API_BASE}/decoders/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(request),
@@ -221,12 +221,12 @@ export const phase3Api = {
   },
 
   async getScaBaseline(): Promise<ScaBaselineReport> {
-    const res = await fetch(`${API_BASE}/posture/sca`, { headers: getAuthHeader() });
+    const res = await authorizedFetch(`${API_BASE}/posture/sca`, { headers: getAuthHeader() });
     return handleResponse<ScaBaselineReport>(res);
   },
 
   async scanCves(packages: PackageCoordinate[]): Promise<CveScanResponse> {
-    const res = await fetch(`${API_BASE}/posture/cve/scan`, {
+    const res = await authorizedFetch(`${API_BASE}/posture/cve/scan`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify({ packages }),

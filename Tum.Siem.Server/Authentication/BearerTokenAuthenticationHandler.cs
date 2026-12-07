@@ -5,10 +5,12 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Infrastructure.Identity;
 
 namespace Tum.Siem.Server.Authentication;
@@ -31,6 +33,9 @@ public static class BearerAuthenticationDefaults
 
     /// <summary>The local account incarnation (aid) the request authenticated as; absent for federated sessions.</summary>
     public const string AccountIdClaimType = "tum_account_id";
+
+    /// <summary>The tenant whose stores the request uses. Federated sessions belong to the default (platform) tenant.</summary>
+    public const string TenantClaimType = "tum_tenant";
 }
 
 /// <summary>
@@ -41,17 +46,20 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
 {
     private readonly IAuthService _authService;
     private readonly IOidcProviderService? _oidcProvider;
+    private readonly bool _tenancyEnabled;
 
     public BearerTokenAuthenticationHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
         IAuthService authService,
-        IOidcProviderService? oidcProvider = null)
+        IOidcProviderService? oidcProvider = null,
+        IConfiguration? configuration = null)
         : base(options, logger, encoder)
     {
         _authService = authService ?? throw new ArgumentNullException(nameof(authService));
         _oidcProvider = oidcProvider;
+        _tenancyEnabled = bool.TryParse(configuration?["Siem:Tenancy:Enabled"], out bool on) && on;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -81,6 +89,7 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
         IReadOnlyList<string> effectivePermissions;
         string authSource;
         string? accountId;
+        string tenantId = TenantIds.Default;
 
         // 1. Validate standards-compliant RS256 OAuth 2.0 / OIDC JWT access token first
         var oidcPrincipal = _oidcProvider?.ValidateAccessToken(token);
@@ -102,6 +111,14 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
                 {
                     return Task.FromResult(AuthenticateResult.Fail("Token was issued to an earlier account with this username."));
                 }
+
+                // Same rule as AuthService.ValidateToken: with tenancy off a tenant account would route to default.
+                if (currentAccount.TenantId != TenantIds.Default && !_tenancyEnabled)
+                {
+                    return Task.FromResult(AuthenticateResult.Fail("Tenant accounts cannot sign in while tenancy is disabled."));
+                }
+
+                tenantId = currentAccount.TenantId;
             }
 
             authSource = oidcPrincipal.IsLocalAccount
@@ -127,6 +144,7 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
 
             authSource = BearerAuthenticationDefaults.LocalAuthSource;
             accountId = profile.AccountId;
+            tenantId = profile.TenantId;
             username = profile.Username;
             role = profile.Role;
             fullName = profile.FullName;
@@ -141,7 +159,8 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
             new(ClaimTypes.NameIdentifier, username),
             new(ClaimTypes.Name, username),
             new(ClaimTypes.Role, role),
-            new(BearerAuthenticationDefaults.AuthSourceClaimType, authSource)
+            new(BearerAuthenticationDefaults.AuthSourceClaimType, authSource),
+            new(BearerAuthenticationDefaults.TenantClaimType, tenantId)
         };
 
         // Map Administrator profile role to "Admin" role claim so [Authorize(Roles = "Admin")] evaluates consistently.

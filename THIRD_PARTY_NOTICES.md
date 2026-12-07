@@ -45,7 +45,13 @@ TUM-OpenSIEM (`TUMOhm/tum-socs`) bundles, links, or references the following thi
 
 ---
 
-## 4. Infrastructure Images & External Runtimes Referenced in Deployment Manifests
+## 4. Detection Content: Sigma Rules and the Detection Rule License (DRL) 1.1
+
+The rules in `rules/` are written for this project. Any rule adapted from the SigmaHQ repository (`https://github.com/SigmaHQ/sigma`) is used under the Detection Rule License (DRL) 1.1 (`https://github.com/SigmaHQ/Detection-Rule-License`), which requires that the original authors stay credited: such a rule keeps its `author:` line and a `references:` link to its source, and declares `license: DRL-1.1`. `scripts/license-hygiene.py` enforces this in CI. Wazuh rules and decoders (GPLv2) are not used; see [`docs/legal/CLEAN_ROOM_POLICY.md`](docs/legal/CLEAN_ROOM_POLICY.md).
+
+---
+
+## 5. Infrastructure Images & External Runtimes Referenced in Deployment Manifests
 
 - **ClickHouse Server (`clickhouse/clickhouse-server:24.8-alpine` / Docker Compose / Helm):** Licensed under Apache License, Version 2.0 (`Apache-2.0`). Not compiled into `.NET` binaries; deployed externally when configured.
 - **PostgreSQL (optional control-plane persistence via `Npgsql`):** Licensed under the PostgreSQL License.

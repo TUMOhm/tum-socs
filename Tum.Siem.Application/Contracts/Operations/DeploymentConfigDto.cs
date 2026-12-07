@@ -28,5 +28,6 @@ public sealed class DeploymentConfigDto
     public bool EnableSmartSamplingSurge { get; set; } = true;
     public int ReplicaCount { get; set; } = 2;
     public int StorageSizeGb { get; set; } = 200;
-    public string NtpServerHost { get; set; } = "time.navy.mi.th";
+    public string NtpServerHost { get; set; } = "pool.ntp.org";
+    public string TimeZone { get; set; } = "UTC";
 }

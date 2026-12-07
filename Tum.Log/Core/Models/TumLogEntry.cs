@@ -157,5 +157,13 @@ namespace Tum.Trust.Security.Core.Models.Logging
         /// lines) and <c>1</c> mean the original format; the ledger sets the current version on append.
         /// </summary>
         public int HashVersion { get; set; }
+
+        /// <summary>
+        /// Structured fields a decoder or agent extracted (for example <c>ParentImage</c>, <c>DestinationPort</c>), kept
+        /// as text. Null or empty when there are none. Values are PII-masked like the payload and sealed into the
+        /// ledger hash when present; see <see cref="TumLogAttributes"/> for the well-known keys and limits.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, string>? Attributes { get; set; }
     }
 }

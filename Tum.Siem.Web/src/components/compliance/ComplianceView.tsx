@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { formatTimeOnly, formatTimestamp } from '../../utils/dateFormat';
 import {
   AlertTriangle,
   Download,
@@ -24,6 +25,7 @@ import {
   type RedactedEventSummary,
   type UpdateCompliancePolicyPayload,
 } from '../../api/complianceApi';
+import { PersonaReportPanel } from './PersonaReportPanel';
 import {
   waveCApi,
   type MultiFrameworkComplianceResponse,
@@ -63,7 +65,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
   const [draft, setDraft] = useState<UpdateCompliancePolicyPayload>({
     enableAutoPiiMasking: true,
     wormRetentionDays: 90,
-    ntpServerHost: 'time.navy.mi.th',
+    ntpServerHost: 'pool.ntp.org',
     maskThaiNationalId: true,
     maskCreditCard: true,
     maskPhoneNumber: true,
@@ -90,6 +92,23 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
   const [frameworksLoading, setFrameworksLoading] = useState(false);
   const [frameworksError, setFrameworksError] = useState<string | null>(null);
   const [selectedFrameworkId, setSelectedFrameworkId] = useState<string | null>(null);
+  const tabRefs = useRef<Partial<Record<ComplianceTab, HTMLButtonElement | null>>>({});
+  const complianceTabs: readonly ComplianceTab[] = ['overview', 'policy', 'tester', 'frameworks'];
+
+  const handleComplianceTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, current: ComplianceTab) => {
+    const idx = complianceTabs.indexOf(current);
+    if (idx < 0) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') nextIdx = (idx + 1) % complianceTabs.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + complianceTabs.length) % complianceTabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = complianceTabs.length - 1;
+    if (nextIdx === null) return;
+    e.preventDefault();
+    const nextTab = complianceTabs[nextIdx];
+    handleTabChange(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const loadFrameworks = useCallback(async () => {
     setFrameworksLoading(true);
@@ -323,14 +342,20 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
   return (
     <div className="space-y-5">
       {error && (
-        <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
+        <div role="alert" className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>DEGRADED: {error}</span>
         </div>
       )}
 
+      <PersonaReportPanel isTh={isTh} />
+
       {/* Top Header + Sub-Tab Navigation */}
-      <section data-tour="compliance-summary" className="dispatch-surface overflow-hidden">
+      <section
+        data-tour="compliance-summary"
+        aria-label={isTh ? 'ศูนย์จัดการพยานหลักฐานดิจิทัล ม.26 และ PDPA' : 'Digital Custody (CCA Sec 26) & PDPA Privacy Center'}
+        className="dispatch-surface overflow-hidden"
+      >
         <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-hairline)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-[var(--ink-primary)]">
@@ -377,10 +402,21 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         </div>
 
         {/* Sub-Tabs */}
-        <div className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5">
+        <div
+          role="tablist"
+          aria-label={isTh ? 'แท็บการปฏิบัติตามข้อกำหนด' : 'Compliance sections'}
+          className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5"
+        >
           <button
+            ref={(el) => { tabRefs.current.overview = el; }}
+            id="compliance-tab-overview"
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'overview'}
+            aria-controls="compliance-panel-overview"
+            tabIndex={activeTab === 'overview' ? 0 : -1}
             onClick={() => handleTabChange('overview')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'overview')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'overview'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -392,8 +428,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.policy = el; }}
+            id="compliance-tab-policy"
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'policy'}
+            aria-controls="compliance-panel-policy"
+            tabIndex={activeTab === 'policy' ? 0 : -1}
             onClick={() => handleTabChange('policy')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'policy')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'policy'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -409,8 +452,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.tester = el; }}
+            id="compliance-tab-tester"
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'tester'}
+            aria-controls="compliance-panel-tester"
+            tabIndex={activeTab === 'tester' ? 0 : -1}
             onClick={() => handleTabChange('tester')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'tester')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'tester'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -422,8 +472,15 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           </button>
 
           <button
+            ref={(el) => { tabRefs.current.frameworks = el; }}
+            id="compliance-tab-frameworks"
             type="button"
+            role="tab"
+            aria-selected={activeTab === 'frameworks'}
+            aria-controls="compliance-panel-frameworks"
+            tabIndex={activeTab === 'frameworks' ? 0 : -1}
             onClick={() => handleTabChange('frameworks')}
+            onKeyDown={(e) => handleComplianceTabKeyDown(e, 'frameworks')}
             className={`px-3 py-1.5 rounded-[3px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
               activeTab === 'frameworks'
                 ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border border-[var(--border-strong)]'
@@ -441,7 +498,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
         {/* Clear Diagnostic Banner (explains WHY something is UNVERIFIED/DISABLED instead of confusing red labels) */}
         {policy && (!policy.chainIntegrityVerified || !policy.enableAutoPiiMasking) && (
-          <div className="px-4 sm:px-5 py-3 bg-[var(--state-warning-tint)] border-b border-[var(--state-warning-border)] text-xs text-[var(--ink-primary)] flex items-start gap-2.5">
+          <div role="status" className="px-4 sm:px-5 py-3 bg-[var(--state-warning-tint)] border-b border-[var(--state-warning-border)] text-xs text-[var(--ink-primary)] flex items-start gap-2.5">
             <AlertTriangle className="w-4 h-4 text-[var(--state-warning)] shrink-0 mt-0.5" />
             <div className="leading-relaxed">
               <strong className="text-[var(--state-warning)]">
@@ -454,6 +511,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
         {wormVerifyResult && (
           <div
+            role={wormVerifyResult.chainIntact ? 'status' : 'alert'}
             className={`px-4 sm:px-5 py-3 border-b text-xs flex items-start gap-2.5 ${
               wormVerifyResult.chainIntact
                 ? 'bg-[var(--state-verified-tint)] border-[var(--state-verified-border)] text-[var(--state-verified)]'
@@ -557,7 +615,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 1: OVERVIEW & REGULATORY CHECKLIST                            */}
       {/* ================================================================= */}
       {activeTab === 'overview' && (
-        <div className="space-y-5">
+        <div id="compliance-panel-overview" role="tabpanel" aria-labelledby="compliance-tab-overview" className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)]">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
@@ -612,7 +670,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 2: PDPA & RETENTION POLICY MANAGER (ADMIN)                    */}
       {/* ================================================================= */}
       {activeTab === 'policy' && (
-        <form onSubmit={handleSavePolicy} className="space-y-5">
+        <form id="compliance-panel-policy" role="tabpanel" aria-labelledby="compliance-tab-policy" onSubmit={handleSavePolicy} className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -651,40 +709,43 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <div className="divide-y divide-[var(--border-hairline)]">
               {(policy?.pdpaRules ?? []).map((rule) => {
                 const isChecked = Boolean(draft[rule.key as keyof UpdateCompliancePolicyPayload]);
+                const inputId = `pdpa-rule-${rule.key}`;
                 return (
-                  <label
+                  <div
                     key={rule.key}
-                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+                    className={`px-4 sm:px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
                       draft.enableAutoPiiMasking
                         ? 'hover:bg-[var(--bg-elevated)]/50'
                         : 'opacity-50'
                     }`}
                   >
-                    <div className="flex items-start gap-3 min-w-0">
+                    <label htmlFor={inputId} className="flex items-start gap-3 min-w-0 cursor-pointer">
                       <input
+                        id={inputId}
                         type="checkbox"
+                        aria-label={`${rule.nameTh} (${rule.nameEn})`}
                         checked={isChecked}
                         disabled={!draft.enableAutoPiiMasking || !canWriteCompliance}
                         onChange={() => toggleDraftKey(rule.key)}
                         className="accent-[var(--accent-dispatch)] w-4 h-4 mt-0.5 shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                       />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                      <span className="min-w-0 block">
+                        <span className="block text-xs font-semibold text-[var(--ink-primary)]">
                           {rule.nameTh}{' '}
                           <span className="text-[var(--ink-muted)] font-normal">({rule.nameEn})</span>
-                        </div>
-                        <div className="text-[11px] font-tabular text-[var(--ink-secondary)] mt-0.5">
+                        </span>
+                        <span className="block text-[11px] font-tabular text-[var(--ink-secondary)] mt-0.5">
                           {isTh ? 'อัลกอริทึม' : 'Algorithm'}: {rule.algorithm}
-                        </div>
-                      </div>
-                    </div>
+                        </span>
+                      </span>
+                    </label>
 
                     <div className="pl-7 sm:pl-0 flex items-center gap-2 shrink-0">
                       <code className="px-2 py-0.5 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--state-verified)]">
                         {rule.maskExample}
                       </code>
                     </div>
-                  </label>
+                  </div>
                 );
               })}
             </div>
@@ -699,19 +760,20 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs text-[var(--ink-secondary)] mb-1.5">
+                <label htmlFor="compliance-worm-retention" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
                   {isTh
                     ? 'ระยะเวลาจัดเก็บ WORM (วัน — ขั้นต่ำตามกฎหมาย 90 วัน)'
                     : 'WORM Retention Period (days — statutory baseline: 90 days)'}
                 </label>
                 <input
+                  id="compliance-worm-retention"
                   type="number"
                   min={90}
                   max={3650}
                   disabled={!canWriteCompliance}
                   value={draft.wormRetentionDays}
                   onChange={(e) =>
-                    setDraft((p) => ({ ...p, wormRetentionDays: Math.max(90, parseInt(e.target.value, 10) || 90) }))
+                    setDraft((p) => ({ ...p, wormRetentionDays: Math.max(90, Number.parseInt(e.target.value, 10) || 90) }))
                   }
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none disabled:opacity-60"
                 />
@@ -733,6 +795,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
             {policyNotice && (
               <div
+                role={policyNotice.type === 'success' ? 'status' : 'alert'}
                 className={`p-3 rounded-[3px] border text-xs font-tabular flex items-start gap-2 ${
                   policyNotice.type === 'success'
                     ? 'bg-[var(--state-verified-tint)] border-[var(--state-verified-border)] text-[var(--state-verified)]'
@@ -773,7 +836,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       {/* TAB 3: LIVE PDPA REDACTION TESTER & REDACTED EVENTS AUDIT         */}
       {/* ================================================================= */}
       {activeTab === 'tester' && (
-        <div className="space-y-5">
+        <div id="compliance-panel-tester" role="tabpanel" aria-labelledby="compliance-tab-tester" className="space-y-5">
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -802,6 +865,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                 value={testInput}
                 onChange={(e) => setTestInput(e.target.value)}
                 rows={4}
+                aria-label={isTh ? 'ข้อความตัวอย่างสำหรับทดสอบตัดกำบัง PII' : 'Sample log text for PII masking test'}
                 placeholder={
                   isTh
                     ? 'วางข้อความ Log ตัวอย่าง เช่น เลขบัตรประชาชน 13 หลัก, บัตรเครดิต, เบอร์มือถือ, อีเมล...'
@@ -831,7 +895,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               </div>
 
               {testError && (
-                <div className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
+                <div role="alert" className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
                   {testError}
                 </div>
               )}
@@ -919,7 +983,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
       {/* TAB 4: MULTI-FRAMEWORK COMPLIANCE (PCI DSS v4.0, GDPR, HIPAA, NIST SP 800-53, SOC 2 TSC) */}
       {activeTab === 'frameworks' && (
-        <div className="space-y-4">
+        <div id="compliance-panel-frameworks" role="tabpanel" aria-labelledby="compliance-tab-frameworks" className="space-y-4">
           <section className="dispatch-surface p-4 sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
@@ -961,7 +1025,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             </div>
 
             {frameworksError && (
-              <div className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-xs text-[var(--state-critical)] mb-4">
+              <div role="alert" className="p-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-xs text-[var(--state-critical)] mb-4">
                 {frameworksError}
               </div>
             )}
@@ -975,6 +1039,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                       <button
                         key={fw.frameworkId}
                         type="button"
+                        aria-pressed={isSelected}
                         onClick={() => setSelectedFrameworkId(fw.frameworkId)}
                         className={`text-left p-3.5 rounded-[3px] border transition-colors cursor-pointer ${
                           isSelected
@@ -1034,12 +1099,12 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                           </div>
                         </div>
                         <div className="text-[11px] font-mono text-[var(--ink-muted)]">
-                          Evaluated: {new Date(activeFw.evaluatedAtUtc).toLocaleString()}
+                          Evaluated: {formatTimestamp(activeFw.evaluatedAtUtc)}
                         </div>
                       </div>
 
                       <div className="overflow-x-auto border border-[var(--border-hairline)] rounded-[3px]">
-                        <table className="w-full text-left border-collapse text-xs">
+                        <table aria-label={`${activeFw.name} controls`} className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[var(--ink-secondary)] font-medium">
                               <th className="py-2 px-3">Requirement</th>
@@ -1115,7 +1180,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                                   </span>
                                 </div>
                                 <span className="font-mono text-[11px] text-[var(--ink-muted)] shrink-0">
-                                  {evt.clientIp} · {new Date(evt.timestampUtc).toLocaleTimeString()}
+                                  {evt.clientIp} · {formatTimeOnly(evt.timestampUtc)}
                                 </span>
                               </div>
                             ))}

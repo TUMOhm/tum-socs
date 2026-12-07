@@ -43,8 +43,8 @@ namespace Tum.Trust.Security.Infrastructure.Query
         /// <inheritdoc />
         public EventQueryResult ExecuteQuery(IEnumerable<TumLogEntry> entries, EventQueryRequest request)
         {
-            if (entries == null) throw new ArgumentNullException(nameof(entries));
-            if (request == null) throw new ArgumentNullException(nameof(request));
+            ArgumentNullException.ThrowIfNull(entries);
+            ArgumentNullException.ThrowIfNull(request);
 
             var sw = Stopwatch.StartNew();
             var predicate = CompilePredicate(request.Query);
@@ -138,8 +138,14 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 QueryField.StandardAction => e => e.StandardAction,
                 QueryField.ApplicationName => e => e.ApplicationName,
                 QueryField.Environment => e => e.Environment,
+                QueryField.LogId => e => e.LogId,
                 QueryField.Payload => e => e.PayloadSanitized,
                 QueryField.StatusCode => _ => null,
+                QueryField.ParentImage => e => TumLogAttributes.Get(e, TumLogAttributes.ParentImage),
+                QueryField.Image => e => TumLogAttributes.Get(e, TumLogAttributes.Image),
+                QueryField.DestinationIp => e => TumLogAttributes.Get(e, TumLogAttributes.DestinationIp),
+                QueryField.DestinationPort => e => TumLogAttributes.Get(e, TumLogAttributes.DestinationPort),
+                QueryField.BytesReceived => e => TumLogAttributes.Get(e, TumLogAttributes.BytesReceived),
                 _ => throw new ArgumentOutOfRangeException(nameof(node))
             };
 
@@ -154,6 +160,8 @@ namespace Tum.Trust.Security.Infrastructure.Query
                     return e => MatchWildcard(getter(e) ?? string.Empty, value);
                 case MatchKind.Contains:
                     return e => Contains(getter(e), value);
+                case MatchKind.Exact:
+                    return e => string.Equals(getter(e), value, StringComparison.Ordinal);
                 default:
                     return e => (getter(e) ?? string.Empty).Equals(value, StringComparison.OrdinalIgnoreCase);
             }
@@ -167,15 +175,15 @@ namespace Tum.Trust.Security.Infrastructure.Query
             if (string.IsNullOrEmpty(input) && string.IsNullOrEmpty(pattern)) return true;
             if (string.IsNullOrEmpty(input)) return false;
 
-            if (pattern.EndsWith("*") && pattern.StartsWith("*"))
+            if (pattern.EndsWith('*') && pattern.StartsWith('*'))
             {
                 return input.Contains(pattern.Trim('*'), StringComparison.OrdinalIgnoreCase);
             }
-            if (pattern.EndsWith("*"))
+            if (pattern.EndsWith('*'))
             {
                 return input.StartsWith(pattern.TrimEnd('*'), StringComparison.OrdinalIgnoreCase);
             }
-            if (pattern.StartsWith("*"))
+            if (pattern.StartsWith('*'))
             {
                 return input.EndsWith(pattern.TrimStart('*'), StringComparison.OrdinalIgnoreCase);
             }

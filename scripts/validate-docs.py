@@ -37,7 +37,7 @@ GOVERNED_LINK_FILES = [
     REPO_ROOT / ".github" / "copilot-instructions.md",
 ]
 
-for sub in ("architecture", "development", "security", "features", "ai"):
+for sub in ("architecture", "development", "security", "features", "ai", "legal"):
     subdir = REPO_ROOT / "docs" / sub
     if subdir.exists():
         GOVERNED_LINK_FILES.extend(sorted(subdir.rglob("*.md")))
@@ -47,7 +47,7 @@ REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:\s*(<[^>\r\n]+>|\S+)")
 FULL_OR_COLLAPSED_REF_RE = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 SHORTCUT_REF_RE = re.compile(r"(?<![\\!])\[([^\[\]]+)\](?![\(\[:])")
 SHORTCUT_IMG_REF_RE = re.compile(r"!\[([^\[\]]+)\](?![\(\[:])")
-OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 CLOSE_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 STRAY_CR_RE = re.compile(r"\r(?!\n)")
 THAI_CHAR_RE = re.compile(r"[\u0E00-\u0E7F]")
@@ -75,7 +75,7 @@ def scan_outside_fences(
         if not in_fence:
             open_match = OPEN_FENCE_RE.match(line)
             if open_match:
-                marker, info = open_match.group(1), open_match.group(2)
+                marker, info = open_match.group(1), line[open_match.end():]
                 if marker[0] == "`" and "`" in info:
                     outside.append((line_no, line))
                     continue
@@ -400,7 +400,7 @@ def check_yaml_files(errors: list[str]) -> None:
 FEATURE_STATUSES = {"IMPLEMENTED", "PARTIAL", "IN_PROGRESS", "PLANNED", "DEPRECATED"}
 VERIFICATION_LEVELS = {"Unit/Mock", "In-Process API", "Real Container", "UI/Electron", "Partial/No Live Proof"}
 UNBUILT_STATUSES = {"PLANNED", "IN_PROGRESS", "DEPRECATED"}
-TEST_FILE_RE = re.compile(r"`((?:tests/[\w./-]+/)?[A-Za-z0-9_]+Tests\.cs)`")
+TEST_FILE_RE = re.compile(r"`((?:tests/(?:[\w.-]+/)*)?[A-Za-z0-9_][\w.-]*Tests\.cs)`")
 
 
 def check_feature_matrix(text: str, label: str, errors: list[str], tests_root: pathlib.Path) -> None:
@@ -570,6 +570,10 @@ def run_self_tests() -> int:
             failures.append("Expected an invalid Status to fail")
         if not matrix("| **A** | `IMPLEMENTED` | `Unit/Mock` | `GhostTests.cs` | x |"):
             failures.append("Expected a missing referenced test file to fail")
+        if not matrix("| **A** | `IMPLEMENTED` | `Unit/Mock` | `tests/Agent.UnitTests.cs` | x |"):
+            failures.append("Expected a missing dotted test file name directly under tests/ to fail")
+        if not matrix("| **A** | `IMPLEMENTED` | `Unit/Mock` | `tests/GhostTests.cs` | x |"):
+            failures.append("Expected a missing test file directly under tests/ to fail")
         if matrix("| **A** | `IMPLEMENTED` | `Unit/Mock` | `tests/Suite/RealTests.cs` | ok |"):
             failures.append("Expected a full tests/ path that exists to pass")
         errs: list[str] = []

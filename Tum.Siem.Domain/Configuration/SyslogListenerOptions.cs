@@ -29,10 +29,24 @@ public sealed class SyslogListenerOptions
     public int TcpIdleTimeoutSeconds { get; set; } = 300;
 
     /// <summary>
-    /// Messages buffered between the network and the ingestion pipeline. When full, UDP messages are
-    /// dropped and counted; TCP senders are slowed down (backpressure).
+    /// Maximum messages buffered between the network and the ingestion pipeline (further capped by
+    /// <see cref="MaxQueueBytes"/>). When either limit is reached, UDP messages are dropped and counted;
+    /// TCP senders are slowed down (backpressure).
     /// </summary>
-    public int QueueCapacity { get; set; } = 10_000;
+    public int QueueCapacity { get; set; } = 50_000;
+
+    /// <summary>
+    /// Maximum estimated UTF-16 payload bytes buffered in the queue (default 64 MiB), bounding worst-case
+    /// memory even if every message is at the 32 KiB limit while allowing tens of thousands of typical
+    /// syslog datagrams to ride out brief storage flush stalls.
+    /// </summary>
+    public long MaxQueueBytes { get; set; } = 64L * 1024 * 1024;
+
+    /// <summary>
+    /// Multi-tenancy: messages from a sender inside <see cref="SyslogTenantSource.Cidr"/> belong to that tenant (most
+    /// specific range wins); everything else goes to the default tenant. A list, because IPv6 ranges contain ':'.
+    /// </summary>
+    public List<SyslogTenantSource> TenantSources { get; set; } = new();
 
     /// <summary>
     /// TLS port (RFC 5425, conventionally 6514): syslog over TCP inside TLS 1.2/1.3, same framing as <see cref="TcpPort"/>.
@@ -55,5 +69,19 @@ public sealed class SyslogListenerOptions
     /// </summary>
     public string? TlsClientCaPath { get; set; }
 
+    /// <summary>
+    /// Revocation for mutual TLS: PEM ("X509 CRL" blocks) or DER CRLs signed by the CAs in <see cref="TlsClientCaPath"/>.
+    /// When set, a sender is rejected if its certificate is listed, its issuer has no CRL here, or that CRL is past its
+    /// nextUpdate (fail closed: publish a fresh CRL before it expires). Both files are re-read when they change.
+    /// </summary>
+    public string? TlsClientCrlPath { get; set; }
+
     public bool IsEnabled => UdpPort.HasValue || TcpPort.HasValue || TlsPort.HasValue;
+}
+
+/// <summary>A sender range (e.g. 10.20.0.0/16 or fd00:20::/32) and the tenant its syslog belongs to.</summary>
+public sealed class SyslogTenantSource
+{
+    public string Cidr { get; set; } = string.Empty;
+    public string TenantId { get; set; } = string.Empty;
 }

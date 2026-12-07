@@ -20,7 +20,7 @@ namespace Tum.Siem.Infrastructure.Detection;
 
 /// <summary>
 /// Wave B security intelligence service powering Threat Hunting timeline/alerts,
-/// 14-tactic MITRE ATT&amp;CK Matrix coverage, and Malware/Process Anomaly correlation
+/// 15-tactic MITRE ATT&amp;CK Matrix coverage, and Malware/Process Anomaly correlation
 /// from authentic WORM storage, compiled Sigma rules, eBPF tamper alerts, and agent inventories.
 /// </summary>
 public sealed class ThreatHuntingService : IThreatHuntingService
@@ -34,6 +34,7 @@ public sealed class ThreatHuntingService : IThreatHuntingService
         ("TA0003", "persistence", "Persistence"),
         ("TA0004", "privilege_escalation", "Privilege Escalation"),
         ("TA0005", "defense_evasion", "Defense Evasion"),
+        ("TA0112", "defense_impairment", "Defense Impairment"),   // ATT&CK v20
         ("TA0006", "credential_access", "Credential Access"),
         ("TA0007", "discovery", "Discovery"),
         ("TA0008", "lateral_movement", "Lateral Movement"),
@@ -43,33 +44,72 @@ public sealed class ThreatHuntingService : IThreatHuntingService
         ("TA0040", "impact", "Impact")
     ];
 
-    private static readonly Dictionary<string, (string Name, string DefaultTacticKey)> KnownMitreTechniques =
+    /// <summary>
+    /// ATT&amp;CK techniques the bundled rules use (and their parents), with the official name and every tactic the
+    /// technique belongs to, the first being where it shows when a rule's own tactic tags do not pick one of them.
+    /// </summary>
+    private static readonly Dictionary<string, (string Name, string[] Tactics)> KnownMitreTechniques =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            ["T1190"] = ("Exploit Public-Facing Application", "initial_access"),
-            ["T1110"] = ("Brute Force", "credential_access"),
-            ["T1078"] = ("Valid Accounts", "initial_access"),
-            ["T1059"] = ("Command and Scripting Interpreter", "execution"),
-            ["T1059.001"] = ("PowerShell", "execution"),
-            ["T1059.004"] = ("Unix Shell", "execution"),
-            ["T1003"] = ("OS Credential Dumping", "credential_access"),
-            ["T1003.001"] = ("LSASS Memory", "credential_access"),
-            ["T1558"] = ("Steal or Forge Kerberos Tickets", "credential_access"),
-            ["T1558.003"] = ("Kerberoasting", "credential_access"),
-            ["T1070"] = ("Indicator Removal", "defense_evasion"),
-            ["T1070.001"] = ("Clear Windows Event Logs", "defense_evasion"),
-            ["T1055"] = ("Process Injection", "defense_evasion"),
-            ["T1547"] = ("Boot or Logon Autostart Execution", "persistence"),
-            ["T1543"] = ("Create or Modify System Process", "persistence"),
-            ["T1548"] = ("Abuse Elevation Control Mechanism", "privilege_escalation"),
-            ["T1021"] = ("Remote Services", "lateral_movement"),
-            ["T1071"] = ("Application Layer Protocol", "command_and_control"),
-            ["T1041"] = ("Exfiltration Over C2 Channel", "exfiltration"),
-            ["T1486"] = ("Data Encrypted for Impact", "impact"),
-            ["T1499"] = ("Endpoint Denial of Service", "impact"),
-            ["T1505.003"] = ("Web Shell", "persistence"),
-            ["T1082"] = ("System Information Discovery", "discovery"),
-            ["T1562"] = ("Impair Defenses", "defense_evasion"),
+            ["T1003"] = ("OS Credential Dumping", ["credential_access"]),
+            ["T1003.001"] = ("LSASS Memory", ["credential_access"]),
+            ["T1021"] = ("Remote Services", ["lateral_movement"]),
+            ["T1021.002"] = ("SMB/Windows Admin Shares", ["lateral_movement"]),
+            ["T1041"] = ("Exfiltration Over C2 Channel", ["exfiltration"]),
+            ["T1048"] = ("Exfiltration Over Alternative Protocol", ["exfiltration"]),
+            ["T1048.003"] = ("Exfiltration Over Unencrypted Non-C2 Protocol", ["exfiltration"]),
+            ["T1055"] = ("Process Injection", ["defense_evasion", "privilege_escalation"]),
+            ["T1059"] = ("Command and Scripting Interpreter", ["execution"]),
+            ["T1059.001"] = ("PowerShell", ["execution"]),
+            ["T1059.004"] = ("Unix Shell", ["execution"]),
+            ["T1070"] = ("Indicator Removal", ["defense_evasion"]),
+            ["T1070.001"] = ("Clear Windows Event Logs", ["defense_evasion"]),
+            ["T1071"] = ("Application Layer Protocol", ["command_and_control"]),
+            ["T1071.004"] = ("DNS", ["command_and_control"]),
+            ["T1078"] = ("Valid Accounts", ["initial_access", "persistence", "privilege_escalation", "defense_evasion"]),
+            ["T1082"] = ("System Information Discovery", ["discovery"]),
+            ["T1083"] = ("File and Directory Discovery", ["discovery"]),
+            ["T1087"] = ("Account Discovery", ["discovery"]),
+            ["T1087.002"] = ("Domain Account", ["discovery"]),
+            ["T1110"] = ("Brute Force", ["credential_access"]),
+            ["T1110.001"] = ("Password Guessing", ["credential_access"]),
+            ["T1110.003"] = ("Password Spraying", ["credential_access"]),
+            ["T1190"] = ("Exploit Public-Facing Application", ["initial_access"]),
+            ["T1203"] = ("Exploitation for Client Execution", ["execution"]),
+            ["T1482"] = ("Domain Trust Discovery", ["discovery"]),
+            ["T1486"] = ("Data Encrypted for Impact", ["impact"]),
+            ["T1490"] = ("Inhibit System Recovery", ["impact"]),
+            ["T1499"] = ("Endpoint Denial of Service", ["impact"]),
+            ["T1505"] = ("Server Software Component", ["persistence"]),
+            ["T1505.003"] = ("Web Shell", ["persistence"]),
+            ["T1528"] = ("Steal Application Access Token", ["credential_access"]),
+            ["T1539"] = ("Steal Web Session Cookie", ["credential_access"]),
+            ["T1543"] = ("Create or Modify System Process", ["persistence", "privilege_escalation"]),
+            ["T1547"] = ("Boot or Logon Autostart Execution", ["persistence", "privilege_escalation"]),
+            ["T1547.001"] = ("Registry Run Keys / Startup Folder", ["persistence", "privilege_escalation"]),
+            ["T1548"] = ("Abuse Elevation Control Mechanism", ["privilege_escalation", "defense_evasion"]),
+            ["T1548.003"] = ("Sudo and Sudo Caching", ["privilege_escalation", "defense_evasion"]),
+            ["T1550"] = ("Use Alternate Authentication Material", ["defense_evasion", "lateral_movement"]),
+            ["T1550.001"] = ("Application Access Token", ["defense_evasion", "lateral_movement"]),
+            ["T1550.004"] = ("Web Session Cookie", ["defense_evasion", "lateral_movement"]),
+            ["T1552"] = ("Unsecured Credentials", ["credential_access"]),
+            ["T1557"] = ("Adversary-in-the-Middle", ["credential_access", "collection"]),
+            ["T1558"] = ("Steal or Forge Kerberos Tickets", ["credential_access"]),
+            ["T1558.003"] = ("Kerberoasting", ["credential_access"]),
+            ["T1562"] = ("Impair Defenses", ["defense_evasion"]),
+            ["T1566"] = ("Phishing", ["initial_access"]),
+            ["T1566.001"] = ("Spearphishing Attachment", ["initial_access"]),
+            ["T1569"] = ("System Services", ["execution"]),
+            ["T1569.002"] = ("Service Execution", ["execution"]),
+
+            // ATT&CK v20 (October 2026) AI-enabled systems. The tactic is the matrix column used here.
+            ["T1699"] = ("Direct Prompt Injection", ["execution"]),
+            ["T1698"] = ("Indirect Prompt Injection", ["execution"]),
+            ["T1700"] = ("AI-Enabled Exfiltration", ["exfiltration"]),
+            ["T1608"] = ("Stage Capabilities", ["resource_development"]),
+            ["T1608.007"] = ("AI Result Poisoning", ["resource_development"]),
+            ["T1685"] = ("Disable or Modify Tools", ["defense_impairment"]),
+            ["T1685.007"] = ("Impair Autonomous Defenses", ["defense_impairment"]),
         };
 
     private static readonly HashSet<string> SuspiciousProcessNames = new(StringComparer.OrdinalIgnoreCase)
@@ -258,12 +298,58 @@ public sealed class ThreatHuntingService : IThreatHuntingService
         };
     }
 
-    public async Task<MitreMatrixResponse> GetMitreMatrixAsync(CancellationToken cancellationToken = default)
+    /// <summary>Entries the matrix and its drill-down evaluate: the newest ledger entries, optionally within a time window.</summary>
+    public const int MitreScanWindow = 800;
+
+    private async Task<IReadOnlyList<TumLogEntry>> MitreWindowAsync(int? hours, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<TumLogEntry> recent = await _storage.GetRecentEntriesAsync(MitreScanWindow, cancellationToken).ConfigureAwait(false);
+        if (hours is not int h || h <= 0)
+        {
+            return recent;
+        }
+
+        DateTimeOffset since = _timeProvider.GetUtcNow().AddHours(-Math.Min(h, 24 * 366));
+        return recent.Where(e => e.TimestampUtc >= since).ToList();
+    }
+
+    public async Task<IReadOnlyList<MitreTechniqueHitDto>> GetMitreTechniqueHitsAsync(
+        string techniqueId, int? hours = null, int limit = 50, CancellationToken cancellationToken = default)
+    {
+        string wanted = (techniqueId ?? string.Empty).Trim();
+        var hits = new List<MitreTechniqueHitDto>();
+        foreach (TumLogEntry entry in (await MitreWindowAsync(hours, cancellationToken).ConfigureAwait(false)).OrderByDescending(e => e.TimestampUtc))
+        {
+            var match = _sigmaEngine.Evaluate(entry)
+                .FirstOrDefault(m => m.MitreTechniques.Any(t => string.Equals(t, wanted, StringComparison.OrdinalIgnoreCase)));
+            if (match == null)
+            {
+                continue;
+            }
+
+            hits.Add(new MitreTechniqueHitDto
+            {
+                LogId = entry.LogId,
+                TimestampUtc = entry.TimestampUtc,
+                EventName = entry.EventName,
+                ClientIp = entry.ClientIp,
+                Severity = entry.Severity,
+                RuleId = match.RuleId,
+                RuleTitle = match.RuleTitle
+            });
+            if (hits.Count >= Math.Clamp(limit, 1, 200))
+            {
+                break;
+            }
+        }
+
+        return hits;
+    }
+
+    public async Task<MitreMatrixResponse> GetMitreMatrixAsync(int? hours = null, CancellationToken cancellationToken = default)
     {
         IReadOnlyList<SigmaRule> rules = _sigmaEngine.GetRules();
-        IReadOnlyList<TumLogEntry> recentEntries = await _storage
-            .GetRecentEntriesAsync(800, cancellationToken)
-            .ConfigureAwait(false);
+        IReadOnlyList<TumLogEntry> recentEntries = await MitreWindowAsync(hours, cancellationToken).ConfigureAwait(false);
 
         var hitCountsByTech = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (TumLogEntry entry in recentEntries)
@@ -308,7 +394,16 @@ public sealed class ThreatHuntingService : IThreatHuntingService
             foreach (string tech in techs)
             {
                 distinctTechs.Add(tech);
-                string resolvedTactic = tacticKeys.FirstOrDefault() ?? InferTacticKey(tech);
+                // Each technique sits under one of its own ATT&CK tactics: the catalog's first when the rule also
+                // tags it, otherwise the rule's tactic if it is one the technique belongs to (an author's choice for
+                // multi-tactic techniques such as T1078), otherwise the catalog's first. A rule tag naming a tactic
+                // the technique does not belong to never moves it (T1566.001 tagged execution stays Initial Access).
+                string[] validTactics = TacticsOf(tech);
+                string catalogTactic = validTactics[0];
+                string resolvedTactic = tacticKeys.Contains(catalogTactic, StringComparer.OrdinalIgnoreCase)
+                    ? catalogTactic
+                    : tacticKeys.FirstOrDefault(k => validTactics.Contains(k, StringComparer.OrdinalIgnoreCase) || !IsKnown(tech))
+                      ?? catalogTactic;
                 var key = (resolvedTactic, tech.ToUpperInvariant());
                 if (!cellMap.TryGetValue(key, out var list))
                 {
@@ -334,9 +429,7 @@ public sealed class ThreatHuntingService : IThreatHuntingService
                 .Select(kvp =>
                 {
                     string techId = kvp.Key.TechId;
-                    string techName = KnownMitreTechniques.TryGetValue(techId, out var meta)
-                        ? meta.Name
-                        : techId;
+                    string techName = TechniqueName(techId);
                     int hits = hitCountsByTech.TryGetValue(techId, out int c) ? c : 0;
                     totalObservedHits += hits;
 
@@ -369,6 +462,8 @@ public sealed class ThreatHuntingService : IThreatHuntingService
 
         return new MitreMatrixResponse
         {
+            WindowHours = hours is > 0 ? hours : null,
+            EntriesScanned = recentEntries.Count,
             TotalRulesMapped = mappedRuleIds.Count,
             DistinctTechniquesCovered = distinctTechs.Count,
             TacticsCovered = tacticsCovered,
@@ -530,24 +625,31 @@ public sealed class ThreatHuntingService : IThreatHuntingService
         return string.IsNullOrWhiteSpace(entry.Severity) ? "Medium" : entry.Severity;
     }
 
-    private static string InferTacticKey(string techniqueId)
+    private static bool IsKnown(string techniqueId)
+        => KnownMitreTechniques.ContainsKey(techniqueId) || KnownMitreTechniques.ContainsKey(ParentOf(techniqueId));
+
+    private static string ParentOf(string techniqueId)
     {
-        if (KnownMitreTechniques.TryGetValue(techniqueId, out var exact))
-        {
-            return exact.DefaultTacticKey;
-        }
-
         int dot = techniqueId.IndexOf('.');
-        if (dot > 0)
+        return dot > 0 ? techniqueId[..dot] : techniqueId;
+    }
+
+    /// <summary>The technique's ATT&amp;CK tactics (a sub-technique inherits its parent's); unknown ones go to Execution.</summary>
+    private static string[] TacticsOf(string techniqueId)
+        => KnownMitreTechniques.TryGetValue(techniqueId, out var exact) ? exact.Tactics
+            : KnownMitreTechniques.TryGetValue(ParentOf(techniqueId), out var parent) ? parent.Tactics
+            : ["execution"];
+
+    /// <summary>Official name; a sub-technique as "Parent: Sub" like ATT&amp;CK. Unknown ids show the id.</summary>
+    internal static string TechniqueName(string techniqueId)
+    {
+        if (!KnownMitreTechniques.TryGetValue(techniqueId, out var meta))
         {
-            string parent = techniqueId[..dot];
-            if (KnownMitreTechniques.TryGetValue(parent, out var parentMeta))
-            {
-                return parentMeta.DefaultTacticKey;
-            }
+            return techniqueId;
         }
 
-        return "execution";
+        string parent = ParentOf(techniqueId);
+        return parent != techniqueId && KnownMitreTechniques.TryGetValue(parent, out var p) ? $"{p.Name}: {meta.Name}" : meta.Name;
     }
 
     private static bool IsMalwareRelatedMatch(SigmaMatchResult match)

@@ -19,7 +19,9 @@
     "desktop:build:linux": "npm run build:desktop && electron-builder --linux AppImage deb --x64",
     "desktop:build:mac": "npm run build:desktop && electron-builder --mac dmg zip",
     "desktop:build:all": "npm run build:desktop && electron-builder -mwl",
-    "test:electron": "node --test \"../tests/Tum.Siem.Web.Electron/*.test.cjs\""
+    "test:electron": "node --test \"../tests/Tum.Siem.Web.Electron/*.test.cjs\"",
+    "test:unit": "node --experimental-strip-types --test \"src/**/*.test.ts\" \"../tests/Tum.Siem.Web.Unit/*.test.ts\"",
+    "test:e2e": "playwright test"
   },
   "build": {
     "appId": "com.tum.siem.console",
@@ -80,6 +82,7 @@
     "tailwind-merge": "^3.7.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.3",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
@@ -91,5 +94,8 @@
     "tailwindcss": "^4.3.3",
     "typescript": "~7.0.2",
     "vite": "^8.3.5"
+  },
+  "overrides": {
+    "tar": "^8.0.5"
   }
 }

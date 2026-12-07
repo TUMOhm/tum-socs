@@ -27,6 +27,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             if (Directory.Exists(_dir))
             {
                 try { Directory.Delete(_dir, true); } catch { }
@@ -96,29 +97,40 @@ namespace Tum.Trust.Security.Tests
             Assert.True(await Chain().VerifyChainIntegrityAsync()); // after a restart, from disk
         }
 
-        public static IEnumerable<object[]> NewlySealedFields() => new[]
+        public static readonly IReadOnlyDictionary<string, Action<TumLogEntry>> NewlySealedFields =
+            new Dictionary<string, Action<TumLogEntry>>(StringComparer.Ordinal)
         {
-            new object[] { "Severity", (Action<TumLogEntry>)(e => e.Severity = "Information") },
-            new object[] { "ApplicationName", (Action<TumLogEntry>)(e => e.ApplicationName = "other-app") },
-            new object[] { "Environment", (Action<TumLogEntry>)(e => e.Environment = "Staging") },
-            new object[] { "ExecutionDurationMs", (Action<TumLogEntry>)(e => e.ExecutionDurationMs = 1) },
-            new object[] { "PiiRedactedCount", (Action<TumLogEntry>)(e => e.PiiRedactedCount = 0) },
-            new object[] { "CorrelationId", (Action<TumLogEntry>)(e => e.CorrelationId = "forged") },
-            new object[] { "DefenseModeApplied", (Action<TumLogEntry>)(e => e.DefenseModeApplied = ThreatDefenseMode.Disabled) },
-            new object[] { "RedactedDetails", (Action<TumLogEntry>)(e => e.RedactedDetails.Clear()) },
-            new object[] { "SecurityThreats", (Action<TumLogEntry>)(e => e.SecurityThreats[0].MatchedPattern = "benign") },
-            new object[] { "OutboundLeaks", (Action<TumLogEntry>)(e => e.OutboundLeaks.Add(new OutboundLeakDetection { MatchedPattern = "x" })) },
+            { "Severity", e => e.Severity = "Information" },
+            { "ApplicationName", e => e.ApplicationName = "other-app" },
+            { "Environment", e => e.Environment = "Staging" },
+            { "ExecutionDurationMs", e => e.ExecutionDurationMs = 1 },
+            { "PiiRedactedCount", e => e.PiiRedactedCount = 0 },
+            { "CorrelationId", e => e.CorrelationId = "forged" },
+            { "DefenseModeApplied", e => e.DefenseModeApplied = ThreatDefenseMode.Disabled },
+            { "RedactedDetails", e => e.RedactedDetails.Clear() },
+            { "SecurityThreats", e => e.SecurityThreats[0].MatchedPattern = "benign" },
+            { "OutboundLeaks", e => e.OutboundLeaks.Add(new OutboundLeakDetection { MatchedPattern = "x" }) },
         };
 
+        public static TheoryData<string> NewlySealedFieldNames()
+        {
+            var data = new TheoryData<string>();
+            foreach (string key in NewlySealedFields.Keys)
+            {
+                data.Add(key);
+            }
+            return data;
+        }
+
         [Theory]
-        [MemberData(nameof(NewlySealedFields))]
-        public async Task Tampering_With_A_Field_Unsealed_In_V1_Is_Now_Detected(string field, Action<TumLogEntry> mutate)
+        [MemberData(nameof(NewlySealedFieldNames))]
+        public async Task Tampering_With_A_Field_Unsealed_In_V1_Is_Now_Detected(string field)
         {
             var chain = Chain();
             await chain.AppendEntryAsync(RichEntry("e1"));
             await chain.AppendEntryAsync(RichEntry("e2"));
 
-            RewriteLine(0, mutate);
+            RewriteLine(0, NewlySealedFields[field]);
 
             Assert.False(await chain.VerifyChainIntegrityAsync(), $"{field} change went undetected");
         }

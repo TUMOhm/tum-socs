@@ -30,8 +30,10 @@ using Tum.Siem.Infrastructure.Ingestion;
 
 namespace Tum.Log.Tests;
 
-public sealed class PostureCveAndDuckDbTests
+public sealed partial class PostureCveAndDuckDbTests
 {
+    [GeneratedRegex("^[0-9a-f]{64}$")]
+    private static partial Regex Sha256HexPattern();
     private readonly ITestOutputHelper _output;
 
     public PostureCveAndDuckDbTests(ITestOutputHelper output)
@@ -401,13 +403,13 @@ public sealed class PostureCveAndDuckDbTests
         Assert.True(report.LatencyP50Ms > 0.0);
         Assert.True(report.LatencyP50Ms <= report.LatencyP90Ms);
         Assert.True(report.LatencyP90Ms <= report.LatencyP99Ms);
-        Assert.Matches(new Regex("^[0-9a-f]{64}$"), report.ReportSha256Digest);
+        Assert.Matches(Sha256HexPattern(), report.ReportSha256Digest);
 
         string? artifactPath = Environment.GetEnvironmentVariable("TUM_SOAK_REPORT_OUT");
         if (!string.IsNullOrWhiteSpace(artifactPath))
         {
             string fileSha256 = DiskFlushedSoakBenchmarkRunner.WriteReportArtifact(report, artifactPath);
-            Assert.Matches(new Regex("^[0-9a-f]{64}$"), fileSha256);
+            Assert.Matches(Sha256HexPattern(), fileSha256);
             _output.WriteLine($"[EI-VS BENCHMARK] Artifact written: {artifactPath} (SHA-256: {fileSha256})");
         }
 

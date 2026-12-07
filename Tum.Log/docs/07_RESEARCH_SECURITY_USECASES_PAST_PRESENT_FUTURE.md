@@ -97,13 +97,11 @@ timeline
 
 ## 5. ตารางสรุปการรองรับ Use Case ทั้ง 3 ยุคของ TUMLog
 
-| ยุคสมัย | รูปแบบภัยคุกคาม / Use Case | สถานะใน TUMLog v1.0 | แผนพัฒนาใน Enterprise Roadmap |
-| :--- | :--- | :---: | :---: |
-| **อดีต** | SQL Injection, Path Traversal | ✅ **พร้อมใช้งาน 100%** | ปรับปรุง AI Heuristic ต่อเนื่อง |
-| **อดีต** | CRLF Log Forging, Time Drift | ✅ **พร้อมใช้งาน 100%** | NTP Stratum 1 & Merkle Chain |
-| **ปัจจุบัน** | Modulo-11 Thai ID & Luhn PAN Masking | ✅ **พร้อมใช้งาน 100%** | เพิ่มรองรับพาสปอร์ต 150+ ชาติ |
-| **ปัจจุบัน** | Outbound DB Error & Stack Trace Leak | ✅ **พร้อมใช้งาน 100%** | เพิ่มการตรวจจับ Cloud Metadata Leak |
-| **ปัจจุบัน** | Log4j / JNDI Injection | ✅ **พร้อมใช้งาน 100%** | อัปเดต Threat Rules รายสัปดาห์ |
-| **อนาคต** | LLM Indirect Prompt Injection | 🚀 **อยู่ใน Roadmap Q1 2027** | LLM Guard Filter Plugin |
-| **อนาคต** | Agentic AI Tool-Call Audit | 🚀 **อยู่ใน Roadmap Q2 2027** | AI Agent Trace Standard |
-| **อนาคต** | Post-Quantum Encrypted Transport | ✅ **มี Core Engine PQC แล้ว** | เปิดตัว PQC gRPC Stream Hub |
+| ยุคสมัย | รูปแบบภัยคุกคาม / Use Case | สถานะใน TUMLog v1.0 |
+| :--- | :--- | :---: |
+| **อดีต** | SQL Injection, Path Traversal | ✅ **พร้อมใช้งาน 100%** |
+| **อดีต** | CRLF Log Forging, Time Drift | ✅ **พร้อมใช้งาน 100%** |
+| **ปัจจุบัน** | Modulo-11 Thai ID & Luhn PAN Masking | ✅ **พร้อมใช้งาน 100%** |
+| **ปัจจุบัน** | Outbound DB Error & Stack Trace Leak | ✅ **พร้อมใช้งาน 100%** |
+| **ปัจจุบัน** | Log4j / JNDI Injection | ✅ **พร้อมใช้งาน 100%** |
+| **อนาคต** | Post-Quantum Encrypted Transport | ✅ **มี Core Engine PQC แล้ว** |

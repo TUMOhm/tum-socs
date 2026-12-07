@@ -14,6 +14,7 @@ using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Dashboard;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Core.Models.Sigma;
+using Tum.Trust.Security.Infrastructure.Logging;
 
 namespace Tum.Trust.Security.Infrastructure.Analytics
 {
@@ -40,6 +41,7 @@ namespace Tum.Trust.Security.Infrastructure.Analytics
         private readonly ConcurrentDictionary<string, int> _topEndpoints = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, int> _mitreBreakdown = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentQueue<(TumLogEntry Entry, List<SigmaMatchResult> Matches)> _recentThreats = new();
+        private readonly CachedLedgerIntegrityVerifier _integrityVerifier = new();
         private const int MaxRecentThreats = 500;
 
         /// <summary>
@@ -133,7 +135,7 @@ namespace Tum.Trust.Security.Infrastructure.Analytics
                 .Take(10)
                 .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
 
-            bool chainIntact = Task.Run(() => _storage.VerifyChainIntegrityAsync()).GetAwaiter().GetResult();
+            bool chainIntact = _integrityVerifier.GetChainIntegrityAsync(_storage).GetAwaiter().GetResult();
             var recent = Task.Run(() => _storage.GetRecentEntriesAsync(1)).GetAwaiter().GetResult();
             string merkleRoot = recent.Count > 0 ? recent[0].MerkleRoot : string.Empty;
 
@@ -246,7 +248,7 @@ namespace Tum.Trust.Security.Infrastructure.Analytics
         /// <inheritdoc />
         public async Task<ComplianceAuditSummary> GenerateComplianceAuditAsync(CancellationToken cancellationToken = default)
         {
-            bool integrityOk = await _storage.VerifyChainIntegrityAsync(cancellationToken).ConfigureAwait(false);
+            bool integrityOk = await _integrityVerifier.GetChainIntegrityAsync(_storage, cancellationToken: cancellationToken).ConfigureAwait(false);
             var recent = await _storage.GetRecentEntriesAsync(1, cancellationToken).ConfigureAwait(false);
             string headHash = recent.Count > 0 ? recent[0].TamperProofHash : "GENESIS_LEGAL_SEAL";
             string rootHash = recent.Count > 0 ? recent[0].MerkleRoot : "GENESIS_MERKLE_ROOT";

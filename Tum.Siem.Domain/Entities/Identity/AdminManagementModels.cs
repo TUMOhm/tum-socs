@@ -55,6 +55,7 @@ public sealed record ManagedUserDto
     public string FullName { get; init; } = string.Empty;
     public string Role { get; init; } = string.Empty;
     public string Department { get; init; } = string.Empty;
+    public string TenantId { get; init; } = TenantIds.Default;
     public bool IsActive { get; init; } = true;
     public IReadOnlyList<string> Permissions { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> DirectPermissions { get; init; } = Array.Empty<string>();
@@ -80,6 +81,9 @@ public sealed record CreateUserRequest
     public string FullName { get; init; } = string.Empty;
     public string Role { get; init; } = AdminUserRoles.SocAnalyst;
     public string Department { get; init; } = string.Empty;
+
+    /// <summary>Only default-tenant admins may set another tenant; others always create in their own tenant.</summary>
+    public string? TenantId { get; init; }
     public bool IsActive { get; init; } = true;
     public IReadOnlyList<string>? Permissions { get; init; }
     public IReadOnlyList<string>? GroupIds { get; init; }
@@ -275,8 +279,10 @@ public sealed record SystemSettingsDto
     public bool EnableThreatDetection { get; init; } = true;
     public bool EnableMerkleChaining { get; init; } = true;
     public int WormRetentionDays { get; init; } = 90;
-    public string NtpServerHost { get; init; } = "time.navy.mi.th";
+    public string NtpServerHost { get; init; } = "pool.ntp.org";
     public string DefenseMode { get; init; } = nameof(ThreatDefenseMode.AuditOnly);
+    public string DisplayCalendar { get; init; } = Configuration.DisplayCalendarSystems.DefaultCalendar;
+    public string DisplayTimeZone { get; init; } = Configuration.DisplayCalendarSystems.DefaultTimeZone;
     public IReadOnlyList<string> CorsOrigins { get; init; } = Array.Empty<string>();
     public DateTimeOffset? UpdatedAtUtc { get; init; }
 }
@@ -295,5 +301,7 @@ public sealed record UpdateSystemSettingsRequest
     public int? WormRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public string? DefenseMode { get; init; }
+    public string? DisplayCalendar { get; init; }
+    public string? DisplayTimeZone { get; init; }
     public string[]? CorsOrigins { get; init; }
 }

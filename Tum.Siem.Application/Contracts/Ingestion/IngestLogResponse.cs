@@ -19,4 +19,7 @@ public sealed record IngestLogResponse
     public DateTimeOffset TimestampUtc { get; init; }
     public bool SampledOut { get; init; }
     public int SampleWeight { get; init; } = 1;
+
+    /// <summary>Behavioral anomalies this event completed (machine cadence, low-and-slow, high-entropy payload), with features.</summary>
+    public IReadOnlyList<Tum.Siem.Domain.Entities.Detection.BehavioralFinding> BehavioralFindings { get; init; } = Array.Empty<Tum.Siem.Domain.Entities.Detection.BehavioralFinding>();
 }

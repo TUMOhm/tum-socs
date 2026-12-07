@@ -20,7 +20,7 @@ public sealed record PermissionDefinition(
     IReadOnlyList<string> DefaultRoles);
 
 /// <summary>
-/// Canonical 35-permission granular RBAC catalog, claim type, default role templates,
+/// Canonical 39-permission granular RBAC catalog, claim type, default role templates,
 /// and strict fail-closed permission validation utilities.
 /// </summary>
 public static class SiemPermissions
@@ -36,6 +36,7 @@ public static class SiemPermissions
     public const string RulesRead = "rules:read";
     public const string RulesWrite = "rules:write";
     public const string RulesDelete = "rules:delete";
+    public const string PurpleOperate = "purple:operate";
     public const string DecodersRead = "decoders:read";
     public const string PostureRead = "posture:read";
     public const string PostureScan = "posture:scan";
@@ -44,6 +45,9 @@ public static class SiemPermissions
     public const string AgentsDelete = "agents:delete";
     public const string AiAnalyze = "ai:analyze";
     public const string AiConfigure = "ai:configure";
+    public const string HuntingRun = "hunting:run";
+    public const string OtRead = "ot:read";
+    public const string OtManage = "ot:manage";
     public const string ComplianceRead = "compliance:read";
     public const string ComplianceWrite = "compliance:write";
     public const string AuditRead = "audit:read";
@@ -107,6 +111,8 @@ public static class SiemPermissions
             "Register, upload, or toggle active state of Sigma detection rules.", AdminOnlyRoles),
         new(RulesDelete, "Detection Rules", "Delete Sigma Rules",
             "Permanently delete Sigma detection rules from the rule store.", AdminOnlyRoles),
+        new(PurpleOperate, "Detection Rules", "Enable AI & Purple-Synthesized Rules",
+            "Enable Sigma rules staged disabled by the AI gate or purple-team synthesis (DoA Level 2 approval; audited).", AdminOnlyRoles),
         new(DecodersRead, "Log Decoders", "Inspect & Dry-Run Log Decoders",
             "View registered log decoders and run dry-run log parsing with PII preview.", AdminAndAnalystRoles),
         new(PostureRead, "Posture & CVE", "View SCA Posture Baselines",
@@ -121,6 +127,12 @@ public static class SiemPermissions
             "Revoke agent credentials and remove endpoint agent registrations.", AdminOnlyRoles),
         new(AiAnalyze, "AI Analyzer", "Run AI Threat Analysis",
             "View masked AI provider status and invoke AI-assisted threat triage.", AdminAndAnalystRoles),
+        new(HuntingRun, "Threat Hunting", "Run & Review Autonomous Hunts",
+            "Run the built-in hunt hypotheses (H1 upload-then-egress, H2 outage + auth burst) and review the hunt run audit trail.", AdminAndAnalystRoles),
+        new(OtRead, "OT Hygiene & Drift", "View OT Baselines & Alerts",
+            "View deterministic OT drift baselines (learning/active) and OT hygiene alerts (unauthorized writes, off-shift setpoints, drift).", AdminAndAnalystRoles),
+        new(OtManage, "OT Hygiene & Drift", "Reset OT Baselines",
+            "Reset a device's drift baselines after maintenance or recalibration so it relearns.", AdminOnlyRoles),
         new(AiConfigure, "AI Analyzer", "Configure & Test AI Providers",
             "Configure BYOM AI provider settings, credentials, and run live connectivity tests.", AdminOnlyRoles),
         new(ComplianceRead, "Compliance", "View Compliance, PDPA & WORM Verification",
@@ -180,7 +192,7 @@ public static class SiemPermissions
             [AdminUserRoles.ComplianceAuditor] = BuildRoleTemplate(AdminUserRoles.ComplianceAuditor)
         };
 
-    private static IReadOnlyList<string> BuildRoleTemplate(string role) =>
+    private static string[] BuildRoleTemplate(string role) =>
         Catalog
             .Where(d => d.DefaultRoles.Contains(role, StringComparer.OrdinalIgnoreCase))
             .Select(d => d.Code)
@@ -247,6 +259,17 @@ public static class SiemPermissions
         return true;
     }
 
+    /// <summary>Version of the role templates; records written before it get the one-time upgrade.</summary>
+    public const int TemplateVersion = 4;
+
+    /// <summary>Codes each template version added (release 2.0 is version 2). A record saved at version v is upgraded
+    /// with the codes of every later version, once.</summary>
+    private static readonly (int Version, string[] Codes)[] AddedByTemplateVersion =
+    [
+        (3, [HuntingRun, OtRead, OtManage]),
+        (4, [PurpleOperate]),
+    ];
+
     private static readonly HashSet<string> Legacy22AdminCodes = new(new[]
     {
         RadarRead, LogsRead, LogsIngest, IncidentsRead, IncidentsWrite,
@@ -264,7 +287,9 @@ public static class SiemPermissions
     public static IReadOnlyList<string> ResolveEffectivePermissions(
         string? role,
         IReadOnlyList<string>? storedPermissions,
-        bool allowLegacyMigration = false)
+        bool allowLegacyMigration = false,
+        bool promotePreviousTemplate = false,
+        int savedTemplateVersion = 2)
     {
         if (storedPermissions == null || storedPermissions.Count == 0)
         {
@@ -284,6 +309,21 @@ public static class SiemPermissions
         if (validSet.Count == 0)
         {
             return GetDefaultPermissionsForRole(role);
+        }
+
+        // One-time upgrade, only for records written before the new codes existed (the caller decides from the record's
+        // provenance): a list that is exactly the previous template (today's minus the codes added since) is the
+        // template, so it gains the new codes. A list saved by this release is never promoted, so an administrator's
+        // revocation of a new code survives reloads; any other list is a custom grant and is kept as it is.
+        if (promotePreviousTemplate)
+        {
+            var template = GetDefaultPermissionsForRole(role);
+            var addedSince = AddedByTemplateVersion.Where(a => a.Version > savedTemplateVersion).SelectMany(a => a.Codes).ToHashSet(StringComparer.Ordinal);
+            var previousTemplate = template.Where(c => !addedSince.Contains(c)).ToHashSet(StringComparer.Ordinal);
+            if (previousTemplate.Count < template.Count && validSet.SetEquals(previousTemplate))
+            {
+                return template;
+            }
         }
 
         // Seamless schema migration: only for legacy persisted records (never newly created accounts)

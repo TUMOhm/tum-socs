@@ -196,8 +196,7 @@ public sealed class LoadTestHarness : ILoadTestHarness
         };
 
         string json = JsonSerializer.Serialize(cert);
-        using var sha256 = SHA256.Create();
-        byte[] hash = sha256.ComputeHash(Encoding.UTF8.GetBytes(json));
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(json));
         string hashHex = Convert.ToHexString(hash);
 
         return cert with { CryptographicAttestationHash = hashHex };
