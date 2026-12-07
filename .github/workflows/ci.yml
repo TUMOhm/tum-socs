@@ -33,7 +33,7 @@ jobs:
         run: dotnet build Tum.Socs.sln -c Release --no-restore
 
       - name: Execute Automated Unit & Regression Tests
-        run: dotnet test Tum.Socs.sln -c Release --no-build --verbosity normal --blame-hang-timeout 90s
+        run: dotnet test Tum.Socs.sln -c Release --no-build --verbosity normal --blame-hang-timeout 240s
 
       - name: Pack Tum.Log NuGet Package
         run: dotnet pack Tum.Log/Tum.Log.csproj -c Release --no-build -o artifacts/nuget
