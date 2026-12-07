@@ -5,7 +5,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { AttackGraphData, AttackGraphNode } from '../../types/siem';
-import { translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 import {
   COLUMN_ORDER,
   RISK_ORDER,
@@ -222,9 +222,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
           </span>
           {displayEdges.isCapped && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
-              {isTh
-                ? `แสดง ${displayEdges.edges.length} เส้นสำคัญ (คลิกโหนดเพื่อดูทั้งหมด)`
-                : `Top ${displayEdges.edges.length} edges (click node for all)`}
+              {fmt(tr(isTh).attackGraphTopEdgesClickNodeForAll, { edgesCount: displayEdges.edges.length })}
             </span>
           )}
         </div>
@@ -236,14 +234,14 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-            <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+            <span>{tr(isTh).attackGraphRefresh}</span>
           </button>
         )}
       </div>
 
       {allNodes.length > 0 && (
         <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-xs">
-          <div className="flex rounded-[3px] border border-[var(--border-strong)] overflow-hidden" role="group" aria-label={isTh ? 'รูปแบบกราฟ' : 'Layout'}>
+          <div className="flex rounded-[3px] border border-[var(--border-strong)] overflow-hidden" role="group" aria-label={tr(isTh).attackGraphLayout}>
             {(['killchain', 'radial'] as const).map((m) => (
               <button
                 key={m}
@@ -252,12 +250,12 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
                 onClick={() => changeMode(m)}
                 className={`px-2 py-0.5 cursor-pointer ${mode === m ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
               >
-                {m === 'killchain' ? (isTh ? 'ลำดับการโจมตี' : 'Kill chain') : isTh ? 'วงกลม' : 'Radial'}
+                {m === 'killchain' ? (tr(isTh).attackGraphKillChain) : tr(isTh).attackGraphRadial}
               </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap gap-1" role="group" aria-label={isTh ? 'ประเภทโหนด' : 'Node types'}>
+          <div className="flex flex-wrap gap-1" role="group" aria-label={tr(isTh).attackGraphNodeTypes}>
             {types.map((type) => (
               <button key={type} type="button" aria-pressed={!hiddenTypes.has(type)} onClick={() => toggleType(type)} className={chipClass(!hiddenTypes.has(type))}>
                 <span className="inline-block w-2 h-2 rounded-[1px] mr-1 align-middle" style={{ background: getNodeColor(type, '') }} />
@@ -267,7 +265,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
           </div>
 
           <label className="flex items-center gap-1 text-[var(--ink-muted)]">
-            {isTh ? 'ความเสี่ยงขั้นต่ำ' : 'Min risk'}
+            {tr(isTh).attackGraphMinRisk}
             <select
               value={minRisk}
               onChange={(e) => changeMinRisk(e.target.value)}
@@ -287,29 +285,29 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               type="search"
               value={search}
               onChange={(e) => changeSearch(e.target.value)}
-              placeholder={isTh ? 'ค้นหาโหนด' : 'Find node'}
-              aria-label={isTh ? 'ค้นหาโหนด' : 'Find node'}
+              placeholder={tr(isTh).attackGraphFindNode}
+              aria-label={tr(isTh).attackGraphFindNode}
               className="bg-transparent outline-none w-28 text-[var(--ink-primary)]"
             />
           </label>
 
           <div className="flex items-center gap-1 ml-auto">
-            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label={isTh ? 'ย่อ' : 'Zoom out'} className={iconButton}>
+            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label={tr(isTh).attackGraphZoomOut} className={iconButton}>
               <Minus className="w-3.5 h-3.5" />
             </button>
             <span className="font-tabular w-10 text-center text-[var(--ink-muted)]">{Math.round(view.scale * 100)}%</span>
-            <button type="button" onClick={() => zoomBy(1.25)} aria-label={isTh ? 'ขยาย' : 'Zoom in'} className={iconButton}>
+            <button type="button" onClick={() => zoomBy(1.25)} aria-label={tr(isTh).attackGraphZoomIn} className={iconButton}>
               <Plus className="w-3.5 h-3.5" />
             </button>
-            <button type="button" onClick={fit} aria-label={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} title={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'} className={iconButton}>
+            <button type="button" onClick={fit} aria-label={tr(isTh).attackGraphResetView} title={tr(isTh).attackGraphResetView} className={iconButton}>
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               ref={fullscreenBtnRef}
               type="button"
               onClick={() => setIsFullscreen((v) => !v)}
-              aria-label={isFullscreen ? (isTh ? 'ย่อหน้าต่าง' : 'Exit fullscreen') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
-              title={isFullscreen ? (isTh ? 'ย่อหน้าต่าง (Esc)' : 'Exit fullscreen (Esc)') : (isTh ? 'ขยายเต็มจอ' : 'Fullscreen')}
+              aria-label={isFullscreen ? (tr(isTh).attackGraphExitFullscreen) : (tr(isTh).attackGraphFullscreen)}
+              title={isFullscreen ? (tr(isTh).attackGraphExitFullscreenEsc) : (tr(isTh).attackGraphFullscreen)}
               className={iconButton}
             >
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -322,17 +320,15 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
         {allNodes.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6">
             <p className="text-sm font-medium text-[var(--ink-secondary)]">
-              {isTh ? 'ยังไม่มีความสัมพันธ์ของเหตุการณ์ภัยคุกคาม' : 'No correlated attack graph yet'}
+              {tr(isTh).attackGraphNoCorrelatedAttackGraphYet}
             </p>
             <p className="text-xs text-[var(--ink-muted)] mt-1 max-w-sm">
-              {isTh
-                ? 'ระบบจะสร้างกราฟทันทีเมื่อได้รับเหตุการณ์จาก /api/dashboard/attack-graph'
-                : 'Topology appears as soon as correlated events arrive from /api/dashboard/attack-graph'}
+              {tr(isTh).attackGraphTopologyAppearsAsSoonAsCorrelated}
             </p>
           </div>
         ) : !hasGraph ? (
           <div className="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
-            {isTh ? 'ไม่มีโหนดที่ตรงกับตัวกรอง' : 'No node matches the filters'}
+            {tr(isTh).attackGraphNoNodeMatchesTheFilters}
           </div>
         ) : (
           <svg
@@ -503,7 +499,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             {connections.length > 0 && (
               <>
                 <p className="mt-3 mb-1 text-[var(--ink-muted)]">
-                  {isTh ? 'การเชื่อมโยง' : 'Connections'} ({connections.length})
+                  {tr(isTh).attackGraphConnections} ({connections.length})
                 </p>
                 <ul className="space-y-1 font-tabular text-[11px]">
                   {connections.map(({ edge, outgoing, other }, i) => (

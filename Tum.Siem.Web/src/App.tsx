@@ -57,7 +57,7 @@ import type {
   IngestLogResponse,
 } from './types/siem';
 import type { UserProfile } from './types/auth';
-import { translations, type Language } from './i18n/translations';
+import { fmt, tr, translations, type Language } from './i18n/translations';
 import { getInitialTab, navigateToTab, parseTabFromPath, TAB_ROUTES } from './utils/router';
 import {
   ALL_PERMISSION_CODES,
@@ -502,11 +502,9 @@ export const App: React.FC = () => {
       setNotification({
         isOpen: true,
         type: 'error',
-        title: lang === 'th' ? 'เกิดข้อผิดพลาดในการส่งออก' : 'Export Error',
+        title: tr(lang).appExportError,
         message:
-          lang === 'th'
-            ? 'ไม่สามารถดึงข้อมูลพยานหลักฐานการตรวจสอบตามกฎหมายได้ กรุณาลองใหม่อีกครั้ง'
-            : 'Unable to retrieve legal compliance audit evidence. Please try again.',
+          tr(lang).appUnableToRetrieveLegalComplianceAudit,
       });
     }
   };
@@ -555,16 +553,12 @@ export const App: React.FC = () => {
       <>
         {sessionExpired && (
           <div role="alert" className="bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-sm px-4 py-2 text-center">
-            {lang === 'th'
-              ? 'เซสชันหมดอายุหรือไม่ถูกต้องแล้ว กรุณาเข้าสู่ระบบใหม่อีกครั้ง'
-              : 'Your session has expired or is no longer valid. Please sign in again.'}
+            {tr(lang).appYourSessionHasExpiredOrIs}
           </div>
         )}
         {revocationIncomplete && (
           <div role="alert" className="bg-amber-500/15 border-b border-amber-500/40 text-amber-200 text-sm px-4 py-2 text-center">
-            {lang === 'th'
-              ? 'ออกจากระบบบนอุปกรณ์นี้แล้ว แต่เซิร์ฟเวอร์ยังยืนยันการเพิกถอนโทเค็นไม่สำเร็จ เซสชันอาจยังใช้งานได้จนกว่าจะหมดอายุ โปรดแจ้งผู้ดูแลระบบ'
-              : 'Signed out on this device, but the server could not confirm token revocation. The session may stay valid until it expires; tell your administrator.'}
+            {tr(lang).appSignedOutOnThisDeviceBut}
           </div>
         )}
         <LoginPage
@@ -623,7 +617,7 @@ export const App: React.FC = () => {
         <main className="flex-1 min-w-0 px-3 sm:px-6 py-4 sm:py-5 pb-24 lg:pb-8 max-w-[1680px] w-full mx-auto">
           {telemetryError && isAuthorizedForActiveTab && (
             <div className="mb-5 px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
-              {isTh ? 'การเชื่อมต่อข้อมูลขัดข้อง: ' : 'Telemetry polling degraded: '}
+              {tr(isTh).appTelemetryPollingDegraded}
               {telemetryError}
             </div>
           )}
@@ -637,7 +631,7 @@ export const App: React.FC = () => {
                 <div className="flex items-center gap-2.5 text-[var(--state-critical)]">
                   <ShieldAlert className="w-5 h-5 shrink-0" />
                   <h2 className="text-sm font-semibold">
-                    {isTh ? 'ไม่มีสิทธิ์เข้าถึงหน้านี้ (403 Access Denied)' : '403 Access Denied'}
+                    {tr(isTh).app403AccessDenied}
                   </h2>
                 </div>
                 <span className="stamp stamp-critical">HTTP 403 · RBAC GUARD</span>
@@ -645,21 +639,19 @@ export const App: React.FC = () => {
 
               <div className="p-5 sm:p-6 space-y-5">
                 <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                  {isTh
-                    ? `บัญชี "${user.username}" (${user.role}) ไม่ได้รับสิทธิ์ในการเข้าถึงเส้นทาง ${TAB_ROUTES[activeTab]} หากต้องการสิทธิ์เพิ่มเติม กรุณาติดต่อผู้ดูแลระบบ (Administrator)`
-                    : `Account "${user.username}" (${user.role}) does not hold the required permission to access ${TAB_ROUTES[activeTab]}. Contact an Administrator if access is required.`}
+                  {fmt(tr(isTh).appAccountDoesNotHoldTheRequired, { username: user.username, role: user.role, route: TAB_ROUTES[activeTab] })}
                 </p>
 
                 <dl className="dispatch-well p-4 space-y-2.5 text-xs font-tabular">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {isTh ? 'เส้นทางที่ร้องขอ' : 'Requested Route'}
+                      {tr(isTh).appRequestedRoute}
                     </dt>
                     <dd className="text-[var(--ink-primary)] font-semibold">{TAB_ROUTES[activeTab]}</dd>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {isTh ? 'สิทธิ์ที่จำเป็นต้องมี' : 'Required Permission'}
+                      {tr(isTh).appRequiredPermission}
                     </dt>
                     <dd className="flex flex-wrap items-center gap-1.5">
                       {requiredPerms.map((perm) => (
@@ -671,7 +663,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {isTh ? 'สิทธิ์ปัจจุบันของบัญชี' : 'Current Session Grants'}
+                      {tr(isTh).appCurrentSessionGrants}
                     </dt>
                     <dd className="text-[var(--ink-secondary)]">
                       {user.role} · {grantedPermCount}/{ALL_PERMISSION_CODES.length} permissions
@@ -688,9 +680,7 @@ export const App: React.FC = () => {
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>
-                        {isTh
-                          ? `กลับไปยังหน้าที่มีสิทธิ์ (${TAB_ROUTES[firstAllowedTab]})`
-                          : `Return to Permitted Page (${TAB_ROUTES[firstAllowedTab]})`}
+                        {fmt(tr(isTh).appReturnToPermittedPage, { route: TAB_ROUTES[firstAllowedTab] })}
                       </span>
                     </button>
                   ) : (
@@ -700,7 +690,7 @@ export const App: React.FC = () => {
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-[3px] bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-[var(--bg-ground)] text-[var(--state-critical)] border border-[var(--state-critical-border)] font-semibold text-xs cursor-pointer transition-colors"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>{isTh ? 'ออกจากระบบ' : 'Sign Out'}</span>
+                      <span>{tr(isTh).appSignOut}</span>
                     </button>
                   )}
                 </div>

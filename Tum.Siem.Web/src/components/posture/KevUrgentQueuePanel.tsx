@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { endpointDepthApi, type KevUrgentQueue } from '../../api/endpointDepthApi';
 
+import { fmt, tr } from '../../i18n/translations';
 interface KevUrgentQueuePanelProps {
   isTh: boolean;
   /** Changes whenever fleet findings are reloaded (e.g. after an agent scan), so the queue reloads with them. */
@@ -36,39 +37,33 @@ export const KevUrgentQueuePanel: React.FC<KevUrgentQueuePanelProps> = ({ isTh, 
 
   const countdown = (days: number) =>
     days < 0
-      ? isTh
-        ? `เกินกำหนด ${-days} วัน`
-        : `${-days} days overdue`
-      : isTh
-        ? `เหลือ ${days} วัน`
-        : `${days} days left`;
+      ? fmt(tr(isTh).kevUrgentQueuePanelDaysOverdue, { days: -days })
+      : fmt(tr(isTh).kevUrgentQueuePanelDaysLeft, { days });
 
   return (
     <section className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label="KEV Urgent Queue">
       <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-        {isTh ? 'คิวเร่งด่วน CISA KEV' : 'CISA KEV Urgent Queue'}
+        {tr(isTh).kevUrgentQueuePanelCISAKEVUrgentQueue}
         {queue && (
           <span className="ml-2 text-xs font-normal text-[var(--ink-muted)]">
-            {isTh ? 'แคตตาล็อก' : 'catalog'} {queue.catalogVersion} ({queue.catalogEntryCount})
+            {tr(isTh).kevUrgentQueuePanelCatalog} {queue.catalogVersion} ({queue.catalogEntryCount})
           </span>
         )}
       </h3>
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {queue && (queue.rescanRecommendedHosts?.length ?? 0) > 0 && (
         <p className="text-xs text-[var(--state-warning)]">
-          {isTh
-            ? `สแกนใหม่เพื่อจับคู่ KEV ให้ครบ (ผลสแกนเก่าไม่มี alias): ${queue.rescanRecommendedHosts!.join(', ')}`
-            : `Rescan for complete KEV matching (stored scan predates aliases): ${queue.rescanRecommendedHosts!.join(', ')}`}
+          {fmt(tr(isTh).kevUrgentQueuePanelRescanForCompleteKEVMatchingStored, { hosts: queue.rescanRecommendedHosts!.join(', ') })}
         </p>
       )}
       {queue && queue.catalogEntryCount === 0 && (
         <p className="text-xs text-[var(--ink-muted)]">
-          {isTh ? 'ยังไม่มีแคตตาล็อก KEV: ซิงค์หรือนำเข้าก่อน' : 'No KEV catalog yet: sync or import it first.'}
+          {tr(isTh).kevUrgentQueuePanelNoKEVCatalogYetSyncOr}
         </p>
       )}
       {queue && queue.catalogEntryCount > 0 && queue.items.length === 0 && (
         <p className="text-xs text-[var(--ink-muted)]">
-          {isTh ? 'ไม่พบช่องโหว่ที่ถูกใช้โจมตีจริงบนเครื่องในฟลีต' : 'No actively exploited vulnerability found on fleet hosts.'}
+          {tr(isTh).kevUrgentQueuePanelNoActivelyExploitedVulnerabilityFoundOn}
         </p>
       )}
       {queue && queue.items.length > 0 && (
@@ -81,9 +76,9 @@ export const KevUrgentQueuePanel: React.FC<KevUrgentQueuePanelProps> = ({ isTh, 
               <span className="font-tabular text-[var(--ink-muted)]">
                 {item.packageName} {item.installedVersion}
               </span>
-              {item.knownRansomwareUse && <span className="stamp stamp-critical">{isTh ? 'ใช้ในแรนซัมแวร์' : 'ransomware'}</span>}
+              {item.knownRansomwareUse && <span className="stamp stamp-critical">{tr(isTh).kevUrgentQueuePanelRansomware}</span>}
               <span className="w-full text-[var(--ink-muted)]">
-                {isTh ? 'ครบกำหนด ' : 'Due '}
+                {tr(isTh).kevUrgentQueuePanelDue}
                 {item.dueDate}: {item.requiredAction}
               </span>
             </li>

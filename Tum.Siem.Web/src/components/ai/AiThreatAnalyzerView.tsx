@@ -36,7 +36,7 @@ import type {
   UpdateAiProviderConfigRequest,
 } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { ContainmentProposalCards } from './ContainmentProposalCards';
@@ -363,9 +363,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       hydrateFormFromConfig(updated);
       setSaveMessage({
         type: 'success',
-        text: isTh
-          ? `บันทึกการตั้งค่าแล้ว (${formatProviderLabel(updated.provider)} / ${updated.model || '—'})`
-          : `Configuration saved (${formatProviderLabel(updated.provider)} / ${updated.model || '—'})`,
+        text: fmt(tr(isTh).aiThreatAnalyzerConfigurationSaved, { provider: formatProviderLabel(updated.provider), model: updated.model || '—' }),
       });
     } catch (err) {
       setSaveMessage({
@@ -452,9 +450,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       const reg = await siemApi.registerSigmaRule(yaml, 'ai-suggested', analyzedEvent ? [analyzedEvent] : []);
       setRuleStatus({
         type: 'success',
-        text: isTh
-          ? `กฎผ่านการตรวจและถูกพักไว้แบบปิดใช้งาน: ${reg.title} (${reg.ruleId}) ผู้ดูแลระบบต้องเปิดใช้งานเอง`
-          : `Rule passed the gate and is staged disabled: ${reg.title} (${reg.ruleId}). An Administrator must enable it.`,
+        text: fmt(tr(isTh).aiThreatAnalyzerRulePassedTheGateAndIs, { title: reg.title, ruleId: reg.ruleId }),
       });
       onRuleRegistered?.();
     } catch (err) {
@@ -476,14 +472,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
     <div className="space-y-5 min-w-0">
       {/* Top Status Strip (3-col continuous hairline-divided calibration strip) */}
       <section
-        aria-label={isTh ? 'สถานะระบบวิเคราะห์ภัยคุกคามด้วย AI' : 'AI Threat Analyzer status strip'}
+        aria-label={tr(isTh).aiThreatAnalyzerAIThreatAnalyzerStatusStrip}
         className="dispatch-surface overflow-hidden grid grid-cols-1 md:grid-cols-3 gap-px bg-[var(--border-hairline)]"
       >
         {/* 1. Active Provider & Model */}
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {isTh ? 'ผู้ให้บริการ & โมเดลที่เชื่อมต่อ' : 'Active Provider & Model'}
+              {tr(isTh).aiThreatAnalyzerActiveProviderModel}
             </span>
             {configLoading ? (
               <span className="stamp">LOADING</span>
@@ -503,9 +499,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="text-xs font-tabular text-[var(--ink-muted)] truncate">
             {config?.isConfigured
               ? config.baseUrl
-              : isTh
-              ? 'ยังไม่ได้เชื่อมต่อ Local หรือ Cloud Model'
-              : 'No Local or Cloud model bound'}
+              : tr(isTh).aiThreatAnalyzerNoLocalOrCloudModelBound}
           </div>
         </div>
 
@@ -513,7 +507,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {isTh ? 'ถิ่นที่อยู่ข้อมูล & ความเป็นส่วนตัว' : 'Data Residency & Privacy'}
+              {tr(isTh).aiThreatAnalyzerDataResidencyPrivacy}
             </span>
             {config?.isConfigured ? (
               config.isLocalEndpoint ? (
@@ -534,20 +528,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="text-sm font-medium text-[var(--ink-primary)]">
             {config?.isConfigured
               ? config.isLocalEndpoint
-                ? isTh
-                  ? 'ประมวลผลภายในองค์กร (On-Premise)'
-                  : 'On-Premise Local Inference'
-                : isTh
-                ? 'ส่งออกเฉพาะข้อมูลที่ตัดกำบัง PII แล้ว'
-                : 'External API with PII Sanitization'
-              : isTh
-              ? 'ไม่มีการส่งข้อมูลออกจากระบบ'
-              : 'Zero Telemetry Egress'}
+                ? tr(isTh).aiThreatAnalyzerOnPremiseLocalInference
+                : tr(isTh).aiThreatAnalyzerExternalAPIWithPIISanitization
+              : tr(isTh).aiThreatAnalyzerZeroTelemetryEgress}
           </div>
           <div className="text-xs text-[var(--ink-muted)]">
-            {isTh
-              ? 'เลขบัตรประชาชน/บัตรเครดิตถูกปิดบังก่อนส่งให้ Model ทุกครั้ง'
-              : 'Thai Citizen ID & PAN are masked before model submission'}
+            {tr(isTh).aiThreatAnalyzerThaiCitizenIDPANAreMasked}
           </div>
         </div>
 
@@ -555,7 +541,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {isTh ? 'สถานะ & เวลาประมวลผลล่าสุด' : 'Last Analysis Latency / Status'}
+              {tr(isTh).aiThreatAnalyzerLastAnalysisLatencyStatus}
             </span>
             {analyzing ? (
               <span className="stamp stamp-info">ANALYZING</span>
@@ -570,9 +556,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="flex items-baseline gap-2 flex-wrap">
             <span className="text-sm sm:text-base font-semibold text-[var(--ink-primary)] font-tabular">
               {analyzing
-                ? isTh
-                  ? 'กำลังรอผลลัพธ์...'
-                  : 'Awaiting response...'
+                ? tr(isTh).aiThreatAnalyzerAwaitingResponse
                 : analysisResult
                 ? `${analysisResult.latencyMs.toLocaleString()} ms`
                 : '—'}
@@ -580,7 +564,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             {analysisResult && !analyzing && (
               <span className="text-xs font-tabular text-[var(--ink-secondary)]">
                 ({analysisResult.eventsAnalyzedCount}{' '}
-                {isTh ? 'เหตุการณ์' : 'events'})
+                {tr(isTh).aiThreatAnalyzerEvents})
               </span>
             )}
           </div>
@@ -588,10 +572,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             {analysisResult
               ? `UTC ${new Date(analysisResult.analyzedAtUtc).toISOString().replace('T', ' ').slice(0, 19)}`
               : config?.updatedAtUtc
-              ? `${isTh ? 'อัปเดตคอนฟิก' : 'Config updated'}: ${new Date(config.updatedAtUtc).toISOString().replace('T', ' ').slice(0, 19)} UTC`
-              : isTh
-              ? 'ยังไม่มีการวิเคราะห์ในเซสชันนี้'
-              : 'No analysis executed in this session'}
+              ? `${tr(isTh).aiThreatAnalyzerConfigUpdated}: ${new Date(config.updatedAtUtc).toISOString().replace('T', ' ').slice(0, 19)} UTC`
+              : tr(isTh).aiThreatAnalyzerNoAnalysisExecutedInThisSession}
           </div>
         </div>
       </section>
@@ -600,7 +582,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
-          aria-label={isTh ? 'โหมดการทำงาน AI' : 'AI Workspace Mode'}
+          aria-label={tr(isTh).aiThreatAnalyzerAIWorkspaceMode}
           className="inline-flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-1 rounded-[3px] border border-[var(--border-hairline)] max-w-full"
         >
           <button
@@ -615,7 +597,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             }`}
           >
             <Cpu className={`w-3.5 h-3.5 ${effectiveSubMode === 'analyze' ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'}`} />
-            <span>{isTh ? 'วิเคราะห์ภัยคุกคาม' : 'Threat Analyzer'}</span>
+            <span>{tr(isTh).aiThreatAnalyzerThreatAnalyzer}</span>
           </button>
           {canConfigureAi && (
             <button
@@ -630,7 +612,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               }`}
             >
               <Settings className={`w-3.5 h-3.5 ${effectiveSubMode === 'config' ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'}`} />
-              <span>{isTh ? 'ตั้งค่า AI / Model Provider' : 'AI / Model Provider Settings'}</span>
+              <span>{tr(isTh).aiThreatAnalyzerAIModelProviderSettings}</span>
               <span className="stamp">ai:configure</span>
             </button>
           )}
@@ -643,14 +625,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-xs bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${configLoading ? 'animate-spin' : ''}`} />
-          <span>{isTh ? 'รีเฟรชสถานะ' : 'Refresh Status'}</span>
+          <span>{tr(isTh).aiThreatAnalyzerRefreshStatus}</span>
         </button>
       </div>
 
       {/* Config fetch failure banner */}
       {configError && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular break-words">
-          {isTh ? 'ไม่สามารถโหลดการตั้งค่า AI Provider: ' : 'Failed to load AI provider config: '}
+          {tr(isTh).aiThreatAnalyzerFailedToLoadAIProviderConfig}
           {configError}
         </div>
       )}
@@ -667,16 +649,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                        {isTh
-                          ? 'ยังไม่ได้ตั้งค่า AI Model Provider'
-                          : 'AI Model Provider Not Configured'}
+                        {tr(isTh).aiThreatAnalyzerAIModelProviderNotConfigured}
                       </h2>
                       <span className="stamp stamp-warning">UNCONFIGURED</span>
                     </div>
                     <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                      {isTh
-                        ? 'ระบบจะไม่สร้างผลการวิเคราะห์จำลอง กรุณาให้ผู้ดูแลระบบตั้งค่า Local Model (เช่น Ollama หรือ LM Studio) หรือ Cloud API Key (เช่น OpenAI, Google Gemini, Anthropic หรือ OpenAI-Compatible) เพื่อเริ่มการวิเคราะห์จริง'
-                        : 'No synthetic analysis is generated when unconfigured. An Administrator must configure either a Local Model (e.g., Ollama, LM Studio) or a Cloud API Key (e.g., OpenAI, Google Gemini, Anthropic, or OpenAI-Compatible endpoint) before running analysis.'}
+                      {tr(isTh).aiThreatAnalyzerNoSyntheticAnalysisIsGeneratedWhen}
                     </p>
                   </div>
                 </div>
@@ -687,7 +665,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-semibold bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] transition-colors cursor-pointer shrink-0"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    <span>{isTh ? 'ไปหน้าตั้งค่า Model Provider' : 'Configure Model Provider'}</span>
+                    <span>{tr(isTh).aiThreatAnalyzerConfigureModelProvider}</span>
                   </button>
                 )}
               </div>
@@ -699,12 +677,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'กำหนดขอบเขตการวิเคราะห์ภัยคุกคาม' : 'Threat Analysis Scope'}
+                  {tr(isTh).aiThreatAnalyzerThreatAnalysisScope}
                 </h2>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? 'เลือกวิเคราะห์ภาพรวมจากเหตุการณ์ล่าสุด หรือเจาะลึกเหตุการณ์เดี่ยวจากกระแส Log'
-                    : 'Analyze a batch of recent telemetry events or inspect a single security event in depth'}
+                  {tr(isTh).aiThreatAnalyzerAnalyzeABatchOfRecentTelemetry}
                 </p>
               </div>
 
@@ -719,7 +695,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {isTh ? 'วิเคราะห์ภาพรวมเหตุการณ์ล่าสุด (Batch)' : 'Recent Events Overview (Batch)'}
+                  {tr(isTh).aiThreatAnalyzerRecentEventsOverviewBatch}
                 </button>
                 <button
                   type="button"
@@ -730,7 +706,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {isTh ? 'วิเคราะห์เหตุการณ์เฉพาะรายการ (Single Event)' : 'Single Event Analysis'}
+                  {tr(isTh).aiThreatAnalyzerSingleEventAnalysis}
                 </button>
               </div>
             </div>
@@ -740,12 +716,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 dispatch-well">
                 <div className="space-y-0.5">
                   <div className="text-xs font-medium text-[var(--ink-primary)]">
-                    {isTh ? 'จำนวนเหตุการณ์ล่าสุดที่ส่งวิเคราะห์' : 'Recent Telemetry Window'}
+                    {tr(isTh).aiThreatAnalyzerRecentTelemetryWindow}
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)]">
-                    {isTh
-                      ? `เหตุการณ์ที่พร้อมในบัฟเฟอร์สดปัจจุบัน: ${liveEvents.length} รายการ`
-                      : `Events currently in live buffer: ${liveEvents.length}`}
+                    {fmt(tr(isTh).aiThreatAnalyzerEventsCurrentlyInLiveBuffer, { liveEventsCount: liveEvents.length })}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -760,7 +734,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
-                      {count} {isTh ? 'รายการ' : 'events'}
+                      {count} {tr(isTh).aiThreatAnalyzerEvents2}
                     </button>
                   ))}
                 </div>
@@ -783,12 +757,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         {preselectedEvent && (
                           <span className="stamp stamp-info">
                             {preselectedEvents && preselectedEvents.length > 1
-                              ? isTh
-                                ? `ส่งต่อ ${preselectedEvents.length} รายการ`
-                                : `HANDOFF (${preselectedEvents.length} EVENTS)`
-                              : isTh
-                                ? 'ส่งต่อจาก Log Feed'
-                                : 'HANDOFF EVENT'}
+                              ? fmt(tr(isTh).aiThreatAnalyzerHandoffEvents, { preselectedEventsCount: preselectedEvents.length })
+                              : tr(isTh).aiThreatAnalyzerHandoffEvent}
                           </span>
                         )}
                       </div>
@@ -801,7 +771,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] text-[11px] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                       >
                         <X className="w-3 h-3" />
-                        <span>{isTh ? 'ล้างเหตุการณ์' : 'Clear'}</span>
+                        <span>{tr(isTh).aiThreatAnalyzerClear}</span>
                       </button>
                     </div>
 
@@ -825,7 +795,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                     <div>
                       <span className="text-[var(--ink-muted)] block text-[11px] mb-1">
-                        {isTh ? 'Payload หลังปิดบัง PII' : 'Sanitized Payload'}
+                        {tr(isTh).aiThreatAnalyzerSanitizedPayload}
                       </span>
                       <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
                         {pickedEvent.payloadSanitized || pickedEvent.eventName}
@@ -841,7 +811,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           htmlFor="ai-select-live-event"
                           className="block text-xs font-medium text-[var(--ink-secondary)]"
                         >
-                          {isTh ? 'เลือกจากเหตุการณ์สดล่าสุด' : 'Select from Recent Live Events'}
+                          {tr(isTh).aiThreatAnalyzerSelectFromRecentLiveEvents}
                         </label>
                         <select
                           id="ai-select-live-event"
@@ -850,9 +820,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs font-tabular text-[var(--ink-primary)] focus:outline-none"
                         >
                           <option value="">
-                            {isTh
-                              ? '-- เลือกเหตุการณ์ หรือกรอกรายละเอียดด้วยตนเองด้านล่าง --'
-                              : '-- Pick an event or enter manual details below --'}
+                            {tr(isTh).aiThreatAnalyzerPickAnEventOrEnterManual}
                           </option>
                           {liveEvents.map((ev) => (
                             <option key={ev.logId} value={ev.logId}>
@@ -867,14 +835,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     {/* Manual event entry */}
                     <div className="dispatch-well p-3.5 space-y-3">
                       <div className="text-xs font-medium text-[var(--ink-secondary)]">
-                        {isTh
-                          ? 'หรือวางรายละเอียดเหตุการณ์ด้วยตนเอง'
-                          : 'Or Enter / Paste Event Details Manually'}
+                        {tr(isTh).aiThreatAnalyzerOrEnterPasteEventDetailsManually}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label htmlFor="ai-manual-name" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {isTh ? 'ชื่อเหตุการณ์' : 'Event Name'}
+                            {tr(isTh).aiThreatAnalyzerEventName}
                           </label>
                           <input
                             id="ai-manual-name"
@@ -887,7 +853,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                         <div>
                           <label htmlFor="ai-manual-severity" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {isTh ? 'ระดับความรุนแรง' : 'Severity'}
+                            {tr(isTh).aiThreatAnalyzerSeverity}
                           </label>
                           <select
                             id="ai-manual-severity"
@@ -903,7 +869,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                         <div>
                           <label htmlFor="ai-manual-ip" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {isTh ? 'IP ต้นทาง' : 'Client IP'}
+                            {tr(isTh).aiThreatAnalyzerClientIP}
                           </label>
                           <input
                             id="ai-manual-ip"
@@ -947,7 +913,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                       <div>
                         <label htmlFor="ai-manual-payload" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                          {isTh ? 'Payload / ข้อความ Log' : 'Event Payload / Log Line'}
+                          {tr(isTh).aiThreatAnalyzerEventPayloadLogLine}
                         </label>
                         <textarea
                           id="ai-manual-payload"
@@ -955,9 +921,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           value={manualPayload}
                           onChange={(e) => setManualPayload(e.target.value)}
                           placeholder={
-                            isTh
-                              ? "วางข้อความ Log หรือ Payload ที่ต้องการวิเคราะห์ (ระบบจะปิดบังข้อมูล PII อัตโนมัติก่อนส่ง)"
-                              : 'Paste log line or payload to inspect (PII is sanitized automatically before submission)'
+                            tr(isTh).aiThreatAnalyzerPasteLogLineOrPayloadTo
                           }
                           className="w-full px-2.5 py-2 bg-[var(--bg-surface)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs font-tabular text-[var(--ink-primary)] focus:outline-none placeholder:text-[var(--ink-muted)] resize-y"
                         />
@@ -974,7 +938,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 htmlFor="ai-custom-question"
                 className="block text-xs font-medium text-[var(--ink-secondary)]"
               >
-                {isTh ? 'คำถามเพิ่มเติมจากนักวิเคราะห์ (ไม่บังคับ)' : 'Custom Analyst Question (Optional)'}
+                {tr(isTh).aiThreatAnalyzerCustomAnalystQuestionOptional}
               </label>
               <input
                 id="ai-custom-question"
@@ -982,9 +946,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 value={customQuestion}
                 onChange={(e) => setCustomQuestion(e.target.value)}
                 placeholder={
-                  isTh
-                    ? 'สรุปผลกระทบและแนะนำกฎตรวจจับสำหรับเหตุการณ์นี้'
-                    : 'Summarize impact and recommend a detection rule for this activity'
+                  tr(isTh).aiThreatAnalyzerSummarizeImpactAndRecommendADetection
                 }
                 className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none placeholder:text-[var(--ink-muted)]"
               />
@@ -995,9 +957,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
                 <Lock className="w-3.5 h-3.5 text-[var(--state-verified)] shrink-0" />
                 <span>
-                  {isTh
-                    ? 'ปิดบังข้อมูล PII ตาม PDPA ก่อนส่งไปยัง Model ทุกครั้ง'
-                    : 'PDPA PII sanitization enforced before every model request'}
+                  {tr(isTh).aiThreatAnalyzerPDPAPIISanitizationEnforcedBeforeEvery}
                 </span>
               </div>
 
@@ -1014,12 +974,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 )}
                 <span>
                   {analyzing
-                    ? isTh
-                      ? 'กำลังวิเคราะห์ด้วย Model...'
-                      : 'Analyzing with Model...'
-                    : isTh
-                    ? 'เริ่มวิเคราะห์ด้วย Model'
-                    : 'Analyze with Model'}
+                    ? tr(isTh).aiThreatAnalyzerAnalyzingWithModel
+                    : tr(isTh).aiThreatAnalyzerAnalyzeWithModel}
                 </span>
               </button>
             </div>
@@ -1046,7 +1002,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   </span>
                   <span className="text-[var(--ink-muted)]">·</span>
                   <span className="text-[var(--ink-secondary)]">
-                    {analysisResult.eventsAnalyzedCount} {isTh ? 'เหตุการณ์' : 'events'}
+                    {analysisResult.eventsAnalyzedCount} {tr(isTh).aiThreatAnalyzerEvents}
                   </span>
                 </div>
 
@@ -1076,7 +1032,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     <ShieldAlert className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                     <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                       {analysisResult.attackClassification ||
-                        (isTh ? 'ผลการประเมินภัยคุกคาม' : 'Threat Assessment')}
+                        (tr(isTh).aiThreatAnalyzerThreatAssessment)}
                     </h3>
                     {analysisResult.severityAssessment && (
                       <span
@@ -1087,14 +1043,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     )}
                     {analysisResult.confidence && (
                       <span className="stamp stamp-info">
-                        {isTh ? 'ความมั่นใจ' : 'CONF'}: {analysisResult.confidence}
+                        {tr(isTh).aiThreatAnalyzerCONF}: {analysisResult.confidence}
                       </span>
                     )}
                   </div>
 
                   <div>
                     <div className="text-xs font-medium text-[var(--ink-muted)] mb-1">
-                      {isTh ? 'สรุปสำหรับผู้บริหารและนักวิเคราะห์ (Executive Summary)' : 'Executive Summary'}
+                      {tr(isTh).aiThreatAnalyzerExecutiveSummary}
                     </div>
                     <p className="text-sm text-[var(--ink-primary)] leading-relaxed whitespace-pre-wrap">
                       {analysisResult.summary}
@@ -1108,7 +1064,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   <div className="space-y-4 min-w-0">
                     <div className="space-y-2">
                       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                        {isTh ? 'เทคนิค MITRE ATT&CK ที่เกี่ยวข้อง' : 'MITRE ATT&CK Techniques'}
+                        {tr(isTh).aiThreatAnalyzerMitreATTCKTechniques}
                       </h4>
                       {analysisResult.mitreTechniques.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
@@ -1120,35 +1076,29 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                       ) : (
                         <p className="text-xs text-[var(--ink-muted)]">
-                          {isTh ? 'ไม่พบเทคนิคที่ระบุชัดเจน' : 'No MITRE techniques identified'}
+                          {tr(isTh).aiThreatAnalyzerNoMitreTechniquesIdentified}
                         </p>
                       )}
                     </div>
 
                     {(analysisResult.quarantinedFields?.length ?? 0) > 0 && (
                       <div role="status" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-warning)] text-[var(--state-warning)]">
-                        <strong>{isTh ? 'กักกันข้อมูลที่อาจเป็น Prompt Injection' : 'Prompt-injection quarantine'}</strong>
+                        <strong>{tr(isTh).aiThreatAnalyzerPromptInjectionQuarantine}</strong>
                         {': '}
-                        {isTh
-                          ? 'ฟิลด์เหล่านี้ไม่ถูกส่งให้โมเดล (บันทึกต้นฉบับใน WORM ไม่ถูกแก้ไข) '
-                          : 'these fields were withheld from the model (the sealed WORM record is unchanged): '}
+                        {tr(isTh).aiThreatAnalyzerTheseFieldsWereWithheldFromThe}
                         <span className="font-tabular break-all">{analysisResult.quarantinedFields!.join('; ')}</span>
                       </div>
                     )}
                     {analysisResult.hasUngroundedClaims && (
                       <div role="alert" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-critical)] text-[var(--state-critical)]">
-                        <strong>{isTh ? 'มีข้อกล่าวอ้างที่ไม่มีหลักฐานรองรับ' : 'Ungrounded Claim'}</strong>
+                        <strong>{tr(isTh).aiThreatAnalyzerUngroundedClaim}</strong>
                         {': '}
                         {analysisResult.evidenceRefsMissing
-                          ? isTh
-                            ? 'โมเดลไม่ได้อ้างอิงเหตุการณ์ใดในหลักฐาน'
-                            : 'the model cited none of the analyzed events.'
-                          : isTh
-                            ? 'บางการอ้างอิงหรือ IOC ไม่พบในหลักฐานที่ส่งให้โมเดล'
-                            : 'some citations or indicators are not in the evidence sent to the model.'}
+                          ? tr(isTh).aiThreatAnalyzerTheModelCitedNoneOfThe
+                          : tr(isTh).aiThreatAnalyzerSomeCitationsOrIndicatorsAreNot}
                         {(analysisResult.ungroundedIndicators?.length ?? 0) > 0 && (
                           <div className="mt-1 font-tabular break-all">
-                            {isTh ? 'IOC ที่ไม่มีหลักฐาน: ' : 'Unverified IOCs: '}
+                            {tr(isTh).aiThreatAnalyzerUnverifiedIocs}
                             {analysisResult.ungroundedIndicators!.join(', ')}
                           </div>
                         )}
@@ -1158,9 +1108,9 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     {(analysisResult.evidenceRefs?.length ?? 0) > 0 && (
                       <div className="space-y-2">
                         <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                          {isTh ? 'หลักฐานที่อ้างอิง' : 'Evidence Citations'}
+                          {tr(isTh).aiThreatAnalyzerEvidenceCitations}
                           {typeof analysisResult.groundingRatio === 'number' &&
-                            ` (${Math.round(analysisResult.groundingRatio * 100)}% ${isTh ? 'ตรวจสอบได้' : 'verified'})`}
+                            ` (${Math.round(analysisResult.groundingRatio * 100)}% ${tr(isTh).aiThreatAnalyzerVerified})`}
                         </h4>
                         <ul className="space-y-1">
                           {analysisResult.evidenceRefs!.map((ref, idx) => (
@@ -1169,12 +1119,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                                 <a
                                   href={`/explorer?q=${encodeURIComponent(`logid:${ref.logId}`)}${ref.timestampUtc ? `&at=${encodeURIComponent(ref.timestampUtc)}` : ''}`}
                                   className="stamp stamp-verified font-tabular shrink-0"
-                                  title={isTh ? 'เปิดเหตุการณ์นี้ใน Log Explorer' : 'Open this event in Log Explorer'}
+                                  title={tr(isTh).aiThreatAnalyzerOpenThisEventInLogExplorer}
                                 >
                                   {ref.logId}
                                 </a>
                               ) : (
-                                <span className="stamp stamp-critical font-tabular shrink-0" title={isTh ? 'ไม่พบในหลักฐาน' : 'Not in the evidence'}>
+                                <span className="stamp stamp-critical font-tabular shrink-0" title={tr(isTh).aiThreatAnalyzerNotInTheEvidence}>
                                   {ref.logId || '?'} ✗
                                 </span>
                               )}
@@ -1187,7 +1137,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                     <div className="space-y-2">
                       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                        {isTh ? 'ดัชนีบ่งชี้การบุกรุก (Indicators of Compromise)' : 'Indicators of Compromise (IOCs)'}
+                        {tr(isTh).aiThreatAnalyzerIndicatorsOfCompromiseIocs}
                       </h4>
                       {analysisResult.indicatorsOfCompromise.length > 0 ? (
                         <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
@@ -1218,7 +1168,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </ul>
                       ) : (
                         <p className="text-xs text-[var(--ink-muted)]">
-                          {isTh ? 'ไม่พบ IOC ที่สกัดได้จากเหตุการณ์นี้' : 'No indicators of compromise extracted'}
+                          {tr(isTh).aiThreatAnalyzerNoIndicatorsOfCompromiseExtracted}
                         </p>
                       )}
                     </div>
@@ -1227,7 +1177,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   {/* Right: Recommended Containment Actions Checklist */}
                   <div className="space-y-2 min-w-0">
                     <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                      {isTh ? 'แนวทางยับยั้งและตอบสนองที่แนะนำ (Containment Checklist)' : 'Recommended Containment Actions'}
+                      {tr(isTh).aiThreatAnalyzerRecommendedContainmentActions}
                     </h4>
                     {analysisResult.recommendedActions.length > 0 ? (
                       <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
@@ -1260,7 +1210,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       </ul>
                     ) : (
                       <p className="text-xs text-[var(--ink-muted)]">
-                        {isTh ? 'ไม่มีรายการคำแนะนำเพิ่มเติม' : 'No containment actions returned'}
+                        {tr(isTh).aiThreatAnalyzerNoContainmentActionsReturned}
                       </p>
                     )}
                   </div>
@@ -1288,7 +1238,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       <div className="flex items-center gap-2">
                         <FileCode className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                         <h4 className="text-xs font-semibold text-[var(--ink-primary)]">
-                          {isTh ? 'กฎตรวจจับที่ Model แนะนำ (Suggested Detection Rule YAML)' : 'Suggested Detection Rule YAML'}
+                          {tr(isTh).aiThreatAnalyzerSuggestedDetectionRuleYAML}
                         </h4>
                       </div>
 
@@ -1305,12 +1255,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           )}
                           <span>
                             {copiedKey === 'yaml'
-                              ? isTh
-                                ? 'คัดลอกแล้ว'
-                                : 'Copied'
-                              : isTh
-                              ? 'คัดลอก YAML'
-                              : 'Copy YAML'}
+                              ? tr(isTh).aiThreatAnalyzerCopied
+                              : tr(isTh).aiThreatAnalyzerCopyYAML}
                           </span>
                         </button>
 
@@ -1328,12 +1274,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                             )}
                             <span>
                               {registeringRule
-                                ? isTh
-                                  ? 'กำลังลงทะเบียน...'
-                                  : 'Registering...'
-                                : isTh
-                                ? 'ลงทะเบียนกฎนี้ทันที'
-                                : 'Register Rule Now'}
+                                ? tr(isTh).aiThreatAnalyzerRegistering
+                                : tr(isTh).aiThreatAnalyzerRegisterRuleNow}
                             </span>
                           </button>
                         )}
@@ -1377,7 +1319,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       ) : (
                         <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                       )}
-                      <span>{isTh ? 'ผลลัพธ์ดิบจาก Model (Raw Model Output)' : 'Raw Model Output'}</span>
+                      <span>{tr(isTh).aiThreatAnalyzerRawModelOutput}</span>
                     </button>
 
                     {showRawOutput && analysisResult.rawModelOutput && (
@@ -1398,7 +1340,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                   {showRawOutput && (
                     <pre className="mt-2.5 p-3 dispatch-well font-tabular text-[11px] text-[var(--ink-secondary)] whitespace-pre-wrap break-words max-h-72 overflow-y-auto">
-                      {analysisResult.rawModelOutput || (isTh ? '(ไม่มีข้อมูลดิบ)' : '(Empty raw output)')}
+                      {analysisResult.rawModelOutput || (tr(isTh).aiThreatAnalyzerEmptyRawOutput)}
                     </pre>
                   )}
                 </div>
@@ -1416,12 +1358,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <section className="dispatch-surface p-4 sm:p-5 space-y-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh ? 'ชุดตั้งค่าด่วนตามผู้ให้บริการ (Quick Provider Presets)' : 'Quick Provider Presets'}
+                {tr(isTh).aiThreatAnalyzerQuickProviderPresets}
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                {isTh
-                  ? 'เลือกต้นแบบเพื่อกรอก Provider, Base URL และชื่อ Model เริ่มต้นอัตโนมัติ (รองรับทั้ง Local On-Premise และ Cloud API)'
-                  : 'One-click templates to fill Provider, Base URL, and default Model for Local On-Premise or Cloud endpoints'}
+                {tr(isTh).aiThreatAnalyzerOneClickTemplatesToFillProvider}
               </p>
             </div>
 
@@ -1468,12 +1408,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'รายละเอียดการเชื่อมต่อ Model Endpoint' : 'Model Endpoint Configuration'}
+                  {tr(isTh).aiThreatAnalyzerModelEndpointConfiguration}
                 </h2>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? 'ตั้งค่าปลายทางที่ต้องการใช้งานแบบ Model-Agnostic โดยไม่ผูกติดผู้ให้บริการรายใดรายหนึ่ง'
-                    : 'Model-agnostic endpoint settings compatible with local runtimes and hosted APIs'}
+                  {tr(isTh).aiThreatAnalyzerModelAgnosticEndpointSettingsCompatibleWith}
                 </p>
               </div>
 
@@ -1486,7 +1424,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   className="w-4 h-4 accent-[var(--accent-dispatch)] cursor-pointer disabled:cursor-not-allowed"
                 />
                 <span className="text-xs font-medium text-[var(--ink-primary)]">
-                  {isTh ? 'เปิดใช้งาน AI Threat Analyzer' : 'Enable AI Threat Analyzer'}
+                  {tr(isTh).aiThreatAnalyzerEnableAIThreatAnalyzer}
                 </span>
                 <span className={`stamp ${formEnabled ? 'stamp-verified' : ''}`}>
                   {formEnabled ? 'ENABLED' : 'DISABLED'}
@@ -1498,7 +1436,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Provider Type */}
               <div className="space-y-1.5">
                 <label htmlFor="ai-cfg-provider" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {isTh ? 'ประเภทโปรโตคอล (Provider Protocol)' : 'Provider Protocol'}
+                  {tr(isTh).aiThreatAnalyzerProviderProtocol}
                 </label>
                 <select
                   id="ai-cfg-provider"
@@ -1517,7 +1455,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Model Name */}
               <div className="space-y-1.5">
                 <label htmlFor="ai-cfg-model" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {isTh ? 'ชื่อ Model (Model Identifier)' : 'Model Identifier'}
+                  {tr(isTh).aiThreatAnalyzerModelIdentifier}
                 </label>
                 <input
                   id="ai-cfg-model"
@@ -1534,7 +1472,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Base URL */}
               <div className="space-y-1.5 md:col-span-2">
                 <label htmlFor="ai-cfg-baseurl" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {isTh ? 'Base URL ของ Endpoint' : 'Endpoint Base URL'}
+                  {tr(isTh).aiThreatAnalyzerEndpointBaseURL}
                 </label>
                 <input
                   id="ai-cfg-baseurl"
@@ -1552,7 +1490,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="space-y-1.5 md:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="ai-cfg-apikey" className="text-xs font-medium text-[var(--ink-secondary)]">
-                    {isTh ? 'API Key (ไม่ต้องกรอกสำหรับ Local Ollama / LM Studio)' : 'API Key (Optional for Local Ollama / LM Studio)'}
+                    {tr(isTh).aiThreatAnalyzerAPIKeyOptionalForLocalOllama}
                   </label>
                   {config?.hasApiKey && (
                     <span className="stamp stamp-verified">
@@ -1573,13 +1511,9 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     }}
                     placeholder={
                       config?.hasApiKey
-                        ? isTh
-                          ? 'เว้นว่างไว้เพื่อคง API Key เดิม หรือกรอกใหม่เพื่อแทนที่'
-                          : 'Leave blank to keep existing API key, or enter a new one'
+                        ? tr(isTh).aiThreatAnalyzerLeaveBlankToKeepExistingAPI
                         : isLocalProviderChoice
-                        ? isTh
-                          ? 'ไม่จำเป็นสำหรับ Local Endpoint'
-                          : 'Optional for local runtime'
+                        ? tr(isTh).aiThreatAnalyzerOptionalForLocalRuntime
                         : 'sk-...'
                     }
                     autoComplete="off"
@@ -1607,7 +1541,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       }}
                       className="accent-[var(--state-critical)] cursor-pointer disabled:cursor-not-allowed"
                     />
-                    <span>{isTh ? 'ล้าง API Key ที่บันทึกไว้ออกจากระบบ' : 'Clear saved API key'}</span>
+                    <span>{tr(isTh).aiThreatAnalyzerClearSavedAPIKey}</span>
                   </label>
                 )}
               </div>
@@ -1616,7 +1550,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 md:col-span-2 pt-2 border-t border-[var(--border-hairline)]">
                 <div className="space-y-1">
                   <label htmlFor="ai-cfg-timeout" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                    {isTh ? 'Timeout (วินาที)' : 'Timeout (seconds)'}
+                    {tr(isTh).aiThreatAnalyzerTimeoutSeconds}
                   </label>
                   <input
                     id="ai-cfg-timeout"
@@ -1675,12 +1609,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
                 <span>
                   {testingConn
-                    ? isTh
-                      ? 'กำลังทดสอบการเชื่อมต่อ...'
-                      : 'Testing connection...'
-                    : isTh
-                    ? 'ทดสอบการเชื่อมต่อ (Test)'
-                    : 'Test Connection'}
+                    ? tr(isTh).aiThreatAnalyzerTestingConnection
+                    : tr(isTh).aiThreatAnalyzerTestConnection}
                 </span>
               </button>
 
@@ -1696,12 +1626,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 )}
                 <span>
                   {savingConfig
-                    ? isTh
-                      ? 'กำลังบันทึก...'
-                      : 'Saving...'
-                    : isTh
-                    ? 'บันทึกการตั้งค่า (Save)'
-                    : 'Save Settings'}
+                    ? tr(isTh).aiThreatAnalyzerSaving
+                    : tr(isTh).aiThreatAnalyzerSaveSettings}
                 </span>
               </button>
             </div>

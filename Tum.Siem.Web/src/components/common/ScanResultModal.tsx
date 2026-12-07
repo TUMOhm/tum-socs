@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { X } from 'lucide-react';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import type { ScanResultData } from '../../App';
 
 interface ScanResultModalProps {
@@ -76,7 +76,7 @@ export const ScanResultModal: React.FC<ScanResultModalProps> = ({
         <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex items-start sm:items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {lang === 'th' ? 'ผลการตรวจสอบสถานะระบบจาก API' : 'Live System Verification'}
+              {tr(lang).scanResultModalLiveSystemVerification}
             </h3>
             <span className="text-xs font-tabular text-[var(--ink-muted)] block mt-0.5 truncate">
               {scanResult?.scannedAtUtc ?? ''}
@@ -129,7 +129,7 @@ export const ScanResultModal: React.FC<ScanResultModalProps> = ({
             onClick={onClose}
             className="px-4 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] text-xs font-medium cursor-pointer"
           >
-            {lang === 'th' ? 'ปิด' : 'Close'}
+            {tr(lang).scanResultModalClose}
           </button>
         </div>
       </div>

@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useEffect, useRef, useState } from 'react';
-import { translations, type Language } from '../../i18n/translations';
+import { tr, translations, type Language } from '../../i18n/translations';
 import { cssVar, useAppliedTheme, withAlpha } from '../../theme/applyTheme';
 
 interface RealtimeChartProps {
@@ -179,15 +179,13 @@ export const RealtimeChart: React.FC<RealtimeChartProps> = ({ dataPoints, lang =
             aria-label={
               hasData
                 ? `${t.chartTitle}: ${currentScore?.toFixed(0)}/100`
-                : lang === 'th'
-                ? 'รอข้อมูลชุดแรกจากระบบ'
-                : 'Awaiting first telemetry sample'
+                : tr(lang).realtimeChartAwaitingFirstTelemetrySample
             }
             className="block w-full h-full"
           />
           {!hasData && (
             <div className="absolute inset-0 flex items-center justify-center text-xs text-[var(--ink-muted)] font-tabular text-center px-2">
-              {lang === 'th' ? 'รอข้อมูลชุดแรกจากระบบ...' : 'Awaiting first telemetry sample...'}
+              {tr(lang).realtimeChartAwaitingFirstTelemetrySample2}
             </div>
           )}
         </div>

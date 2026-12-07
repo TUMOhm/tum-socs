@@ -26,7 +26,7 @@ import {
   TOKEN_STORAGE_KEY,
 } from '../../api/oidcApi';
 import type { OidcProvidersResponse, UserProfile } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 
 interface LoginPageProps {
   onLoginSuccess: (user: UserProfile) => void;
@@ -107,9 +107,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               throw new Error(
                 callbackError
                   ? `SSO Error (${callbackError}): ${callbackErrorDesc ?? callbackError}`
-                  : isThRef.current
-                  ? 'การตรวจสอบ OAuth PKCE state ไม่ตรงกัน'
-                  : 'OAuth 2.0 PKCE state verification failed.'
+                  : tr(isThRef.current).loginPagePkceStateMismatch
               );
             }
             const redirectUri = `${window.location.origin}/auth/callback`;
@@ -133,9 +131,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : isThRef.current
-                  ? 'แลกเปลี่ยนรหัส OAuth 2.0 PKCE ไม่สำเร็จ'
-                  : 'OAuth 2.0 PKCE authorization code exchange failed.'
+                  : tr(isThRef.current).loginPagePkceCodeExchangeFailed
               );
             }
             window.history.replaceState({}, '', '/');
@@ -170,9 +166,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : isThRef.current
-                  ? 'ไม่สามารถยืนยันตัวตนจากเซสชัน OIDC SSO ได้'
-                  : 'Unable to validate OIDC SSO session token.'
+                  : tr(isThRef.current).loginPageOidcSessionInvalid
               );
             }
             window.history.replaceState({}, '', '/');
@@ -220,9 +214,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const msg = err instanceof Error ? err.message : 'Authentication failed';
       if (msg.includes('502') || msg.includes('Failed to fetch')) {
         setError(
-          isTh
-            ? 'ไม่สามารถเชื่อมต่อ TUM-OpenSIEM Server ได้ กรุณาตรวจสอบว่าเซิร์ฟเวอร์ทำงานอยู่แล้วลองใหม่'
-            : 'Unable to reach TUM-OpenSIEM Server. Verify the service is running and try again.'
+          tr(isTh).loginPageUnableToReachTUMOpensiemServer
         );
       } else {
         setError(msg);
@@ -302,13 +294,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         <dl className="hidden sm:block border-t border-[var(--border-hairline)] pt-5 space-y-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {isTh ? 'เวลาเครื่อง (Local UTC)' : 'Local System UTC'}
+              {tr(isTh).loginPageLocalSystemUTC}
             </dt>
             <dd className="font-tabular text-[var(--ink-primary)]">{currentTime}</dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {isTh ? 'โปรโตคอลยืนยันตัวตน' : 'Identity Protocol'}
+              {tr(isTh).loginPageIdentityProtocol}
             </dt>
             <dd className="font-tabular text-[var(--state-verified)]">
               {pkceSupported ? 'OAuth 2.0 Auth Code + PKCE S256' : 'HTTPS Required for WebCrypto PKCE'}
@@ -316,13 +308,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {isTh ? 'การบันทึกหลักฐาน' : 'Audit Storage'}
+              {tr(isTh).loginPageAuditStorage}
             </dt>
             <dd className="font-tabular text-[var(--ink-secondary)]">SHA-256 WORM JSONL</dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {isTh ? 'กรอบการกำกับดูแล' : 'Compliance Scope'}
+              {tr(isTh).loginPageComplianceScope}
             </dt>
             <dd className="font-tabular text-[var(--ink-secondary)]">Thai CCA Sec. 26 / PDPA</dd>
           </div>
@@ -335,7 +327,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold text-[var(--ink-primary)]">
-                {isTh ? 'ลงชื่อเข้าใช้งานระบบ' : 'Operator Sign In'}
+                {tr(isTh).loginPageOperatorSignIn}
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1">
                 {t.complianceNote}
@@ -351,9 +343,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <div className="p-3.5 rounded-[3px] bg-[var(--state-info-tint)] border border-[var(--state-info-border)] text-[var(--state-info)] text-xs flex items-center gap-2.5 font-tabular">
               <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
               <span>
-                {isTh
-                  ? 'กำลังยืนยันเซสชัน Enterprise SSO (OIDC)...'
-                  : 'Completing Enterprise OIDC SSO authentication...'}
+                {tr(isTh).loginPageCompletingEnterpriseOIDCSSOAuthentication}
               </span>
             </div>
           )}
@@ -378,9 +368,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <Building2 className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <span>
-                  {isTh
-                    ? `เข้าสู่ระบบด้วย Enterprise SSO (${externalProvider.displayName})`
-                    : `Enterprise SSO (OIDC) — ${externalProvider.displayName}`}
+                  {fmt(tr(isTh).loginPageEnterpriseSSOOIDC, { displayName: externalProvider.displayName })}
                 </span>
               </button>
 
@@ -388,7 +376,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <div className="relative flex items-center py-1">
                   <div className="flex-grow border-t border-[var(--border-hairline)]" />
                   <span className="shrink-0 mx-3 text-[11px] font-tabular uppercase text-[var(--ink-muted)]">
-                    {isTh ? 'หรือใช้บัญชีภายในระบบ (PKCE)' : 'or local operator credentials'}
+                    {tr(isTh).loginPageOrLocalOperatorCredentials}
                   </span>
                   <div className="flex-grow border-t border-[var(--border-hairline)]" />
                 </div>
@@ -413,7 +401,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   required
                   autoComplete="username"
                   className="w-full px-3 py-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-sm focus:outline-none transition-colors placeholder:text-[var(--ink-muted)]"
-                  placeholder={isTh ? 'ระบุชื่อผู้ใช้งาน' : 'Enter username'}
+                  placeholder={tr(isTh).loginPageEnterUsername}
                 />
               </div>
 
@@ -433,7 +421,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     required
                     autoComplete="current-password"
                     className="w-full pl-3 pr-10 py-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-sm focus:outline-none transition-colors placeholder:text-[var(--ink-muted)]"
-                    placeholder={isTh ? 'ระบุรหัสผ่าน' : 'Enter password'}
+                    placeholder={tr(isTh).loginPageEnterPassword}
                   />
                   <button
                     type="button"
@@ -458,12 +446,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-tabular text-[var(--ink-muted)]">
                 <span>
                   {pkceSupported
-                    ? isTh
-                      ? 'ป้องกันการดักจับรหัสด้วย WebCrypto SHA-256 PKCE'
-                      : 'Secured via WebCrypto SHA-256 PKCE (S256)'
-                    : isTh
-                    ? 'โหมด Fallback (เชื่อมต่อผ่าน HTTP ไม่มี WebCrypto Subtle)'
-                    : 'Fallback mode (WebCrypto Subtle requires HTTPS or localhost)'}
+                    ? tr(isTh).loginPageSecuredViaWebcryptoSHA256PKCE
+                    : tr(isTh).loginPageFallbackModeWebcryptoSubtleRequiresHttps}
                 </span>
                 {providers?.oauth2DiscoveryUrl && (
                   <a
@@ -479,9 +463,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </form>
           ) : (
             <div className="p-4 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--ink-secondary)] leading-relaxed">
-              {isTh
-                ? 'ผู้ดูแลระบบได้ปิดการเข้าสู่ระบบด้วยรหัสผ่านภายใน กรุณาใช้ปุ่ม Enterprise SSO (OIDC) ด้านบนเพื่อยืนยันตัวตน'
-                : 'Local password authentication is disabled by administrator policy. Use Enterprise SSO (OIDC) above to sign in.'}
+              {tr(isTh).loginPageLocalPasswordAuthenticationIsDisabledBy}
             </div>
           )}
 
@@ -495,7 +477,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 rel="noopener noreferrer"
                 className="underline hover:text-[var(--ink-primary)]"
               >
-                {isTh ? 'ซอร์สโค้ด (Corresponding Source)' : 'Corresponding Source'}
+                {tr(isTh).loginPageCorrespondingSource}
               </a>
             </p>
           </div>

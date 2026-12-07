@@ -21,7 +21,7 @@ import {
   type IngestRawLogsResponse,
 } from '../../api/phase3Api';
 import type { UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -171,49 +171,49 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px bg-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'ตัวถอดรหัสที่ลงทะเบียน' : 'Registered Decoders'}
+            {tr(lang).decodersRegisteredDecoders}
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-tabular text-[var(--ink-primary)]">
             {inventory ? inventory.totalDecoders : loadingInventory ? '—' : 'N/A'}
           </div>
           <div className="mt-1 text-xs text-[var(--ink-secondary)]">
-            {lang === 'th' ? 'รองรับ Cascading Pipeline' : 'Cascading normalization chain'}
+            {tr(lang).decodersCascadingNormalizationChain}
           </div>
         </div>
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'ขนาด Raw Line สูงสุด' : 'Max Line Bound (ReDoS)'}
+            {tr(lang).decodersMaxLineBoundRedos}
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-tabular text-[var(--ink-primary)]">
             {inventory ? `${Math.round(inventory.maxRawLogLength / 1024)} KB` : '—'}
           </div>
           <div className="mt-1 text-xs text-[var(--ink-secondary)]">
-            {lang === 'th' ? 'Regex 100ms timeout + กัน XXE' : '100ms regex timeout + XXE guard'}
+            {tr(lang).decoders100msRegexTimeoutXXEGuard}
           </div>
         </div>
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'ขนาด Batch สูงสุด' : 'Max Batch Size'}
+            {tr(lang).decodersMaxBatchSize}
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-tabular text-[var(--ink-primary)]">
             {inventory ? `${inventory.maxBatchSize}` : '—'}
           </div>
           <div className="mt-1 text-xs text-[var(--ink-secondary)]">
-            {lang === 'th' ? 'บรรทัดต่อ 1 คำขอ POST' : 'Lines per ingestion request'}
+            {tr(lang).decodersLinesPerIngestionRequest}
           </div>
         </div>
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'การปกป้องข้อมูล (PDPA)' : 'PII Boundary Shield'}
+            {tr(lang).decodersPIIBoundaryShield}
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             <span className="stamp stamp-verified">ACTIVE</span>
           </div>
           <div className="mt-1.5 text-xs text-[var(--ink-secondary)]">
-            {lang === 'th' ? 'Mask PII ก่อนบันทึกลง WORM' : 'Sanitized prior to WORM persist'}
+            {tr(lang).decodersSanitizedPriorToWORMPersist}
           </div>
         </div>
       </div>
@@ -225,19 +225,19 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
             [
               {
                 id: 'parse' as DecoderPanel,
-                label: lang === 'th' ? 'ทดสอบถอดรหัส (Dry-Run Sandbox)' : 'Dry-Run Parser Sandbox',
+                label: tr(lang).decodersDryRunParserSandbox,
                 icon: Terminal,
                 allowed: true,
               },
               {
                 id: 'ingest' as DecoderPanel,
-                label: lang === 'th' ? 'นำเข้า Raw Logs เป็นชุด (Batch Ingest)' : 'Batch Raw Ingest',
+                label: tr(lang).decodersBatchRawIngest,
                 icon: UploadCloud,
                 allowed: canIngestLogs,
               },
               {
                 id: 'catalog' as DecoderPanel,
-                label: lang === 'th' ? 'คลัง Decoders ทั้งหมด' : 'Decoder Catalog',
+                label: tr(lang).decodersDecoderCatalog,
                 icon: Layers,
                 allowed: true,
               },
@@ -270,7 +270,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loadingInventory ? 'animate-spin' : ''}`} />
-          <span>{lang === 'th' ? 'รีเฟรช' : 'Refresh'}</span>
+          <span>{tr(lang).decodersRefresh}</span>
         </button>
       </div>
 
@@ -290,18 +290,16 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)] flex items-center gap-2">
                 <Workflow className="w-4 h-4 text-[var(--accent-dispatch)]" />
-                <span>{lang === 'th' ? 'ทดสอบแปลง Raw Log (ไม่ลง WORM)' : 'Live Dry-Run Normalization'}</span>
+                <span>{tr(lang).decodersLiveDryRunNormalization}</span>
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1">
-                {lang === 'th'
-                  ? 'วางบรรทัด Log ดิบเพื่อตรวจการจับคู่ Decoder, ฟิลด์ที่สกัดได้ และการกำบัง PII แบบไม่บันทึกถาวร'
-                  : 'Paste a raw log line to inspect decoder matching, extracted fields, and PII redaction without writing to WORM.'}
+                {tr(lang).decodersPasteARawLogLineTo}
               </p>
             </div>
 
             <div>
               <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold mb-1.5">
-                {lang === 'th' ? 'ตัวอย่าง Raw Log สำหรับทดสอบ' : 'Sample Test Inputs'}
+                {tr(lang).decodersSampleTestInputs}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {SAMPLE_LOGS.map((sample) => (
@@ -325,7 +323,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                 htmlFor="decoder-source-hint"
                 className="block text-xs font-medium text-[var(--ink-secondary)] mb-1"
               >
-                {lang === 'th' ? 'ชื่อแหล่งข้อมูล (Source Hint — ไม่บังคับ)' : 'Source Hint (optional)'}
+                {tr(lang).decodersSourceHintOptional}
               </label>
               <input
                 id="decoder-source-hint"
@@ -342,7 +340,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                 htmlFor="decoder-raw-input"
                 className="block text-xs font-medium text-[var(--ink-secondary)] mb-1"
               >
-                {lang === 'th' ? 'ข้อความ Raw Log' : 'Raw Log Line'}
+                {tr(lang).decodersRawLogLine}
               </label>
               <textarea
                 id="decoder-raw-input"
@@ -360,7 +358,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[3px] text-xs font-semibold bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] cursor-pointer disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>{parsing ? (lang === 'th' ? 'กำลังถอดรหัส...' : 'Decoding...') : lang === 'th' ? 'ทดสอบถอดรหัส (Parse)' : 'Decode & Preview'}</span>
+              <span>{parsing ? (tr(lang).decodersDecoding) : tr(lang).decodersDecodePreview}</span>
             </button>
 
             {parseError && (
@@ -373,7 +371,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
           <div className="xl:col-span-7 dispatch-surface border border-[var(--border-hairline)] rounded-[3px] p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-hairline)] pb-3">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {lang === 'th' ? 'ผลลัพธ์โครงสร้างข้อมูล (Normalized Output)' : 'Normalized Telemetry Preview'}
+                {tr(lang).decodersNormalizedTelemetryPreview}
               </h3>
               {parseResult && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -392,16 +390,14 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
 
             {!parseResult ? (
               <div className="py-12 text-center text-xs text-[var(--ink-muted)]">
-                {lang === 'th'
-                  ? 'กดปุ่ม "ทดสอบถอดรหัส" เพื่อดูโครงสร้างฟิลด์ที่ถูก Normalize จาก Backend จริง'
-                  : 'Run Decode & Preview to inspect real normalized telemetry from POST /api/decoders/parse.'}
+                {tr(lang).decodersRunDecodePreviewToInspectReal}
               </div>
             ) : (
               <div className="space-y-4">
                 {parseResult.appliedDecoders.length > 0 && (
                   <div className="text-xs text-[var(--ink-secondary)] flex flex-wrap items-center gap-1.5">
                     <span className="text-[var(--ink-muted)]">
-                      {lang === 'th' ? 'ลำดับ Decoder ที่ทำงาน:' : 'Pipeline chain:'}
+                      {tr(lang).decodersPipelineChain}
                     </span>
                     {parseResult.appliedDecoders.map((dec) => (
                       <span key={dec} className="px-2 py-0.5 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)]">
@@ -439,7 +435,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
 
                 <div>
                   <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold mb-1">
-                    {lang === 'th' ? 'Payload หลังผ่าน PII Sanitizer' : 'PII-Sanitized Payload'}
+                    {tr(lang).decodersPIISanitizedPayload}
                   </div>
                   <pre className="p-3 rounded-[3px] bg-[var(--bg-well)] border border-[var(--border-hairline)] text-xs font-tabular text-[var(--ink-primary)] whitespace-pre-wrap break-all overflow-x-auto">
                     {parseResult.sanitizedPayload}
@@ -449,7 +445,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                 {Object.keys(parseResult.extractedFields).length > 0 && (
                   <div>
                     <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold mb-1.5">
-                      {lang === 'th' ? 'ฟิลด์เพิ่มเติมที่สกัดได้ (Extracted Fields)' : 'Extracted Structured Fields'}
+                      {tr(lang).decodersExtractedStructuredFields}
                     </div>
                     <div className="overflow-x-auto border border-[var(--border-hairline)] rounded-[3px]">
                       <table className="w-full text-left border-collapse text-xs">
@@ -487,14 +483,10 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {lang === 'th'
-                    ? 'นำเข้า Raw Logs เข้าสู่ WORM Ledger & Detection Pipeline'
-                    : 'Batch Raw Log Ingestion (WORM + Rules + Risk)'}
+                  {tr(lang).decodersBatchRawLogIngestionWORMRules}
                 </h2>
                 <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                  {lang === 'th'
-                    ? '1 บรรทัดต่อ 1 เหตุการณ์ (สูงสุด 100 บรรทัด) ระบบจะถอดรหัส Mask PII ตรวจกฎ และบันทึกลง SHA-256 WORM Ledger จริง'
-                    : 'One raw event per line (up to 100 lines). Each line is decoded, PII-masked, rule-evaluated, and chained into WORM storage.'}
+                  {tr(lang).decodersOneRawEventPerLineUp}
                 </p>
               </div>
               <input
@@ -517,7 +509,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-tabular text-[var(--ink-muted)]">
                 {batchInput.split(/\r?\n/).filter((l) => l.trim()).length} / {inventory?.maxBatchSize ?? 100}{' '}
-                {lang === 'th' ? 'บรรทัด' : 'lines'}
+                {tr(lang).decodersLines}
               </span>
               <button
                 type="submit"
@@ -525,7 +517,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-[3px] text-xs font-semibold bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] cursor-pointer disabled:opacity-50"
               >
                 <UploadCloud className="w-3.5 h-3.5" />
-                <span>{ingesting ? (lang === 'th' ? 'กำลังนำเข้า...' : 'Ingesting...') : lang === 'th' ? 'นำเข้าและตรวจจับทันที' : 'Decode & Ingest Batch'}</span>
+                <span>{ingesting ? (tr(lang).decodersIngesting) : tr(lang).decodersDecodeIngestBatch}</span>
               </button>
             </div>
 
@@ -591,7 +583,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
         <div className="dispatch-surface border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {lang === 'th' ? 'รายการตัวถอดรหัสที่เปิดใช้งาน (เรียงตามลำดับ Priority)' : 'Active Decoder Chain (Ordered by Priority)'}
+              {tr(lang).decodersActiveDecoderChainOrderedByPriority}
             </h2>
             <span className="text-xs font-tabular text-[var(--ink-muted)]">
               GET /api/decoders
@@ -642,7 +634,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                     <td colSpan={5} className="py-8 text-center text-[var(--ink-muted)]">
                       <span className="inline-flex items-center gap-1.5">
                         <AlertTriangle className="w-4 h-4" />
-                        {lang === 'th' ? 'ไม่พบ Decoder ที่ลงทะเบียน' : 'No decoders registered'}
+                        {tr(lang).decodersNoDecodersRegistered}
                       </span>
                     </td>
                   </tr>
@@ -654,9 +646,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
           <div className="px-4 py-2.5 border-t border-[var(--border-hairline)] bg-[var(--bg-well)] text-[11px] text-[var(--ink-muted)] flex items-center gap-2">
             <ShieldAlert className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
             <span>
-              {lang === 'th'
-                ? 'ทุกตัวถอดรหัสใช้ Compiled Regex Timeout 100ms, จำกัดขนาด 32KB และปิด DTD/Entity Resolution เพื่อป้องกัน XXE'
-                : 'All decoders enforce 100ms regex timeout, 32KB line bounds, and prohibited DTD/XML entity resolution.'}
+              {tr(lang).decodersAllDecodersEnforce100msRegexTimeout}
             </span>
           </div>
         </div>
