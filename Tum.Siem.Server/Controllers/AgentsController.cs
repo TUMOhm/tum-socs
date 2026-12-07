@@ -159,4 +159,60 @@ public sealed class AgentsController : ControllerBase
             AgentId = agentId.Trim()
         });
     }
+
+    /// <summary>
+    /// Redeems a single-use, short-lived bootstrap token and returns an unattended Linux Bash installer script.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("install.sh")]
+    [Produces("text/x-shellscript")]
+    [ProducesResponseType(typeof(string), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public IActionResult GetLinuxInstallScript(
+        [FromQuery] string? token = null,
+        [FromHeader(Name = "X-Bootstrap-Token")] string? headerToken = null)
+    {
+        return RedeemInstallScriptInternal("linux", token ?? headerToken, "text/x-shellscript; charset=utf-8");
+    }
+
+    /// <summary>
+    /// Redeems a single-use, short-lived bootstrap token and returns an unattended Windows PowerShell installer script.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("install.ps1")]
+    [Produces("text/plain")]
+    [ProducesResponseType(typeof(string), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public IActionResult GetWindowsInstallScript(
+        [FromQuery] string? token = null,
+        [FromHeader(Name = "X-Bootstrap-Token")] string? headerToken = null)
+    {
+        return RedeemInstallScriptInternal("windows", token ?? headerToken, "text/plain; charset=utf-8");
+    }
+
+    private IActionResult RedeemInstallScriptInternal(string osPlatform, string? token, string contentType)
+    {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+            Response.Headers.Pragma = "no-cache";
+        }
+
+        string? baseUrl = Request?.Host.HasValue == true
+            ? $"{Request.Scheme}://{Request.Host}"
+            : null;
+
+        string? script = _agentFleet.RedeemInstallScript(token, osPlatform, baseUrl);
+        if (script == null)
+        {
+            return Unauthorized(new ProblemDetails
+            {
+                Title = "Invalid or Expired Bootstrap Token",
+                Detail = "The onboarding bootstrap token is missing, expired, or has already been redeemed.",
+                Status = StatusCodes.Status401Unauthorized
+            });
+        }
+
+        return Content(script, contentType);
+    }
 }

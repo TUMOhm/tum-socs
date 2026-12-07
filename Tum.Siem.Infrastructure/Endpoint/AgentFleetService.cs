@@ -27,7 +27,17 @@ public sealed class AgentFleetService : IAgentFleetService
 {
     private const string RegistryFileName = "agents_registry.json";
     private static readonly TimeSpan ActiveHeartbeatWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan BootstrapTokenTtl = TimeSpan.FromMinutes(15);
     private static readonly byte[] DummyTokenHash = new byte[32];
+
+    private sealed record BootstrapScriptEntry(
+        string AgentId,
+        string AgentGroup,
+        string? ServerBaseUrl,
+        byte[] Nonce,
+        byte[] Ciphertext,
+        byte[] Tag,
+        DateTimeOffset ExpiresAtUtc);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -60,6 +70,7 @@ public sealed class AgentFleetService : IAgentFleetService
     private readonly ITenantContext? _tenants;
     private readonly object _lock = new();
     private readonly List<PersistedAgentRecord> _agents = new();
+    private readonly Dictionary<string, BootstrapScriptEntry> _bootstrapTokens = new(StringComparer.Ordinal);
     private bool _storeLoaded;
 
     public AgentFleetService(
@@ -144,9 +155,25 @@ public sealed class AgentFleetService : IAgentFleetService
             TenantId = CallerTenant
         };
 
+        string bootstrapToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        string bootstrapHashHex = ComputeSha256Hex(bootstrapToken);
+        DateTimeOffset bootstrapExpiresAt = now.Add(BootstrapTokenTtl);
+        (byte[] nonce, byte[] ciphertext, byte[] tag) = SealBootstrapToken(bootstrapToken, plaintextToken);
+        string? normalizedBaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? null : baseUrl.Trim().TrimEnd('/');
+
         lock (_lock)
         {
             EnsureStoreLoadedNoLock();
+            PruneExpiredBootstrapTokensNoLock(now);
+            _bootstrapTokens[bootstrapHashHex] = new BootstrapScriptEntry(
+                agentId,
+                agentGroup,
+                normalizedBaseUrl,
+                nonce,
+                ciphertext,
+                tag,
+                bootstrapExpiresAt);
+
             if (_controlPlaneStore != null)
             {
                 _controlPlaneStore.UpsertAgent(ToStoreRecord(record, now));
@@ -163,9 +190,16 @@ public sealed class AgentFleetService : IAgentFleetService
             LogText.Sanitize(agentId), LogText.Sanitize(hostname), LogText.Sanitize(agentGroup), LogText.Sanitize(osPlatform));
 
         string heartbeatPath = $"/api/agents/{agentId}/heartbeat";
-        string fullEndpoint = string.IsNullOrWhiteSpace(baseUrl)
+        string fullEndpoint = normalizedBaseUrl == null
             ? heartbeatPath
-            : $"{baseUrl.TrimEnd('/')}{heartbeatPath}";
+            : $"{normalizedBaseUrl}{heartbeatPath}";
+
+        string linuxInstallUrl = normalizedBaseUrl == null
+            ? $"/api/agents/install.sh?token={bootstrapToken}"
+            : $"{normalizedBaseUrl}/api/agents/install.sh?token={bootstrapToken}";
+        string windowsInstallUrl = normalizedBaseUrl == null
+            ? $"/api/agents/install.ps1?token={bootstrapToken}"
+            : $"{normalizedBaseUrl}/api/agents/install.ps1?token={bootstrapToken}";
 
         string curlCommand =
             $"curl -X POST \"{fullEndpoint}\" -H \"Content-Type: application/json\" -H \"X-Agent-Token: {plaintextToken}\" " +
@@ -181,7 +215,10 @@ public sealed class AgentFleetService : IAgentFleetService
             EnrollmentToken = plaintextToken,
             HeartbeatEndpoint = heartbeatPath,
             CurlCommand = curlCommand,
-            PowerShellCommand = powerShellCommand
+            PowerShellCommand = powerShellCommand,
+            LinuxInstallCommand = $"curl -fsSL \"{linuxInstallUrl}\" | sudo bash",
+            WindowsInstallCommand = $"irm \"{windowsInstallUrl}\" | iex",
+            BootstrapExpiresAtUtc = bootstrapExpiresAt
         };
     }
 
@@ -475,5 +512,276 @@ public sealed class AgentFleetService : IAgentFleetService
         string json = AotJson.Serialize(_agents, JsonOptions);
         File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tempPath, _registryFilePath, overwrite: true);
+    }
+
+    public string? RedeemInstallScript(string? bootstrapToken, string osPlatform, string? serverBaseUrl = null)
+    {
+        if (string.IsNullOrWhiteSpace(bootstrapToken))
+        {
+            return null;
+        }
+
+        string trimmedToken = bootstrapToken.Trim();
+        string hashHex = ComputeSha256Hex(trimmedToken);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        BootstrapScriptEntry? entry;
+
+        lock (_lock)
+        {
+            PruneExpiredBootstrapTokensNoLock(now);
+            if (!_bootstrapTokens.Remove(hashHex, out entry))
+            {
+                return null;
+            }
+        }
+
+        if (entry.ExpiresAtUtc < now)
+        {
+            return null;
+        }
+
+        string? agentToken = UnsealBootstrapToken(trimmedToken, entry.Nonce, entry.Ciphertext, entry.Tag);
+        if (string.IsNullOrEmpty(agentToken))
+        {
+            return null;
+        }
+
+        string effectiveServerUrl = !string.IsNullOrWhiteSpace(serverBaseUrl)
+            ? serverBaseUrl.Trim().TrimEnd('/')
+            : (entry.ServerBaseUrl ?? "https://localhost:5001");
+
+        if (!Uri.TryCreate(effectiveServerUrl, UriKind.Absolute, out Uri? parsedUri) ||
+            (parsedUri.Scheme != Uri.UriSchemeHttp && parsedUri.Scheme != Uri.UriSchemeHttps))
+        {
+            effectiveServerUrl = "https://localhost:5001";
+        }
+
+        _logger.LogInformation("Redeemed single-use onboarding bootstrap script for agent '{AgentId}' (os: {Os}).",
+            LogText.Sanitize(entry.AgentId), LogText.Sanitize(osPlatform));
+
+        return string.Equals(osPlatform, "windows", StringComparison.OrdinalIgnoreCase)
+            ? RenderWindowsInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup)
+            : RenderLinuxInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup);
+    }
+
+    private void PruneExpiredBootstrapTokensNoLock(DateTimeOffset now)
+    {
+        if (_bootstrapTokens.Count == 0)
+        {
+            return;
+        }
+
+        List<string>? expiredKeys = null;
+        foreach (var kvp in _bootstrapTokens)
+        {
+            if (kvp.Value.ExpiresAtUtc < now)
+            {
+                expiredKeys ??= new List<string>();
+                expiredKeys.Add(kvp.Key);
+            }
+        }
+
+        if (expiredKeys != null)
+        {
+            foreach (string key in expiredKeys)
+            {
+                _bootstrapTokens.Remove(key);
+            }
+        }
+    }
+
+    private static byte[] DeriveBootstrapKey(string bootstrapToken)
+    {
+        return SHA256.HashData(Encoding.UTF8.GetBytes("tum-agent-bootstrap:" + bootstrapToken));
+    }
+
+    private static (byte[] Nonce, byte[] Ciphertext, byte[] Tag) SealBootstrapToken(string bootstrapToken, string plaintextAgentToken)
+    {
+        byte[] key = DeriveBootstrapKey(bootstrapToken);
+        byte[] nonce = RandomNumberGenerator.GetBytes(AesGcm.NonceByteSizes.MaxSize);
+        byte[] plaintext = Encoding.UTF8.GetBytes(plaintextAgentToken);
+        byte[] ciphertext = new byte[plaintext.Length];
+        byte[] tag = new byte[AesGcm.TagByteSizes.MaxSize];
+
+        using var aes = new AesGcm(key, AesGcm.TagByteSizes.MaxSize);
+        aes.Encrypt(nonce, plaintext, ciphertext, tag);
+        CryptographicOperations.ZeroMemory(key);
+        CryptographicOperations.ZeroMemory(plaintext);
+        return (nonce, ciphertext, tag);
+    }
+
+    private static string? UnsealBootstrapToken(string bootstrapToken, byte[] nonce, byte[] ciphertext, byte[] tag)
+    {
+        byte[] key = DeriveBootstrapKey(bootstrapToken);
+        byte[] plaintext = new byte[ciphertext.Length];
+        try
+        {
+            using var aes = new AesGcm(key, AesGcm.TagByteSizes.MaxSize);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext);
+            return Encoding.UTF8.GetString(plaintext);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static string EscapeSingleQuotedShell(string value)
+    {
+        return value.Replace("'", "'\"'\"'", StringComparison.Ordinal);
+    }
+
+    private static string EscapeSingleQuotedPowerShell(string value)
+    {
+        return value.Replace("'", "''", StringComparison.Ordinal);
+    }
+
+    private static string RenderLinuxInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup)
+    {
+        string safeUrl = EscapeSingleQuotedShell(serverUrl);
+        string safeId = EscapeSingleQuotedShell(agentId);
+        string safeToken = EscapeSingleQuotedShell(agentToken);
+        string safeGroup = EscapeSingleQuotedShell(agentGroup);
+        string configJson = JsonSerializer.Serialize(new
+        {
+            ServerUrl = serverUrl,
+            AgentId = agentId,
+            AgentToken = agentToken,
+            AgentGroup = agentGroup,
+            HeartbeatIntervalSeconds = 30
+        }, JsonOptions);
+
+        return $$"""
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            SERVER_URL='{{safeUrl}}'
+            AGENT_ID='{{safeId}}'
+            AGENT_TOKEN='{{safeToken}}'
+            AGENT_GROUP='{{safeGroup}}'
+            CONFIG_DIR='/etc/tum-siem-agent'
+            CONFIG_PATH="${CONFIG_DIR}/appsettings.json"
+            BIN_PATH='/usr/local/bin/Tum.Siem.Agent'
+            SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
+
+            if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
+              TMP_BIN="$(mktemp)"
+              curl -fsSL --proto '=https' --tlsv1.2 "${TUM_AGENT_BINARY_URL}" -o "${TMP_BIN}"
+              if [[ -n "${TUM_AGENT_SHA256:-}" ]]; then
+                echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
+              fi
+              install -m 0755 "${TMP_BIN}" "${BIN_PATH}"
+              rm -f "${TMP_BIN}"
+            fi
+
+            install -d -m 0750 "${CONFIG_DIR}"
+            cat <<'EOF' > "${CONFIG_PATH}"
+            {{configJson}}
+            EOF
+            chmod 0600 "${CONFIG_PATH}"
+
+            if command -v systemctl >/dev/null 2>&1 && [[ -x "${BIN_PATH}" ]]; then
+              cat <<EOF > "${SERVICE_PATH}"
+            [Unit]
+            Description=TUM-OpenSIEM Endpoint Agent (${AGENT_GROUP})
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            ExecStart=${BIN_PATH} --config ${CONFIG_PATH}
+            Restart=always
+            RestartSec=5
+            NoNewPrivileges=true
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+              systemctl daemon-reload
+              systemctl enable --now tum-siem-agent
+            fi
+
+            if [[ -x "${BIN_PATH}" ]]; then
+              "${BIN_PATH}" --config "${CONFIG_PATH}" --once
+            else
+              curl -fsS -X POST "${SERVER_URL}/api/agents/${AGENT_ID}/heartbeat" \
+                -H 'Content-Type: application/json' \
+                -H "X-Agent-Token: ${AGENT_TOKEN}" \
+                -d '{"osVersion":"Linux"}' >/dev/null
+            fi
+
+            echo "TUM-OpenSIEM agent '${AGENT_ID}' configured and verified."
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static string RenderWindowsInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup)
+    {
+        string safeUrl = EscapeSingleQuotedPowerShell(serverUrl);
+        string safeId = EscapeSingleQuotedPowerShell(agentId);
+        string safeToken = EscapeSingleQuotedPowerShell(agentToken);
+        string safeGroup = EscapeSingleQuotedPowerShell(agentGroup);
+        string configJson = JsonSerializer.Serialize(new
+        {
+            ServerUrl = serverUrl,
+            AgentId = agentId,
+            AgentToken = agentToken,
+            AgentGroup = agentGroup,
+            HeartbeatIntervalSeconds = 30
+        }, JsonOptions);
+
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+            $ServerUrl = '{{safeUrl}}'
+            $AgentId = '{{safeId}}'
+            $AgentToken = '{{safeToken}}'
+            $AgentGroup = '{{safeGroup}}'
+            $ConfigDir = 'C:\ProgramData\TumSiemAgent'
+            $ConfigPath = Join-Path $ConfigDir 'appsettings.json'
+            $BinDir = 'C:\Program Files\TumSiemAgent'
+            $BinPath = Join-Path $BinDir 'Tum.Siem.Agent.exe'
+
+            if ($env:TUM_AGENT_BINARY_URL) {
+                New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+                $TmpBin = Join-Path $env:TEMP ("tum-siem-agent-" + [Guid]::NewGuid().ToString("N") + ".exe")
+                Invoke-WebRequest -Uri $env:TUM_AGENT_BINARY_URL -OutFile $TmpBin -UseBasicParsing
+                if ($env:TUM_AGENT_SHA256) {
+                    $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if ($ActualHash -ne $env:TUM_AGENT_SHA256.Trim().ToLowerInvariant()) {
+                        Remove-Item -Force $TmpBin
+                        throw "SHA-256 checksum mismatch for Tum.Siem.Agent.exe"
+                    }
+                }
+                Move-Item -Force $TmpBin $BinPath
+            }
+
+            New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+            $ConfigContent = @'
+            {{configJson}}
+            '@
+            [System.IO.File]::WriteAllText($ConfigPath, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+
+            if (Test-Path $BinPath) {
+                $ServiceName = 'TumSiemAgent'
+                $Existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                if (-not $Existing) {
+                    & sc.exe create $ServiceName binPath= "`"$BinPath`" --config `"$ConfigPath`"" start= auto | Out-Null
+                }
+                & sc.exe start $ServiceName | Out-Null
+                & $BinPath --config $ConfigPath --once
+            } else {
+                $Headers = @{ 'X-Agent-Token' = $AgentToken }
+                $Body = @{ osVersion = [System.Environment]::OSVersion.VersionString } | ConvertTo-Json
+                Invoke-RestMethod -Method Post -Uri "$ServerUrl/api/agents/$AgentId/heartbeat" -Headers $Headers -ContentType 'application/json' -Body $Body | Out-Null
+            }
+
+            Write-Output "TUM-OpenSIEM agent '$AgentId' (group: $AgentGroup) configured and verified."
+            """;
     }
 }

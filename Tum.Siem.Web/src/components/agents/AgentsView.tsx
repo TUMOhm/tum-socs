@@ -719,6 +719,73 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                   </button>
                 </div>
 
+                {(enrolledResult.linuxInstallCommand || enrolledResult.windowsInstallCommand) && (
+                  <div className="space-y-2 pt-1 border-t border-[var(--border-hairline)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-dispatch)]">
+                        One-Liner Unattended Installer (Single-Use · 15m TTL)
+                      </span>
+                      {enrolledResult.bootstrapExpiresAtUtc && (
+                        <span className="text-[10px] font-tabular text-[var(--ink-muted)]">
+                          Expires {new Date(enrolledResult.bootstrapExpiresAtUtc).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      {enrolledResult.linuxInstallCommand && (
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-tabular text-[var(--ink-secondary)] inline-flex items-center gap-1.5">
+                              <Terminal className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
+                              Linux (systemd + appsettings.json)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy('linux-install', enrolledResult.linuxInstallCommand!)}
+                              className="text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === 'linux-install' ? (
+                                <Check className="w-3 h-3 text-[var(--state-verified)]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedKey === 'linux-install' ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)] overflow-x-auto whitespace-pre-wrap break-all">
+                            {enrolledResult.linuxInstallCommand}
+                          </pre>
+                        </div>
+                      )}
+                      {enrolledResult.windowsInstallCommand && (
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-tabular text-[var(--ink-secondary)] inline-flex items-center gap-1.5">
+                              <Terminal className="w-3.5 h-3.5 text-[var(--state-info)]" />
+                              Windows (Service + appsettings.json)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy('win-install', enrolledResult.windowsInstallCommand!)}
+                              className="text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === 'win-install' ? (
+                                <Check className="w-3 h-3 text-[var(--state-verified)]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedKey === 'win-install' ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)] overflow-x-auto whitespace-pre-wrap break-all">
+                            {enrolledResult.windowsInstallCommand}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex items-center justify-between gap-2">
