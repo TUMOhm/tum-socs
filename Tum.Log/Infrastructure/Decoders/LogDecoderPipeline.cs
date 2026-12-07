@@ -236,6 +236,9 @@ namespace Tum.Log.Infrastructure.Decoders
             // (and the decoded command line of an audit EXECVE record, which CommandLine selectors read).
             if (!string.Equals(innerResult.DecoderName, nameof(WindowsEventXmlDecoder), StringComparison.Ordinal) &&
                 !string.Equals(innerResult.DecoderName, nameof(OcsfAiTelemetryDecoder), StringComparison.Ordinal) &&
+                !string.Equals(innerResult.DecoderName, nameof(KubernetesAuditDecoder), StringComparison.Ordinal) &&
+                !string.Equals(innerResult.DecoderName, nameof(CefLogDecoder), StringComparison.Ordinal) &&
+                !string.Equals(innerResult.DecoderName, nameof(LeefLogDecoder), StringComparison.Ordinal) &&
                 !string.Equals(innerResult.Format, "Auditd-Execve", StringComparison.Ordinal))
             {
                 innerResult.Message = originalRawLog;
