@@ -19,8 +19,14 @@ detection:
             - 'act=block'
             - 'act=deny'
             - 'act=drop'
+    selection_threat:
+        PayloadSanitized|contains:
             - 'Intrusion'
             - 'Exploit'
-    condition: selection_format and selection_action
+    selection_severity:
+        PayloadSanitized|contains:
+            - 'sev=Error'
+            - 'sev=Critical'
+    condition: selection_format and selection_action and selection_threat and selection_severity
 falsepositives:
     - Scheduled vulnerability scanners hitting perimeter IPS rules

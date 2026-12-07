@@ -235,6 +235,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     List<(string Key, string Value)>? sanitizedUpdates = null;
                     foreach (var kvp in entry.Attributes)
                     {
+                        if (IsSensitiveAttributeKey(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
+                        {
+                            sanitizedUpdates ??= new List<(string Key, string Value)>();
+                            sanitizedUpdates.Add((kvp.Key, "[REDACTED]"));
+                            entry.PiiRedactedCount++;
+                            inboundPiiFound = true;
+                            continue;
+                        }
+
                         var (sanitizedValue, attributeDetections) = _piiSanitizer.SanitizeText(kvp.Value);
                         if (attributeDetections.Count > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
                         {
@@ -392,6 +401,20 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
             return filtered.AsReadOnly();
+        }
+
+        private static bool IsSensitiveAttributeKey(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return false;
+            }
+
+            int lastDot = key.LastIndexOf('.');
+            string leaf = (lastDot >= 0 ? key.Substring(lastDot + 1) : key).Trim().ToLowerInvariant();
+            return leaf is "password" or "passwd" or "secret" or "apikey" or "api_key"
+                or "token" or "access_token" or "refresh_token" or "private_key"
+                or "privatekey" or "client_secret" or "authorization";
         }
     }
 }

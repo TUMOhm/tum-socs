@@ -96,27 +96,27 @@ namespace Tum.Log.Infrastructure.Decoders
                 }
             }
 
-            string? srcIp = GetFirst(fields, "src", "srcIP", "identSrc");
-            string? dstIp = GetFirst(fields, "dst", "dstIP", "identDst");
-            int? srcPort = ParsePort(GetFirst(fields, "srcPort"));
-            int? dstPort = ParsePort(GetFirst(fields, "dstPort"));
-            string? proto = GetFirst(fields, "proto");
-            string? action = GetFirst(fields, "action", "act");
-            string? user = GetFirst(fields, "usrName", "srcUser", "dstUser");
-            string? host = GetFirst(fields, "identHostName", "devName");
-            string? rawSev = GetFirst(fields, "sev", "severity");
-            string? msg = GetFirst(fields, "msg", "cat");
+            string? srcIp = DecoderFieldHelpers.GetFirst(fields, "src", "srcIP", "identSrc");
+            string? dstIp = DecoderFieldHelpers.GetFirst(fields, "dst", "dstIP", "identDst");
+            int? srcPort = DecoderFieldHelpers.ParsePort(DecoderFieldHelpers.GetFirst(fields, "srcPort"));
+            int? dstPort = DecoderFieldHelpers.ParsePort(DecoderFieldHelpers.GetFirst(fields, "dstPort"));
+            string? proto = DecoderFieldHelpers.GetFirst(fields, "proto");
+            string? action = DecoderFieldHelpers.GetFirst(fields, "action", "act");
+            string? user = DecoderFieldHelpers.GetFirst(fields, "usrName", "srcUser", "dstUser");
+            string? host = DecoderFieldHelpers.GetFirst(fields, "identHostName", "devName");
+            string? rawSev = DecoderFieldHelpers.GetFirst(fields, "sev", "severity");
+            string? msg = DecoderFieldHelpers.GetFirst(fields, "msg", "cat");
 
             if (!string.IsNullOrEmpty(srcIp)) fields["src_ip"] = srcIp;
             if (!string.IsNullOrEmpty(dstIp)) fields["dst_ip"] = dstIp;
             if (!string.IsNullOrEmpty(action)) fields["action"] = action;
 
-            string severity = MapLeefSeverity(rawSev);
-            (string eventName, LogCategory category) = ClassifyLeefEvent(action, severity);
+            string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawSev);
+            (string eventName, LogCategory category) = DecoderFieldHelpers.ClassifyActionEvent("LEEF", action, severity);
 
             string summary = !string.IsNullOrEmpty(msg)
-                ? $"leef_product={product} leef_event={eventId} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
-                : $"leef_product={product} leef_event={eventId} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
+                ? $"leef_product={product} leef_event={eventId} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
+                : $"leef_product={product} leef_event={eventId} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
 
             result = new DecodedLogResult
             {
@@ -146,6 +146,11 @@ namespace Tum.Log.Infrastructure.Decoders
 
         private static char ResolveLeef2Delimiter(string rawDelimiter)
         {
+            if (rawDelimiter == " ")
+            {
+                return ' ';
+            }
+
             string d = rawDelimiter.Trim();
             if (d.Length == 1)
             {
@@ -157,8 +162,18 @@ namespace Tum.Log.Infrastructure.Decoders
                 return '\t';
             }
 
-            if (d.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
-                int.TryParse(d.AsSpan(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hexCode) &&
+            ReadOnlySpan<char> hexSpan = ReadOnlySpan<char>.Empty;
+            if (d.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                hexSpan = d.AsSpan(2);
+            }
+            else if (d.StartsWith("x", StringComparison.OrdinalIgnoreCase))
+            {
+                hexSpan = d.AsSpan(1);
+            }
+
+            if (!hexSpan.IsEmpty &&
+                int.TryParse(hexSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int hexCode) &&
                 hexCode is > 0 and <= 127)
             {
                 return (char)hexCode;
@@ -166,70 +181,5 @@ namespace Tum.Log.Infrastructure.Decoders
 
             return '\t';
         }
-
-        private static string MapLeefSeverity(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                return "Information";
-            }
-
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
-            {
-                return num switch
-                {
-                    >= 9 => "Critical",
-                    >= 7 => "Error",
-                    >= 4 => "Warning",
-                    _ => "Information"
-                };
-            }
-
-            return raw.Trim().ToLowerInvariant() switch
-            {
-                "critical" => "Critical",
-                "high" or "error" => "Error",
-                "medium" or "warning" or "warn" => "Warning",
-                _ => "Information"
-            };
-        }
-
-        private static (string EventName, LogCategory Category) ClassifyLeefEvent(string? action, string severity)
-        {
-            if (!string.IsNullOrWhiteSpace(action))
-            {
-                string act = action.Trim().ToLowerInvariant();
-                if (act is "block" or "blocked" or "deny" or "denied" or "drop" or "dropped")
-                {
-                    return ("LEEF.ACTION.BLOCK", LogCategory.SecurityThreat);
-                }
-
-                if (act is "allow" or "allowed" or "permit" or "pass")
-                {
-                    return ("LEEF.ACTION.ALLOW", LogCategory.AuditTrail);
-                }
-            }
-
-            return severity is "Critical" or "Error"
-                ? ("LEEF.SECURITY.ALERT", LogCategory.SecurityThreat)
-                : ("LEEF.EVENT", LogCategory.AuditTrail);
-        }
-
-        private static string? GetFirst(Dictionary<string, string> fields, params string[] keys)
-        {
-            foreach (string key in keys)
-            {
-                if (fields.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val))
-                {
-                    return val;
-                }
-            }
-            return null;
-        }
-
-        private static int? ParsePort(string? raw) =>
-            int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) && p is >= 0 and <= 65535
-                ? p
-                : null;
     }
 }

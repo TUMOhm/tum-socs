@@ -62,6 +62,8 @@ namespace Tum.Log.Infrastructure.Decoders
                 }
 
                 JsonElement root = doc.RootElement;
+                string apiVersion = GetString(root, "apiVersion") ?? string.Empty;
+                string kind = GetString(root, "kind") ?? string.Empty;
                 string verb = GetString(root, "verb") ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(verb))
                 {
@@ -71,6 +73,13 @@ namespace Tum.Log.Infrastructure.Decoders
                 string stage = GetString(root, "stage") ?? string.Empty;
                 string auditId = GetString(root, "auditID") ?? string.Empty;
                 string requestUri = GetString(root, "requestURI") ?? string.Empty;
+                bool hasAuditApiVersion = apiVersion.Contains("audit.k8s.io", StringComparison.OrdinalIgnoreCase);
+                bool hasAuditMetadata = !string.IsNullOrEmpty(auditId) || !string.IsNullOrEmpty(stage) || !string.IsNullOrEmpty(requestUri);
+                bool hasAuditObjectRef = root.TryGetProperty("objectRef", out JsonElement auditObjCheck) && auditObjCheck.ValueKind == JsonValueKind.Object;
+                if (!hasAuditApiVersion && !(string.Equals(kind, "Event", StringComparison.Ordinal) && hasAuditObjectRef && hasAuditMetadata))
+                {
+                    return false;
+                }
                 string? username = null;
                 if (root.TryGetProperty("user", out JsonElement userEl) && userEl.ValueKind == JsonValueKind.Object)
                 {
@@ -107,7 +116,9 @@ namespace Tum.Log.Infrastructure.Decoders
 
                 int? statusCode = null;
                 if (root.TryGetProperty("responseStatus", out JsonElement statusEl) && statusEl.ValueKind == JsonValueKind.Object &&
-                    statusEl.TryGetProperty("code", out JsonElement codeEl) && codeEl.TryGetInt32(out int code))
+                    statusEl.TryGetProperty("code", out JsonElement codeEl) &&
+                    codeEl.ValueKind == JsonValueKind.Number &&
+                    codeEl.TryGetInt32(out int code))
                 {
                     statusCode = code;
                 }
@@ -177,8 +188,13 @@ namespace Tum.Log.Infrastructure.Decoders
                 return ("K8S.AUDIT.SECRET_ACCESS", LogCategory.AuditTrail, sev);
             }
 
-            if (string.Equals(resource, "clusterrolebindings", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(resource, "rolebindings", StringComparison.OrdinalIgnoreCase))
+            if ((string.Equals(resource, "clusterrolebindings", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(resource, "rolebindings", StringComparison.OrdinalIgnoreCase)) &&
+                (string.Equals(verb, "create", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(verb, "update", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(verb, "patch", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(verb, "delete", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(verb, "deletecollection", StringComparison.OrdinalIgnoreCase)))
             {
                 return ("K8S.AUDIT.RBAC_CHANGE", LogCategory.SecurityThreat, "Warning");
             }

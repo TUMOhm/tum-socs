@@ -232,14 +232,20 @@ namespace Tum.Log.Infrastructure.Decoders
             innerResult.ExtractedFields["envelope_format"] = syslogResult.Format;
             innerResult.RawLog = originalRawLog;
 
-            // Keep the structured summary of the XML and OCSF-AI decoders (rules match on it); otherwise preserve full raw log context
-            // (and the decoded command line of an audit EXECVE record, which CommandLine selectors read).
-            if (!string.Equals(innerResult.DecoderName, nameof(WindowsEventXmlDecoder), StringComparison.Ordinal) &&
-                !string.Equals(innerResult.DecoderName, nameof(OcsfAiTelemetryDecoder), StringComparison.Ordinal) &&
-                !string.Equals(innerResult.DecoderName, nameof(KubernetesAuditDecoder), StringComparison.Ordinal) &&
-                !string.Equals(innerResult.DecoderName, nameof(CefLogDecoder), StringComparison.Ordinal) &&
-                !string.Equals(innerResult.DecoderName, nameof(LeefLogDecoder), StringComparison.Ordinal) &&
-                !string.Equals(innerResult.Format, "Auditd-Execve", StringComparison.Ordinal))
+            // Keep the structured summary of the XML and OCSF-AI decoders (rules match on it);
+            // for CEF/LEEF/K8s, retain both the structured summary and original raw payload in Message
+            // so PayloadSanitized-based Sigma rules can match either representation.
+            if (string.Equals(innerResult.DecoderName, nameof(KubernetesAuditDecoder), StringComparison.Ordinal) ||
+                string.Equals(innerResult.DecoderName, nameof(CefLogDecoder), StringComparison.Ordinal) ||
+                string.Equals(innerResult.DecoderName, nameof(LeefLogDecoder), StringComparison.Ordinal))
+            {
+                innerResult.Message = string.IsNullOrWhiteSpace(innerResult.Message)
+                    ? originalRawLog
+                    : $"{innerResult.Message} {originalRawLog}";
+            }
+            else if (!string.Equals(innerResult.DecoderName, nameof(WindowsEventXmlDecoder), StringComparison.Ordinal) &&
+                     !string.Equals(innerResult.DecoderName, nameof(OcsfAiTelemetryDecoder), StringComparison.Ordinal) &&
+                     !string.Equals(innerResult.Format, "Auditd-Execve", StringComparison.Ordinal))
             {
                 innerResult.Message = originalRawLog;
             }

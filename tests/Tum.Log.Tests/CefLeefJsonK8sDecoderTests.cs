@@ -154,6 +154,105 @@ public sealed class CefLeefJsonK8sDecoderTests
         DecodedLogResult k8sReadOnly = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"get","user":{"username":"kubelet"},"sourceIPs":["10.0.0.2"],"objectRef":{"resource":"pods","namespace":"default","name":"api-1"},"responseStatus":{"code":200}}""");
         var k8sReadOnlyMatches = engine.Evaluate(k8sReadOnly.ToTumLogEntry("k8s"));
         Assert.DoesNotContain(k8sReadOnlyMatches, m => m.RuleTitle.Contains("Kubernetes Audit", StringComparison.OrdinalIgnoreCase));
+
+        // 3. Independent CEF/LEEF boundary & false-positive checks
+        DecodedLogResult cefBlockNoThreat = _pipeline.Decode("CEF:0|PaloAlto|PAN-OS|11.0|TRAFFIC|Port Scan|9|src=192.0.2.10 dst=10.0.0.1 act=block");
+        Assert.DoesNotContain(engine.Evaluate(cefBlockNoThreat.ToTumLogEntry("cef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult cefThreatAllow = _pipeline.Decode("CEF:0|PaloAlto|PAN-OS|11.0|THREAT|Exploit|9|src=192.0.2.10 dst=10.0.0.1 act=allow");
+        Assert.DoesNotContain(engine.Evaluate(cefThreatAllow.ToTumLogEntry("cef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult cefLowSev = _pipeline.Decode("CEF:0|PaloAlto|PAN-OS|11.0|THREAT|Exploit|4|src=192.0.2.10 dst=10.0.0.1 act=block");
+        Assert.DoesNotContain(engine.Evaluate(cefLowSev.ToTumLogEntry("cef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult leefPositive = _pipeline.Decode("LEEF:1.0|Fortinet|FortiGate|7.4|IPS_ALERT|src=203.0.113.9\tdst=10.0.0.8\taction=drop\tsev=8\tmsg=Intrusion blocked");
+        Assert.Contains(engine.Evaluate(leefPositive.ToTumLogEntry("leef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+
+        // 4. Syslog-wrapped CEF retains both structured summary and original payload for Sigma rules
+        DecodedLogResult syslogCef = _pipeline.Decode("<134>Dec  7 10:00:00 fw-01 pan-os: CEF:0|PaloAlto|PAN-OS|11.0|THREAT|Exploit|9|src=192.0.2.10 dst=10.0.0.1 act=block");
+        Assert.True(syslogCef.Success);
+        Assert.Contains("cef_product=PAN-OS", syslogCef.Message);
+        Assert.Contains("CEF:0|PaloAlto", syslogCef.Message);
+        Assert.Contains(engine.Evaluate(syslogCef.ToTumLogEntry("syslog-cef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+
+        // 5. K8s verb-boundary, attach, and RBAC mutation checks
+        DecodedLogResult k8sGetExec = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"get","user":{"username":"sre"},"objectRef":{"resource":"pods","namespace":"default","name":"api-1","subresource":"exec"}}""");
+        Assert.Contains(engine.Evaluate(k8sGetExec.ToTumLogEntry("k8s")), m => m.RuleTitle.Contains("Kubernetes Audit", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult k8sGetAttach = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"get","user":{"username":"sre"},"objectRef":{"resource":"pods","namespace":"default","name":"api-1","subresource":"attach"}}""");
+        Assert.Contains(engine.Evaluate(k8sGetAttach.ToTumLogEntry("k8s")), m => m.RuleTitle.Contains("Kubernetes Audit", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult k8sRbacPatch = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"patch","user":{"username":"admin"},"objectRef":{"resource":"clusterrolebindings","name":"cluster-admin"}}""");
+        Assert.Equal("K8S.AUDIT.RBAC_CHANGE", k8sRbacPatch.EventName);
+        Assert.Contains(engine.Evaluate(k8sRbacPatch.ToTumLogEntry("k8s")), m => m.RuleTitle.Contains("Kubernetes Audit", StringComparison.OrdinalIgnoreCase));
+
+        DecodedLogResult k8sRbacRead = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"list","user":{"username":"viewer"},"objectRef":{"resource":"clusterrolebindings"}}""");
+        Assert.NotEqual("K8S.AUDIT.RBAC_CHANGE", k8sRbacRead.EventName);
+        Assert.DoesNotContain(engine.Evaluate(k8sRbacRead.ToTumLogEntry("k8s")), m => m.RuleTitle.Contains("Kubernetes Audit", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void LeefAndK8sEdgeCases_DelimitersIdentityAndNonNumericStatus_AreHandledSafely()
+    {
+        // Space delimiter & x-prefixed hex delimiter in LEEF 2.0
+        DecodedLogResult spaceDelim = _pipeline.Decode("LEEF:2.0|Vendor|Prod|1.0|EV| |src=192.0.2.1 dst=10.0.0.1 sev=high");
+        Assert.True(spaceDelim.Success);
+        Assert.Equal("192.0.2.1", spaceDelim.ClientIp);
+        Assert.Equal("Error", spaceDelim.Severity);
+
+        DecodedLogResult xHexDelim = _pipeline.Decode("LEEF:2.0|Vendor|Prod|1.0|EV|x09|src=192.0.2.2\tdst=10.0.0.2\tsev=critical");
+        Assert.True(xHexDelim.Success);
+        Assert.Equal("192.0.2.2", xHexDelim.ClientIp);
+        Assert.Equal("Critical", xHexDelim.Severity);
+
+        // Non-Kubernetes application JSON with verb+objectRef must fall through to GenericJsonDecoder
+        DecodedLogResult appJson = _pipeline.Decode("""{"verb":"create","objectRef":{"id":"123"},"message":"order created"}""");
+        Assert.True(appJson.Success);
+        Assert.Equal(nameof(GenericJsonDecoder), appJson.DecoderName);
+
+        // Non-numeric responseStatus.code must not throw
+        DecodedLogResult badCode = _pipeline.Decode("""{"kind":"Event","apiVersion":"audit.k8s.io/v1","verb":"get","objectRef":{"resource":"secrets"},"responseStatus":{"code":"403"}}""");
+        Assert.True(badCode.Success);
+        Assert.Equal("K8S.AUDIT.SECRET_ACCESS", badCode.EventName);
+        Assert.False(badCode.ExtractedFields.ContainsKey("http_status"));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task GenericJsonDecoder_WithTumLogEngine_RedactsSensitiveAttributeKeys()
+    {
+        const string jsonWithSecret = """{"timestamp":"2026-12-07T10:00:00Z","level":"info","service":"auth-api","password":"super-secret-value","auth":{"apiKey":"key-98765"}}""";
+        DecodedLogResult decoded = _pipeline.Decode(jsonWithSecret);
+        Assert.True(decoded.Success);
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"tum-json-secret-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var options = new TumLogOptions
+            {
+                StorageDirectory = tempDir,
+                EnableThreatDetection = false
+            };
+            var storage = new TamperProofLogChain(options);
+            var sanitizer = new TumPiiSanitizer();
+            var engine = new TumLogEngine(
+                sanitizer,
+                new TumThreatDetector(),
+                new OutboundLeakDetector(sanitizer, options),
+                storage,
+                new LogSinkDispatcher(options, storage),
+                new EndpointRegistry(),
+                options);
+
+            TumLogEntry entry = await engine.LogAsync(decoded.ToTumLogEntry("json-secret-test"));
+            Assert.NotNull(entry.Attributes);
+            Assert.Equal("[REDACTED]", entry.Attributes!["password"]);
+            Assert.Equal("[REDACTED]", entry.Attributes["auth.apiKey"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
     }
 
     private static string FindRepoRoot()

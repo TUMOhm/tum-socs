@@ -65,21 +65,21 @@ namespace Tum.Log.Infrastructure.Decoders
                     return false;
                 }
 
-                string? message = GetFirst(fields, "message", "msg", "log", "summary");
-                string? rawLevel = GetFirst(fields, "level", "severity", "log.level", "status");
-                string? eventName = GetFirst(fields, "event", "event_name", "eventType", "action");
-                string? host = GetFirst(fields, "host", "hostname", "host.name", "node");
-                string? app = GetFirst(fields, "service", "app", "application", "logger", "program");
-                string? srcIp = GetFirst(fields, "src_ip", "source_ip", "sourceIp", "client_ip", "clientIp", "remote_addr", "src");
-                string? dstIp = GetFirst(fields, "dst_ip", "dest_ip", "destinationIp", "dst");
-                string? user = GetFirst(fields, "user", "username", "user.name", "actor");
-                string? tsRaw = GetFirst(fields, "timestamp", "@timestamp", "ts", "time", "created_at");
-                string? action = GetFirst(fields, "action", "outcome", "verb");
+                string? message = DecoderFieldHelpers.GetFirst(fields, "message", "msg", "log", "summary");
+                string? rawLevel = DecoderFieldHelpers.GetFirst(fields, "level", "severity", "log.level", "status");
+                string? eventName = DecoderFieldHelpers.GetFirst(fields, "event", "event_name", "eventType", "action");
+                string? host = DecoderFieldHelpers.GetFirst(fields, "host", "hostname", "host.name", "node");
+                string? app = DecoderFieldHelpers.GetFirst(fields, "service", "app", "application", "logger", "program");
+                string? srcIp = DecoderFieldHelpers.GetFirst(fields, "src_ip", "source_ip", "sourceIp", "client_ip", "clientIp", "remote_addr", "src");
+                string? dstIp = DecoderFieldHelpers.GetFirst(fields, "dst_ip", "dest_ip", "destinationIp", "dst");
+                string? user = DecoderFieldHelpers.GetFirst(fields, "user", "username", "user.name", "actor");
+                string? tsRaw = DecoderFieldHelpers.GetFirst(fields, "timestamp", "@timestamp", "ts", "time", "created_at");
+                string? action = DecoderFieldHelpers.GetFirst(fields, "action", "outcome", "verb");
 
                 if (!string.IsNullOrEmpty(srcIp)) fields["src_ip"] = srcIp;
                 if (!string.IsNullOrEmpty(dstIp)) fields["dst_ip"] = dstIp;
 
-                string severity = NormalizeSeverity(rawLevel);
+                string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawLevel);
                 string normalizedEvent = !string.IsNullOrWhiteSpace(eventName)
                     ? eventName.Trim().ToUpperInvariant().Replace(' ', '_')
                     : (severity is "Error" or "Critical" ? "JSON.ERROR" : "JSON.EVENT");
@@ -156,36 +156,6 @@ namespace Tum.Log.Infrastructure.Decoders
                         break;
                 }
             }
-        }
-
-        private static string NormalizeSeverity(string? raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                return "Information";
-            }
-
-            return raw.Trim().ToLowerInvariant() switch
-            {
-                "critical" or "fatal" or "emerg" or "alert" => "Critical",
-                "error" or "err" or "high" => "Error",
-                "warn" or "warning" or "medium" => "Warning",
-                "debug" => "Debug",
-                "trace" => "Trace",
-                _ => "Information"
-            };
-        }
-
-        private static string? GetFirst(Dictionary<string, string> fields, params string[] keys)
-        {
-            foreach (string key in keys)
-            {
-                if (fields.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val))
-                {
-                    return val;
-                }
-            }
-            return null;
         }
     }
 }

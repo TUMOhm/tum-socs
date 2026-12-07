@@ -70,26 +70,26 @@ namespace Tum.Log.Infrastructure.Decoders
                 ["cef_severity"] = rawSeverity
             };
 
-            string? srcIp = GetFirst(fields, "src", "sourceAddress", "c6a2");
-            string? dstIp = GetFirst(fields, "dst", "destinationAddress", "c6a3");
-            int? srcPort = ParsePort(GetFirst(fields, "spt"));
-            int? dstPort = ParsePort(GetFirst(fields, "dpt"));
-            string? proto = GetFirst(fields, "proto");
-            string? action = GetFirst(fields, "act", "deviceAction");
-            string? user = GetFirst(fields, "suser", "duser", "suid", "duid");
-            string? host = GetFirst(fields, "dvchost", "shost", "dhost");
-            string? msg = GetFirst(fields, "msg");
+            string? srcIp = DecoderFieldHelpers.GetFirst(fields, "src", "sourceAddress", "c6a2");
+            string? dstIp = DecoderFieldHelpers.GetFirst(fields, "dst", "destinationAddress", "c6a3");
+            int? srcPort = DecoderFieldHelpers.ParsePort(DecoderFieldHelpers.GetFirst(fields, "spt"));
+            int? dstPort = DecoderFieldHelpers.ParsePort(DecoderFieldHelpers.GetFirst(fields, "dpt"));
+            string? proto = DecoderFieldHelpers.GetFirst(fields, "proto");
+            string? action = DecoderFieldHelpers.GetFirst(fields, "act", "deviceAction");
+            string? user = DecoderFieldHelpers.GetFirst(fields, "suser", "duser", "suid", "duid");
+            string? host = DecoderFieldHelpers.GetFirst(fields, "dvchost", "shost", "dhost");
+            string? msg = DecoderFieldHelpers.GetFirst(fields, "msg");
 
             if (!string.IsNullOrEmpty(srcIp)) fields["src_ip"] = srcIp;
             if (!string.IsNullOrEmpty(dstIp)) fields["dst_ip"] = dstIp;
             if (!string.IsNullOrEmpty(action)) fields["action"] = action;
 
-            string severity = MapCefSeverity(rawSeverity);
-            (string normalizedEvent, LogCategory category) = ClassifyCefEvent(action, severity);
+            string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawSeverity);
+            (string normalizedEvent, LogCategory category) = DecoderFieldHelpers.ClassifyActionEvent("CEF", action, severity);
 
             string summary = !string.IsNullOrEmpty(msg)
-                ? $"cef_product={product} cef_name={eventNameHeader} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
-                : $"cef_product={product} cef_name={eventNameHeader} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
+                ? $"cef_product={product} cef_name={eventNameHeader} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
+                : $"cef_product={product} cef_name={eventNameHeader} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
 
             result = new DecodedLogResult
             {
@@ -237,64 +237,5 @@ namespace Tum.Log.Infrastructure.Decoders
             return sb.ToString();
         }
 
-        private static string MapCefSeverity(string raw)
-        {
-            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
-            {
-                return num switch
-                {
-                    >= 9 => "Critical",
-                    >= 7 => "Error",
-                    >= 4 => "Warning",
-                    _ => "Information"
-                };
-            }
-
-            return raw.Trim().ToLowerInvariant() switch
-            {
-                "very-high" or "critical" => "Critical",
-                "high" => "Error",
-                "medium" => "Warning",
-                _ => "Information"
-            };
-        }
-
-        private static (string EventName, LogCategory Category) ClassifyCefEvent(string? action, string severity)
-        {
-            if (!string.IsNullOrWhiteSpace(action))
-            {
-                string act = action.Trim().ToLowerInvariant();
-                if (act is "block" or "blocked" or "deny" or "denied" or "drop" or "dropped" or "quarantine")
-                {
-                    return ("CEF.ACTION.BLOCK", LogCategory.SecurityThreat);
-                }
-
-                if (act is "allow" or "allowed" or "permit" or "pass")
-                {
-                    return ("CEF.ACTION.ALLOW", LogCategory.AuditTrail);
-                }
-            }
-
-            return severity is "Critical" or "Error"
-                ? ("CEF.SECURITY.ALERT", LogCategory.SecurityThreat)
-                : ("CEF.EVENT", LogCategory.AuditTrail);
-        }
-
-        private static string? GetFirst(Dictionary<string, string> fields, params string[] keys)
-        {
-            foreach (string key in keys)
-            {
-                if (fields.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val))
-                {
-                    return val;
-                }
-            }
-            return null;
-        }
-
-        private static int? ParsePort(string? raw) =>
-            int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) && p is >= 0 and <= 65535
-                ? p
-                : null;
     }
 }
