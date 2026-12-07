@@ -279,9 +279,9 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            await _cts.CancelAsync().ConfigureAwait(false);
             _channel.Writer.TryComplete();
-            try { await _workerTask.ConfigureAwait(false); } catch { }
+            await _cts.CancelAsync().ConfigureAwait(false);
+            try { await _workerTask.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
             _cts.Dispose();
             GC.SuppressFinalize(this);
         }
