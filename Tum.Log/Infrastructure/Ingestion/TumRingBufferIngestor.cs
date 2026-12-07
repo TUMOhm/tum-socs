@@ -88,7 +88,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
             };
 
             _channel = Channel.CreateBounded<TumLogEntry>(channelOptions);
-            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token));
+            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token), CancellationToken.None);
         }
 
         /// <inheritdoc />
