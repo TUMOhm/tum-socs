@@ -416,7 +416,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
             @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)\s*=\s*)[^\s\t;|]+",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
+            TimeSpan.FromMilliseconds(200));
 
         private static string RedactSensitiveKvInPayload(string text, out int count)
         {
