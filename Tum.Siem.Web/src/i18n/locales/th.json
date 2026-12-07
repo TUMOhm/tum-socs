@@ -415,6 +415,7 @@
   "attackGraphLayout": "รูปแบบกราฟ",
   "attackGraphKillChain": "ลำดับการโจมตี",
   "attackGraphRadial": "วงกลม",
+  "attackGraphThreatMap": "แผนที่โจมตี",
   "attackGraphNodeTypes": "ประเภทโหนด",
   "attackGraphMinRisk": "ความเสี่ยงขั้นต่ำ",
   "attackGraphFindNode": "ค้นหาโหนด",

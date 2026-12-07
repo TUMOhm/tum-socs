@@ -12,6 +12,7 @@ using Tum.Log;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Siem.Application.Ports.Audit;
+using Tum.Siem.Application.Ports.Dashboard;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Application.Ports.Identity;
@@ -21,6 +22,7 @@ using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Application.Ports.System;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Audit;
+using Tum.Siem.Infrastructure.Dashboard;
 using Tum.Siem.Infrastructure.Detection;
 using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
@@ -505,6 +507,8 @@ public static class DependencyInjection
         }
 
         // Open-Core extension port defaults (downstream hosts may override via DI before or after).
+        services.Configure<GeoIpOptions>(configuration.GetSection(GeoIpOptions.SectionName));
+        services.TryAddSingleton<IGeoIpLookupPort, MaxMindGeoIpLookupAdapter>();
         services.TryAddSingleton<ISystemCapabilitiesProvider, OssSystemCapabilitiesProvider>();
         services.TryAddSingleton<IRetentionFreezePolicy, AllowAllRetentionFreezePolicy>();
         services.TryAddSingleton<IStoragePolicyProvider, OssStoragePolicyProvider>();

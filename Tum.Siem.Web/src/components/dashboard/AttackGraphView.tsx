@@ -6,6 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { AttackGraphData, AttackGraphNode } from '../../types/siem';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
+import { ThreatMapView } from './ThreatMapView';
 import {
   COLUMN_ORDER,
   RISK_ORDER,
@@ -67,6 +68,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [mode, setMode] = useState<GraphLayoutMode>('killchain');
+  const [showThreatMap, setShowThreatMap] = useState(false);
   const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(new Set());
   const [minRisk, setMinRisk] = useState('Low');
   const [search, setSearch] = useState('');
@@ -165,7 +167,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
-  }, [hasGraph]);
+  }, [hasGraph, showThreatMap]);
 
   /** Screen pixels to SVG units, so a drag moves the graph exactly under the pointer. */
   const unitsPerPixel = () => {
@@ -245,14 +247,28 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               <button
                 key={m}
                 type="button"
-                aria-pressed={mode === m}
-                onClick={() => changeMode(m)}
-                className={`px-2 py-0.5 cursor-pointer ${mode === m ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
+                aria-pressed={!showThreatMap && mode === m}
+                onClick={() => {
+                  setShowThreatMap(false);
+                  changeMode(m);
+                }}
+                className={`px-2 py-0.5 cursor-pointer ${!showThreatMap && mode === m ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
               >
                 {m === 'killchain' ? (tr(lang).attackGraphKillChain) : tr(lang).attackGraphRadial}
               </button>
             ))}
+            <button
+              type="button"
+              aria-pressed={showThreatMap}
+              onClick={() => setShowThreatMap(true)}
+              className={`px-2 py-0.5 cursor-pointer ${showThreatMap ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
+            >
+              {tr(lang).attackGraphThreatMap}
+            </button>
           </div>
+
+          {!showThreatMap && (
+            <>
 
           <div className="flex flex-wrap gap-1" role="group" aria-label={tr(lang).attackGraphNodeTypes}>
             {types.map((type) => (
@@ -312,11 +328,17 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           </div>
+            </>
+          )}
         </div>
       )}
 
       <div className="flex-1 relative overflow-hidden bg-[var(--bg-well)]">
-        {allNodes.length === 0 ? (
+        {showThreatMap ? (
+          <div className="h-full overflow-auto p-3">
+            <ThreatMapView data={data} lang={lang} compact={compact} />
+          </div>
+        ) : allNodes.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6">
             <p className="text-sm font-medium text-[var(--ink-secondary)]">
               {tr(lang).attackGraphNoCorrelatedAttackGraphYet}
