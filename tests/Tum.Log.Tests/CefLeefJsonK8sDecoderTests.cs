@@ -168,6 +168,13 @@ public sealed class CefLeefJsonK8sDecoderTests
         DecodedLogResult leefPositive = _pipeline.Decode("LEEF:1.0|Fortinet|FortiGate|7.4|IPS_ALERT|src=203.0.113.9\tdst=10.0.0.8\taction=drop\tsev=8\tmsg=Intrusion blocked");
         Assert.Contains(engine.Evaluate(leefPositive.ToTumLogEntry("leef")), m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
 
+        // Direct CEF/LEEF input preserves original extension/body text alongside structured summary
+        DecodedLogResult cefTraversal = _pipeline.Decode("CEF:0|PaloAlto|PAN-OS|11.0|THREAT|Exploit|9|src=192.0.2.10 dst=10.0.0.1 act=block request=/api/v1/../../../etc/passwd");
+        Assert.Contains("../../../etc/passwd", cefTraversal.Message);
+        var traversalMatches = engine.Evaluate(cefTraversal.ToTumLogEntry("cef"));
+        Assert.Contains(traversalMatches, m => m.RuleTitle.Contains("CEF or LEEF", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(traversalMatches, m => m.RuleTitle.Contains("Path Traversal", StringComparison.OrdinalIgnoreCase));
+
         // 4. Syslog-wrapped CEF retains both structured summary and original payload for Sigma rules
         DecodedLogResult syslogCef = _pipeline.Decode("<134>Dec  7 10:00:00 fw-01 pan-os: CEF:0|PaloAlto|PAN-OS|11.0|THREAT|Exploit|9|src=192.0.2.10 dst=10.0.0.1 act=block");
         Assert.True(syslogCef.Success);

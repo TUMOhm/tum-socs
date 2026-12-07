@@ -117,6 +117,10 @@ namespace Tum.Log.Infrastructure.Decoders
             string summary = !string.IsNullOrEmpty(msg)
                 ? $"leef_product={product} leef_event={eventId} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
                 : $"leef_product={product} leef_event={eventId} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
+            if (!string.IsNullOrWhiteSpace(body))
+            {
+                summary = $"{summary} | {body}";
+            }
 
             result = new DecodedLogResult
             {

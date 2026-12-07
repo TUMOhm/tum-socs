@@ -90,6 +90,10 @@ namespace Tum.Log.Infrastructure.Decoders
             string summary = !string.IsNullOrEmpty(msg)
                 ? $"cef_product={product} cef_name={eventNameHeader} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"} msg={msg}"
                 : $"cef_product={product} cef_name={eventNameHeader} sev={severity} act={action ?? "-"} src={srcIp ?? "-"} dst={dstIp ?? "-"}";
+            if (!string.IsNullOrWhiteSpace(extension))
+            {
+                summary = $"{summary} | {extension}";
+            }
 
             result = new DecodedLogResult
             {

@@ -235,7 +235,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     List<(string Key, string Value)>? sanitizedUpdates = null;
                     foreach (var kvp in entry.Attributes)
                     {
-                        if (IsSensitiveAttributeKey(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
+                        if (_options.MaskSecretsAndPasswords && IsSensitiveAttributeKey(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
                         {
                             sanitizedUpdates ??= new List<(string Key, string Value)>();
                             sanitizedUpdates.Add((kvp.Key, "[REDACTED]"));
