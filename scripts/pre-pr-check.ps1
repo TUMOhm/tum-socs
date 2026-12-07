@@ -1,0 +1,88 @@
+<#
+.SYNOPSIS
+    Local Pre-PR Quality & CI Parity Gate for TUM-OpenSIEM.
+.DESCRIPTION
+    Mirrors GitHub Actions CI + SonarCloud checks locally before pushing a PR:
+    1. Governance: scripts/check-leakage.py + scripts/validate-docs.py
+    2. Frontend (Tum.Siem.Web): oxlint, tsc -b --noEmit, node --test (LCOV), vite build
+    3. Backend (.NET 8.0 Docker): dotnet test --configuration Release (optional -DotnetFilter + coverage)
+    4. Optional CodeRabbit local review (-RunCodeRabbit)
+#>
+
+[CmdletBinding()]
+param(
+    [string]$DotnetFilter = '',
+    [switch]$SkipDotnet,
+    [switch]$SkipWeb,
+    [switch]$WithCoverage,
+    [switch]$RunCodeRabbit
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Push-Location $repoRoot
+
+try {
+    Write-Host "=== [1/4] Governance: Leakage & Docs Gates ===" -ForegroundColor Cyan
+    python scripts/check-leakage.py
+    if ($LASTEXITCODE -ne 0) { throw "check-leakage.py failed." }
+    python scripts/validate-docs.py
+    if ($LASTEXITCODE -ne 0) { throw "validate-docs.py failed." }
+
+    if (-not $SkipWeb) {
+        Write-Host "`n=== [2/4] Frontend: Lint, Typecheck, Unit Tests, Build ===" -ForegroundColor Cyan
+        Push-Location Tum.Siem.Web
+        try {
+            npm run lint
+            if ($LASTEXITCODE -ne 0) { throw "npm run lint failed." }
+            npx tsc -b --noEmit
+            if ($LASTEXITCODE -ne 0) { throw "npx tsc -b --noEmit failed." }
+
+            if ($WithCoverage) {
+                New-Item -ItemType Directory -Path coverage -Force | Out-Null
+                try {
+                    node --experimental-strip-types --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=coverage/lcov.info "src/**/*.test.ts" "../tests/Tum.Siem.Web.Unit/*.test.ts"
+                    if ($LASTEXITCODE -ne 0) { throw "Web unit tests with LCOV coverage failed." }
+                } finally {
+                    Remove-Item -Recurse -Force coverage -ErrorAction SilentlyContinue
+                }
+            } else {
+                npm run test:unit
+                if ($LASTEXITCODE -ne 0) { throw "npm run test:unit failed." }
+            }
+
+            npm run build
+            if ($LASTEXITCODE -ne 0) { throw "npm run build failed." }
+        } finally {
+            Pop-Location
+        }
+    }
+
+    if (-not $SkipDotnet) {
+        Write-Host "`n=== [3/4] Backend: .NET 8.0 SDK (Docker Linux Parity) ===" -ForegroundColor Cyan
+        $dotnetArgs = @('test', 'tests/Tum.Log.Tests/Tum.Log.Tests.csproj', '--configuration', 'Release', '--logger', 'console;verbosity=normal')
+        if (-not [string]::IsNullOrWhiteSpace($DotnetFilter)) {
+            $dotnetArgs += @('--filter', $DotnetFilter)
+        }
+        if ($WithCoverage) {
+            $dotnetArgs += @('--collect:XPlat Code Coverage;Format=opencover')
+        }
+
+        $cmdStr = ($dotnetArgs | ForEach-Object { if ($_ -match '\s|;') { "`"$_`"" } else { $_ } }) -join ' '
+        docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 sh -c "dotnet $cmdStr"
+        if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }
+    }
+
+    if ($RunCodeRabbit) {
+        Write-Host "`n=== [4/4] Local CodeRabbit Review ===" -ForegroundColor Cyan
+        if (Get-Command coderabbit -ErrorAction SilentlyContinue) {
+            coderabbit review --agent
+        } else {
+            Write-Host "coderabbit CLI not installed; skipping local AI review." -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host "`n[PASS] All Pre-PR checks succeeded!" -ForegroundColor Green
+} finally {
+    Pop-Location
+}
