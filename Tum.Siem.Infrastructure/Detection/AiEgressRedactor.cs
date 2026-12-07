@@ -63,20 +63,34 @@ internal static class AiEgressRedactor
 
         try
         {
-            // Credential patterns first: they understand escaped JSON values, which the PII sanitizer's secret rule
-            // would otherwise cut short and leave the tail of behind.
-            string text = input;
-            foreach (var (pattern, replacement) in SecretPatterns)
-            {
-                text = pattern.Replace(text, replacement);
-            }
-
-            return AllCategories.SanitizeText(text).SanitizedText;
+            return RedactOnce(input);
         }
         catch (RegexMatchTimeoutException)
         {
-            return "[REDACTED_UNSCANNABLE]";
+            // The timeout is wall-clock, so a GC pause or a busy CPU can push an ordinary field past it (TS-214).
+            // Retry once, as TumPiiSanitizer does; input that really backtracks times out again and is withheld.
+            try
+            {
+                return RedactOnce(input);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return "[REDACTED_UNSCANNABLE]";
+            }
         }
+    }
+
+    private static string RedactOnce(string input)
+    {
+        // Credential patterns first: they understand escaped JSON values, which the PII sanitizer's secret rule
+        // would otherwise cut short and leave the tail of behind.
+        string text = input;
+        foreach (var (pattern, replacement) in SecretPatterns)
+        {
+            text = pattern.Replace(text, replacement);
+        }
+
+        return AllCategories.SanitizeText(text).SanitizedText;
     }
 
     /// <summary>
