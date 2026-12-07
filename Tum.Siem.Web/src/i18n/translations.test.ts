@@ -1,0 +1,29 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+// Run with: npm run test:unit. tsc already fails on a key missing from a locale; this also catches extra and empty keys.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+
+const dir = new URL('./locales/', import.meta.url);
+const load = (file: string): Record<string, unknown> => JSON.parse(readFileSync(new URL(file, dir), 'utf8'));
+const reference = load('en.json');
+const referenceKeys = Object.keys(reference).sort();
+const locales = readdirSync(dir).filter((f) => f.endsWith('.json'));
+
+test('every locale has exactly the keys of en.json', () => {
+  assert.ok(locales.includes('th.json'));
+  for (const file of locales) {
+    assert.deepEqual(Object.keys(load(file)).sort(), referenceKeys, file);
+  }
+});
+
+test('every locale value is a non-empty string', () => {
+  for (const file of locales) {
+    for (const [key, value] of Object.entries(load(file))) {
+      assert.ok(typeof value === 'string' && value.trim() !== '', `${file}: ${key}`);
+    }
+  }
+});
