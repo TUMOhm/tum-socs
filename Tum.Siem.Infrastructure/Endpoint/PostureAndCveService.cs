@@ -126,9 +126,7 @@ public sealed class PostureAndCveService : IPostureAndCveService
         int passed = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Pass, StringComparison.Ordinal));
         int warnings = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Warning, StringComparison.Ordinal));
         int failed = controls.Count(c => string.Equals(c.Status, ScaControlStatus.Fail, StringComparison.Ordinal));
-        double score = controls.Count > 0
-            ? Math.Round((passed / (double)controls.Count) * 100.0, 2)
-            : 0.0;
+        double score = Math.Round((passed / (double)controls.Count) * 100.0, 2);
 
         string overallStatus = failed > 0
             ? ScaControlStatus.Fail

@@ -13,17 +13,19 @@ namespace Tum.Siem.Infrastructure;
 /// </summary>
 internal static class OutboundHttpSecurity
 {
+    internal static readonly IPAddress AwsIpv4ImdsAddress = new(new byte[] { 169, 254, 169, 254 });
+    internal static readonly IPAddress AwsEcsMetadataAddress = new(new byte[] { 169, 254, 170, 2 });
+    internal static readonly IPAddress AwsIpv6ImdsAddress = new(new byte[] { 0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54 });
+
     private static readonly HashSet<string> BlockedMetadataHosts = new(StringComparer.OrdinalIgnoreCase)
     {
-        "169.254.169.254",
-        "169.254.170.2",
+        AwsIpv4ImdsAddress.ToString(),
+        AwsEcsMetadataAddress.ToString(),
         "metadata.google.internal",
         "metadata.goog",
         "metadata",
-        "fd00:ec2::254"
+        AwsIpv6ImdsAddress.ToString()
     };
-
-    private static readonly IPAddress AwsIpv6ImdsAddress = IPAddress.Parse("fd00:ec2::254");
 
     public static bool IsBlockedMetadataOrLinkLocalHost(string host, bool allowUniqueLocal = false)
     {
