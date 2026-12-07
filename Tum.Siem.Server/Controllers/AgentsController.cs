@@ -61,10 +61,40 @@ public sealed class AgentsController : ControllerBase
 
         try
         {
-            string? baseUrl = Request?.Host.HasValue == true &&
-                              string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-                ? $"{Request.Scheme}://{Request.Host}"
-                : (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) ? _siemOptions.PublicBaseUrl : null);
+            string? baseUrl;
+            if (Request?.Host.HasValue == true &&
+                string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                baseUrl = $"{Request.Scheme}://{Request.Host}";
+            }
+            else if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl))
+            {
+                if (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
+                    publicUri.Scheme != Uri.UriSchemeHttps)
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Invalid PublicBaseUrl Configuration",
+                        Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent enrollment.",
+                        Status = StatusCodes.Status400BadRequest
+                    });
+                }
+
+                baseUrl = publicUri.GetLeftPart(UriPartial.Authority);
+            }
+            else if (Request?.Host.HasValue == true && !IsLoopbackHost(Request.Host.Host))
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "HTTPS Origin Required",
+                    Detail = "Agent enrollment over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+            else
+            {
+                baseUrl = null;
+            }
 
             var enrolled = _agentFleet.EnrollAgent(request, baseUrl);
             return Created($"/api/agents/{enrolled.Agent.AgentId}", enrolled);
@@ -215,5 +245,20 @@ public sealed class AgentsController : ControllerBase
         }
 
         return Content(script, contentType);
+    }
+
+    private static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip);
     }
 }
