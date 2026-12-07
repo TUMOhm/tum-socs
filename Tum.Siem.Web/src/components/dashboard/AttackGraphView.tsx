@@ -64,7 +64,6 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   compact = false,
 }) => {
   const t = translations[lang];
-  const isTh = lang === 'th';
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [mode, setMode] = useState<GraphLayoutMode>('killchain');
@@ -222,7 +221,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
           </span>
           {displayEdges.isCapped && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
-              {fmt(tr(isTh).attackGraphTopEdgesClickNodeForAll, { edgesCount: displayEdges.edges.length })}
+              {fmt(tr(lang).attackGraphTopEdgesClickNodeForAll, { edgesCount: displayEdges.edges.length })}
             </span>
           )}
         </div>
@@ -234,14 +233,14 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-            <span>{tr(isTh).attackGraphRefresh}</span>
+            <span>{tr(lang).attackGraphRefresh}</span>
           </button>
         )}
       </div>
 
       {allNodes.length > 0 && (
         <div className="px-4 py-2 border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-xs">
-          <div className="flex rounded-[3px] border border-[var(--border-strong)] overflow-hidden" role="group" aria-label={tr(isTh).attackGraphLayout}>
+          <div className="flex rounded-[3px] border border-[var(--border-strong)] overflow-hidden" role="group" aria-label={tr(lang).attackGraphLayout}>
             {(['killchain', 'radial'] as const).map((m) => (
               <button
                 key={m}
@@ -250,22 +249,22 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
                 onClick={() => changeMode(m)}
                 className={`px-2 py-0.5 cursor-pointer ${mode === m ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]' : 'text-[var(--ink-muted)]'}`}
               >
-                {m === 'killchain' ? (tr(isTh).attackGraphKillChain) : tr(isTh).attackGraphRadial}
+                {m === 'killchain' ? (tr(lang).attackGraphKillChain) : tr(lang).attackGraphRadial}
               </button>
             ))}
           </div>
 
-          <div className="flex flex-wrap gap-1" role="group" aria-label={tr(isTh).attackGraphNodeTypes}>
+          <div className="flex flex-wrap gap-1" role="group" aria-label={tr(lang).attackGraphNodeTypes}>
             {types.map((type) => (
               <button key={type} type="button" aria-pressed={!hiddenTypes.has(type)} onClick={() => toggleType(type)} className={chipClass(!hiddenTypes.has(type))}>
                 <span className="inline-block w-2 h-2 rounded-[1px] mr-1 align-middle" style={{ background: getNodeColor(type, '') }} />
-                {TYPE_LABELS[type]?.[isTh ? 'th' : 'en'] ?? type}
+                {TYPE_LABELS[type]?.[lang] ?? type}
               </button>
             ))}
           </div>
 
           <label className="flex items-center gap-1 text-[var(--ink-muted)]">
-            {tr(isTh).attackGraphMinRisk}
+            {tr(lang).attackGraphMinRisk}
             <select
               value={minRisk}
               onChange={(e) => changeMinRisk(e.target.value)}
@@ -285,29 +284,29 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               type="search"
               value={search}
               onChange={(e) => changeSearch(e.target.value)}
-              placeholder={tr(isTh).attackGraphFindNode}
-              aria-label={tr(isTh).attackGraphFindNode}
+              placeholder={tr(lang).attackGraphFindNode}
+              aria-label={tr(lang).attackGraphFindNode}
               className="bg-transparent outline-none w-28 text-[var(--ink-primary)]"
             />
           </label>
 
           <div className="flex items-center gap-1 ml-auto">
-            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label={tr(isTh).attackGraphZoomOut} className={iconButton}>
+            <button type="button" onClick={() => zoomBy(1 / 1.25)} aria-label={tr(lang).attackGraphZoomOut} className={iconButton}>
               <Minus className="w-3.5 h-3.5" />
             </button>
             <span className="font-tabular w-10 text-center text-[var(--ink-muted)]">{Math.round(view.scale * 100)}%</span>
-            <button type="button" onClick={() => zoomBy(1.25)} aria-label={tr(isTh).attackGraphZoomIn} className={iconButton}>
+            <button type="button" onClick={() => zoomBy(1.25)} aria-label={tr(lang).attackGraphZoomIn} className={iconButton}>
               <Plus className="w-3.5 h-3.5" />
             </button>
-            <button type="button" onClick={fit} aria-label={tr(isTh).attackGraphResetView} title={tr(isTh).attackGraphResetView} className={iconButton}>
+            <button type="button" onClick={fit} aria-label={tr(lang).attackGraphResetView} title={tr(lang).attackGraphResetView} className={iconButton}>
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
             <button
               ref={fullscreenBtnRef}
               type="button"
               onClick={() => setIsFullscreen((v) => !v)}
-              aria-label={isFullscreen ? (tr(isTh).attackGraphExitFullscreen) : (tr(isTh).attackGraphFullscreen)}
-              title={isFullscreen ? (tr(isTh).attackGraphExitFullscreenEsc) : (tr(isTh).attackGraphFullscreen)}
+              aria-label={isFullscreen ? (tr(lang).attackGraphExitFullscreen) : (tr(lang).attackGraphFullscreen)}
+              title={isFullscreen ? (tr(lang).attackGraphExitFullscreenEsc) : (tr(lang).attackGraphFullscreen)}
               className={iconButton}
             >
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" /> : <Maximize2 className="w-3.5 h-3.5" />}
@@ -320,15 +319,15 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
         {allNodes.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6">
             <p className="text-sm font-medium text-[var(--ink-secondary)]">
-              {tr(isTh).attackGraphNoCorrelatedAttackGraphYet}
+              {tr(lang).attackGraphNoCorrelatedAttackGraphYet}
             </p>
             <p className="text-xs text-[var(--ink-muted)] mt-1 max-w-sm">
-              {tr(isTh).attackGraphTopologyAppearsAsSoonAsCorrelated}
+              {tr(lang).attackGraphTopologyAppearsAsSoonAsCorrelated}
             </p>
           </div>
         ) : !hasGraph ? (
           <div className="h-full flex items-center justify-center text-xs text-[var(--ink-muted)]">
-            {tr(isTh).attackGraphNoNodeMatchesTheFilters}
+            {tr(lang).attackGraphNoNodeMatchesTheFilters}
           </div>
         ) : (
           <svg
@@ -499,7 +498,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             {connections.length > 0 && (
               <>
                 <p className="mt-3 mb-1 text-[var(--ink-muted)]">
-                  {tr(isTh).attackGraphConnections} ({connections.length})
+                  {tr(lang).attackGraphConnections} ({connections.length})
                 </p>
                 <ul className="space-y-1 font-tabular text-[11px]">
                   {connections.map(({ edge, outgoing, other }, i) => (

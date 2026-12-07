@@ -27,7 +27,6 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
   const [modalError, setModalError] = useState<string | null>(null);
 
   const t = translations[lang];
-  const isTh = lang === 'th';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -172,7 +171,7 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
               className="px-3.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Database className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-              <span>{loadingId === 'all' ? t.btnLoadingDataset : tr(isTh).datasetManagerModalLoadAllDatasets}</span>
+              <span>{loadingId === 'all' ? t.btnLoadingDataset : tr(lang).datasetManagerModalLoadAllDatasets}</span>
             </button>
           </div>
         </div>

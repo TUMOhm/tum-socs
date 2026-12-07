@@ -167,7 +167,6 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
   liveEvents,
   onRuleRegistered,
 }) => {
-  const isTh = lang === 'th';
   const canConfigureAi = hasPermission(user, PERMISSIONS.AI_CONFIGURE);
   const canWriteRules = hasPermission(user, PERMISSIONS.RULES_WRITE);
   const canDecideContainment = hasPermission(user, PERMISSIONS.INCIDENTS_WRITE);
@@ -363,7 +362,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       hydrateFormFromConfig(updated);
       setSaveMessage({
         type: 'success',
-        text: fmt(tr(isTh).aiThreatAnalyzerConfigurationSaved, { provider: formatProviderLabel(updated.provider), model: updated.model || '—' }),
+        text: fmt(tr(lang).aiThreatAnalyzerConfigurationSaved, { provider: formatProviderLabel(updated.provider), model: updated.model || '—' }),
       });
     } catch (err) {
       setSaveMessage({
@@ -450,7 +449,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       const reg = await siemApi.registerSigmaRule(yaml, 'ai-suggested', analyzedEvent ? [analyzedEvent] : []);
       setRuleStatus({
         type: 'success',
-        text: fmt(tr(isTh).aiThreatAnalyzerRulePassedTheGateAndIs, { title: reg.title, ruleId: reg.ruleId }),
+        text: fmt(tr(lang).aiThreatAnalyzerRulePassedTheGateAndIs, { title: reg.title, ruleId: reg.ruleId }),
       });
       onRuleRegistered?.();
     } catch (err) {
@@ -472,14 +471,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
     <div className="space-y-5 min-w-0">
       {/* Top Status Strip (3-col continuous hairline-divided calibration strip) */}
       <section
-        aria-label={tr(isTh).aiThreatAnalyzerAIThreatAnalyzerStatusStrip}
+        aria-label={tr(lang).aiThreatAnalyzerAIThreatAnalyzerStatusStrip}
         className="dispatch-surface overflow-hidden grid grid-cols-1 md:grid-cols-3 gap-px bg-[var(--border-hairline)]"
       >
         {/* 1. Active Provider & Model */}
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {tr(isTh).aiThreatAnalyzerActiveProviderModel}
+              {tr(lang).aiThreatAnalyzerActiveProviderModel}
             </span>
             {configLoading ? (
               <span className="stamp">LOADING</span>
@@ -499,7 +498,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="text-xs font-tabular text-[var(--ink-muted)] truncate">
             {config?.isConfigured
               ? config.baseUrl
-              : tr(isTh).aiThreatAnalyzerNoLocalOrCloudModelBound}
+              : tr(lang).aiThreatAnalyzerNoLocalOrCloudModelBound}
           </div>
         </div>
 
@@ -507,7 +506,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {tr(isTh).aiThreatAnalyzerDataResidencyPrivacy}
+              {tr(lang).aiThreatAnalyzerDataResidencyPrivacy}
             </span>
             {config?.isConfigured ? (
               config.isLocalEndpoint ? (
@@ -528,12 +527,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="text-sm font-medium text-[var(--ink-primary)]">
             {config?.isConfigured
               ? config.isLocalEndpoint
-                ? tr(isTh).aiThreatAnalyzerOnPremiseLocalInference
-                : tr(isTh).aiThreatAnalyzerExternalAPIWithPIISanitization
-              : tr(isTh).aiThreatAnalyzerZeroTelemetryEgress}
+                ? tr(lang).aiThreatAnalyzerOnPremiseLocalInference
+                : tr(lang).aiThreatAnalyzerExternalAPIWithPIISanitization
+              : tr(lang).aiThreatAnalyzerZeroTelemetryEgress}
           </div>
           <div className="text-xs text-[var(--ink-muted)]">
-            {tr(isTh).aiThreatAnalyzerThaiCitizenIDPANAreMasked}
+            {tr(lang).aiThreatAnalyzerThaiCitizenIDPANAreMasked}
           </div>
         </div>
 
@@ -541,7 +540,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 flex flex-col justify-between gap-2 min-w-0">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-[var(--ink-secondary)]">
-              {tr(isTh).aiThreatAnalyzerLastAnalysisLatencyStatus}
+              {tr(lang).aiThreatAnalyzerLastAnalysisLatencyStatus}
             </span>
             {analyzing ? (
               <span className="stamp stamp-info">ANALYZING</span>
@@ -556,7 +555,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <div className="flex items-baseline gap-2 flex-wrap">
             <span className="text-sm sm:text-base font-semibold text-[var(--ink-primary)] font-tabular">
               {analyzing
-                ? tr(isTh).aiThreatAnalyzerAwaitingResponse
+                ? tr(lang).aiThreatAnalyzerAwaitingResponse
                 : analysisResult
                 ? `${analysisResult.latencyMs.toLocaleString()} ms`
                 : '—'}
@@ -564,7 +563,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             {analysisResult && !analyzing && (
               <span className="text-xs font-tabular text-[var(--ink-secondary)]">
                 ({analysisResult.eventsAnalyzedCount}{' '}
-                {tr(isTh).aiThreatAnalyzerEvents})
+                {tr(lang).aiThreatAnalyzerEvents})
               </span>
             )}
           </div>
@@ -572,8 +571,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             {analysisResult
               ? `UTC ${new Date(analysisResult.analyzedAtUtc).toISOString().replace('T', ' ').slice(0, 19)}`
               : config?.updatedAtUtc
-              ? `${tr(isTh).aiThreatAnalyzerConfigUpdated}: ${new Date(config.updatedAtUtc).toISOString().replace('T', ' ').slice(0, 19)} UTC`
-              : tr(isTh).aiThreatAnalyzerNoAnalysisExecutedInThisSession}
+              ? `${tr(lang).aiThreatAnalyzerConfigUpdated}: ${new Date(config.updatedAtUtc).toISOString().replace('T', ' ').slice(0, 19)} UTC`
+              : tr(lang).aiThreatAnalyzerNoAnalysisExecutedInThisSession}
           </div>
         </div>
       </section>
@@ -582,7 +581,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
-          aria-label={tr(isTh).aiThreatAnalyzerAIWorkspaceMode}
+          aria-label={tr(lang).aiThreatAnalyzerAIWorkspaceMode}
           className="inline-flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-1 rounded-[3px] border border-[var(--border-hairline)] max-w-full"
         >
           <button
@@ -597,7 +596,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             }`}
           >
             <Cpu className={`w-3.5 h-3.5 ${effectiveSubMode === 'analyze' ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'}`} />
-            <span>{tr(isTh).aiThreatAnalyzerThreatAnalyzer}</span>
+            <span>{tr(lang).aiThreatAnalyzerThreatAnalyzer}</span>
           </button>
           {canConfigureAi && (
             <button
@@ -612,7 +611,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               }`}
             >
               <Settings className={`w-3.5 h-3.5 ${effectiveSubMode === 'config' ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'}`} />
-              <span>{tr(isTh).aiThreatAnalyzerAIModelProviderSettings}</span>
+              <span>{tr(lang).aiThreatAnalyzerAIModelProviderSettings}</span>
               <span className="stamp">ai:configure</span>
             </button>
           )}
@@ -625,14 +624,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-xs bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${configLoading ? 'animate-spin' : ''}`} />
-          <span>{tr(isTh).aiThreatAnalyzerRefreshStatus}</span>
+          <span>{tr(lang).aiThreatAnalyzerRefreshStatus}</span>
         </button>
       </div>
 
       {/* Config fetch failure banner */}
       {configError && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular break-words">
-          {tr(isTh).aiThreatAnalyzerFailedToLoadAIProviderConfig}
+          {tr(lang).aiThreatAnalyzerFailedToLoadAIProviderConfig}
           {configError}
         </div>
       )}
@@ -649,12 +648,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                        {tr(isTh).aiThreatAnalyzerAIModelProviderNotConfigured}
+                        {tr(lang).aiThreatAnalyzerAIModelProviderNotConfigured}
                       </h2>
                       <span className="stamp stamp-warning">UNCONFIGURED</span>
                     </div>
                     <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                      {tr(isTh).aiThreatAnalyzerNoSyntheticAnalysisIsGeneratedWhen}
+                      {tr(lang).aiThreatAnalyzerNoSyntheticAnalysisIsGeneratedWhen}
                     </p>
                   </div>
                 </div>
@@ -665,7 +664,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-semibold bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] transition-colors cursor-pointer shrink-0"
                   >
                     <Settings className="w-3.5 h-3.5" />
-                    <span>{tr(isTh).aiThreatAnalyzerConfigureModelProvider}</span>
+                    <span>{tr(lang).aiThreatAnalyzerConfigureModelProvider}</span>
                   </button>
                 )}
               </div>
@@ -677,10 +676,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).aiThreatAnalyzerThreatAnalysisScope}
+                  {tr(lang).aiThreatAnalyzerThreatAnalysisScope}
                 </h2>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                  {tr(isTh).aiThreatAnalyzerAnalyzeABatchOfRecentTelemetry}
+                  {tr(lang).aiThreatAnalyzerAnalyzeABatchOfRecentTelemetry}
                 </p>
               </div>
 
@@ -695,7 +694,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {tr(isTh).aiThreatAnalyzerRecentEventsOverviewBatch}
+                  {tr(lang).aiThreatAnalyzerRecentEventsOverviewBatch}
                 </button>
                 <button
                   type="button"
@@ -706,7 +705,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {tr(isTh).aiThreatAnalyzerSingleEventAnalysis}
+                  {tr(lang).aiThreatAnalyzerSingleEventAnalysis}
                 </button>
               </div>
             </div>
@@ -716,10 +715,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 dispatch-well">
                 <div className="space-y-0.5">
                   <div className="text-xs font-medium text-[var(--ink-primary)]">
-                    {tr(isTh).aiThreatAnalyzerRecentTelemetryWindow}
+                    {tr(lang).aiThreatAnalyzerRecentTelemetryWindow}
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)]">
-                    {fmt(tr(isTh).aiThreatAnalyzerEventsCurrentlyInLiveBuffer, { liveEventsCount: liveEvents.length })}
+                    {fmt(tr(lang).aiThreatAnalyzerEventsCurrentlyInLiveBuffer, { liveEventsCount: liveEvents.length })}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -734,7 +733,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           : 'bg-[var(--bg-surface)] border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
-                      {count} {tr(isTh).aiThreatAnalyzerEvents2}
+                      {count} {tr(lang).aiThreatAnalyzerEvents2}
                     </button>
                   ))}
                 </div>
@@ -757,8 +756,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         {preselectedEvent && (
                           <span className="stamp stamp-info">
                             {preselectedEvents && preselectedEvents.length > 1
-                              ? fmt(tr(isTh).aiThreatAnalyzerHandoffEvents, { preselectedEventsCount: preselectedEvents.length })
-                              : tr(isTh).aiThreatAnalyzerHandoffEvent}
+                              ? fmt(tr(lang).aiThreatAnalyzerHandoffEvents, { preselectedEventsCount: preselectedEvents.length })
+                              : tr(lang).aiThreatAnalyzerHandoffEvent}
                           </span>
                         )}
                       </div>
@@ -771,7 +770,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] text-[11px] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                       >
                         <X className="w-3 h-3" />
-                        <span>{tr(isTh).aiThreatAnalyzerClear}</span>
+                        <span>{tr(lang).aiThreatAnalyzerClear}</span>
                       </button>
                     </div>
 
@@ -795,7 +794,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                     <div>
                       <span className="text-[var(--ink-muted)] block text-[11px] mb-1">
-                        {tr(isTh).aiThreatAnalyzerSanitizedPayload}
+                        {tr(lang).aiThreatAnalyzerSanitizedPayload}
                       </span>
                       <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
                         {pickedEvent.payloadSanitized || pickedEvent.eventName}
@@ -811,7 +810,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           htmlFor="ai-select-live-event"
                           className="block text-xs font-medium text-[var(--ink-secondary)]"
                         >
-                          {tr(isTh).aiThreatAnalyzerSelectFromRecentLiveEvents}
+                          {tr(lang).aiThreatAnalyzerSelectFromRecentLiveEvents}
                         </label>
                         <select
                           id="ai-select-live-event"
@@ -820,7 +819,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs font-tabular text-[var(--ink-primary)] focus:outline-none"
                         >
                           <option value="">
-                            {tr(isTh).aiThreatAnalyzerPickAnEventOrEnterManual}
+                            {tr(lang).aiThreatAnalyzerPickAnEventOrEnterManual}
                           </option>
                           {liveEvents.map((ev) => (
                             <option key={ev.logId} value={ev.logId}>
@@ -835,12 +834,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     {/* Manual event entry */}
                     <div className="dispatch-well p-3.5 space-y-3">
                       <div className="text-xs font-medium text-[var(--ink-secondary)]">
-                        {tr(isTh).aiThreatAnalyzerOrEnterPasteEventDetailsManually}
+                        {tr(lang).aiThreatAnalyzerOrEnterPasteEventDetailsManually}
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label htmlFor="ai-manual-name" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {tr(isTh).aiThreatAnalyzerEventName}
+                            {tr(lang).aiThreatAnalyzerEventName}
                           </label>
                           <input
                             id="ai-manual-name"
@@ -853,7 +852,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                         <div>
                           <label htmlFor="ai-manual-severity" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {tr(isTh).aiThreatAnalyzerSeverity}
+                            {tr(lang).aiThreatAnalyzerSeverity}
                           </label>
                           <select
                             id="ai-manual-severity"
@@ -869,7 +868,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                         <div>
                           <label htmlFor="ai-manual-ip" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                            {tr(isTh).aiThreatAnalyzerClientIP}
+                            {tr(lang).aiThreatAnalyzerClientIP}
                           </label>
                           <input
                             id="ai-manual-ip"
@@ -913,7 +912,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                       <div>
                         <label htmlFor="ai-manual-payload" className="block text-[11px] text-[var(--ink-muted)] mb-1">
-                          {tr(isTh).aiThreatAnalyzerEventPayloadLogLine}
+                          {tr(lang).aiThreatAnalyzerEventPayloadLogLine}
                         </label>
                         <textarea
                           id="ai-manual-payload"
@@ -921,7 +920,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           value={manualPayload}
                           onChange={(e) => setManualPayload(e.target.value)}
                           placeholder={
-                            tr(isTh).aiThreatAnalyzerPasteLogLineOrPayloadTo
+                            tr(lang).aiThreatAnalyzerPasteLogLineOrPayloadTo
                           }
                           className="w-full px-2.5 py-2 bg-[var(--bg-surface)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs font-tabular text-[var(--ink-primary)] focus:outline-none placeholder:text-[var(--ink-muted)] resize-y"
                         />
@@ -938,7 +937,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 htmlFor="ai-custom-question"
                 className="block text-xs font-medium text-[var(--ink-secondary)]"
               >
-                {tr(isTh).aiThreatAnalyzerCustomAnalystQuestionOptional}
+                {tr(lang).aiThreatAnalyzerCustomAnalystQuestionOptional}
               </label>
               <input
                 id="ai-custom-question"
@@ -946,7 +945,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 value={customQuestion}
                 onChange={(e) => setCustomQuestion(e.target.value)}
                 placeholder={
-                  tr(isTh).aiThreatAnalyzerSummarizeImpactAndRecommendADetection
+                  tr(lang).aiThreatAnalyzerSummarizeImpactAndRecommendADetection
                 }
                 className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none placeholder:text-[var(--ink-muted)]"
               />
@@ -957,7 +956,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="flex items-center gap-2 text-xs text-[var(--ink-muted)]">
                 <Lock className="w-3.5 h-3.5 text-[var(--state-verified)] shrink-0" />
                 <span>
-                  {tr(isTh).aiThreatAnalyzerPDPAPIISanitizationEnforcedBeforeEvery}
+                  {tr(lang).aiThreatAnalyzerPDPAPIISanitizationEnforcedBeforeEvery}
                 </span>
               </div>
 
@@ -974,8 +973,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 )}
                 <span>
                   {analyzing
-                    ? tr(isTh).aiThreatAnalyzerAnalyzingWithModel
-                    : tr(isTh).aiThreatAnalyzerAnalyzeWithModel}
+                    ? tr(lang).aiThreatAnalyzerAnalyzingWithModel
+                    : tr(lang).aiThreatAnalyzerAnalyzeWithModel}
                 </span>
               </button>
             </div>
@@ -1002,7 +1001,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   </span>
                   <span className="text-[var(--ink-muted)]">·</span>
                   <span className="text-[var(--ink-secondary)]">
-                    {analysisResult.eventsAnalyzedCount} {tr(isTh).aiThreatAnalyzerEvents}
+                    {analysisResult.eventsAnalyzedCount} {tr(lang).aiThreatAnalyzerEvents}
                   </span>
                 </div>
 
@@ -1032,7 +1031,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     <ShieldAlert className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                     <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                       {analysisResult.attackClassification ||
-                        (tr(isTh).aiThreatAnalyzerThreatAssessment)}
+                        (tr(lang).aiThreatAnalyzerThreatAssessment)}
                     </h3>
                     {analysisResult.severityAssessment && (
                       <span
@@ -1043,14 +1042,14 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     )}
                     {analysisResult.confidence && (
                       <span className="stamp stamp-info">
-                        {tr(isTh).aiThreatAnalyzerCONF}: {analysisResult.confidence}
+                        {tr(lang).aiThreatAnalyzerCONF}: {analysisResult.confidence}
                       </span>
                     )}
                   </div>
 
                   <div>
                     <div className="text-xs font-medium text-[var(--ink-muted)] mb-1">
-                      {tr(isTh).aiThreatAnalyzerExecutiveSummary}
+                      {tr(lang).aiThreatAnalyzerExecutiveSummary}
                     </div>
                     <p className="text-sm text-[var(--ink-primary)] leading-relaxed whitespace-pre-wrap">
                       {analysisResult.summary}
@@ -1064,7 +1063,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   <div className="space-y-4 min-w-0">
                     <div className="space-y-2">
                       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                        {tr(isTh).aiThreatAnalyzerMitreATTCKTechniques}
+                        {tr(lang).aiThreatAnalyzerMitreATTCKTechniques}
                       </h4>
                       {analysisResult.mitreTechniques.length > 0 ? (
                         <div className="flex flex-wrap gap-1.5">
@@ -1076,29 +1075,29 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </div>
                       ) : (
                         <p className="text-xs text-[var(--ink-muted)]">
-                          {tr(isTh).aiThreatAnalyzerNoMitreTechniquesIdentified}
+                          {tr(lang).aiThreatAnalyzerNoMitreTechniquesIdentified}
                         </p>
                       )}
                     </div>
 
                     {(analysisResult.quarantinedFields?.length ?? 0) > 0 && (
                       <div role="status" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-warning)] text-[var(--state-warning)]">
-                        <strong>{tr(isTh).aiThreatAnalyzerPromptInjectionQuarantine}</strong>
+                        <strong>{tr(lang).aiThreatAnalyzerPromptInjectionQuarantine}</strong>
                         {': '}
-                        {tr(isTh).aiThreatAnalyzerTheseFieldsWereWithheldFromThe}
+                        {tr(lang).aiThreatAnalyzerTheseFieldsWereWithheldFromThe}
                         <span className="font-tabular break-all">{analysisResult.quarantinedFields!.join('; ')}</span>
                       </div>
                     )}
                     {analysisResult.hasUngroundedClaims && (
                       <div role="alert" className="dispatch-well px-3 py-2 text-xs border border-[var(--state-critical)] text-[var(--state-critical)]">
-                        <strong>{tr(isTh).aiThreatAnalyzerUngroundedClaim}</strong>
+                        <strong>{tr(lang).aiThreatAnalyzerUngroundedClaim}</strong>
                         {': '}
                         {analysisResult.evidenceRefsMissing
-                          ? tr(isTh).aiThreatAnalyzerTheModelCitedNoneOfThe
-                          : tr(isTh).aiThreatAnalyzerSomeCitationsOrIndicatorsAreNot}
+                          ? tr(lang).aiThreatAnalyzerTheModelCitedNoneOfThe
+                          : tr(lang).aiThreatAnalyzerSomeCitationsOrIndicatorsAreNot}
                         {(analysisResult.ungroundedIndicators?.length ?? 0) > 0 && (
                           <div className="mt-1 font-tabular break-all">
-                            {tr(isTh).aiThreatAnalyzerUnverifiedIocs}
+                            {tr(lang).aiThreatAnalyzerUnverifiedIocs}
                             {analysisResult.ungroundedIndicators!.join(', ')}
                           </div>
                         )}
@@ -1108,9 +1107,9 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     {(analysisResult.evidenceRefs?.length ?? 0) > 0 && (
                       <div className="space-y-2">
                         <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                          {tr(isTh).aiThreatAnalyzerEvidenceCitations}
+                          {tr(lang).aiThreatAnalyzerEvidenceCitations}
                           {typeof analysisResult.groundingRatio === 'number' &&
-                            ` (${Math.round(analysisResult.groundingRatio * 100)}% ${tr(isTh).aiThreatAnalyzerVerified})`}
+                            ` (${Math.round(analysisResult.groundingRatio * 100)}% ${tr(lang).aiThreatAnalyzerVerified})`}
                         </h4>
                         <ul className="space-y-1">
                           {analysisResult.evidenceRefs!.map((ref, idx) => (
@@ -1119,12 +1118,12 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                                 <a
                                   href={`/explorer?q=${encodeURIComponent(`logid:${ref.logId}`)}${ref.timestampUtc ? `&at=${encodeURIComponent(ref.timestampUtc)}` : ''}`}
                                   className="stamp stamp-verified font-tabular shrink-0"
-                                  title={tr(isTh).aiThreatAnalyzerOpenThisEventInLogExplorer}
+                                  title={tr(lang).aiThreatAnalyzerOpenThisEventInLogExplorer}
                                 >
                                   {ref.logId}
                                 </a>
                               ) : (
-                                <span className="stamp stamp-critical font-tabular shrink-0" title={tr(isTh).aiThreatAnalyzerNotInTheEvidence}>
+                                <span className="stamp stamp-critical font-tabular shrink-0" title={tr(lang).aiThreatAnalyzerNotInTheEvidence}>
                                   {ref.logId || '?'} ✗
                                 </span>
                               )}
@@ -1137,7 +1136,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                     <div className="space-y-2">
                       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                        {tr(isTh).aiThreatAnalyzerIndicatorsOfCompromiseIocs}
+                        {tr(lang).aiThreatAnalyzerIndicatorsOfCompromiseIocs}
                       </h4>
                       {analysisResult.indicatorsOfCompromise.length > 0 ? (
                         <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
@@ -1168,7 +1167,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         </ul>
                       ) : (
                         <p className="text-xs text-[var(--ink-muted)]">
-                          {tr(isTh).aiThreatAnalyzerNoIndicatorsOfCompromiseExtracted}
+                          {tr(lang).aiThreatAnalyzerNoIndicatorsOfCompromiseExtracted}
                         </p>
                       )}
                     </div>
@@ -1177,7 +1176,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   {/* Right: Recommended Containment Actions Checklist */}
                   <div className="space-y-2 min-w-0">
                     <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-                      {tr(isTh).aiThreatAnalyzerRecommendedContainmentActions}
+                      {tr(lang).aiThreatAnalyzerRecommendedContainmentActions}
                     </h4>
                     {analysisResult.recommendedActions.length > 0 ? (
                       <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
@@ -1210,7 +1209,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       </ul>
                     ) : (
                       <p className="text-xs text-[var(--ink-muted)]">
-                        {tr(isTh).aiThreatAnalyzerNoContainmentActionsReturned}
+                        {tr(lang).aiThreatAnalyzerNoContainmentActionsReturned}
                       </p>
                     )}
                   </div>
@@ -1220,7 +1219,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   <ContainmentProposalCards
                     proposals={analysisResult.containmentProposals!}
                     canDecide={canDecideContainment}
-                    isTh={isTh}
+                    lang={lang}
                     onDecided={(updated) =>
                       setAnalysisResult((prev) =>
                         prev
@@ -1238,7 +1237,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       <div className="flex items-center gap-2">
                         <FileCode className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                         <h4 className="text-xs font-semibold text-[var(--ink-primary)]">
-                          {tr(isTh).aiThreatAnalyzerSuggestedDetectionRuleYAML}
+                          {tr(lang).aiThreatAnalyzerSuggestedDetectionRuleYAML}
                         </h4>
                       </div>
 
@@ -1255,8 +1254,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                           )}
                           <span>
                             {copiedKey === 'yaml'
-                              ? tr(isTh).aiThreatAnalyzerCopied
-                              : tr(isTh).aiThreatAnalyzerCopyYAML}
+                              ? tr(lang).aiThreatAnalyzerCopied
+                              : tr(lang).aiThreatAnalyzerCopyYAML}
                           </span>
                         </button>
 
@@ -1274,8 +1273,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                             )}
                             <span>
                               {registeringRule
-                                ? tr(isTh).aiThreatAnalyzerRegistering
-                                : tr(isTh).aiThreatAnalyzerRegisterRuleNow}
+                                ? tr(lang).aiThreatAnalyzerRegistering
+                                : tr(lang).aiThreatAnalyzerRegisterRuleNow}
                             </span>
                           </button>
                         )}
@@ -1319,7 +1318,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       ) : (
                         <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                       )}
-                      <span>{tr(isTh).aiThreatAnalyzerRawModelOutput}</span>
+                      <span>{tr(lang).aiThreatAnalyzerRawModelOutput}</span>
                     </button>
 
                     {showRawOutput && analysisResult.rawModelOutput && (
@@ -1340,7 +1339,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
 
                   {showRawOutput && (
                     <pre className="mt-2.5 p-3 dispatch-well font-tabular text-[11px] text-[var(--ink-secondary)] whitespace-pre-wrap break-words max-h-72 overflow-y-auto">
-                      {analysisResult.rawModelOutput || (tr(isTh).aiThreatAnalyzerEmptyRawOutput)}
+                      {analysisResult.rawModelOutput || (tr(lang).aiThreatAnalyzerEmptyRawOutput)}
                     </pre>
                   )}
                 </div>
@@ -1358,10 +1357,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
           <section className="dispatch-surface p-4 sm:p-5 space-y-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {tr(isTh).aiThreatAnalyzerQuickProviderPresets}
+                {tr(lang).aiThreatAnalyzerQuickProviderPresets}
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                {tr(isTh).aiThreatAnalyzerOneClickTemplatesToFillProvider}
+                {tr(lang).aiThreatAnalyzerOneClickTemplatesToFillProvider}
               </p>
             </div>
 
@@ -1408,10 +1407,10 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-hairline)]">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).aiThreatAnalyzerModelEndpointConfiguration}
+                  {tr(lang).aiThreatAnalyzerModelEndpointConfiguration}
                 </h2>
                 <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                  {tr(isTh).aiThreatAnalyzerModelAgnosticEndpointSettingsCompatibleWith}
+                  {tr(lang).aiThreatAnalyzerModelAgnosticEndpointSettingsCompatibleWith}
                 </p>
               </div>
 
@@ -1424,7 +1423,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                   className="w-4 h-4 accent-[var(--accent-dispatch)] cursor-pointer disabled:cursor-not-allowed"
                 />
                 <span className="text-xs font-medium text-[var(--ink-primary)]">
-                  {tr(isTh).aiThreatAnalyzerEnableAIThreatAnalyzer}
+                  {tr(lang).aiThreatAnalyzerEnableAIThreatAnalyzer}
                 </span>
                 <span className={`stamp ${formEnabled ? 'stamp-verified' : ''}`}>
                   {formEnabled ? 'ENABLED' : 'DISABLED'}
@@ -1436,7 +1435,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Provider Type */}
               <div className="space-y-1.5">
                 <label htmlFor="ai-cfg-provider" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {tr(isTh).aiThreatAnalyzerProviderProtocol}
+                  {tr(lang).aiThreatAnalyzerProviderProtocol}
                 </label>
                 <select
                   id="ai-cfg-provider"
@@ -1455,7 +1454,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Model Name */}
               <div className="space-y-1.5">
                 <label htmlFor="ai-cfg-model" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {tr(isTh).aiThreatAnalyzerModelIdentifier}
+                  {tr(lang).aiThreatAnalyzerModelIdentifier}
                 </label>
                 <input
                   id="ai-cfg-model"
@@ -1472,7 +1471,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               {/* Base URL */}
               <div className="space-y-1.5 md:col-span-2">
                 <label htmlFor="ai-cfg-baseurl" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                  {tr(isTh).aiThreatAnalyzerEndpointBaseURL}
+                  {tr(lang).aiThreatAnalyzerEndpointBaseURL}
                 </label>
                 <input
                   id="ai-cfg-baseurl"
@@ -1490,7 +1489,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="space-y-1.5 md:col-span-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label htmlFor="ai-cfg-apikey" className="text-xs font-medium text-[var(--ink-secondary)]">
-                    {tr(isTh).aiThreatAnalyzerAPIKeyOptionalForLocalOllama}
+                    {tr(lang).aiThreatAnalyzerAPIKeyOptionalForLocalOllama}
                   </label>
                   {config?.hasApiKey && (
                     <span className="stamp stamp-verified">
@@ -1511,9 +1510,9 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     }}
                     placeholder={
                       config?.hasApiKey
-                        ? tr(isTh).aiThreatAnalyzerLeaveBlankToKeepExistingAPI
+                        ? tr(lang).aiThreatAnalyzerLeaveBlankToKeepExistingAPI
                         : isLocalProviderChoice
-                        ? tr(isTh).aiThreatAnalyzerOptionalForLocalRuntime
+                        ? tr(lang).aiThreatAnalyzerOptionalForLocalRuntime
                         : 'sk-...'
                     }
                     autoComplete="off"
@@ -1541,7 +1540,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                       }}
                       className="accent-[var(--state-critical)] cursor-pointer disabled:cursor-not-allowed"
                     />
-                    <span>{tr(isTh).aiThreatAnalyzerClearSavedAPIKey}</span>
+                    <span>{tr(lang).aiThreatAnalyzerClearSavedAPIKey}</span>
                   </label>
                 )}
               </div>
@@ -1550,7 +1549,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 md:col-span-2 pt-2 border-t border-[var(--border-hairline)]">
                 <div className="space-y-1">
                   <label htmlFor="ai-cfg-timeout" className="block text-xs font-medium text-[var(--ink-secondary)]">
-                    {tr(isTh).aiThreatAnalyzerTimeoutSeconds}
+                    {tr(lang).aiThreatAnalyzerTimeoutSeconds}
                   </label>
                   <input
                     id="ai-cfg-timeout"
@@ -1609,8 +1608,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
                 <span>
                   {testingConn
-                    ? tr(isTh).aiThreatAnalyzerTestingConnection
-                    : tr(isTh).aiThreatAnalyzerTestConnection}
+                    ? tr(lang).aiThreatAnalyzerTestingConnection
+                    : tr(lang).aiThreatAnalyzerTestConnection}
                 </span>
               </button>
 
@@ -1626,8 +1625,8 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                 )}
                 <span>
                   {savingConfig
-                    ? tr(isTh).aiThreatAnalyzerSaving
-                    : tr(isTh).aiThreatAnalyzerSaveSettings}
+                    ? tr(lang).aiThreatAnalyzerSaving
+                    : tr(lang).aiThreatAnalyzerSaveSettings}
                 </span>
               </button>
             </div>

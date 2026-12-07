@@ -43,7 +43,6 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
   onGroupsChanged,
   onNotice,
 }) => {
-  const isTh = lang === 'th';
   const totalSlots = permissionCatalog.length || ALL_PERMISSION_CODES.length;
 
   // Create group form state
@@ -88,7 +87,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setNewMembers([]);
       onNotice({
         type: 'success',
-        text: fmt(tr(isTh).permissionGroupsPanelCreatedGroup, { name: created.name, permissionCount: created.permissions.length, memberCount: created.memberUsernames.length }),
+        text: fmt(tr(lang).permissionGroupsPanelCreatedGroup, { name: created.name, permissionCount: created.permissions.length, memberCount: created.memberUsernames.length }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -124,7 +123,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setEditingGroup(null);
       onNotice({
         type: 'success',
-        text: fmt(tr(isTh).permissionGroupsPanelUpdatedGroup, { name: updated.name, permissionCount: updated.permissions.length, memberCount: updated.memberUsernames.length }),
+        text: fmt(tr(lang).permissionGroupsPanelUpdatedGroup, { name: updated.name, permissionCount: updated.permissions.length, memberCount: updated.memberUsernames.length }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -169,7 +168,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setConfirmDeleteId(null);
       onNotice({
         type: 'success',
-        text: fmt(tr(isTh).permissionGroupsPanelDeletedPermissionGroup, { name }),
+        text: fmt(tr(lang).permissionGroupsPanelDeletedPermissionGroup, { name }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -190,17 +189,17 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
           <div className="flex items-center gap-2">
             <FolderLock className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {fmt(tr(isTh).permissionGroupsPanelRBACPermissionGroups, { groupsCount: groups.length })}
+              {fmt(tr(lang).permissionGroupsPanelRBACPermissionGroups, { groupsCount: groups.length })}
             </h2>
           </div>
           <span className="text-[11px] text-[var(--ink-muted)]">
-            {tr(isTh).permissionGroupsPanelMembersInheritGroupPermissionsDynamically}
+            {tr(lang).permissionGroupsPanelMembersInheritGroupPermissionsDynamically}
           </span>
         </div>
 
         {groups.length === 0 ? (
           <div className="p-8 text-center text-xs text-[var(--ink-muted)]">
-            {tr(isTh).permissionGroupsPanelNoPermissionGroupsYetCreateOne}
+            {tr(lang).permissionGroupsPanelNoPermissionGroupsYetCreateOne}
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-hairline)]">
@@ -235,7 +234,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                         className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <ShieldCheck className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                        <span>{tr(isTh).permissionGroupsPanelEditPerms}</span>
+                        <span>{tr(lang).permissionGroupsPanelEditPerms}</span>
                       </button>
                       {isConfirmDelete && (
                         <button
@@ -243,7 +242,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                           onClick={() => setConfirmDeleteId(null)}
                           className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                         >
-                          {tr(isTh).permissionGroupsPanelCancel}
+                          {tr(lang).permissionGroupsPanelCancel}
                         </button>
                       )}
                       <button
@@ -257,7 +256,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                         }`}
                       >
                         <Trash2 className="w-3 h-3" />
-                        <span>{isConfirmDelete ? (tr(isTh).permissionGroupsPanelConfirm) : tr(isTh).permissionGroupsPanelDelete}</span>
+                        <span>{isConfirmDelete ? (tr(lang).permissionGroupsPanelConfirm) : tr(lang).permissionGroupsPanelDelete}</span>
                       </button>
                     </div>
                   </div>
@@ -266,7 +265,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                   <div className="flex flex-wrap gap-1">
                     {grp.permissions.length === 0 ? (
                       <span className="text-[11px] text-[var(--ink-muted)]">
-                        {tr(isTh).permissionGroupsPanelNoPermissionsAssigned}
+                        {tr(lang).permissionGroupsPanelNoPermissionsAssigned}
                       </span>
                     ) : (
                       <>
@@ -292,7 +291,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)] mr-1">
                         <Users className="w-3 h-3" />
-                        {tr(isTh).permissionGroupsPanelMembers}
+                        {tr(lang).permissionGroupsPanelMembers}
                       </span>
                       {grp.memberUsernames.length === 0 ? (
                         <span className="text-[11px] text-[var(--ink-muted)]">—</span>
@@ -305,7 +304,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                             <span>{uname}</span>
                             <button
                               type="button"
-                              title={fmt(tr(isTh).permissionGroupsPanelRemove, { uname })}
+                              title={fmt(tr(lang).permissionGroupsPanelRemove, { uname })}
                               disabled={busyKey === `${grp.groupId}:remove:${uname}`}
                               onClick={() => void handleQuickMemberChange(grp.groupId, uname, 'remove')}
                               className="text-[var(--state-critical)] hover:opacity-80 cursor-pointer disabled:opacity-40"
@@ -321,7 +320,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                       <div className="flex items-center gap-1">
                         <UserPlus className="w-3 h-3 text-[var(--accent-dispatch)]" />
                         <select
-                          aria-label={fmt(tr(isTh).permissionGroupsPanelAddMemberTo, { name: grp.name })}
+                          aria-label={fmt(tr(lang).permissionGroupsPanelAddMemberTo, { name: grp.name })}
                           value=""
                           disabled={busyKey !== null}
                           onChange={(e) => {
@@ -331,7 +330,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                           }}
                           className="px-2 py-1 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-[11px] text-[var(--ink-primary)]"
                         >
-                          <option value="">{tr(isTh).permissionGroupsPanelAddMember}</option>
+                          <option value="">{tr(lang).permissionGroupsPanelAddMember}</option>
                           {availableToAdd.map((u) => (
                             <option key={u.username} value={u.username}>
                               {u.username} ({u.role})
@@ -354,11 +353,11 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
           <div className="flex items-center gap-2">
             <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {tr(isTh).permissionGroupsPanelCreatePermissionGroup}
+              {tr(lang).permissionGroupsPanelCreatePermissionGroup}
             </h2>
           </div>
           <span className="text-[11px] text-[var(--ink-muted)]">
-            {tr(isTh).permissionGroupsPanelToggleByCellColumnHeaderOr}
+            {tr(lang).permissionGroupsPanelToggleByCellColumnHeaderOr}
           </span>
         </div>
 
@@ -366,7 +365,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).permissionGroupsPanelGroupName}
+                {tr(lang).permissionGroupsPanelGroupName}
               </label>
               <input
                 type="text"
@@ -375,21 +374,21 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                 maxLength={80}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder={tr(isTh).permissionGroupsPanelEGSOCTier2Responders}
+                placeholder={tr(lang).permissionGroupsPanelEGSOCTier2Responders}
                 className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
               />
             </div>
 
             <div>
               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).permissionGroupsPanelDescription}
+                {tr(lang).permissionGroupsPanelDescription}
               </label>
               <input
                 type="text"
                 maxLength={256}
                 value={newDescription}
                 onChange={(e) => setNewDescription(e.target.value)}
-                placeholder={tr(isTh).permissionGroupsPanelOperationalScopeForThisGroup}
+                placeholder={tr(lang).permissionGroupsPanelOperationalScopeForThisGroup}
                 className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
               />
             </div>
@@ -397,7 +396,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
 
           <div>
             <label className="block text-[11px] text-[var(--ink-secondary)] mb-1.5">
-              {tr(isTh).permissionGroupsPanelInitialGroupMembers}
+              {tr(lang).permissionGroupsPanelInitialGroupMembers}
             </label>
             <div className="flex flex-wrap gap-2">
               {users.map((u) => {
@@ -441,8 +440,8 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
             className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer disabled:opacity-50"
           >
             {creating
-              ? tr(isTh).permissionGroupsPanelCreatingGroup
-              : fmt(tr(isTh).permissionGroupsPanelCreateGroupPerms, { newPermissionsCount: newPermissions.length })}
+              ? tr(lang).permissionGroupsPanelCreatingGroup
+              : fmt(tr(lang).permissionGroupsPanelCreateGroupPerms, { newPermissionsCount: newPermissions.length })}
           </button>
         </form>
       </section>
@@ -467,11 +466,11 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
             <div className="px-5 py-3.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).permissionGroupsPanelEditPermissionGroup}
+                  {tr(lang).permissionGroupsPanelEditPermissionGroup}
                   <span className="font-tabular text-[var(--accent-dispatch)]">{editingGroup.groupId}</span>
                 </h3>
                 <p className="text-[11px] text-[var(--ink-muted)]">
-                  {tr(isTh).permissionGroupsPanelAddOrRemovePermissionsAndMembers}
+                  {tr(lang).permissionGroupsPanelAddOrRemovePermissionsAndMembers}
                 </p>
               </div>
               <button
@@ -488,7 +487,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).permissionGroupsPanelGroupName2}
+                    {tr(lang).permissionGroupsPanelGroupName2}
                   </label>
                   <input
                     type="text"
@@ -502,7 +501,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).permissionGroupsPanelDescription2}
+                    {tr(lang).permissionGroupsPanelDescription2}
                   </label>
                   <input
                     type="text"
@@ -516,7 +515,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
 
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1.5">
-                  {tr(isTh).permissionGroupsPanelGroupMembersAddRemove}
+                  {tr(lang).permissionGroupsPanelGroupMembersAddRemove}
                 </label>
                 <div className="flex flex-wrap gap-2">
                   {users.map((u) => {
@@ -559,7 +558,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                   onClick={() => setEditingGroup(null)}
                   className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer"
                 >
-                  {tr(isTh).permissionGroupsPanelCancel}
+                  {tr(lang).permissionGroupsPanelCancel}
                 </button>
                 <button
                   type="submit"
@@ -569,8 +568,8 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {saving
-                      ? tr(isTh).permissionGroupsPanelSaving
-                      : fmt(tr(isTh).permissionGroupsPanelSaveGroupPerms, { editPermissionsCount: editPermissions.length })}
+                      ? tr(lang).permissionGroupsPanelSaving
+                      : fmt(tr(lang).permissionGroupsPanelSaveGroupPerms, { editPermissionsCount: editPermissions.length })}
                   </span>
                 </button>
               </div>

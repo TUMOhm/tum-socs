@@ -35,7 +35,6 @@ function getSeverityStamp(sev: string): string {
 }
 
 export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user }) => {
-  const isTh = lang === 'th';
   const canReadMalware = hasPermission(user, PERMISSIONS.AGENTS_READ);
   const canRunHunts = hasPermission(user, PERMISSIONS.HUNTING_RUN);
 
@@ -90,7 +89,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).threatHuntingWORMEventsScanned}
+            {tr(lang).threatHuntingWORMEventsScanned}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {hunting ? hunting.totalEventsAnalyzed : '—'}
@@ -132,7 +131,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).threatHuntingMalwareProcessHits}
+            {tr(lang).threatHuntingMalwareProcessHits}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--accent-dispatch)] mt-1">
             {malware ? malware.totalDetections : canReadMalware ? '—' : 'N/A'}
@@ -163,7 +162,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
             }`}
           >
             <Crosshair className="w-3.5 h-3.5" />
-            <span>{tr(isTh).threatHuntingThreatHuntingAlertEvolution}</span>
+            <span>{tr(lang).threatHuntingThreatHuntingAlertEvolution}</span>
           </button>
 
           <button
@@ -177,7 +176,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
           >
             <Biohazard className="w-3.5 h-3.5" />
             <span>
-              {fmt(tr(isTh).threatHuntingMalwareProcessAnomaly, { totalDetections: malware?.totalDetections ?? 0 })}
+              {fmt(tr(lang).threatHuntingMalwareProcessAnomaly, { totalDetections: malware?.totalDetections ?? 0 })}
             </span>
           </button>
 
@@ -192,7 +191,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
               }`}
             >
               <Search className="w-3.5 h-3.5" />
-              <span>{tr(isTh).threatHuntingAutonomousHuntsH1H2}</span>
+              <span>{tr(lang).threatHuntingAutonomousHuntsH1H2}</span>
             </button>
           )}
         </div>
@@ -204,7 +203,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
           className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{tr(isTh).threatHuntingRefresh}</span>
+          <span>{tr(lang).threatHuntingRefresh}</span>
         </button>
       </div>
 
@@ -217,7 +216,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                 <div className="flex items-center gap-2">
                   <Activity className="w-4 h-4 text-[var(--accent-dispatch)]" />
                   <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-                    {tr(isTh).threatHuntingAlertLevelEvolutionLast12hUTC}
+                    {tr(lang).threatHuntingAlertLevelEvolutionLast12hUTC}
                   </h2>
                 </div>
                 <span className="font-tabular text-[11px] text-[var(--ink-muted)]">
@@ -306,13 +305,13 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                   type="text"
                   value={queryText}
                   onChange={(e) => setQueryText(e.target.value)}
-                  placeholder={tr(isTh).threatHuntingSearchIPRuleEventPayload}
+                  placeholder={tr(lang).threatHuntingSearchIPRuleEventPayload}
                   className="w-full pl-8 pr-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-dispatch)]"
                 />
               </div>
 
               <select
-                aria-label={tr(isTh).threatHuntingFilterBySeverity}
+                aria-label={tr(lang).threatHuntingFilterBySeverity}
                 value={severityFilter}
                 onChange={(e) => setSeverityFilter(e.target.value)}
                 className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
@@ -354,7 +353,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                       <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
                         {loading
                           ? 'Correlating WORM ledger events...'
-                          : tr(isTh).threatHuntingNoCorrelatedThreatAlertsMatchedCurrent}
+                          : tr(lang).threatHuntingNoCorrelatedThreatAlertsMatchedCurrent}
                       </td>
                     </tr>
                   ) : (
@@ -401,7 +400,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
         <section className="dispatch-surface overflow-hidden">
           {!canReadMalware ? (
             <div className="p-8 text-center text-xs text-[var(--ink-muted)]">
-              {tr(isTh).threatHuntingPermissionAgentsReadIsRequiredTo}
+              {tr(lang).threatHuntingPermissionAgentsReadIsRequiredTo}
             </div>
           ) : (
             <div
@@ -423,7 +422,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                   {(malware?.findings ?? []).length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
-                        {fmt(tr(isTh).threatHuntingInspectedAuthenticOSProcessesAcrossAgent, { evaluatedProcessCount: malware?.evaluatedProcessCount ?? 0, agentsEvaluated: malware?.agentsEvaluated ?? 0 })}
+                        {fmt(tr(lang).threatHuntingInspectedAuthenticOSProcessesAcrossAgent, { evaluatedProcessCount: malware?.evaluatedProcessCount ?? 0, agentsEvaluated: malware?.agentsEvaluated ?? 0 })}
                       </td>
                     </tr>
                   ) : (

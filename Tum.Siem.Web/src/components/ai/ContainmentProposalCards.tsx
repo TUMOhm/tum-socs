@@ -6,19 +6,19 @@ import React, { useState } from 'react';
 import { siemApi } from '../../api/siemApi';
 import type { ContainmentProposal } from '../../types/siem';
 
-import { tr } from '../../i18n/translations';
+import { type Language, tr } from '../../i18n/translations';
 interface ContainmentProposalCardsProps {
   proposals: ContainmentProposal[];
   /** incidents:write: only then are Approve / Reject offered (the server enforces it too). */
   canDecide: boolean;
-  isTh: boolean;
+  lang: Language;
   onDecided: (updated: ContainmentProposal) => void;
 }
 
 const MIN_JUSTIFICATION = 10;
 
 /** AI-recommended containment as approval cards: nothing runs until an analyst approves with a justification. */
-export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> = ({ proposals, canDecide, isTh, onDecided }) => {
+export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> = ({ proposals, canDecide, lang, onDecided }) => {
   const [justification, setJustification] = useState<Record<string, string>>({});
   // Every in-flight decision, so one request finishing never re-enables another proposal's buttons.
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -43,7 +43,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
   return (
     <div className="space-y-2 pt-4 border-t border-[var(--border-hairline)]">
       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-        {tr(isTh).containmentProposalCardsAIContainmentProposalsAnalystApprovalRequired}
+        {tr(lang).containmentProposalCardsAIContainmentProposalsAnalystApprovalRequired}
       </h4>
       <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
         {proposals.map((p) => {
@@ -58,7 +58,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
               </div>
               {p.reason && <p className="text-[var(--ink-secondary)]">{p.reason}</p>}
               <p className="text-[var(--ink-muted)]">
-                {tr(isTh).containmentProposalCardsBlastRadius}
+                {tr(lang).containmentProposalCardsBlastRadius}
                 {p.blastRadius}
               </p>
               {!pending && (
@@ -69,10 +69,10 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
               {pending && canDecide && (
                 <div className="space-y-1.5">
                   <textarea
-                    aria-label={tr(isTh).containmentProposalCardsDecisionJustification}
+                    aria-label={tr(lang).containmentProposalCardsDecisionJustification}
                     value={text}
                     onChange={(e) => setJustification((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                    placeholder={tr(isTh).containmentProposalCardsJustificationAtLeast10Characters}
+                    placeholder={tr(lang).containmentProposalCardsJustificationAtLeast10Characters}
                     rows={2}
                     className="w-full px-2 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-[var(--ink-primary)]"
                   />
@@ -83,7 +83,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
                       onClick={() => void decide(p, 'approve')}
                       className="px-2.5 py-1 rounded-[3px] bg-[var(--state-critical)] text-white disabled:opacity-40"
                     >
-                      {tr(isTh).containmentProposalCardsApproveExecute}
+                      {tr(lang).containmentProposalCardsApproveExecute}
                     </button>
                     <button
                       type="button"
@@ -91,7 +91,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
                       onClick={() => void decide(p, 'reject')}
                       className="px-2.5 py-1 rounded-[3px] border border-[var(--border-strong)] text-[var(--ink-primary)] disabled:opacity-40"
                     >
-                      {tr(isTh).containmentProposalCardsReject}
+                      {tr(lang).containmentProposalCardsReject}
                     </button>
                   </div>
                   {error[p.id] && <p className="text-[var(--state-critical)]">{error[p.id]}</p>}

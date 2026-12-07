@@ -53,7 +53,6 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
   onOpenFullAi,
   onOpenFullIncident,
 }) => {
-  const isTh = lang === 'th';
   const drawerRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -148,7 +147,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
       setAiError(
         err instanceof Error
           ? err.message
-          : tr(isTh).explorerActionDrawerUnableToRunAIThreatAnalysis,
+          : tr(lang).explorerActionDrawerUnableToRunAIThreatAnalysis,
       );
     } finally {
       setAiLoading(false);
@@ -173,7 +172,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
       setIncidentError(
         err instanceof Error
           ? err.message
-          : tr(isTh).explorerActionDrawerFailedToCreateIncident,
+          : tr(lang).explorerActionDrawerFailedToCreateIncident,
       );
     } finally {
       setIncidentSubmitting(false);
@@ -200,14 +199,14 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={tr(isTh).explorerActionDrawerSelectedEventActions}
+        aria-label={tr(lang).explorerActionDrawerSelectedEventActions}
         className="fixed inset-y-0 right-0 z-50 w-full max-w-xl bg-[var(--bg-surface)] border-l border-[var(--border-strong)] shadow-2xl flex flex-col"
       >
         {/* Header with single close button + internal mode tabs */}
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-2 py-0.5 rounded-[3px] bg-[var(--accent-dispatch)]/15 border border-[var(--accent-dispatch)]/35 text-[var(--accent-dispatch)] font-tabular text-xs font-semibold">
-              {fmt(tr(isTh).explorerActionDrawerSelected, { selectedEntriesCount: selectedEntries.length })}
+              {fmt(tr(lang).explorerActionDrawerSelected, { selectedEntriesCount: selectedEntries.length })}
             </span>
             <div role="tablist" className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
               {canAnalyze && (
@@ -223,7 +222,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <Bot className="w-3.5 h-3.5" />
-                {tr(isTh).explorerActionDrawerAnalyzeWithAI}
+                {tr(lang).explorerActionDrawerAnalyzeWithAI}
               </button>
               )}
               {canCreateIncident && (
@@ -239,7 +238,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                {tr(isTh).explorerActionDrawerOpenIncident}
+                {tr(lang).explorerActionDrawerOpenIncident}
               </button>
               )}
             </div>
@@ -249,7 +248,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            aria-label={tr(isTh).explorerActionDrawerCloseDrawer}
+            aria-label={tr(lang).explorerActionDrawerCloseDrawer}
             className="p-1.5 rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-well)] cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
@@ -259,14 +258,14 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         {/* Selected Logs Summary Strip */}
         <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-well)] max-h-36 overflow-y-auto">
           <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1.5 flex items-center justify-between">
-            <span>{tr(isTh).explorerActionDrawerSelectedEvents}</span>
+            <span>{tr(lang).explorerActionDrawerSelectedEvents}</span>
             {mode === 'ai' && onOpenFullAi && !exceedsAiLimit && (
               <button
                 type="button"
                 onClick={() => onOpenFullAi(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
-                {tr(isTh).explorerActionDrawerOpenFullView}
+                {tr(lang).explorerActionDrawerOpenFullView}
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
@@ -276,7 +275,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 onClick={() => onOpenFullIncident(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
-                {tr(isTh).explorerActionDrawerOpenFullView}
+                {tr(lang).explorerActionDrawerOpenFullView}
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
@@ -304,7 +303,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
             <div className="space-y-3">
               <div>
                 <label htmlFor="explorer-ai-question" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {tr(isTh).explorerActionDrawerInvestigationQuestionOptional}
+                  {tr(lang).explorerActionDrawerInvestigationQuestionOptional}
                 </label>
                 <textarea
                   id="explorer-ai-question"
@@ -313,7 +312,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
                   placeholder={
-                    tr(isTh).explorerActionDrawerEGCheckWhetherTheseEvents
+                    tr(lang).explorerActionDrawerEGCheckWhetherTheseEvents
                   }
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 />
@@ -321,7 +320,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               {exceedsAiLimit && (
                 <div className="p-2.5 rounded-[3px] border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
-                  {fmt(tr(isTh).explorerActionDrawerSelectAtMostEventsPerAI, { MAX_AI_SELECTED_EVENTS, selectedEntriesCount: selectedEntries.length })}
+                  {fmt(tr(lang).explorerActionDrawerSelectAtMostEventsPerAI, { MAX_AI_SELECTED_EVENTS, selectedEntriesCount: selectedEntries.length })}
                 </div>
               )}
 
@@ -334,14 +333,14 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 {aiLoading ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {tr(isTh).explorerActionDrawerAnalyzingWithAI}
+                    {tr(lang).explorerActionDrawerAnalyzingWithAI}
                   </>
                 ) : (
                   <>
                     <Bot className="w-3.5 h-3.5" />
                     {aiResult
-                      ? tr(isTh).explorerActionDrawerReRunAIAnalysis
-                      : fmt(selectedEntries.length > 1 ? tr(isTh).explorerActionDrawerAnalyzeEvents : tr(isTh).explorerActionDrawerAnalyzeEvent, { count: selectedEntries.length })}
+                      ? tr(lang).explorerActionDrawerReRunAIAnalysis
+                      : fmt(selectedEntries.length > 1 ? tr(lang).explorerActionDrawerAnalyzeEvents : tr(lang).explorerActionDrawerAnalyzeEvent, { count: selectedEntries.length })}
                   </>
                 )}
               </button>
@@ -394,7 +393,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   {aiResult.recommendedActions.length > 0 && (
                     <div>
                       <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                        {tr(isTh).explorerActionDrawerRecommendedActions}
+                        {tr(lang).explorerActionDrawerRecommendedActions}
                       </div>
                       <ul className="list-disc list-inside space-y-1 text-xs text-[var(--ink-secondary)]">
                         {aiResult.recommendedActions.map((act, idx) => (
@@ -413,7 +412,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-semibold">
-                      {tr(isTh).explorerActionDrawerIncidentCreated}
+                      {tr(lang).explorerActionDrawerIncidentCreated}
                     </div>
                     <div className="font-tabular mt-0.5">
                       ID: {createdIncident.incidentId} ({createdIncident.status})
@@ -431,7 +430,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               <div>
                 <label htmlFor="explorer-incident-title" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {tr(isTh).explorerActionDrawerIncidentTitle}
+                  {tr(lang).explorerActionDrawerIncidentTitle}
                 </label>
                 <input
                   id="explorer-incident-title"
@@ -446,7 +445,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="explorer-incident-severity" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                    {tr(isTh).explorerActionDrawerSeverity}
+                    {tr(lang).explorerActionDrawerSeverity}
                   </label>
                   <select
                     id="explorer-incident-severity"
@@ -478,7 +477,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               <div>
                 <label htmlFor="explorer-incident-description" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {tr(isTh).explorerActionDrawerDescriptionLogEvidence}
+                  {tr(lang).explorerActionDrawerDescriptionLogEvidence}
                 </label>
                 <textarea
                   id="explorer-incident-description"
@@ -498,12 +497,12 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 {incidentSubmitting ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {tr(isTh).explorerActionDrawerCreatingIncident}
+                    {tr(lang).explorerActionDrawerCreatingIncident}
                   </>
                 ) : (
                   <>
                     <ShieldAlert className="w-3.5 h-3.5" />
-                    {fmt(selectedEntries.length > 1 ? tr(isTh).explorerActionDrawerCreateIncidentLogs : tr(isTh).explorerActionDrawerCreateIncidentLog, { count: selectedEntries.length })}
+                    {fmt(selectedEntries.length > 1 ? tr(lang).explorerActionDrawerCreateIncidentLogs : tr(lang).explorerActionDrawerCreateIncidentLog, { count: selectedEntries.length })}
                   </>
                 )}
               </button>

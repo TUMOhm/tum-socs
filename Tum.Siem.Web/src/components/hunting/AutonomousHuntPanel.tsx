@@ -82,19 +82,19 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
         </div>
       )}
 
-      <section aria-label={tr(isTh).autonomousHuntPanelHuntHypotheses} className="dispatch-surface p-4 space-y-3">
+      <section aria-label={tr(lang).autonomousHuntPanelHuntHypotheses} className="dispatch-surface p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-            {tr(isTh).autonomousHuntPanelHuntHypothesesScheduledRunsWhenEnabled}
+            {tr(lang).autonomousHuntPanelHuntHypothesesScheduledRunsWhenEnabled}
           </h2>
           <label className="text-xs text-[var(--ink-secondary)] inline-flex items-center gap-2">
-            {tr(isTh).autonomousHuntPanelLookBackHours}
+            {tr(lang).autonomousHuntPanelLookBackHours}
             <input
               type="number"
               min={1}
               max={168}
               value={hours}
-              aria-label={tr(isTh).autonomousHuntPanelLookBackHours}
+              aria-label={tr(lang).autonomousHuntPanelLookBackHours}
               onChange={(e) => setHours(Math.min(168, Math.max(1, Number(e.target.value) || 1)))}
               className="w-20 px-2 py-1 rounded-[3px] bg-[var(--bg-well)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-tabular"
             />
@@ -108,37 +108,37 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                 type="button"
                 onClick={() => void run(t)}
                 disabled={busy !== null}
-                aria-label={fmt(tr(isTh).autonomousHuntPanelRunNow2, { hunt: label(t) })}
+                aria-label={fmt(tr(lang).autonomousHuntPanelRunNow2, { hunt: label(t) })}
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {busy === t ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{tr(isTh).autonomousHuntPanelRunNow}</span>
+                <span>{tr(lang).autonomousHuntPanelRunNow}</span>
               </button>
             </li>
           ))}
         </ul>
         <p className="text-[11px] text-[var(--ink-muted)]">
-          {tr(isTh).autonomousHuntPanelHuntsNeverContainAnythingThemselvesH1}
+          {tr(lang).autonomousHuntPanelHuntsNeverContainAnythingThemselvesH1}
         </p>
       </section>
 
-      <section aria-label={tr(isTh).autonomousHuntPanelHuntRunAuditTrail} className="dispatch-surface p-4 space-y-3">
+      <section aria-label={tr(lang).autonomousHuntPanelHuntRunAuditTrail} className="dispatch-surface p-4 space-y-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-          {tr(isTh).autonomousHuntPanelHuntRunAuditTrail}
+          {tr(lang).autonomousHuntPanelHuntRunAuditTrail}
         </h2>
         {runs.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{tr(isTh).autonomousHuntPanelNoRunsYet}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(lang).autonomousHuntPanelNoRunsYet}</p>
         ) : (
           <div className="overflow-x-auto">
-            <table aria-label={tr(isTh).autonomousHuntPanelHuntRunAuditTrailTable} className="w-full text-xs font-tabular">
+            <table aria-label={tr(lang).autonomousHuntPanelHuntRunAuditTrailTable} className="w-full text-xs font-tabular">
               <thead>
                 <tr className="text-left text-[var(--ink-muted)]">
-                  <th className="py-1 pr-3">{tr(isTh).autonomousHuntPanelStartedUTC}</th>
-                  <th className="py-1 pr-3">{tr(isTh).autonomousHuntPanelTemplate}</th>
-                  <th className="py-1 pr-3">{tr(isTh).autonomousHuntPanelTrigger}</th>
-                  <th className="py-1 pr-3">{tr(isTh).autonomousHuntPanelStatus}</th>
-                  <th className="py-1 pr-3">{tr(isTh).autonomousHuntPanelEventsScanned}</th>
-                  <th className="py-1">{tr(isTh).autonomousHuntPanelFindings}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelStartedUTC}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelTemplate}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelTrigger}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelStatus}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelEventsScanned}</th>
+                  <th className="py-1">{tr(lang).autonomousHuntPanelFindings}</th>
                 </tr>
               </thead>
               <tbody>
@@ -151,12 +151,12 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                       <span className={`stamp ${r.status === 'completed' ? 'stamp-verified' : 'stamp-critical'}`}>{r.status}</span>
                       {r.error && <div className="text-[var(--state-critical)] mt-1">{r.error}</div>}
                       {r.auditPersisted === false && (
-                        <div className="text-[var(--state-warning)] mt-1">{tr(isTh).autonomousHuntPanelNotSavedToTheAuditFile}</div>
+                        <div className="text-[var(--state-warning)] mt-1">{tr(lang).autonomousHuntPanelNotSavedToTheAuditFile}</div>
                       )}
                     </td>
                     <td className="py-1.5 pr-3">
                       {r.eventsScanned.toLocaleString()} · {r.backend}
-                      {r.truncated && <span className="ml-1 text-[var(--state-warning)]">{tr(isTh).autonomousHuntPanelTruncated}</span>}
+                      {r.truncated && <span className="ml-1 text-[var(--state-warning)]">{tr(lang).autonomousHuntPanelTruncated}</span>}
                     </td>
                     <td className="py-1.5">
                       {r.findings.length === 0 ? (
@@ -167,7 +167,7 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                             <li key={`${r.id}-${i}`}>
                               <span className="text-[var(--ink-primary)]">{f.summary}</span>
                               {f.proposedContainmentId && (
-                                <span className="ml-1 stamp stamp-warning">{tr(isTh).autonomousHuntPanelBlockAwaitingApproval}</span>
+                                <span className="ml-1 stamp stamp-warning">{tr(lang).autonomousHuntPanelBlockAwaitingApproval}</span>
                               )}
                             </li>
                           ))}

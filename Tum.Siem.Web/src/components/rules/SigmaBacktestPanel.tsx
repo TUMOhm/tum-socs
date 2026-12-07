@@ -6,7 +6,7 @@ import React, { useState } from 'react';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
 
-import { tr } from '../../i18n/translations';
+import { type Language, tr } from '../../i18n/translations';
 interface SigmaBacktestResult {
   rulesCompiled: number;
   eventsScanned: number;
@@ -21,11 +21,11 @@ interface SigmaBacktestResult {
 }
 
 interface SigmaBacktestPanelProps {
-  isTh: boolean;
+  lang: Language;
 }
 
 /** Backtest / dry-run: replay a candidate rule against sealed history and the benign corpus before enabling it. */
-export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ isTh }) => {
+export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ lang }) => {
   const [yaml, setYaml] = useState('');
   const [days, setDays] = useState(7);
   const [running, setRunning] = useState(false);
@@ -57,9 +57,9 @@ export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ isTh }) 
 
   return (
     <section className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label="Sigma backtest">
-      <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{tr(isTh).sigmaBacktestPanelBacktestDryRun}</h3>
+      <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{tr(lang).sigmaBacktestPanelBacktestDryRun}</h3>
       <p className="text-xs text-[var(--ink-muted)]">
-        {tr(isTh).sigmaBacktestPanelRunsACandidateRuleAgainstSealed}
+        {tr(lang).sigmaBacktestPanelRunsACandidateRuleAgainstSealed}
       </p>
       <textarea
         aria-label="Candidate Sigma YAML"
@@ -72,7 +72,7 @@ export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ isTh }) 
       />
       <div className="flex items-center gap-2 text-xs">
         <label className="text-[var(--ink-secondary)]" htmlFor="backtest-days">
-          {tr(isTh).sigmaBacktestPanelLookBackDays}
+          {tr(lang).sigmaBacktestPanelLookBackDays}
         </label>
         <input
           id="backtest-days"
@@ -89,18 +89,18 @@ export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ isTh }) 
           disabled={running || yaml.trim() === ''}
           className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] font-semibold disabled:opacity-50 cursor-pointer"
         >
-          {running ? (tr(isTh).sigmaBacktestPanelRunning) : tr(isTh).sigmaBacktestPanelRunBacktest}
+          {running ? (tr(lang).sigmaBacktestPanelRunning) : tr(lang).sigmaBacktestPanelRunBacktest}
         </button>
       </div>
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {result && (
         <div className="text-xs space-y-2">
           <p className="font-tabular text-[var(--ink-primary)]">
-            {result.matchCount} {tr(isTh).sigmaBacktestPanelMatchesIn} {result.eventsScanned} {tr(isTh).sigmaBacktestPanelEvents}
-            {result.truncated ? (tr(isTh).sigmaBacktestPanelTruncated) : ''} · {result.durationMs} ms
+            {result.matchCount} {tr(lang).sigmaBacktestPanelMatchesIn} {result.eventsScanned} {tr(lang).sigmaBacktestPanelEvents}
+            {result.truncated ? (tr(lang).sigmaBacktestPanelTruncated) : ''} · {result.durationMs} ms
           </p>
           <p className={result.benignMatches > 0 ? 'text-[var(--state-critical)]' : 'text-[var(--ink-secondary)]'}>
-            {tr(isTh).sigmaBacktestPanelBenignCorpusMatches}
+            {tr(lang).sigmaBacktestPanelBenignCorpusMatches}
             {result.benignMatches}/{result.benignCorpusSize}
             {typeof result.falsePositiveRate === 'number' && ` (${(result.falsePositiveRate * 100).toFixed(1)}%)`}
           </p>

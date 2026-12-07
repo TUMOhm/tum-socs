@@ -91,17 +91,17 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-[var(--ink-secondary)]">
-          {tr(isTh).otDriftDeterministicStatisticalBaselineEWMAAndZ}
+          {tr(lang).otDriftDeterministicStatisticalBaselineEWMAAndZ}
         </p>
         <button
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          aria-label={tr(isTh).otDriftRefreshOTTelemetry}
+          aria-label={tr(lang).otDriftRefreshOTTelemetry}
           className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{tr(isTh).otDriftRefresh}</span>
+          <span>{tr(lang).otDriftRefresh}</span>
         </button>
       </div>
 
@@ -112,10 +112,10 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         </div>
       )}
 
-      <section aria-label={tr(isTh).otDriftRecentOTAlerts} className="dispatch-surface p-4 space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(isTh).otDriftRecentOTAlerts}</h2>
+      <section aria-label={tr(lang).otDriftRecentOTAlerts} className="dispatch-surface p-4 space-y-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(lang).otDriftRecentOTAlerts}</h2>
         {alerts.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{tr(isTh).otDriftNoAlerts}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(lang).otDriftNoAlerts}</p>
         ) : (
           <ul className="space-y-2">
             {alerts.map((a) => (
@@ -132,22 +132,22 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         )}
       </section>
 
-      <section aria-label={tr(isTh).otDriftBaselinesPerDevice} className="dispatch-surface p-4 space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(isTh).otDriftBaselinesPerDevice}</h2>
+      <section aria-label={tr(lang).otDriftBaselinesPerDevice} className="dispatch-surface p-4 space-y-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(lang).otDriftBaselinesPerDevice}</h2>
         {devices.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{tr(isTh).otDriftNoOTTelemetryYet}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(lang).otDriftNoOTTelemetryYet}</p>
         ) : (
           <div className="overflow-x-auto">
-            <table aria-label={tr(isTh).otDriftBaselinesPerDeviceTable} className="w-full text-xs font-tabular">
+            <table aria-label={tr(lang).otDriftBaselinesPerDeviceTable} className="w-full text-xs font-tabular">
               <thead>
                 <tr className="text-left text-[var(--ink-muted)]">
-                  <th className="py-1 pr-3">{tr(isTh).otDriftDevice}</th>
-                  <th className="py-1 pr-3">{tr(isTh).otDriftMetric}</th>
-                  <th className="py-1 pr-3">{tr(isTh).otDriftShift}</th>
-                  <th className="py-1 pr-3">{tr(isTh).otDriftMeanSD}</th>
-                  <th className="py-1 pr-3">{tr(isTh).otDriftSamples}</th>
-                  <th className="py-1 pr-3">{tr(isTh).otDriftState}</th>
-                  {canManage && <th className="py-1" aria-label={tr(isTh).otDriftActions} />}
+                  <th className="py-1 pr-3">{tr(lang).otDriftDevice}</th>
+                  <th className="py-1 pr-3">{tr(lang).otDriftMetric}</th>
+                  <th className="py-1 pr-3">{tr(lang).otDriftShift}</th>
+                  <th className="py-1 pr-3">{tr(lang).otDriftMeanSD}</th>
+                  <th className="py-1 pr-3">{tr(lang).otDriftSamples}</th>
+                  <th className="py-1 pr-3">{tr(lang).otDriftState}</th>
+                  {canManage && <th className="py-1" aria-label={tr(lang).otDriftActions} />}
                 </tr>
               </thead>
               <tbody>
@@ -155,11 +155,11 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                   <tr key={`${b.deviceId}-${b.metricName}-${b.shift}`} className="border-t border-[var(--border-hairline)]">
                     <td className="py-1.5 pr-3">{b.deviceId}</td>
                     <td className="py-1.5 pr-3">{b.metricName}</td>
-                    <td className="py-1.5 pr-3">{b.shift === 'on-shift' ? (tr(isTh).otDriftOnShift) : tr(isTh).otDriftOffShift}</td>
+                    <td className="py-1.5 pr-3">{b.shift === 'on-shift' ? (tr(lang).otDriftOnShift) : tr(lang).otDriftOffShift}</td>
                     <td className="py-1.5 pr-3">{b.mean.toFixed(2)} ± {Math.sqrt(b.variance).toFixed(2)}</td>
                     <td className="py-1.5 pr-3">{b.samples.toLocaleString()}</td>
                     <td className="py-1.5 pr-3">
-                      <span className={`stamp ${b.state === 'active' ? 'stamp-verified' : 'stamp-info'}`}>{b.state === 'active' ? (tr(isTh).otDriftActive) : tr(isTh).otDriftLearning}</span>
+                      <span className={`stamp ${b.state === 'active' ? 'stamp-verified' : 'stamp-info'}`}>{b.state === 'active' ? (tr(lang).otDriftActive) : tr(lang).otDriftLearning}</span>
                     </td>
                     {canManage && (
                       <td className="py-1.5">
@@ -167,11 +167,11 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                           <button
                             type="button"
                             onClick={() => void reset(b.deviceId)}
-                            aria-label={fmt(tr(isTh).otDriftRelearnBaselineFor, { deviceId: b.deviceId })}
+                            aria-label={fmt(tr(lang).otDriftRelearnBaselineFor, { deviceId: b.deviceId })}
                             className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />
-                            {tr(isTh).otDriftRelearn}
+                            {tr(lang).otDriftRelearn}
                           </button>
                         )}
                       </td>

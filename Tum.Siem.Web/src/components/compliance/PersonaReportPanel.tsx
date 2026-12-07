@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { complianceApi, type PersonaReport } from '../../api/complianceApi';
 import { formatTimestamp } from '../../utils/dateFormat';
 
-import { fmt, tr } from '../../i18n/translations';
+import { type Language, fmt, tr } from '../../i18n/translations';
 type Persona = 'executive' | 'itops' | 'technical';
 
 const LIGHT: Record<string, string> = {
@@ -16,7 +16,7 @@ const LIGHT: Record<string, string> = {
 };
 
 /** One telemetry set, three audiences: a 1-page board brief, an IT impact checklist, and the SOC/auditor appendix. */
-export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
+export const PersonaReportPanel: React.FC<{ lang: Language }> = ({ lang }) => {
   const [persona, setPersona] = useState<Persona>('executive');
   const [days, setDays] = useState(30);
   const [report, setReport] = useState<PersonaReport | null>(null);
@@ -51,17 +51,17 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
   const current = report && report.windowDays === days && !loading ? report : null;
 
   const tabs: { key: Persona; label: string }[] = [
-    { key: 'executive', label: tr(isTh).personaReportPanelBoardExecutive },
-    { key: 'itops', label: tr(isTh).personaReportPanelITInfraOps },
-    { key: 'technical', label: tr(isTh).personaReportPanelSOCAuditorAppendix },
+    { key: 'executive', label: tr(lang).personaReportPanelBoardExecutive },
+    { key: 'itops', label: tr(lang).personaReportPanelITInfraOps },
+    { key: 'technical', label: tr(lang).personaReportPanelSOCAuditorAppendix },
   ];
 
   return (
     <section className="dispatch-surface p-4 sm:p-5 space-y-4 print:shadow-none">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{tr(isTh).personaReportPanelPersonaReports}</h3>
+        <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{tr(lang).personaReportPanelPersonaReports}</h3>
         <div className="flex flex-wrap items-center gap-2 print:hidden">
-          <div role="tablist" aria-label={tr(isTh).personaReportPanelReportAudience} className="flex flex-wrap gap-2">
+          <div role="tablist" aria-label={tr(lang).personaReportPanelReportAudience} className="flex flex-wrap gap-2">
             {tabs.map((t, i) => (
               <button
                 key={t.key}
@@ -91,14 +91,14 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
             ))}
           </div>
           <select
-            aria-label={tr(isTh).personaReportPanelPeriod}
+            aria-label={tr(lang).personaReportPanelPeriod}
             value={days}
             onChange={(e) => changeDays(Number(e.target.value))}
             className="px-2 py-1 text-xs bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px]"
           >
             {[7, 30, 90].map((d) => (
               <option key={d} value={d}>
-                {fmt(tr(isTh).personaReportPanelDays, { days: d })}
+                {fmt(tr(lang).personaReportPanelDays, { days: d })}
               </option>
             ))}
           </select>
@@ -108,7 +108,7 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
             onClick={() => window.print()}
             className="px-2.5 py-1 text-xs rounded-[3px] border border-[var(--border-strong)] disabled:opacity-40"
           >
-            {tr(isTh).personaReportPanelPrintPDF}
+            {tr(lang).personaReportPanelPrintPDF}
           </button>
         </div>
       </div>
@@ -116,7 +116,7 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {loading && (
         <p role="status" className="text-xs text-[var(--ink-muted)]">
-          {fmt(tr(isTh).personaReportPanelBuildingTheDayReport, { days })}
+          {fmt(tr(lang).personaReportPanelBuildingTheDayReport, { days })}
         </p>
       )}
       {current && persona === 'executive' && (
@@ -147,7 +147,7 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
             ))}
           </ul>
           <div>
-            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{tr(isTh).personaReportPanelDecisionAsk}</h4>
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{tr(lang).personaReportPanelDecisionAsk}</h4>
             <ul className="list-decimal pl-5 text-sm space-y-1">
               {current.executive.decisionsRequired.map((d) => (
                 <li key={d}>{d}</li>
@@ -159,13 +159,13 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
 
       {current && persona === 'itops' && (
         <ul role="tabpanel" id="persona-panel-itops" aria-labelledby="persona-tab-itops" className="dispatch-well divide-y divide-[var(--border-hairline)]">
-          {current.itOps.assets.length === 0 && <li className="px-3 py-2 text-xs text-[var(--ink-muted)]">{tr(isTh).personaReportPanelNoUrgentFixes}</li>}
+          {current.itOps.assets.length === 0 && <li className="px-3 py-2 text-xs text-[var(--ink-muted)]">{tr(lang).personaReportPanelNoUrgentFixes}</li>}
           {current.itOps.assets.map((a) => (
             <li key={a.hostname} className="px-3 py-2.5 text-xs space-y-1">
               <div className="flex flex-wrap gap-2 items-center">
                 <span className="font-semibold text-[var(--ink-primary)]">{a.hostname}</span>
                 <span className="stamp">{a.businessArea}</span>
-                {a.overdue && <span className="stamp stamp-critical">{tr(isTh).personaReportPanelOverdue}</span>}
+                {a.overdue && <span className="stamp stamp-critical">{tr(lang).personaReportPanelOverdue}</span>}
                 <span className="text-[var(--ink-muted)]">{a.businessImpact}</span>
               </div>
               <ul className="list-disc pl-5 font-tabular">
@@ -181,8 +181,8 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
       {current && persona === 'technical' && (
         <div role="tabpanel" id="persona-panel-technical" aria-labelledby="persona-tab-technical" className="space-y-2 text-xs">
           <p>
-            {tr(isTh).personaReportPanelWORMChain}
-            {current.technical.ledgerChainIntact ? 'INTACT' : 'FAILED'}{' \u00B7 '}{current.technical.eventsInWindow} {tr(isTh).personaReportPanelEventsInWindow}
+            {tr(lang).personaReportPanelWORMChain}
+            {current.technical.ledgerChainIntact ? 'INTACT' : 'FAILED'}{' \u00B7 '}{current.technical.eventsInWindow} {tr(lang).personaReportPanelEventsInWindow}
           </p>
           <div className="overflow-x-auto">
             <table className="w-full font-tabular">

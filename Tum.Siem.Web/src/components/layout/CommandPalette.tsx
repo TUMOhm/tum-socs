@@ -40,7 +40,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const t = translations[lang];
-  const isTh = lang === 'th';
 
   useEffect(() => {
     if (!isOpen) return;
@@ -79,7 +78,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       .map((r) => ({
         id: `nav:${r.id}`,
         label: r.label,
-        sublabel: tr(isTh).commandPaletteNavigateToView,
+        sublabel: tr(lang).commandPaletteNavigateToView,
         keywords: `${r.label} ${r.keywords}`.toLowerCase(),
         action: () => {
           onSelectTab(r.id);
@@ -90,7 +89,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     navCommands.push({
       id: 'action:scan',
       label: t.btnScan,
-      sublabel: tr(isTh).commandPaletteQuickAction,
+      sublabel: tr(lang).commandPaletteQuickAction,
       keywords: 'scan verify worm integrity system',
       action: () => {
         onTriggerScan();
@@ -99,7 +98,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     });
 
     return navCommands;
-  }, [isTh, onClose, onSelectTab, onTriggerScan, t, user]);
+  }, [lang, onClose, onSelectTab, onTriggerScan, t, user]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -145,13 +144,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={tr(isTh).commandPaletteCommandPalette}
+      aria-label={tr(lang).commandPaletteCommandPalette}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-[var(--overlay-scrim)]"
       onKeyDown={handleKeyDown}
     >
       <button
         type="button"
-        aria-label={tr(isTh).commandPaletteClose}
+        aria-label={tr(lang).commandPaletteClose}
         tabIndex={-1}
         className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
         onClick={handleClose}
@@ -169,7 +168,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder={tr(isTh).commandPaletteJumpToViewWORMSigmaOT}
+            placeholder={tr(lang).commandPaletteJumpToViewWORMSigmaOT}
             className="flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           <button
@@ -185,7 +184,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-hairline)]">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--ink-muted)]">
-              {tr(isTh).commandPaletteNoMatchingViewsOrCommands}
+              {tr(lang).commandPaletteNoMatchingViewsOrCommands}
             </div>
           ) : (
             filtered.map((item, idx) => {

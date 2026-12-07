@@ -59,7 +59,6 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   onCreateIncident,
   onCreateIncidents,
 }) => {
-  const isTh = lang === 'th';
   const [deepLink] = useState(readDeepLink);
   const hasDeepLink = Boolean(deepLink.logId || deepLink.fromUtc || deepLink.hasExplicitQuery);
   const [initialSession] = useState(() => (hasDeepLink ? null : loadExplorerSessionState()));
@@ -248,7 +247,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
-                tr(isTh).logExplorerSearchLogsWithQuerySyntaxE
+                tr(lang).logExplorerSearchLogsWithQuerySyntaxE
               }
               className="w-full pl-9 pr-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none placeholder:text-[var(--ink-muted)]"
             />
@@ -277,7 +276,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             disabled={loading}
             className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
           >
-            {loading ? (tr(isTh).logExplorerSearching) : tr(isTh).logExplorerSearchLogs}
+            {loading ? (tr(lang).logExplorerSearching) : tr(lang).logExplorerSearchLogs}
           </button>
         </form>
 
@@ -339,15 +338,15 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 checked={allVisibleSelected}
                 disabled={visibleIds.length === 0}
                 onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                aria-label={tr(isTh).logExplorerSelectAllEvents}
+                aria-label={tr(lang).logExplorerSelectAllEvents}
                 className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
               />
-              <span>{tr(isTh).logExplorerSelectAll}</span>
+              <span>{tr(lang).logExplorerSelectAll}</span>
             </label>
             <span className="font-tabular text-xs text-[var(--ink-muted)]">
               {selectedEntries.length > 0
-                ? fmt(tr(isTh).logExplorerSelected, { selectedEntriesCount: selectedEntries.length })
-                : tr(isTh).logExplorer0Selected}
+                ? fmt(tr(lang).logExplorerSelected, { selectedEntriesCount: selectedEntries.length })
+                : tr(lang).logExplorer0Selected}
             </span>
             {selectedEntries.length > 0 && (
               <button
@@ -358,7 +357,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 }}
                 className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline cursor-pointer"
               >
-                {tr(isTh).logExplorerClear}
+                {tr(lang).logExplorerClear}
               </button>
             )}
           </div>
@@ -374,7 +373,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <ShieldAlert className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
               <span>
-                {tr(isTh).logExplorerOpenIncident}
+                {tr(lang).logExplorerOpenIncident}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -388,7 +387,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {tr(isTh).logExplorerAnalyzeWithAI}
+                {tr(lang).logExplorerAnalyzeWithAI}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -400,7 +399,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
         <div className="md:hidden divide-y divide-[var(--border-hairline)]">
           {!result || result.items.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
-              {tr(isTh).logExplorerNoLogEventsMatchedYourQuery}
+              {tr(lang).logExplorerNoLogEventsMatchedYourQuery}
             </div>
           ) : (
             result.items.map((entry) => {
@@ -537,7 +536,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                     checked={allVisibleSelected}
                     disabled={visibleIds.length === 0}
                     onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                    aria-label={tr(isTh).logExplorerSelectAllRows}
+                    aria-label={tr(lang).logExplorerSelectAllRows}
                     className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
                   />
                 </th>
@@ -553,7 +552,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               {!result || result.items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)] font-sans">
-                    {tr(isTh).logExplorerNoLogEventsMatchedYourQuery}
+                    {tr(lang).logExplorerNoLogEventsMatchedYourQuery}
                   </td>
                 </tr>
               ) : (

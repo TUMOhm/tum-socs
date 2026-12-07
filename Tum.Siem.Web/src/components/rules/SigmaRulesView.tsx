@@ -173,7 +173,6 @@ function serializeRuleToYaml(rule: SigmaRuleItem): string {
 
 export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lang = 'th' }) => {
   const canWriteRules = hasPermission(user, PERMISSIONS.RULES_WRITE);
-  const isTh = lang === 'th';
 
   const [yamlInput, setYamlInput] = useState<string>(() => createNewRuleTemplate());
   const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
@@ -254,7 +253,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await siemApi.registerSigmaRule(yamlInput);
       setStatusMessage({
         type: 'success',
-        text: fmt(tr(isTh).sigmaRulesCompiledAndRegisteredRuleID, { title: res.title, ruleId: res.ruleId }),
+        text: fmt(tr(lang).sigmaRulesCompiledAndRegisteredRuleID, { title: res.title, ruleId: res.ruleId }),
       });
       setEditingRuleId(res.ruleId);
       setExpandedRuleId(res.ruleId);
@@ -263,7 +262,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const msg = err instanceof Error ? err.message : 'Compilation failed';
       setStatusMessage({
         type: 'error',
-        text: fmt(tr(isTh).sigmaRulesRuleCompilationError, { msg }),
+        text: fmt(tr(lang).sigmaRulesRuleCompilationError, { msg }),
       });
     } finally {
       setRegistering(false);
@@ -278,14 +277,14 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await operationsApi.toggleSigmaRule(rule.id, nextEnabled);
       setStatusMessage({
         type: 'success',
-        text: fmt(res.enabled ? tr(isTh).sigmaRulesRuleEnabled : tr(isTh).sigmaRulesRuleDisabled, { title: rule.title, activeRuleCount: res.activeRuleCount }),
+        text: fmt(res.enabled ? tr(lang).sigmaRulesRuleEnabled : tr(lang).sigmaRulesRuleDisabled, { title: rule.title, activeRuleCount: res.activeRuleCount }),
       });
       await loadRulesSummary();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Toggle failed';
       setStatusMessage({
         type: 'error',
-        text: fmt(tr(isTh).sigmaRulesUnableToToggleRuleState, { msg }),
+        text: fmt(tr(lang).sigmaRulesUnableToToggleRuleState, { msg }),
       });
     } finally {
       setTogglingId(null);
@@ -304,7 +303,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await siemApi.deleteSigmaRule(rule.id);
       setStatusMessage({
         type: 'success',
-        text: fmt(tr(isTh).sigmaRulesDeletedRuleRemaining, { title: rule.title, activeRuleCount: res.activeRuleCount }),
+        text: fmt(tr(lang).sigmaRulesDeletedRuleRemaining, { title: rule.title, activeRuleCount: res.activeRuleCount }),
       });
       setConfirmDeleteId(null);
       if (expandedRuleId === rule.id) setExpandedRuleId(null);
@@ -314,7 +313,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const msg = err instanceof Error ? err.message : 'Delete failed';
       setStatusMessage({
         type: 'error',
-        text: fmt(tr(isTh).sigmaRulesUnableToDeleteRule, { msg }),
+        text: fmt(tr(lang).sigmaRulesUnableToDeleteRule, { msg }),
       });
     } finally {
       setDeletingId(null);
@@ -344,12 +343,12 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       handleRightModeChange('editor');
       setStatusMessage({
         type: 'success',
-        text: fmt(tr(isTh).sigmaRulesLoadedIntoTheYAMLEditorClick, { name: file.name }),
+        text: fmt(tr(lang).sigmaRulesLoadedIntoTheYAMLEditorClick, { name: file.name }),
       });
     } catch {
       setStatusMessage({
         type: 'error',
-        text: fmt(tr(isTh).sigmaRulesUnableToReadFile, { name: file.name }),
+        text: fmt(tr(lang).sigmaRulesUnableToReadFile, { name: file.name }),
       });
     }
   };
@@ -476,7 +475,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
   return (
     <div className="space-y-5">
-      {canWriteRules && <SigmaBacktestPanel isTh={isTh} />}
+      {canWriteRules && <SigmaBacktestPanel lang={lang} />}
       {summaryError && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -505,7 +504,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       <section className="dispatch-surface overflow-hidden grid grid-cols-1 md:grid-cols-3 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).sigmaRulesEnabledTotalRules}
+            {tr(lang).sigmaRulesEnabledTotalRules}
           </span>
           <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
             {rulesSummary ? `${rulesSummary.activeRuleCount} / ${totalRulesCount}` : 'N/A'}
@@ -518,7 +517,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
         </div>
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).sigmaRulesEngineStatus}
+            {tr(lang).sigmaRulesEngineStatus}
           </span>
           <div className="mt-2">
             <span
@@ -535,10 +534,10 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
         </div>
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).sigmaRulesSupportedFormatsRuleTesting}
+            {tr(lang).sigmaRulesSupportedFormatsRuleTesting}
           </span>
           <div className="text-sm font-semibold text-[var(--ink-primary)] mt-1.5">
-            {tr(isTh).sigmaRulesHotReloadToggleFileImportLog}
+            {tr(lang).sigmaRulesHotReloadToggleFileImportLog}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular break-all">
             YAML, JSON, ZIP (Open Rule Schema)
@@ -553,7 +552,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {fmt(tr(isTh).sigmaRulesDetectionRules, { filteredRulesCount: filteredRules.length, allRulesCount: allRules.length })}
+                {fmt(tr(lang).sigmaRulesDetectionRules, { filteredRulesCount: filteredRules.length, allRulesCount: allRules.length })}
               </h2>
             </div>
 
@@ -583,7 +582,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder={
-                  tr(isTh).sigmaRulesFilterByTitleRuleIDMitre
+                  tr(lang).sigmaRulesFilterByTitleRuleIDMitre
                 }
                 className="w-full pl-8 pr-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] text-xs focus:outline-none placeholder:text-[var(--ink-muted)]"
               />
@@ -594,8 +593,8 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
             {filteredRules.length === 0 ? (
               <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
                 {allRules.length === 0
-                  ? tr(isTh).sigmaRulesNoDetectionRulesLoaded
-                  : tr(isTh).sigmaRulesNoRulesMatchTheCurrentSearch}
+                  ? tr(lang).sigmaRulesNoDetectionRulesLoaded
+                  : tr(lang).sigmaRulesNoRulesMatchTheCurrentSearch}
               </div>
             ) : (
               filteredRules.map((rule) => {
@@ -669,19 +668,19 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                             disabled={isToggling}
                             title={
                               isEnabled
-                                ? tr(isTh).sigmaRulesClickToDisableThisRule
-                                : tr(isTh).sigmaRulesClickToEnableThisRule
+                                ? tr(lang).sigmaRulesClickToDisableThisRule
+                                : tr(lang).sigmaRulesClickToEnableThisRule
                             }
                             className={`stamp cursor-pointer transition-colors disabled:opacity-50 ${
                               isEnabled ? 'stamp-verified' : ''
                             }`}
                           >
                             <Power className="w-2.5 h-2.5" />
-                            <span>{isToggling ? '...' : isEnabled ? (tr(isTh).sigmaRulesON) : tr(isTh).sigmaRulesOFF}</span>
+                            <span>{isToggling ? '...' : isEnabled ? (tr(lang).sigmaRulesON) : tr(lang).sigmaRulesOFF}</span>
                           </button>
                         ) : (
                           <span className={`stamp ${isEnabled ? 'stamp-verified' : ''}`}>
-                            {isEnabled ? (tr(isTh).sigmaRulesON) : tr(isTh).sigmaRulesOFF}
+                            {isEnabled ? (tr(lang).sigmaRulesON) : tr(lang).sigmaRulesOFF}
                           </span>
                         )}
                       </div>
@@ -730,7 +729,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                               className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                             >
                               <Pencil className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                              <span>{tr(isTh).sigmaRulesLoadIntoYAMLEditor}</span>
+                              <span>{tr(lang).sigmaRulesLoadIntoYAMLEditor}</span>
                             </button>
 
                             <button
@@ -742,8 +741,8 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                               <Power className="w-3.5 h-3.5 text-[var(--state-verified)]" />
                               <span>
                                 {isEnabled
-                                  ? tr(isTh).sigmaRulesDisableRule
-                                  : tr(isTh).sigmaRulesEnableRule}
+                                  ? tr(lang).sigmaRulesDisableRule
+                                  : tr(lang).sigmaRulesEnableRule}
                               </span>
                             </button>
                           </div>
@@ -755,7 +754,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                                 onClick={() => setConfirmDeleteId(null)}
                                 className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] text-xs cursor-pointer border border-[var(--border-strong)]"
                               >
-                                {tr(isTh).sigmaRulesCancel}
+                                {tr(lang).sigmaRulesCancel}
                               </button>
                             )}
                             <button
@@ -771,10 +770,10 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>
                                 {isDeleting
-                                  ? tr(isTh).sigmaRulesDeleting
+                                  ? tr(lang).sigmaRulesDeleting
                                   : isConfirmingDelete
-                                  ? tr(isTh).sigmaRulesConfirmDelete
-                                  : tr(isTh).sigmaRulesDeleteRule}
+                                  ? tr(lang).sigmaRulesConfirmDelete
+                                  : tr(lang).sigmaRulesDeleteRule}
                               </span>
                             </button>
                           </div>
@@ -816,7 +815,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                     }`}
                   >
                     <Upload className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{tr(isTh).sigmaRulesUploadRules}</span>
+                    <span>{tr(lang).sigmaRulesUploadRules}</span>
                   </button>
                 </>
               )}
@@ -830,7 +829,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                 }`}
               >
                 <FlaskConical className="w-3.5 h-3.5 text-[var(--state-verified)]" />
-                <span>{tr(isTh).sigmaRulesRuleSandbox}</span>
+                <span>{tr(lang).sigmaRulesRuleSandbox}</span>
               </button>
             </div>
 
@@ -851,10 +850,10 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                     type="button"
                     onClick={() => editorFileInputRef.current?.click()}
                     className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
-                    title={tr(isTh).sigmaRulesLoadYAMLFileIntoEditor}
+                    title={tr(lang).sigmaRulesLoadYAMLFileIntoEditor}
                   >
                     <FileText className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
-                    <span>{tr(isTh).sigmaRulesOpenFile}</span>
+                    <span>{tr(lang).sigmaRulesOpenFile}</span>
                   </button>
                   <button
                     type="button"
@@ -862,7 +861,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                     className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{tr(isTh).sigmaRulesNewRule}</span>
+                    <span>{tr(lang).sigmaRulesNewRule}</span>
                   </button>
                 </>
               )}
@@ -873,7 +872,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                  <span>{tr(isTh).sigmaRulesExportJson}</span>
+                  <span>{tr(lang).sigmaRulesExportJson}</span>
                 </button>
               )}
             </div>
@@ -883,7 +882,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
             <div className="p-4 flex-1 flex flex-col gap-3">
               {editingRuleId && (
                 <div className="text-[11px] font-tabular text-[var(--ink-muted)] break-all">
-                  {tr(isTh).sigmaRulesEditingRuleID}
+                  {tr(lang).sigmaRulesEditingRuleID}
                   <span className="text-[var(--accent-dispatch)]">{editingRuleId}</span>
                 </div>
               )}
@@ -922,10 +921,10 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   className="w-full sm:w-auto px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                 >
                   {registering
-                    ? tr(isTh).sigmaRulesCompiling
+                    ? tr(lang).sigmaRulesCompiling
                     : editingRuleId
-                    ? tr(isTh).sigmaRulesSaveOverwriteRule
-                    : tr(isTh).sigmaRulesCompileRegisterRule}
+                    ? tr(lang).sigmaRulesSaveOverwriteRule
+                    : tr(lang).sigmaRulesCompileRegisterRule}
                 </button>
               </div>
             </div>
@@ -973,20 +972,20 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
               >
                 <Upload className="w-6 h-6 text-[var(--accent-dispatch)] mx-auto mb-2" />
                 <p className="text-xs font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).sigmaRulesClickToSelectFilesOrDrag}
+                  {tr(lang).sigmaRulesClickToSelectFilesOrDrag}
                 </p>
                 <p className="text-[11px] text-[var(--ink-secondary)] mt-1">
-                  {tr(isTh).sigmaRulesSupports}
+                  {tr(lang).sigmaRulesSupports}
                   <span className="font-tabular text-[var(--ink-primary)]">.yml / .yaml</span>{' '}
-                  {tr(isTh).sigmaRulesSingleOrMultiDocumentSeparatedBy}
+                  {tr(lang).sigmaRulesSingleOrMultiDocumentSeparatedBy}
                   <code className="font-tabular">---</code>),{' '}
                   <span className="font-tabular text-[var(--ink-primary)]">.json</span>{' '}
-                  {tr(isTh).sigmaRulesSingleRuleArrayBundleAnd}
+                  {tr(lang).sigmaRulesSingleRuleArrayBundleAnd}
                   <span className="font-tabular text-[var(--ink-primary)]">.zip</span>{' '}
-                  {tr(isTh).sigmaRulesDetectionRulePackArchive}
+                  {tr(lang).sigmaRulesDetectionRulePackArchive}
                 </p>
                 <p className="text-[11px] font-tabular text-[var(--ink-muted)] mt-1">
-                  {tr(isTh).sigmaRulesMax50Files5MBPer}
+                  {tr(lang).sigmaRulesMax50Files5MBPer}
                 </p>
               </div>
 
@@ -994,14 +993,14 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                 <div className="border border-[var(--border-hairline)] rounded-[3px] bg-[var(--bg-well)] divide-y divide-[var(--border-hairline)]">
                   <div className="px-3 py-2 flex items-center justify-between text-[11px] text-[var(--ink-muted)] font-tabular">
                     <span>
-                      {fmt(tr(isTh).sigmaRulesQueuedFiles, { queuedFilesCount: queuedFiles.length })}
+                      {fmt(tr(lang).sigmaRulesQueuedFiles, { queuedFilesCount: queuedFiles.length })}
                     </span>
                     <button
                       type="button"
                       onClick={() => setQueuedFiles([])}
                       className="text-[var(--ink-secondary)] hover:text-[var(--state-critical)] cursor-pointer"
                     >
-                      {tr(isTh).sigmaRulesClearAll}
+                      {tr(lang).sigmaRulesClearAll}
                     </button>
                   </div>
                   {queuedFiles.map((file, idx) => (
@@ -1053,7 +1052,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     )}
                     <div>
-                      {fmt(tr(isTh).sigmaRulesImportedRuleSFailedActiveTotal, { importedCount: uploadResult.importedCount, failedCount: uploadResult.failedCount, activeRuleCount: uploadResult.activeRuleCount })}
+                      {fmt(tr(lang).sigmaRulesImportedRuleSFailedActiveTotal, { importedCount: uploadResult.importedCount, failedCount: uploadResult.failedCount, activeRuleCount: uploadResult.activeRuleCount })}
                     </div>
                   </div>
 
@@ -1089,8 +1088,8 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   <Upload className="w-3.5 h-3.5" />
                   <span>
                     {uploading
-                      ? tr(isTh).sigmaRulesUploadingCompiling
-                      : fmt(tr(isTh).sigmaRulesUploadCompileFileS, { queuedFilesCount: queuedFiles.length })}
+                      ? tr(lang).sigmaRulesUploadingCompiling
+                      : fmt(tr(lang).sigmaRulesUploadCompileFileS, { queuedFilesCount: queuedFiles.length })}
                   </span>
                 </button>
               </div>
@@ -1101,7 +1100,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
             <div className="p-4 flex-1 flex flex-col gap-3.5 text-xs">
               <div>
                 <span className="block text-[11px] text-[var(--ink-muted)] mb-1.5">
-                  {tr(isTh).sigmaRulesSampleAttackPresetsNotPersistedTo}
+                  {tr(lang).sigmaRulesSampleAttackPresetsNotPersistedTo}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {SANDBOX_PRESETS.map((preset) => (
@@ -1191,7 +1190,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   onChange={(e) => setSandboxRawLog(e.target.value)}
                   spellCheck={false}
                   placeholder={
-                    tr(isTh).sigmaRulesPasteRawLogTextToEvaluate
+                    tr(lang).sigmaRulesPasteRawLogTextToEvaluate
                   }
                   className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none leading-relaxed"
                 />
@@ -1207,8 +1206,8 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   <Play className="w-3.5 h-3.5" />
                   <span>
                     {testingSandbox
-                      ? tr(isTh).sigmaRulesEvaluatingRules
-                      : tr(isTh).sigmaRulesEvaluateRules}
+                      ? tr(lang).sigmaRulesEvaluatingRules
+                      : tr(lang).sigmaRulesEvaluateRules}
                   </span>
                 </button>
               </div>
@@ -1271,7 +1270,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
                   <div>
                     <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                      {tr(isTh).sigmaRulesSanitizedPayloadAfterPDPAPIIRedaction}
+                      {tr(lang).sigmaRulesSanitizedPayloadAfterPDPAPIIRedaction}
                     </span>
                     <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)] whitespace-pre-wrap break-all">
                       {sandboxResult.payloadSanitized || '—'}
@@ -1280,11 +1279,11 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
                   <div>
                     <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                      {fmt(tr(isTh).sigmaRulesMatchedRules, { matchedRulesCount: sandboxResult.matchedRules.length })}
+                      {fmt(tr(lang).sigmaRulesMatchedRules, { matchedRulesCount: sandboxResult.matchedRules.length })}
                     </span>
                     {sandboxResult.matchedRules.length === 0 ? (
                       <div className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)]">
-                        {tr(isTh).sigmaRulesNoDetectionRulesMatchedThisTest}
+                        {tr(lang).sigmaRulesNoDetectionRulesMatchedThisTest}
                       </div>
                     ) : (
                       <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)]">
