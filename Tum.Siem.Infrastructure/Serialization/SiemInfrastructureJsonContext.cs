@@ -50,7 +50,9 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(List<AuthService.PersistedGroupRecord>))]
 [JsonSerializable(typeof(AuthService.TokenPayload))]
 [JsonSerializable(typeof(OidcFederationService.PersistedFederationConfig))]
+[JsonSerializable(typeof(List<ReadOnlyApiKeyService.PersistedApiKeyRecord>))]
 // Operations
+[JsonSerializable(typeof(List<PersonalViewPresetService.PersistedPresetRecord>))]
 [JsonSerializable(typeof(List<AlertChannelManagerService.PersistedAlertChannel>))]
 [JsonSerializable(typeof(Dictionary<string, CloudConnectorsService.PersistedConnectorConfig>))]
 [JsonSerializable(typeof(List<IncidentManagementService.PersistedIncidentRecord>))]

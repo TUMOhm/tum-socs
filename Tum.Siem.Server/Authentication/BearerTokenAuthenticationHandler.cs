@@ -46,6 +46,7 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
 {
     private readonly IAuthService _authService;
     private readonly IOidcProviderService? _oidcProvider;
+    private readonly IReadOnlyApiKeyService? _readOnlyApiKeys;
     private readonly bool _tenancyEnabled;
 
     public BearerTokenAuthenticationHandler(
@@ -54,29 +55,68 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
         UrlEncoder encoder,
         IAuthService authService,
         IOidcProviderService? oidcProvider = null,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IReadOnlyApiKeyService? readOnlyApiKeys = null)
         : base(options, logger, encoder)
     {
         _authService = authService ?? throw new ArgumentNullException(nameof(authService));
         _oidcProvider = oidcProvider;
+        _readOnlyApiKeys = readOnlyApiKeys;
         _tenancyEnabled = bool.TryParse(configuration?["Siem:Tenancy:Enabled"], out bool on) && on;
     }
 
     protected override Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        if (!Request.Headers.TryGetValue("Authorization", out var authHeaderValues))
+        string? apiKeyHeader = Request.Headers.TryGetValue("X-Api-Key", out var xApiKeyValues)
+            ? xApiKeyValues.FirstOrDefault()?.Trim()
+            : null;
+
+        string? bearerToken = null;
+        if (Request.Headers.TryGetValue("Authorization", out var authHeaderValues))
+        {
+            string? header = authHeaderValues.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(header) &&
+                header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                bearerToken = header.Substring(7).Trim();
+            }
+        }
+
+        string? readOnlyCandidate = !string.IsNullOrEmpty(apiKeyHeader)
+            ? apiKeyHeader
+            : (bearerToken != null && bearerToken.StartsWith("tum_ro_", StringComparison.Ordinal) ? bearerToken : null);
+
+        if (readOnlyCandidate != null)
+        {
+            var apiPrincipal = _readOnlyApiKeys?.ValidateKey(readOnlyCandidate);
+            if (apiPrincipal == null)
+            {
+                return Task.FromResult(AuthenticateResult.Fail("Invalid, expired, or revoked read-only API key."));
+            }
+
+            var roClaims = new List<Claim>
+            {
+                new(ClaimTypes.NameIdentifier, $"apikey:{apiPrincipal.KeyId}"),
+                new(ClaimTypes.Name, apiPrincipal.Name),
+                new(ClaimTypes.Role, "ReadOnlyApiKey"),
+                new(BearerAuthenticationDefaults.AuthSourceClaimType, "api_key"),
+                new(BearerAuthenticationDefaults.TenantClaimType, apiPrincipal.TenantId)
+            };
+            foreach (string scope in apiPrincipal.Scopes)
+            {
+                roClaims.Add(new Claim(SiemPermissions.ClaimType, scope));
+            }
+
+            var roIdentity = new ClaimsIdentity(roClaims, Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(roIdentity), Scheme.Name)));
+        }
+
+        if (bearerToken == null)
         {
             return Task.FromResult(AuthenticateResult.NoResult());
         }
 
-        string? header = authHeaderValues.FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(header) ||
-            !header.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
-        {
-            return Task.FromResult(AuthenticateResult.NoResult());
-        }
-
-        string token = header.Substring(7).Trim();
+        string token = bearerToken;
         if (string.IsNullOrEmpty(token))
         {
             return Task.FromResult(AuthenticateResult.Fail("Bearer token is empty."));

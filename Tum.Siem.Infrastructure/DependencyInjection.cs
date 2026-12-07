@@ -445,6 +445,14 @@ public static class DependencyInjection
             sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
             sp.GetService<ITumPiiSanitizer>(),
             sp.GetService<TimeProvider>()));
+        services.AddSingleton<IReadOnlyApiKeyService>(sp => new ReadOnlyApiKeyService(
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<ILogger<ReadOnlyApiKeyService>>(),
+            sp.GetService<TimeProvider>()));
+        services.AddSingleton<IPersonalViewPresetService>(sp => new PersonalViewPresetService(
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<ILogger<PersonalViewPresetService>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton<ProcessLineageTracker>();
         services.AddSingleton<IdentityRiskScorer>();
         services.AddSingleton<IIdentityRiskView>(sp => sp.GetRequiredService<IdentityRiskScorer>());   // per-identity windows outlive a request scope

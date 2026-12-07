@@ -3,8 +3,9 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert } from 'lucide-react';
+import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert, Download, Bookmark, Trash2, Columns3 } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
+import { telemetryApi, type PersonalViewPreset } from '../../api/telemetryApi';
 import type { EventQueryResult, TumLogEntry } from '../../types/siem';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import { TIME_RANGES, TIME_RANGE_STORAGE_KEY, fromUtcFor, loadTimeRange, type TimeRangeKey } from './timeRange';
@@ -78,6 +79,89 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSession?.selectedIds ?? []);
   const [drawerMode, setDrawerMode] = useState<ExplorerDrawerMode | null>(null);
   const handleCloseDrawer = useCallback(() => setDrawerMode(null), []);
+
+  // TS-211: Personal view presets, column customization, and JSON export
+  const [presets, setPresets] = useState<PersonalViewPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [presetName, setPresetName] = useState<string>('');
+  const [showPresetForm, setShowPresetForm] = useState<boolean>(false);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(['timestamp', 'severity', 'sourceIp', 'event', 'payload', 'wormHash']);
+  const [showColumnsMenu, setShowColumnsMenu] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<boolean>(false);
+
+  useEffect(() => {
+    void telemetryApi
+      .listPresets()
+      .then((list) => setPresets(list.filter((p) => p.viewType === 'explorer')))
+      .catch(() => {});
+  }, []);
+
+  const handleApplyPreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    const preset = presets.find((p) => p.presetId === presetId);
+    if (!preset) return;
+    setQuery(preset.query || '*');
+    if (preset.columns && preset.columns.length > 0) {
+      setVisibleColumns(preset.columns);
+    }
+    changeTimeRange((preset.timeRange as TimeRangeKey) || '24h');
+  };
+
+  const handleSavePreset = async () => {
+    const trimmed = presetName.trim();
+    if (!trimmed) return;
+    try {
+      const saved = await telemetryApi.savePreset({
+        name: trimmed,
+        viewType: 'explorer',
+        query,
+        timeRange,
+        columns: visibleColumns,
+      });
+      setPresets((prev) => [saved, ...prev.filter((p) => p.presetId !== saved.presetId)]);
+      setSelectedPresetId(saved.presetId);
+      setPresetName('');
+      setShowPresetForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save preset');
+    }
+  };
+
+  const handleDeletePreset = async () => {
+    if (!selectedPresetId) return;
+    try {
+      await telemetryApi.deletePreset(selectedPresetId);
+      setPresets((prev) => prev.filter((p) => p.presetId !== selectedPresetId));
+      setSelectedPresetId('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete preset');
+    }
+  };
+
+  const handleExportJson = async () => {
+    setExporting(true);
+    try {
+      const blob = await telemetryApi.exportJson(query, bounds?.fromUtc, bounds?.toUtc, 500);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tum-telemetry-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const toggleColumn = (col: string) => {
+    setVisibleColumns((prev) =>
+      prev.includes(col) ? (prev.length > 1 ? prev.filter((c) => c !== col) : prev) : [...prev, col],
+    );
+  };
 
   const visibleEntries = useMemo(() => result?.items ?? [], [result]);
   const visibleIds = useMemo(() => visibleEntries.map((e) => e.logId), [visibleEntries]);
@@ -296,6 +380,96 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               </button>
             ))}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 relative">
+            <select
+              aria-label="Personal View Presets"
+              value={selectedPresetId}
+              onChange={(e) => handleApplyPreset(e.target.value)}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-tabular text-[11px] cursor-pointer"
+            >
+              <option value="">{presets.length > 0 ? 'Presets…' : 'No saved presets'}</option>
+              {presets.map((p) => (
+                <option key={p.presetId} value={p.presetId}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowPresetForm((v) => !v)}
+              title="Save current view as preset"
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Bookmark className="w-3 h-3" />
+              <span>Save View</span>
+            </button>
+            {selectedPresetId && (
+              <button
+                type="button"
+                onClick={() => void handleDeletePreset()}
+                title="Delete selected preset"
+                className="p-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--state-critical-tint)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--state-critical)] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowColumnsMenu((v) => !v)}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Columns3 className="w-3 h-3" />
+              <span>Columns ({visibleColumns.length})</span>
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportJson()}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3 h-3" />
+              <span>{exporting ? 'Exporting…' : 'Export JSON'}</span>
+            </button>
+          </div>
+        </div>
+
+        {showPresetForm && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              placeholder="Preset name (e.g. Critical Auth Failures)"
+              className="px-2.5 py-1 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] font-tabular min-w-[220px]"
+            />
+            <button
+              type="button"
+              onClick={() => void handleSavePreset()}
+              className="px-2.5 py-1 rounded-[2px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] text-xs font-semibold cursor-pointer"
+            >
+              Save
+            </button>
+          </div>
+        )}
+
+        {showColumnsMenu && (
+          <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-tabular text-[var(--ink-secondary)]">
+            {(['timestamp', 'severity', 'sourceIp', 'event', 'payload', 'wormHash'] as const).map((col) => (
+              <label key={col} className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={visibleColumns.includes(col)}
+                  onChange={() => toggleColumn(col)}
+                  className="accent-[var(--accent-dispatch)]"
+                />
+                <span>{col}</span>
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
 
           {result && (
             <div className="flex flex-wrap items-center gap-3 font-tabular text-[11px] text-[var(--ink-secondary)]">
@@ -540,12 +714,12 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                     className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
                   />
                 </th>
-                <th className="py-2.5 px-3.5">Timestamp (UTC)</th>
-                <th className="py-2.5 px-3.5">Severity</th>
-                <th className="py-2.5 px-3.5">Client IP</th>
-                <th className="py-2.5 px-3.5">Event / Path</th>
-                <th className="py-2.5 px-3.5">Sanitized Content</th>
-                <th className="py-2.5 px-3.5">WORM Hash</th>
+                {visibleColumns.includes('timestamp') && <th className="py-2.5 px-3.5">Timestamp (UTC)</th>}
+                {visibleColumns.includes('severity') && <th className="py-2.5 px-3.5">Severity</th>}
+                {visibleColumns.includes('sourceIp') && <th className="py-2.5 px-3.5">Client IP</th>}
+                {visibleColumns.includes('event') && <th className="py-2.5 px-3.5">Event / Path</th>}
+                {visibleColumns.includes('payload') && <th className="py-2.5 px-3.5">Sanitized Content</th>}
+                {visibleColumns.includes('wormHash') && <th className="py-2.5 px-3.5">WORM Hash</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)] text-xs font-tabular">
@@ -587,6 +761,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer"
                           />
                         </td>
+                        {visibleColumns.includes('timestamp') && (
                         <td className="py-2.5 px-3.5 text-[var(--ink-secondary)] whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5">
                             {isExpanded ? (
@@ -597,6 +772,8 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             {new Date(entry.timestampUtc).toISOString().replace('T', ' ').slice(0, 19)}
                           </span>
                         </td>
+                        )}
+                        {visibleColumns.includes('severity') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <span
                             className={`stamp ${
@@ -610,9 +787,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             {entry.severity}
                           </span>
                         </td>
+                        )}
+                        {visibleColumns.includes('sourceIp') && (
                         <td className="py-2.5 px-3.5 text-[var(--ink-primary)] whitespace-nowrap">
                           {entry.clientIp || '—'}
                         </td>
+                        )}
+                        {visibleColumns.includes('event') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <span className="text-[var(--ink-primary)]">{entry.eventName}</span>
                           {entry.requestPath && (
@@ -621,9 +802,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             </span>
                           )}
                         </td>
+                        )}
+                        {visibleColumns.includes('payload') && (
                         <td className="py-2.5 px-3.5 max-w-xs truncate text-[var(--ink-secondary)]">
                           {entry.payloadSanitized}
                         </td>
+                        )}
+                        {visibleColumns.includes('wormHash') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[11px] text-[var(--ink-muted)] truncate max-w-[120px]">
@@ -648,6 +833,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             )}
                           </div>
                         </td>
+                        )}
                       </tr>
                       {isExpanded && renderEntryDetails(entry)}
                     </React.Fragment>
