@@ -1436,9 +1436,10 @@ public sealed class V201StorageQaTests : IDisposable
         Assert.True(leaks.Count >= 3);
     }
 
-    [Fact]
+    [Fact(Skip = "Requires Linux kernel with CAP_BPF / bpftrace daemon for live ring-buffer probe.")]
     public Task TC_STOR_EBPF_LiveKernelProbeHost_RequiresLinuxBpftrace()
     {
+        Assert.True(OperatingSystem.IsLinux());
         return Task.CompletedTask;
     }
 }

@@ -127,7 +127,7 @@ public sealed class CanaryTokenTests : IAsyncLifetime
         Assert.Contains(alerts, a => a.Description.Contains(decoy.Id, StringComparison.Ordinal) && a.Description.Contains("decoy-route", StringComparison.Ordinal));
         Assert.Contains(alerts, a => a.Description.Contains(aws.Id, StringComparison.Ordinal) && a.Description.Contains("authorization-header", StringComparison.Ordinal));
 
-        var listed = await _admin.GetFromJsonAsync<List<CanaryTokenDto>>("/api/canaries");
+        var listed = await _admin!.GetFromJsonAsync<List<CanaryTokenDto>>("/api/canaries");
         Assert.Equal(1, listed!.Single(t => t.Id == apiKey.Id).TriggerCount);
     }
 

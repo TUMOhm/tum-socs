@@ -25,6 +25,11 @@ public interface IAiThreatAnalyzerService
     /// <param name="actor">Authenticated operator recorded as the change author.</param>
     Task<AiProviderConfigResponse> UpdateConfigAsync(
         UpdateAiProviderConfigRequest request,
+        CancellationToken cancellationToken)
+        => UpdateConfigAsync(request, null, cancellationToken);
+
+    Task<AiProviderConfigResponse> UpdateConfigAsync(
+        UpdateAiProviderConfigRequest request,
         string? actor = null,
         CancellationToken cancellationToken = default);
 
@@ -40,6 +45,11 @@ public interface IAiThreatAnalyzerService
     /// Fails closed when no AI provider is enabled/configured.
     /// </summary>
     /// <param name="actor">Authenticated operator recorded in the analysis history.</param>
+    Task<AiThreatAnalysisResponse> AnalyzeAsync(
+        AnalyzeAttackRequest request,
+        CancellationToken cancellationToken)
+        => AnalyzeAsync(request, null, cancellationToken);
+
     Task<AiThreatAnalysisResponse> AnalyzeAsync(
         AnalyzeAttackRequest request,
         string? actor = null,

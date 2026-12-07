@@ -97,7 +97,8 @@ namespace Tum.Trust.Security.Tests
             Assert.True(await Chain().VerifyChainIntegrityAsync()); // after a restart, from disk
         }
 
-        public static TheoryData<string, Action<TumLogEntry>> NewlySealedFields() => new()
+        public static readonly IReadOnlyDictionary<string, Action<TumLogEntry>> NewlySealedFields =
+            new Dictionary<string, Action<TumLogEntry>>(StringComparer.Ordinal)
         {
             { "Severity", e => e.Severity = "Information" },
             { "ApplicationName", e => e.ApplicationName = "other-app" },
@@ -111,15 +112,25 @@ namespace Tum.Trust.Security.Tests
             { "OutboundLeaks", e => e.OutboundLeaks.Add(new OutboundLeakDetection { MatchedPattern = "x" }) },
         };
 
+        public static TheoryData<string> NewlySealedFieldNames()
+        {
+            var data = new TheoryData<string>();
+            foreach (string key in NewlySealedFields.Keys)
+            {
+                data.Add(key);
+            }
+            return data;
+        }
+
         [Theory]
-        [MemberData(nameof(NewlySealedFields))]
-        public async Task Tampering_With_A_Field_Unsealed_In_V1_Is_Now_Detected(string field, Action<TumLogEntry> mutate)
+        [MemberData(nameof(NewlySealedFieldNames))]
+        public async Task Tampering_With_A_Field_Unsealed_In_V1_Is_Now_Detected(string field)
         {
             var chain = Chain();
             await chain.AppendEntryAsync(RichEntry("e1"));
             await chain.AppendEntryAsync(RichEntry("e2"));
 
-            RewriteLine(0, mutate);
+            RewriteLine(0, NewlySealedFields[field]);
 
             Assert.False(await chain.VerifyChainIntegrityAsync(), $"{field} change went undetected");
         }

@@ -324,6 +324,12 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         public bool AutoCreateSchema => _options.AutoCreateSchema;
 
         /// <summary>
+        /// Inserts JSONEachRow <paramref name="rows"/> into <paramref name="table"/> of the configured database.
+        /// </summary>
+        public Task InsertJsonEachRowAsync(string table, string rows, CancellationToken cancellationToken)
+            => InsertJsonEachRowAsync(table, rows, null, cancellationToken);
+
+        /// <summary>
         /// Inserts JSONEachRow <paramref name="rows"/> into <paramref name="table"/> of the configured database. With a
         /// <paramref name="deduplicationToken"/>, a retry of an insert ClickHouse already committed is dropped (the table
         /// needs a deduplication window).
