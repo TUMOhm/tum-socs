@@ -35,6 +35,8 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class AdminSettingsTests
 {
+    private static readonly JsonSerializerOptions CamelCaseJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private static readonly string[] ExpectedCorsOrigins = ["https://soc.internal.example"];
     private sealed class CapturedWebhookRequest
     {
         public required HttpMethod Method { get; init; }
@@ -160,7 +162,7 @@ public sealed class AdminSettingsTests
             Assert.True(File.Exists(registryPath));
 
             // Verify ManagedUserDto serialized JSON never contains password/salt/hash fields
-            string dtoJson = JsonSerializer.Serialize(created, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            string dtoJson = JsonSerializer.Serialize(created, CamelCaseJsonOptions);
             Assert.DoesNotContain("password", dtoJson, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("salt", dtoJson, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("hash", dtoJson, StringComparison.OrdinalIgnoreCase);
@@ -584,7 +586,7 @@ public sealed class AdminSettingsTests
                 WormRetentionDays = 365,
                 NtpServerHost = "time.nist.gov",
                 DefenseMode = "ActiveBlock",
-                CorsOrigins = new[] { "https://soc.internal.example" }
+                CorsOrigins = ExpectedCorsOrigins
             }));
 
             var updatedDto = Assert.IsType<SystemSettingsDto>(putOk.Value);

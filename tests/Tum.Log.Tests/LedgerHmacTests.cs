@@ -25,6 +25,7 @@ public sealed class LedgerHmacTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "ledger_hmac_" + Guid.NewGuid().ToString("N"));
     private static readonly byte[] Key = RandomNumberGenerator.GetBytes(32);
+    private static readonly int[] ExpectedHashVersions = [2, 2, 3];
 
     public LedgerHmacTests() => Directory.CreateDirectory(_dir);
 
@@ -131,7 +132,7 @@ public sealed class LedgerHmacTests : IDisposable
         var after = Chain(Key);
         await after.AppendEntryAsync(Entry("new1"));
 
-        Assert.Equal(new[] { 2, 2, 3 }, ReadEntries().Select(e => e.HashVersion));
+        Assert.Equal(ExpectedHashVersions, ReadEntries().Select(e => e.HashVersion));
         Assert.True(await after.VerifyChainIntegrityAsync());
         Assert.True(await Chain(Key).VerifyChainIntegrityAsync());
     }

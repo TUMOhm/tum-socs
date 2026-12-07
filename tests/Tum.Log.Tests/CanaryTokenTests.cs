@@ -112,7 +112,7 @@ public sealed class CanaryTokenTests : IAsyncLifetime
         Assert.Empty(CanaryAlerts());
 
         // 1. The key turns up in ingested telemetry (an attacker testing it against an app that logs requests).
-        await _admin.PostAsJsonAsync("/api/logs/ingest", new TumLogEntry { EventName = "HTTP.REQUEST", ClientIp = "203.0.113.50", PayloadSanitized = $"GET /v1/charges api_key={apiKey.Value}" });
+        await _admin!.PostAsJsonAsync("/api/logs/ingest", new TumLogEntry { EventName = "HTTP.REQUEST", ClientIp = "203.0.113.50", PayloadSanitized = $"GET /v1/charges api_key={apiKey.Value}" });
         // 2. A scanner probes the decoy route: it gets a plain 404.
         Assert.Equal(HttpStatusCode.NotFound, (await _anon.GetAsync(decoy.Value)).StatusCode);
         // 3. The AWS secret is presented as a bearer credential.

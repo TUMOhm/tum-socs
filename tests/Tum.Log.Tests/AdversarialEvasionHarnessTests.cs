@@ -33,6 +33,7 @@ namespace Tum.Trust.Security.Tests;
 /// </summary>
 public sealed class AdversarialEvasionHarnessTests
 {
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new() { WriteIndented = true };
     private readonly ITestOutputHelper _output;
 
     public AdversarialEvasionHarnessTests(ITestOutputHelper output) => _output = output;
@@ -260,7 +261,7 @@ public sealed class AdversarialEvasionHarnessTests
                 .GroupBy(b => b.Split('|')[2]).Where(g => g.Count() == sigmaSeeds).Select(g => g.Key).ToHashSet();
             var recorded = observed.Where(b => !(b.StartsWith("sigma|", StringComparison.Ordinal) && whole.Contains(b.Split('|')[2])))
                 .Concat(whole.Select(m => $"sigma|*|{m}")).OrderBy(b => b, StringComparer.Ordinal).ToList();
-            File.WriteAllText(baselinePath, JsonSerializer.Serialize(new { knownBypasses = recorded }, new JsonSerializerOptions { WriteIndented = true }) + "\n");
+            File.WriteAllText(baselinePath, JsonSerializer.Serialize(new { knownBypasses = recorded }, IndentedJsonOptions) + "\n");
             _output.WriteLine($"Recorded {recorded.Count} known-bypass entries to {baselinePath}");
             return;
         }

@@ -148,6 +148,7 @@ public sealed class DiskFlushedSoakBenchmarkRunner
         2.042272   // df=30
     };
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Public instance API called by PostureCveAndDuckDbTests")]
     public async Task<DiskFlushedSoakBenchmarkReport> RunAsync(
         DiskFlushedSoakBenchmarkConfig? config = null,
         CancellationToken cancellationToken = default)
@@ -549,7 +550,7 @@ public sealed class DiskFlushedSoakBenchmarkRunner
         }
         finally
         {
-            RegCloseKey(hKey);
+            _ = RegCloseKey(hKey);
         }
 
         return null;
@@ -604,10 +605,12 @@ public sealed class DiskFlushedSoakBenchmarkRunner
         public ulong ullAvailExtendedVirtual;
     }
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Tum.Log.Tests does not enable AllowUnsafeBlocks")]
     [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Tum.Log.Tests does not enable AllowUnsafeBlocks")]
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegOpenKeyExW(
         UIntPtr hKey,
@@ -616,6 +619,7 @@ public sealed class DiskFlushedSoakBenchmarkRunner
         int samDesired,
         out IntPtr phkResult);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Tum.Log.Tests does not enable AllowUnsafeBlocks")]
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegQueryValueExW(
         IntPtr hKey,
@@ -625,6 +629,7 @@ public sealed class DiskFlushedSoakBenchmarkRunner
         byte[] lpData,
         ref uint lpcbData);
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Tum.Log.Tests does not enable AllowUnsafeBlocks")]
     [DllImport("advapi32.dll")]
     private static extern int RegCloseKey(IntPtr hKey);
 }

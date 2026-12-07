@@ -13,7 +13,7 @@ namespace Tum.Trust.Security.Tests
 {
     public class ExpandedSigmaRulesIntegrationTests
     {
-        private string FindRulesDirectory()
+        private static string FindRulesDirectory()
         {
             string current = Directory.GetCurrentDirectory();
             for (int i = 0; i < 6; i++)
