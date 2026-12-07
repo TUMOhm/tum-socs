@@ -69,14 +69,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [providers, setProviders] = useState<OidcProvidersResponse | null>(null);
 
   const t = translations[lang];
-  const isTh = lang === 'th';
   const pkceSupported = isWebCryptoPkceAvailable();
-  const isThRef = useRef(isTh);
+  const langRef = useRef(lang);
   const onLoginSuccessRef = useRef(onLoginSuccess);
   useEffect(() => {
-    isThRef.current = isTh;
+    langRef.current = lang;
     onLoginSuccessRef.current = onLoginSuccess;
-  }, [isTh, onLoginSuccess]);
+  }, [lang, onLoginSuccess]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -107,7 +106,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               throw new Error(
                 callbackError
                   ? `SSO Error (${callbackError}): ${callbackErrorDesc ?? callbackError}`
-                  : tr(isThRef.current).loginPagePkceStateMismatch
+                  : tr(langRef.current).loginPagePkceStateMismatch
               );
             }
             const redirectUri = `${window.location.origin}/auth/callback`;
@@ -131,7 +130,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : tr(isThRef.current).loginPagePkceCodeExchangeFailed
+                  : tr(langRef.current).loginPagePkceCodeExchangeFailed
               );
             }
             window.history.replaceState({}, '', '/');
@@ -166,7 +165,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : tr(isThRef.current).loginPageOidcSessionInvalid
+                  : tr(langRef.current).loginPageOidcSessionInvalid
               );
             }
             window.history.replaceState({}, '', '/');
@@ -214,7 +213,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const msg = err instanceof Error ? err.message : 'Authentication failed';
       if (msg.includes('502') || msg.includes('Failed to fetch')) {
         setError(
-          tr(isTh).loginPageUnableToReachTUMOpensiemServer
+          tr(lang).loginPageUnableToReachTUMOpensiemServer
         );
       } else {
         setError(msg);
@@ -294,13 +293,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         <dl className="hidden sm:block border-t border-[var(--border-hairline)] pt-5 space-y-2.5 text-xs">
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {tr(isTh).loginPageLocalSystemUTC}
+              {tr(lang).loginPageLocalSystemUTC}
             </dt>
             <dd className="font-tabular text-[var(--ink-primary)]">{currentTime}</dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {tr(isTh).loginPageIdentityProtocol}
+              {tr(lang).loginPageIdentityProtocol}
             </dt>
             <dd className="font-tabular text-[var(--state-verified)]">
               {pkceSupported ? 'OAuth 2.0 Auth Code + PKCE S256' : 'HTTPS Required for WebCrypto PKCE'}
@@ -308,13 +307,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {tr(isTh).loginPageAuditStorage}
+              {tr(lang).loginPageAuditStorage}
             </dt>
             <dd className="font-tabular text-[var(--ink-secondary)]">SHA-256 WORM JSONL</dd>
           </div>
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--ink-muted)]">
-              {tr(isTh).loginPageComplianceScope}
+              {tr(lang).loginPageComplianceScope}
             </dt>
             <dd className="font-tabular text-[var(--ink-secondary)]">Thai CCA Sec. 26 / PDPA</dd>
           </div>
@@ -327,7 +326,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="flex items-start justify-between gap-3">
             <div>
               <h2 className="text-lg font-semibold text-[var(--ink-primary)]">
-                {tr(isTh).loginPageOperatorSignIn}
+                {tr(lang).loginPageOperatorSignIn}
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-1">
                 {t.complianceNote}
@@ -343,7 +342,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <div className="p-3.5 rounded-[3px] bg-[var(--state-info-tint)] border border-[var(--state-info-border)] text-[var(--state-info)] text-xs flex items-center gap-2.5 font-tabular">
               <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
               <span>
-                {tr(isTh).loginPageCompletingEnterpriseOIDCSSOAuthentication}
+                {tr(lang).loginPageCompletingEnterpriseOIDCSSOAuthentication}
               </span>
             </div>
           )}
@@ -368,7 +367,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <Building2 className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <span>
-                  {fmt(tr(isTh).loginPageEnterpriseSSOOIDC, { displayName: externalProvider.displayName })}
+                  {fmt(tr(lang).loginPageEnterpriseSSOOIDC, { displayName: externalProvider.displayName })}
                 </span>
               </button>
 
@@ -376,7 +375,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 <div className="relative flex items-center py-1">
                   <div className="flex-grow border-t border-[var(--border-hairline)]" />
                   <span className="shrink-0 mx-3 text-[11px] font-tabular uppercase text-[var(--ink-muted)]">
-                    {tr(isTh).loginPageOrLocalOperatorCredentials}
+                    {tr(lang).loginPageOrLocalOperatorCredentials}
                   </span>
                   <div className="flex-grow border-t border-[var(--border-hairline)]" />
                 </div>
@@ -401,7 +400,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   required
                   autoComplete="username"
                   className="w-full px-3 py-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-sm focus:outline-none transition-colors placeholder:text-[var(--ink-muted)]"
-                  placeholder={tr(isTh).loginPageEnterUsername}
+                  placeholder={tr(lang).loginPageEnterUsername}
                 />
               </div>
 
@@ -421,7 +420,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     required
                     autoComplete="current-password"
                     className="w-full pl-3 pr-10 py-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-sm focus:outline-none transition-colors placeholder:text-[var(--ink-muted)]"
-                    placeholder={tr(isTh).loginPageEnterPassword}
+                    placeholder={tr(lang).loginPageEnterPassword}
                   />
                   <button
                     type="button"
@@ -446,8 +445,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-tabular text-[var(--ink-muted)]">
                 <span>
                   {pkceSupported
-                    ? tr(isTh).loginPageSecuredViaWebcryptoSHA256PKCE
-                    : tr(isTh).loginPageFallbackModeWebcryptoSubtleRequiresHttps}
+                    ? tr(lang).loginPageSecuredViaWebcryptoSHA256PKCE
+                    : tr(lang).loginPageFallbackModeWebcryptoSubtleRequiresHttps}
                 </span>
                 {providers?.oauth2DiscoveryUrl && (
                   <a
@@ -463,7 +462,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </form>
           ) : (
             <div className="p-4 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-xs text-[var(--ink-secondary)] leading-relaxed">
-              {tr(isTh).loginPageLocalPasswordAuthenticationIsDisabledBy}
+              {tr(lang).loginPageLocalPasswordAuthenticationIsDisabledBy}
             </div>
           )}
 
@@ -477,7 +476,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 rel="noopener noreferrer"
                 className="underline hover:text-[var(--ink-primary)]"
               >
-                {tr(isTh).loginPageCorrespondingSource}
+                {tr(lang).loginPageCorrespondingSource}
               </a>
             </p>
           </div>

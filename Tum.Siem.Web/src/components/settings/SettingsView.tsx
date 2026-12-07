@@ -384,13 +384,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setShowCreateMatrix(false);
       setUserNotice({
         type: 'success',
-        text: tr(isTh).settingsUserAccountAndGranularRBACPermissions,
+        text: tr(lang).settingsUserAccountAndGranularRBACPermissions,
       });
       await loadUsersAndCatalog();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? tr(isTh).settingsUsersManagePermissionRequiredToCreate
+          ? tr(lang).settingsUsersManagePermissionRequiredToCreate
           : err instanceof Error
           ? err.message
           : 'Failed to create user';
@@ -412,7 +412,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       setUserNotice({
         type: 'success',
-        text: fmt(!target.isActive ? tr(isTh).settingsUserActivated : tr(isTh).settingsUserDisabled, { username: target.username }),
+        text: fmt(!target.isActive ? tr(lang).settingsUserActivated : tr(lang).settingsUserDisabled, { username: target.username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -482,7 +482,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEditResetPassword('');
       setUserNotice({
         type: 'success',
-        text: fmt(tr(isTh).settingsSavedProfileAndPermissionMatrixFor, { username: editingUser.username }),
+        text: fmt(tr(lang).settingsSavedProfileAndPermissionMatrixFor, { username: editingUser.username }),
       });
       await loadUsersAndCatalog();
       if (isEditingSelf) {
@@ -511,7 +511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (editingUser?.username === username) setEditingUser(null);
       setUserNotice({
         type: 'success',
-        text: fmt(tr(isTh).settingsDeletedUser, { username }),
+        text: fmt(tr(lang).settingsDeletedUser, { username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -544,13 +544,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setChUrl('');
       setChannelNotice({
         type: 'success',
-        text: tr(isTh).settingsAlertChannelAdded,
+        text: tr(lang).settingsAlertChannelAdded,
       });
       await loadChannels();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? tr(isTh).settingsAlertsManagePermissionRequiredToAdd
+          ? tr(lang).settingsAlertsManagePermissionRequiredToAdd
           : err instanceof Error
           ? err.message
           : 'Failed to add alert channel';
@@ -614,7 +614,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setConfirmDeleteChannel(null);
       setChannelNotice({
         type: 'success',
-        text: tr(isTh).settingsAlertChannelRemoved,
+        text: tr(lang).settingsAlertChannelRemoved,
       });
       await loadChannels();
     } catch (err) {
@@ -635,14 +635,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     if (wormRetentionDays < 90) {
       setSettingsNotice({
         type: 'error',
-        text: tr(isTh).settingsWORMRetentionMustBeAtLeast,
+        text: tr(lang).settingsWORMRetentionMustBeAtLeast,
       });
       return;
     }
     if (!isValidIanaTimeZone(displayTimeZone)) {
       setSettingsNotice({
         type: 'error',
-        text: tr(isTh).settingsInvalidIANATimezoneIdentifierEG,
+        text: tr(lang).settingsInvalidIANATimezoneIdentifierEG,
       });
       return;
     }
@@ -665,13 +665,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       hydrateSettingsForm(updated);
       setSettingsNotice({
         type: 'success',
-        text: tr(isTh).settingsRuntimeSystemSettingsSavedAndPersisted,
+        text: tr(lang).settingsRuntimeSystemSettingsSavedAndPersisted,
       });
       onSystemSettingsUpdated?.();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? tr(isTh).settingsSettingsManagePermissionRequiredToModify
+          ? tr(lang).settingsSettingsManagePermissionRequiredToModify
           : err instanceof Error
           ? err.message
           : 'Failed to save system settings';
@@ -698,9 +698,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
           <Palette className="w-4 h-4 text-[var(--accent-dispatch)]" />
-          {tr(isTh).settingsAppearance}
+          {tr(lang).settingsAppearance}
           <span className="text-xs font-normal text-[var(--ink-muted)]">
-            {tr(isTh).settingsSavedInThisBrowser}
+            {tr(lang).settingsSavedInThisBrowser}
           </span>
         </div>
         <ThemeSwitcher lang={lang} />
@@ -710,7 +710,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
-          aria-label={tr(isTh).settingsSettingsSections}
+          aria-label={tr(lang).settingsSettingsSections}
           className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full"
         >
           {canManageUsers && (
@@ -726,7 +726,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               <Users className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-              <span>{tr(isTh).settingsUsersRBAC}</span>
+              <span>{tr(lang).settingsUsersRBAC}</span>
             </button>
           )}
 
@@ -743,7 +743,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               <Bell className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-              <span>{tr(isTh).settingsAlertChannels}</span>
+              <span>{tr(lang).settingsAlertChannels}</span>
             </button>
           )}
 
@@ -761,7 +761,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                <span>{tr(isTh).settingsSystemSettings}</span>
+                <span>{tr(lang).settingsSystemSettings}</span>
               </button>
 
               <button
@@ -799,11 +799,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center gap-2 text-[var(--state-warning)]">
                 <ShieldAlert className="w-5 h-5 shrink-0" />
                 <h2 className="text-sm font-semibold">
-                  {tr(isTh).settingsPermissionRequiredUsersManageHTTP403}
+                  {tr(lang).settingsPermissionRequiredUsersManageHTTP403}
                 </h2>
               </div>
               <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                {tr(isTh).settingsYourCurrentAccountDoesNotHold}
+                {tr(lang).settingsYourCurrentAccountDoesNotHold}
               </p>
             </section>
           ) : (
@@ -821,7 +821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <Users className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{fmt(tr(isTh).settingsUserAccounts, { usersCount: users.length })}</span>
+                    <span>{fmt(tr(lang).settingsUserAccounts, { usersCount: users.length })}</span>
                   </button>
                   <button
                     type="button"
@@ -833,7 +833,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <FolderLock className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{fmt(tr(isTh).settingsPermissionGroups2, { permissionGroupsCount: permissionGroups.length })}</span>
+                    <span>{fmt(tr(lang).settingsPermissionGroups2, { permissionGroupsCount: permissionGroups.length })}</span>
                   </button>
                 </div>
               </div>
@@ -842,7 +842,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <section className="dispatch-surface overflow-hidden grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--border-hairline)]">
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {tr(isTh).settingsTotalAccounts}
+                    {tr(lang).settingsTotalAccounts}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
                     {users.length}
@@ -850,7 +850,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {tr(isTh).settingsActiveAccounts}
+                    {tr(lang).settingsActiveAccounts}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
                     {activeUsersCount}
@@ -858,7 +858,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {tr(isTh).settingsPermissionGroups}
+                    {tr(lang).settingsPermissionGroups}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--accent-dispatch)] font-tabular mt-1">
                     {permissionGroups.length}
@@ -866,7 +866,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {tr(isTh).settingsCustomPermissionOverrides}
+                    {tr(lang).settingsCustomPermissionOverrides}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--accent-dispatch)] font-tabular mt-1">
                     {customPermUsersCount}
@@ -914,7 +914,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <section className="xl:col-span-8 dispatch-surface overflow-hidden min-w-0">
                   <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {tr(isTh).settingsRBACUserDirectoryGrants}
+                      {tr(lang).settingsRBACUserDirectoryGrants}
                     </h2>
                     <button
                       type="button"
@@ -923,7 +923,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
-                      <span>{tr(isTh).settingsRefresh}</span>
+                      <span>{tr(lang).settingsRefresh}</span>
                     </button>
                   </div>
 
@@ -932,8 +932,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {users.length === 0 ? (
                       <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
                         {usersLoading
-                          ? tr(isTh).settingsLoadingUsers
-                          : tr(isTh).settingsNoUserAccountsFound}
+                          ? tr(lang).settingsLoadingUsers
+                          : tr(lang).settingsNoUserAccountsFound}
                       </div>
                     ) : (
                       users.map((u) => {
@@ -993,7 +993,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 disabled={isSelf}
                                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                               >
-                                {u.isActive ? (tr(isTh).settingsDisable) : tr(isTh).settingsEnable}
+                                {u.isActive ? (tr(lang).settingsDisable) : tr(lang).settingsEnable}
                               </button>
                               <button
                                 type="button"
@@ -1001,7 +1001,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <ShieldCheck className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                                <span>{tr(isTh).settingsEditPerms}</span>
+                                <span>{tr(lang).settingsEditPerms}</span>
                               </button>
                               {!isSelf && (
                                 <>
@@ -1011,7 +1011,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       onClick={() => setConfirmDeleteUser(null)}
                                       className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                                     >
-                                      {tr(isTh).settingsCancel}
+                                      {tr(lang).settingsCancel}
                                     </button>
                                   )}
                                   <button
@@ -1025,7 +1025,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     }`}
                                   >
                                     <Trash2 className="w-3 h-3" />
-                                    <span>{isConfirmDelete ? (tr(isTh).settingsConfirm) : tr(isTh).settingsDelete}</span>
+                                    <span>{isConfirmDelete ? (tr(lang).settingsConfirm) : tr(lang).settingsDelete}</span>
                                   </button>
                                 </>
                               )}
@@ -1041,11 +1041,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <table className="w-full text-left border-collapse">
                       <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-muted)]">
                         <tr>
-                          <th className="py-2.5 px-3.5">{tr(isTh).settingsAccount}</th>
-                          <th className="py-2.5 px-3.5">{tr(isTh).settingsRole}</th>
-                          <th className="py-2.5 px-3.5">{tr(isTh).settingsGrantedPermissions}</th>
-                          <th className="py-2.5 px-3.5">{tr(isTh).settingsStatus}</th>
-                          <th className="py-2.5 px-3.5 text-right">{tr(isTh).settingsActions}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsAccount}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsRole}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsGrantedPermissions}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsStatus}</th>
+                          <th className="py-2.5 px-3.5 text-right">{tr(lang).settingsActions}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
@@ -1053,8 +1053,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <tr>
                             <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
                               {usersLoading
-                                ? tr(isTh).settingsLoadingUsers
-                                : tr(isTh).settingsNoUserAccountsFound}
+                                ? tr(lang).settingsLoadingUsers
+                                : tr(lang).settingsNoUserAccountsFound}
                             </td>
                           </tr>
                         ) : (
@@ -1128,7 +1128,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       disabled={isSelf}
                                       className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                                     >
-                                      {u.isActive ? (tr(isTh).settingsDisable) : tr(isTh).settingsEnable2}
+                                      {u.isActive ? (tr(lang).settingsDisable) : tr(lang).settingsEnable2}
                                     </button>
                                     <button
                                       type="button"
@@ -1136,7 +1136,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                                     >
                                       <ShieldCheck className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                                      <span>{tr(isTh).settingsEditMatrix}</span>
+                                      <span>{tr(lang).settingsEditMatrix}</span>
                                     </button>
                                     {!isSelf && (
                                       <>
@@ -1146,7 +1146,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                             onClick={() => setConfirmDeleteUser(null)}
                                             className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                                           >
-                                            {tr(isTh).settingsCancel}
+                                            {tr(lang).settingsCancel}
                                           </button>
                                         )}
                                         <button
@@ -1160,7 +1160,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           }`}
                                         >
                                           <Trash2 className="w-3 h-3" />
-                                          <span>{isConfirmDelete ? (tr(isTh).settingsConfirm2) : tr(isTh).settingsDelete}</span>
+                                          <span>{isConfirmDelete ? (tr(lang).settingsConfirm2) : tr(lang).settingsDelete}</span>
                                         </button>
                                       </>
                                     )}
@@ -1180,14 +1180,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
                     <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                     <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {tr(isTh).settingsCreateUserAccount}
+                      {tr(lang).settingsCreateUserAccount}
                     </h2>
                   </div>
 
                   <form onSubmit={(e) => void handleCreateUser(e)} className="p-4 space-y-3 text-xs">
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {tr(isTh).settingsUsername} *
+                        {tr(lang).settingsUsername} *
                       </label>
                       <input
                         type="text"
@@ -1201,14 +1201,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {tr(isTh).settingsFullName} *
+                        {tr(lang).settingsFullName} *
                       </label>
                       <input
                         type="text"
                         required
                         value={newFullName}
                         onChange={(e) => setNewFullName(e.target.value)}
-                        placeholder={tr(isTh).settingsSomchaiSecops}
+                        placeholder={tr(lang).settingsSomchaiSecops}
                         className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                       />
                     </div>
@@ -1216,10 +1216,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                          {tr(isTh).settingsRolePreset}
+                          {tr(lang).settingsRolePreset}
                         </label>
                         <select
-                          aria-label={tr(isTh).settingsRolePreset}
+                          aria-label={tr(lang).settingsRolePreset}
                           value={newRole}
                           onChange={(e) => handleNewRoleChange(e.target.value)}
                           className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -1231,7 +1231,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                       <div>
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                          {tr(isTh).settingsDepartment}
+                          {tr(lang).settingsDepartment}
                         </label>
                         <input
                           type="text"
@@ -1245,7 +1245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {tr(isTh).settingsPasswordPbkdf2Sha256} *
+                        {tr(lang).settingsPasswordPbkdf2Sha256} *
                       </label>
                       <div className="relative">
                         <input
@@ -1254,7 +1254,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           minLength={8}
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder={tr(isTh).settingsMinimum8Characters}
+                          placeholder={tr(lang).settingsMinimum8Characters}
                           className="w-full pl-3 pr-9 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                         />
                         <button
@@ -1271,7 +1271,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {permissionGroups.length > 0 && (
                       <div className="pt-2 border-t border-[var(--border-hairline)]">
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1.5">
-                          {tr(isTh).settingsAssignPermissionGroups}
+                          {tr(lang).settingsAssignPermissionGroups}
                         </label>
                         <div className="flex flex-wrap gap-1.5">
                           {permissionGroups.map((g) => {
@@ -1318,7 +1318,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                           )}
                           <span>
-                            {tr(isTh).settingsCustomizePermissions}
+                            {tr(lang).settingsCustomizePermissions}
                           </span>
                         </span>
                         <span className="stamp stamp-info">
@@ -1331,7 +1331,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">
-                    {tr(isTh).settingsPermissionGroupMembershipsAddRemove}
+                    {tr(lang).settingsPermissionGroupMembershipsAddRemove}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
@@ -1385,8 +1385,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                     >
                       {creatingUser
-                        ? tr(isTh).settingsCreatingAccount
-                        : fmt(tr(isTh).settingsCreateUserPerms, { newPermissionsCount: newPermissions.length })}
+                        ? tr(lang).settingsCreatingAccount
+                        : fmt(tr(lang).settingsCreateUserPerms, { newPermissionsCount: newPermissions.length })}
                     </button>
                   </form>
                 </section>
@@ -1403,13 +1403,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={
-            fmt(tr(isTh).settingsEditUserAndPermissionsFor, { username: editingUser.username })
+            fmt(tr(lang).settingsEditUserAndPermissionsFor, { username: editingUser.username })
           }
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
         >
           <button
             type="button"
-            aria-label={tr(isTh).settingsCloseModal}
+            aria-label={tr(lang).settingsCloseModal}
             tabIndex={-1}
             className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
             onClick={() => setEditingUser(null)}
@@ -1422,13 +1422,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <ShieldCheck className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-[var(--ink-primary)] truncate">
-                    {tr(isTh).settingsEditAccountRBACPermissionMatrix}
+                    {tr(lang).settingsEditAccountRBACPermissionMatrix}
                     <span className="font-tabular text-[var(--accent-dispatch)]">
                       {editingUser.username}
                     </span>
                   </h3>
                   <p className="text-[11px] text-[var(--ink-muted)]">
-                    {tr(isTh).settingsChooseARolePresetAndFine}
+                    {tr(lang).settingsChooseARolePresetAndFine}
                   </p>
                 </div>
               </div>
@@ -1449,7 +1449,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsFullName2}
+                    {tr(lang).settingsFullName2}
                   </label>
                   <input
                     type="text"
@@ -1462,7 +1462,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsRolePreset2}
+                    {tr(lang).settingsRolePreset2}
                   </label>
                   <select
                     value={editRole}
@@ -1477,7 +1477,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsDepartment2}
+                    {tr(lang).settingsDepartment2}
                   </label>
                   <input
                     type="text"
@@ -1489,7 +1489,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsResetPasswordOptional}
+                    {tr(lang).settingsResetPasswordOptional}
                   </label>
                   <input
                     type="password"
@@ -1509,14 +1509,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setEditIsActive(e.target.checked)}
                     className="accent-[var(--accent-dispatch)] w-4 h-4"
                   />
-                  <span>{tr(isTh).settingsAccountActive}</span>
+                  <span>{tr(lang).settingsAccountActive}</span>
                 </label>
               )}
 
               {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">
-                    {tr(isTh).settingsPermissionGroupMembershipsAddRemove}
+                    {tr(lang).settingsPermissionGroupMembershipsAddRemove}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
@@ -1566,7 +1566,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onClick={() => setEditingUser(null)}
                   className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
                 >
-                  {tr(isTh).settingsCancel}
+                  {tr(lang).settingsCancel}
                 </button>
                 <button
                   type="submit"
@@ -1576,8 +1576,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {savingUser
-                      ? tr(isTh).settingsSaving
-                      : fmt(tr(isTh).settingsSaveUserPermissions, { editPermissionsCount: editPermissions.length })}
+                      ? tr(lang).settingsSaving
+                      : fmt(tr(lang).settingsSaveUserPermissions, { editPermissionsCount: editPermissions.length })}
                   </span>
                 </button>
               </div>
@@ -1594,7 +1594,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <section className="dispatch-surface overflow-hidden grid grid-cols-1 sm:grid-cols-3 gap-px bg-[var(--border-hairline)]">
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {tr(isTh).settingsConfiguredChannels}
+                {tr(lang).settingsConfiguredChannels}
               </span>
               <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
                 {channels.length}
@@ -1602,7 +1602,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {tr(isTh).settingsEnabledChannels}
+                {tr(lang).settingsEnabledChannels}
               </span>
               <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
                 {enabledChannelsCount}
@@ -1610,7 +1610,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {tr(isTh).settingsSSRFEgressGuard}
+                {tr(lang).settingsSSRFEgressGuard}
               </span>
               <div className="mt-2">
                 <span className="stamp stamp-verified">ENFORCED</span>
@@ -1647,7 +1647,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <section className="xl:col-span-8 dispatch-surface overflow-hidden min-w-0">
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).settingsAlertNotificationChannels}
+                  {tr(lang).settingsAlertNotificationChannels}
                 </h2>
                 <button
                   type="button"
@@ -1656,7 +1656,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${channelsLoading ? 'animate-spin' : ''}`} />
-                  <span>{tr(isTh).settingsRefresh}</span>
+                  <span>{tr(lang).settingsRefresh}</span>
                 </button>
               </div>
 
@@ -1664,8 +1664,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {channels.length === 0 ? (
                   <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
                     {channelsLoading
-                      ? tr(isTh).settingsLoadingAlertChannels
-                      : tr(isTh).settingsNoAlertChannelsConfiguredYetAdd}
+                      ? tr(lang).settingsLoadingAlertChannels
+                      : tr(lang).settingsNoAlertChannelsConfiguredYetAdd}
                   </div>
                 ) : (
                   channels.map((ch) => {
@@ -1703,8 +1703,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <Send className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
                               <span>
                                 {testingChannelId === ch.id
-                                  ? tr(isTh).settingsTesting
-                                  : tr(isTh).settingsSendTest}
+                                  ? tr(lang).settingsTesting
+                                  : tr(lang).settingsSendTest}
                               </span>
                             </button>
 
@@ -1714,7 +1714,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               disabled={togglingChannelId === ch.id}
                               className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                             >
-                              {ch.enabled ? (tr(isTh).settingsDisable2) : tr(isTh).settingsEnable}
+                              {ch.enabled ? (tr(lang).settingsDisable2) : tr(lang).settingsEnable}
                             </button>
 
                             {isConfirmDelete && (
@@ -1737,7 +1737,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               }`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isConfirmDelete ? (tr(isTh).settingsConfirm) : tr(isTh).settingsDelete}</span>
+                              <span>{isConfirmDelete ? (tr(lang).settingsConfirm) : tr(lang).settingsDelete}</span>
                             </button>
                           </div>
                         </div>
@@ -1768,14 +1768,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).settingsAddAlertChannel}
+                  {tr(lang).settingsAddAlertChannel}
                 </h2>
               </div>
 
               <form onSubmit={(e) => void handleAddChannel(e)} className="p-4 space-y-3 text-xs">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsChannelName} *
+                    {tr(lang).settingsChannelName} *
                   </label>
                   <input
                     type="text"
@@ -1790,7 +1790,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                      {tr(isTh).settingsType}
+                      {tr(lang).settingsType}
                     </label>
                     <select
                       value={chType}
@@ -1804,7 +1804,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                      {tr(isTh).settingsMinSeverity}
+                      {tr(lang).settingsMinSeverity}
                     </label>
                     <select
                       value={chMinSeverity}
@@ -1821,7 +1821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsWebhookEndpointURL} *
+                    {tr(lang).settingsWebhookEndpointURL} *
                   </label>
                   <input
                     type="url"
@@ -1840,7 +1840,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setChEnabled(e.target.checked)}
                     className="accent-[var(--accent-dispatch)]"
                   />
-                  <span>{tr(isTh).settingsEnableImmediatelyUponCreation}</span>
+                  <span>{tr(lang).settingsEnableImmediatelyUponCreation}</span>
                 </label>
 
                 <button
@@ -1849,8 +1849,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                 >
                   {addingChannel
-                    ? tr(isTh).settingsAddingChannel
-                    : tr(isTh).settingsAddAlertChannel2}
+                    ? tr(lang).settingsAddingChannel
+                    : tr(lang).settingsAddAlertChannel2}
                 </button>
               </form>
             </section>
@@ -1891,11 +1891,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).settingsRuntimeEngineComplianceSettings}
+                  {tr(lang).settingsRuntimeEngineComplianceSettings}
                 </h2>
                 {settings?.updatedAtUtc && (
                   <p className="text-[11px] font-tabular text-[var(--ink-muted)] mt-0.5">
-                    {tr(isTh).settingsLastUpdated} {settings.updatedAtUtc}
+                    {tr(lang).settingsLastUpdated} {settings.updatedAtUtc}
                   </p>
                 )}
               </div>
@@ -1906,7 +1906,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${settingsLoading ? 'animate-spin' : ''}`} />
-                <span>{tr(isTh).settingsReload}</span>
+                <span>{tr(lang).settingsReload}</span>
               </button>
             </div>
 
@@ -1914,7 +1914,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsApplicationName}
+                    {tr(lang).settingsApplicationName}
                   </label>
                   <input
                     type="text"
@@ -1926,7 +1926,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsEnvironment}
+                    {tr(lang).settingsEnvironment}
                   </label>
                   <input
                     type="text"
@@ -1939,7 +1939,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsDefenseMode}
+                    {tr(lang).settingsDefenseMode}
                   </label>
                   <select
                     value={defenseMode}
@@ -1954,7 +1954,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsAlertRiskThreshold10100}
+                    {tr(lang).settingsAlertRiskThreshold10100}
                   </label>
                   <input
                     type="number"
@@ -1968,7 +1968,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsWORMRetentionDaysMin90}
+                    {tr(lang).settingsWORMRetentionDaysMin90}
                   </label>
                   <input
                     type="number"
@@ -1978,13 +1978,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                   />
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
-                    {tr(isTh).settingsThaiCCASec26Mandates90}
+                    {tr(lang).settingsThaiCCASec26Mandates90}
                   </span>
                 </div>
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsNTPServerHost}
+                    {tr(lang).settingsNTPServerHost}
                   </label>
                   <input
                     type="text"
@@ -1997,7 +1997,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label htmlFor="settings-display-calendar" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsDisplayCalendarYearEra}
+                    {tr(lang).settingsDisplayCalendarYearEra}
                   </label>
                   <select
                     id="settings-display-calendar"
@@ -2012,13 +2012,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ))}
                   </select>
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
-                    {tr(isTh).settingsUIDisplayOnlyWORMLedgerAPI}
+                    {tr(lang).settingsUIDisplayOnlyWORMLedgerAPI}
                   </span>
                 </div>
 
                 <div>
                   <label htmlFor="settings-display-timezone" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(isTh).settingsOrganizationDisplayTimezoneIANA}
+                    {tr(lang).settingsOrganizationDisplayTimezoneIANA}
                   </label>
                   <input
                     id="settings-display-timezone"
@@ -2035,7 +2035,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ))}
                   </datalist>
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1 font-tabular">
-                    {tr(isTh).settingsPreview}{' '}
+                    {tr(lang).settingsPreview}{' '}
                     {formatTimestamp(new Date(), {
                       locale: lang,
                       calendar: displayCalendar,
@@ -2051,10 +2051,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="bg-[var(--bg-well)] p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                      {tr(isTh).settingsEnableThreatDetectionEngine}
+                      {tr(lang).settingsEnableThreatDetectionEngine}
                     </div>
                     <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      {tr(isTh).settingsEvaluateIngestedLogsAgainstCompiledSigma}
+                      {tr(lang).settingsEvaluateIngestedLogsAgainstCompiledSigma}
                     </p>
                   </div>
                   <button
@@ -2073,10 +2073,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="bg-[var(--bg-well)] p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                      {tr(isTh).settingsEnableSHA256MerkleChaining}
+                      {tr(lang).settingsEnableSHA256MerkleChaining}
                     </div>
                     <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      {tr(isTh).settingsCryptographicallyChainWORMAuditEntriesTo}
+                      {tr(lang).settingsCryptographicallyChainWORMAuditEntriesTo}
                     </p>
                   </div>
                   <button
@@ -2102,8 +2102,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {savingSettings
-                      ? tr(isTh).settingsSaving
-                      : tr(isTh).settingsSaveSystemSettings}
+                      ? tr(lang).settingsSaving
+                      : tr(lang).settingsSaveSystemSettings}
                   </span>
                 </button>
               </div>

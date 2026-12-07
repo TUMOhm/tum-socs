@@ -42,7 +42,6 @@ function getStatusStamp(status: string): string {
 }
 
 export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ lang, user }) => {
-  const isTh = lang === 'th';
   const canOperate = hasPermission(user, PERMISSIONS.INTEGRATIONS_OPERATE);
 
   const [connectors, setConnectors] = useState<CloudConnectorItem[]>([]);
@@ -150,10 +149,10 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
           <CloudCog className="w-5 h-5 text-[var(--accent-dispatch)]" />
           <div>
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {tr(isTh).cloudIntegrationsCloudContainerAuditCollectorsDockerGithub}
+              {tr(lang).cloudIntegrationsCloudContainerAuditCollectorsDockerGithub}
             </h2>
             <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-              {tr(isTh).cloudIntegrationsConnectLiveExternalApisWithSSRF}
+              {tr(lang).cloudIntegrationsConnectLiveExternalApisWithSSRF}
             </p>
           </div>
         </div>
@@ -165,7 +164,7 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
           className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{tr(isTh).cloudIntegrationsRefresh}</span>
+          <span>{tr(lang).cloudIntegrationsRefresh}</span>
         </button>
       </section>
 

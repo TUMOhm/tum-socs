@@ -105,18 +105,18 @@ function getStatusStamp(status: string): string {
   return '';
 }
 
-function formatStatusLabel(status: string, isTh: boolean): string {
+function formatStatusLabel(status: string, lang: Language): string {
   switch (status.toLowerCase()) {
     case 'open':
-      return tr(isTh).incidentsOpen;
+      return tr(lang).incidentsOpen;
     case 'investigating':
-      return tr(isTh).incidentsInvestigating;
+      return tr(lang).incidentsInvestigating;
     case 'contained':
-      return tr(isTh).incidentsContained;
+      return tr(lang).incidentsContained;
     case 'resolved':
-      return tr(isTh).incidentsResolved;
+      return tr(lang).incidentsResolved;
     case 'false_positive':
-      return tr(isTh).incidentsFalsePositive;
+      return tr(lang).incidentsFalsePositive;
     default:
       return status;
   }
@@ -160,7 +160,6 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onClearPrefillEvent,
   onAnalyzeEvent,
 }) => {
-  const isTh = lang === 'th';
   const canWrite = hasPermission(user, PERMISSIONS.INCIDENTS_WRITE);
   const canDelete = hasPermission(user, PERMISSIONS.INCIDENTS_DELETE);
   const defaultAssignee = user?.username ?? '';
@@ -348,7 +347,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       onClearPrefillEvent();
       setNotice({
         type: 'success',
-        text: fmt(tr(isTh).incidentsIncidentCaseCreated, { title: created.title }),
+        text: fmt(tr(lang).incidentsIncidentCaseCreated, { title: created.title }),
       });
       await loadIncidents(statusFilter);
       if (created.incidentId) {
@@ -379,7 +378,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setDraftNote((prev) => ({ ...prev, [inc.incidentId]: '' }));
       setNotice({
         type: 'success',
-        text: fmt(tr(isTh).incidentsIncidentUpdated, { incidentId: inc.incidentId }),
+        text: fmt(tr(lang).incidentsIncidentUpdated, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -405,7 +404,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       if (expandedId === inc.incidentId) setExpandedId(null);
       setNotice({
         type: 'success',
-        text: fmt(tr(isTh).incidentsIncidentDeleted, { incidentId: inc.incidentId }),
+        text: fmt(tr(lang).incidentsIncidentDeleted, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -413,7 +412,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'error',
         text:
           err instanceof ApiError && err.status === 403
-            ? tr(isTh).incidentsAdministratorPrivilegesRequiredToDeleteIncidents
+            ? tr(lang).incidentsAdministratorPrivilegesRequiredToDeleteIncidents
             : err instanceof Error
             ? err.message
             : 'Unable to delete incident',
@@ -472,48 +471,48 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       {/* 4-column Status Summary Strip */}
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
-          <span className="text-xs text-[var(--ink-secondary)]">{tr(isTh).incidentsOpen}</span>
+          <span className="text-xs text-[var(--ink-secondary)]">{tr(lang).incidentsOpen}</span>
           <div className="text-2xl font-semibold text-[var(--state-critical)] font-tabular mt-1">
             {summaryCounts.open}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(isTh).incidentsAwaitingTriage}
+            {tr(lang).incidentsAwaitingTriage}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).incidentsInvestigating}
+            {tr(lang).incidentsInvestigating}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-warning)] font-tabular mt-1">
             {summaryCounts.investigating}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(isTh).incidentsActiveForensics}
+            {tr(lang).incidentsActiveForensics}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).incidentsContained}
+            {tr(lang).incidentsContained}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-info)] font-tabular mt-1">
             {summaryCounts.contained}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(isTh).incidentsThreatIsolated}
+            {tr(lang).incidentsThreatIsolated}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).incidentsResolved}
+            {tr(lang).incidentsResolved}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
             {summaryCounts.resolved}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(isTh).incidentsRemediationClosed}
+            {tr(lang).incidentsRemediationClosed}
           </span>
         </div>
       </section>
@@ -556,7 +555,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              {st === 'all' ? (tr(isTh).incidentsAll) : st.replace('_', ' ')}
+              {st === 'all' ? (tr(lang).incidentsAll) : st.replace('_', ' ')}
             </button>
           ))}
         </div>
@@ -569,7 +568,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{tr(isTh).incidentsRefresh}</span>
+            <span>{tr(lang).incidentsRefresh}</span>
           </button>
 
           {canWrite && (
@@ -579,7 +578,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {showCreateForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>{showCreateForm ? (tr(isTh).incidentsCloseForm) : tr(isTh).incidentsNewIncident}</span>
+              <span>{showCreateForm ? (tr(lang).incidentsCloseForm) : tr(lang).incidentsNewIncident}</span>
             </button>
           )}
         </div>
@@ -592,7 +591,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="flex items-center gap-2">
               <Briefcase className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {tr(isTh).incidentsCreateSecurityIncidentCase}
+                {tr(lang).incidentsCreateSecurityIncidentCase}
               </h2>
             </div>
             {prefillEvent && (
@@ -603,7 +602,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   onClick={onClearPrefillEvent}
                   className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
-                  {tr(isTh).incidentsClearLink}
+                  {tr(lang).incidentsClearLink}
                 </button>
               </div>
             )}
@@ -613,21 +612,21 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-6">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsIncidentTitle} *
+                  {tr(lang).incidentsIncidentTitle} *
                 </label>
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={tr(isTh).incidentsEGSuspectedSQLInjectionAttempt}
+                  placeholder={tr(lang).incidentsEGSuspectedSQLInjectionAttempt}
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 />
               </div>
 
               <div className="md:col-span-3">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsSeverity}
+                  {tr(lang).incidentsSeverity}
                 </label>
                 <select
                   value={severity}
@@ -643,7 +642,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
               <div className="md:col-span-3">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsAssignee}
+                  {tr(lang).incidentsAssignee}
                 </label>
                 <input
                   type="text"
@@ -658,7 +657,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsSourceIP}
+                  {tr(lang).incidentsSourceIP}
                 </label>
                 <input
                   type="text"
@@ -670,7 +669,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsMitreTechniquesCommaSeparated}
+                  {tr(lang).incidentsMitreTechniquesCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -682,7 +681,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).incidentsRelatedLogIdsCommaSeparated}
+                  {tr(lang).incidentsRelatedLogIdsCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -696,13 +695,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
             <div>
               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).incidentsDescriptionInitialEvidence}
+                {tr(lang).incidentsDescriptionInitialEvidence}
               </label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder={tr(isTh).incidentsRecordObservedEvidenceAndTriageContext}
+                placeholder={tr(lang).incidentsRecordObservedEvidenceAndTriageContext}
                 className="w-full p-3 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none leading-relaxed"
               />
             </div>
@@ -713,7 +712,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 onClick={() => setShowCreateForm(false)}
                 className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
               >
-                {tr(isTh).incidentsCancel}
+                {tr(lang).incidentsCancel}
               </button>
               <button
                 type="submit"
@@ -721,8 +720,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
                 {creating
-                  ? tr(isTh).incidentsCreatingCase
-                  : tr(isTh).incidentsCreateIncidentCase}
+                  ? tr(lang).incidentsCreatingCase
+                  : tr(lang).incidentsCreateIncidentCase}
               </button>
             </div>
           </form>
@@ -733,7 +732,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       <section className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            {fmt(tr(isTh).incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
+            {fmt(tr(lang).incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
           </h2>
         </div>
 
@@ -741,8 +740,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           {incidents.length === 0 ? (
             <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
               {loading
-                ? tr(isTh).incidentsLoadingIncidentCases
-                : tr(isTh).incidentsNoIncidentCasesInThisFilter}
+                ? tr(lang).incidentsLoadingIncidentCases
+                : tr(lang).incidentsNoIncidentCasesInThisFilter}
             </div>
           ) : (
             incidents.map((inc) => {
@@ -776,9 +775,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           <span>{inc.incidentId}</span>
                           {inc.sourceIp && <span className="text-[var(--ink-secondary)]">IP: {inc.sourceIp}</span>}
                           <span>
-                            {tr(isTh).incidentsAssignee2}{' '}
+                            {tr(lang).incidentsAssignee2}{' '}
                             <strong className="text-[var(--ink-primary)] font-medium">
-                              {inc.assignee || (tr(isTh).incidentsUnassigned)}
+                              {inc.assignee || (tr(lang).incidentsUnassigned)}
                             </strong>
                           </span>
                           <span>
@@ -808,7 +807,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       {inc.description && (
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            {tr(isTh).incidentsIncidentDetails}
+                            {tr(lang).incidentsIncidentDetails}
                           </span>
                           <pre className="p-3 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-words">
                             {inc.description}
@@ -856,7 +855,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       {/* Notes / Timeline */}
                       <div className="space-y-2">
                         <span className="text-[11px] text-[var(--ink-muted)] block">
-                          {fmt(tr(isTh).incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
+                          {fmt(tr(lang).incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
                         </span>
                         {inc.notes.length > 0 && (
                           <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)]">
@@ -886,7 +885,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                               <div>
                                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {tr(isTh).incidentsUpdateStatus}
+                                  {tr(lang).incidentsUpdateStatus}
                                 </label>
                                 <select
                                   value={currentStatusDraft}
@@ -900,7 +899,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 >
                                   {STATUS_OPTIONS.map((opt) => (
                                     <option key={opt} value={opt}>
-                                      {formatStatusLabel(opt, isTh)}
+                                      {formatStatusLabel(opt, lang)}
                                     </option>
                                   ))}
                                 </select>
@@ -908,7 +907,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                               <div>
                                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {tr(isTh).incidentsAssignee}
+                                  {tr(lang).incidentsAssignee}
                                 </label>
                                 <input
                                   type="text"
@@ -928,7 +927,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                             <div>
                               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1 inline-flex items-center gap-1">
                                 <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                                <span>{tr(isTh).incidentsAppendTriageNote}</span>
+                                <span>{tr(lang).incidentsAppendTriageNote}</span>
                               </label>
                               <textarea
                                 rows={2}
@@ -937,7 +936,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   setDraftNote((prev) => ({ ...prev, [inc.incidentId]: e.target.value }))
                                 }
                                 placeholder={
-                                  tr(isTh).incidentsAddInvestigationFindingsContainmentStepsOr
+                                  tr(lang).incidentsAddInvestigationFindingsContainmentStepsOr
                                 }
                                 className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                               />
@@ -945,7 +944,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           </>
                         ) : (
                           <div className="text-[11px] font-tabular text-[var(--ink-muted)]">
-                            {tr(isTh).incidentsReadOnlyAccessIncidentsReadIncidents}
+                            {tr(lang).incidentsReadOnlyAccessIncidentsReadIncidents}
                           </div>
                         )}
 
@@ -958,7 +957,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
                               >
                                 <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                                <span>{tr(isTh).incidentsAnalyzeWithAI}</span>
+                                <span>{tr(lang).incidentsAnalyzeWithAI}</span>
                               </button>
                             )}
 
@@ -973,8 +972,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 <FileText className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
                                 <span>
                                   {form === 'pdpa'
-                                    ? tr(isTh).incidentsPDPCNoticeDraft
-                                    : tr(isTh).incidentsNCSANoticeDraft}
+                                    ? tr(lang).incidentsPDPCNoticeDraft
+                                    : tr(lang).incidentsNCSANoticeDraft}
                                 </span>
                               </button>
                             ))}
@@ -987,7 +986,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                     onClick={() => setConfirmDeleteId(null)}
                                     className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
                                   >
-                                    {tr(isTh).incidentsCancel}
+                                    {tr(lang).incidentsCancel}
                                   </button>
                                 )}
                                 <button
@@ -1003,8 +1002,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>
                                     {isConfirmDelete
-                                      ? tr(isTh).incidentsConfirmDelete
-                                      : tr(isTh).incidentsDelete}
+                                      ? tr(lang).incidentsConfirmDelete
+                                      : tr(lang).incidentsDelete}
                                   </span>
                                 </button>
                               </>
@@ -1021,8 +1020,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                               <Save className="w-3.5 h-3.5" />
                               <span>
                                 {savingId === inc.incidentId
-                                  ? tr(isTh).incidentsSaving
-                                  : tr(isTh).incidentsSaveTriageUpdate}
+                                  ? tr(lang).incidentsSaving
+                                  : tr(lang).incidentsSaveTriageUpdate}
                               </span>
                             </button>
                           )}
@@ -1032,7 +1031,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] text-[var(--ink-secondary)]">
-                                {tr(isTh).incidentsDraftToCopyIntoTheAuthority}
+                                {tr(lang).incidentsDraftToCopyIntoTheAuthority}
                               </span>
                               <div className="flex items-center gap-2">
                                 <button
@@ -1041,12 +1040,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer"
                                 >
                                   <Copy className="w-3.5 h-3.5" />
-                                  <span>{tr(isTh).incidentsCopy}</span>
+                                  <span>{tr(lang).incidentsCopy}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setNotificationDraft(null)}
-                                  aria-label={tr(isTh).incidentsCloseDraft}
+                                  aria-label={tr(lang).incidentsCloseDraft}
                                   className="p-1 rounded-[3px] text-[var(--ink-secondary)] cursor-pointer"
                                 >
                                   <X className="w-3.5 h-3.5" />
@@ -1057,7 +1056,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                               readOnly
                               rows={14}
                               value={notificationDraft.text}
-                              aria-label={tr(isTh).incidentsNotificationDraft}
+                              aria-label={tr(lang).incidentsNotificationDraft}
                               className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                             />
                           </div>

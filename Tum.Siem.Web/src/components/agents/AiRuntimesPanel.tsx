@@ -5,13 +5,13 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { endpointDepthApi, type AiShadowItFinding } from '../../api/endpointDepthApi';
 
-import { tr } from '../../i18n/translations';
+import { type Language, tr } from '../../i18n/translations';
 interface AiRuntimesPanelProps {
-  isTh: boolean;
+  lang: Language;
 }
 
 /** AI Shadow IT: local LLM daemons, agent builders and MCP servers found in fleet inventory, exposed ones first. */
-export const AiRuntimesPanel: React.FC<AiRuntimesPanelProps> = ({ isTh }) => {
+export const AiRuntimesPanel: React.FC<AiRuntimesPanelProps> = ({ lang }) => {
   const [findings, setFindings] = useState<AiShadowItFinding[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,7 +47,7 @@ export const AiRuntimesPanel: React.FC<AiRuntimesPanelProps> = ({ isTh }) => {
     <section className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label="AI Shadow IT">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-          {tr(isTh).aiRuntimesPanelAIShadowITDiscoveredAIRuntimes}
+          {tr(lang).aiRuntimesPanelAIShadowITDiscoveredAIRuntimes}
         </h3>
         <button
           type="button"
@@ -55,13 +55,13 @@ export const AiRuntimesPanel: React.FC<AiRuntimesPanelProps> = ({ isTh }) => {
           disabled={loading}
           className="text-xs px-2 py-1 rounded-[3px] border border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] disabled:opacity-50 cursor-pointer"
         >
-          {loading ? (tr(isTh).aiRuntimesPanelLoading) : tr(isTh).aiRuntimesPanelRefresh}
+          {loading ? (tr(lang).aiRuntimesPanelLoading) : tr(lang).aiRuntimesPanelRefresh}
         </button>
       </div>
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {findings && findings.length === 0 && (
         <p className="text-xs text-[var(--ink-muted)]">
-          {tr(isTh).aiRuntimesPanelNoLocalLLMAIAgentOr}
+          {tr(lang).aiRuntimesPanelNoLocalLLMAIAgentOr}
         </p>
       )}
       {findings && findings.length > 0 && (
@@ -73,7 +73,7 @@ export const AiRuntimesPanel: React.FC<AiRuntimesPanelProps> = ({ isTh }) => {
               <span className="text-[var(--ink-secondary)]">{f.hostname}</span>
               {f.exposed && (
                 <span className="font-tabular text-[var(--state-critical)]">
-                  {tr(isTh).aiRuntimesPanelExposedOn}
+                  {tr(lang).aiRuntimesPanelExposedOn}
                   {f.listenAddress}
                 </span>
               )}

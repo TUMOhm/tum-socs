@@ -156,7 +156,6 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
   lang,
   canManageSettings,
 }) => {
-  const isTh = lang === 'th';
 
   const [providers, setProviders] = useState<OidcProvidersResponse | null>(null);
   const [config, setConfig] = useState<OidcConfig | null>(null);
@@ -317,7 +316,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
     if (!allowLocalLogin && !enabled) {
       setSaveNotice({
         type: 'error',
-        text: tr(isTh).oidcSsoSettingsTabCannotDisableLocalLoginWhileExternal,
+        text: tr(lang).oidcSsoSettingsTabCannotDisableLocalLoginWhileExternal,
       });
       return;
     }
@@ -329,7 +328,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
       hydrateFromConfig(updated);
       setSaveNotice({
         type: 'success',
-        text: tr(isTh).oidcSsoSettingsTabOauth20ExternalOIDCSSO,
+        text: tr(lang).oidcSsoSettingsTabOauth20ExternalOIDCSSO,
       });
       try {
         const prov = await oidcApi.getOidcProviders();
@@ -386,13 +385,13 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
   const builtInEndpoints = [
     {
       key: 'discovery',
-      label: tr(isTh).oidcSsoSettingsTabOIDCDiscoveryDocument,
+      label: tr(lang).oidcSsoSettingsTabOIDCDiscoveryDocument,
       url: discoveryPath.startsWith('http') ? discoveryPath : `${origin}${discoveryPath}`,
       openable: true,
     },
     {
       key: 'jwks',
-      label: tr(isTh).oidcSsoSettingsTabJSONWebKeySetJWKS,
+      label: tr(lang).oidcSsoSettingsTabJSONWebKeySetJWKS,
       url: jwksPath.startsWith('http') ? jwksPath : `${origin}${jwksPath}`,
       openable: true,
     },
@@ -416,7 +415,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
     },
     {
       key: 'callback',
-      label: tr(isTh).oidcSsoSettingsTabExternalOIDCCallbackURI,
+      label: tr(lang).oidcSsoSettingsTabExternalOIDCCallbackURI,
       url: `${origin}${callbackPath.startsWith('/') ? callbackPath : `/${callbackPath}`}`,
       openable: false,
     },
@@ -435,8 +434,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
             {allowLocalLogin
-              ? tr(isTh).oidcSsoSettingsTabLocalPasswordSignInEnabled
-              : tr(isTh).oidcSsoSettingsTabSSOOnlyLoginPolicy}
+              ? tr(lang).oidcSsoSettingsTabLocalPasswordSignInEnabled
+              : tr(lang).oidcSsoSettingsTabSSOOnlyLoginPolicy}
           </span>
         </div>
 
@@ -456,7 +455,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(isTh).oidcSsoSettingsTabLiveOIDCDiscoveryCheck}
+            {tr(lang).oidcSsoSettingsTabLiveOIDCDiscoveryCheck}
           </span>
           <div className="mt-1.5 flex items-center gap-2">
             {testResult ? (
@@ -469,8 +468,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)] truncate block mt-1">
             {config?.updatedAtUtc
-              ? `${tr(isTh).oidcSsoSettingsTabUpdated}: ${config.updatedAtUtc}`
-              : tr(isTh).oidcSsoSettingsTabNoExternalIdpPersistedYet}
+              ? `${tr(lang).oidcSsoSettingsTabUpdated}: ${config.updatedAtUtc}`
+              : tr(lang).oidcSsoSettingsTabNoExternalIdpPersistedYet}
           </span>
         </div>
       </section>
@@ -492,7 +491,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                 Built-in OAuth 2.0 & OIDC Provider Endpoints
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                {tr(isTh).oidcSsoSettingsTabBuiltInOpenidConnectDiscoveryJWKS}
+                {tr(lang).oidcSsoSettingsTabBuiltInOpenidConnectDiscoveryJWKS}
               </p>
             </div>
           </div>
@@ -504,7 +503,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{tr(isTh).oidcSsoSettingsTabRefresh}</span>
+            <span>{tr(lang).oidcSsoSettingsTabRefresh}</span>
           </button>
         </div>
 
@@ -532,7 +531,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   ) : (
                     <Copy className="w-3 h-3 text-[var(--ink-secondary)]" />
                   )}
-                  <span>{copiedKey === ep.key ? (tr(isTh).oidcSsoSettingsTabCopied) : tr(isTh).oidcSsoSettingsTabCopy}</span>
+                  <span>{copiedKey === ep.key ? (tr(lang).oidcSsoSettingsTabCopied) : tr(lang).oidcSsoSettingsTabCopy}</span>
                 </button>
                 {ep.openable && (
                   <a
@@ -558,10 +557,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <KeyRound className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {tr(isTh).oidcSsoSettingsTabExternalEnterpriseOIDCIdpConfiguration}
+                {tr(lang).oidcSsoSettingsTabExternalEnterpriseOIDCIdpConfiguration}
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                {tr(isTh).oidcSsoSettingsTabFederateLoginWithKeycloakMicrosoftEntra}
+                {tr(lang).oidcSsoSettingsTabFederateLoginWithKeycloakMicrosoftEntra}
               </p>
             </div>
           </div>
@@ -587,10 +586,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="bg-[var(--bg-well)] p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).oidcSsoSettingsTabEnableExternalEnterpriseOIDCSSO}
+                  {tr(lang).oidcSsoSettingsTabEnableExternalEnterpriseOIDCSSO}
                 </div>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {tr(isTh).oidcSsoSettingsTabExposeExternalOIDCProviderButtonOn}
+                  {tr(lang).oidcSsoSettingsTabExposeExternalOIDCProviderButtonOn}
                 </p>
               </div>
               <button
@@ -610,10 +609,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="bg-[var(--bg-well)] p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).oidcSsoSettingsTabAllowLocalPasswordLoginPKCE}
+                  {tr(lang).oidcSsoSettingsTabAllowLocalPasswordLoginPKCE}
                 </div>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {tr(isTh).oidcSsoSettingsTabKeepEnabledUntilOIDCDiscoveryAnd}
+                  {tr(lang).oidcSsoSettingsTabKeepEnabledUntilOIDCDiscoveryAnd}
                 </p>
               </div>
               <button
@@ -635,7 +634,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="oidc-display-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabProviderDisplayName}
+                {tr(lang).oidcSsoSettingsTabProviderDisplayName}
               </label>
               <input
                 id="oidc-display-name"
@@ -681,7 +680,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label htmlFor="oidc-client-secret" className="text-[11px] text-[var(--ink-secondary)]">
-                  Client Secret ({tr(isTh).oidcSsoSettingsTabOptionalForPublicPKCE})
+                  Client Secret ({tr(lang).oidcSsoSettingsTabOptionalForPublicPKCE})
                 </label>
                 {config?.hasClientSecret && (
                   <span className="stamp stamp-verified">
@@ -701,7 +700,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   }}
                   placeholder={
                     config?.hasClientSecret
-                      ? tr(isTh).oidcSsoSettingsTabLeaveBlankToRetainSavedSecret
+                      ? tr(lang).oidcSsoSettingsTabLeaveBlankToRetainSavedSecret
                       : '••••••••••••'
                   }
                   autoComplete="off"
@@ -728,14 +727,14 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                     }}
                     className="accent-[var(--state-critical)]"
                   />
-                  <span>{tr(isTh).oidcSsoSettingsTabClearSavedClientSecret}</span>
+                  <span>{tr(lang).oidcSsoSettingsTabClearSavedClientSecret}</span>
                 </label>
               )}
             </div>
 
             <div>
               <label htmlFor="oidc-scopes" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabOIDCScopesSpaceSeparated}
+                {tr(lang).oidcSsoSettingsTabOIDCScopesSpaceSeparated}
               </label>
               <input
                 id="oidc-scopes"
@@ -751,7 +750,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="oidc-role-claim" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).oidcSsoSettingsTabRoleClaimName}
+                  {tr(lang).oidcSsoSettingsTabRoleClaimName}
                 </label>
                 <input
                   id="oidc-role-claim"
@@ -766,7 +765,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
               <div>
                 <label htmlFor="oidc-default-role" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(isTh).oidcSsoSettingsTabFallbackDefaultRole}
+                  {tr(lang).oidcSsoSettingsTabFallbackDefaultRole}
                 </label>
                 <select
                   id="oidc-default-role"
@@ -784,7 +783,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-auth-protocol" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabAuthProtocolProviderType}
+                {tr(lang).oidcSsoSettingsTabAuthProtocolProviderType}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <select
@@ -811,7 +810,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-userinfo-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabUserinfoGraphAPIEndpointOptional}
+                {tr(lang).oidcSsoSettingsTabUserinfoGraphAPIEndpointOptional}
               </label>
               <input
                 id="oidc-userinfo-endpoint"
@@ -826,7 +825,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-auth-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabAuthorizationEndpointOverrideOptional}
+                {tr(lang).oidcSsoSettingsTabAuthorizationEndpointOverrideOptional}
               </label>
               <input
                 id="oidc-auth-endpoint"
@@ -841,7 +840,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-token-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(isTh).oidcSsoSettingsTabTokenEndpointOverrideOptional}
+                {tr(lang).oidcSsoSettingsTabTokenEndpointOverrideOptional}
               </label>
               <input
                 id="oidc-token-endpoint"
@@ -860,10 +859,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).oidcSsoSettingsTabIdpGroupRoleClaimMappings}
+                  {tr(lang).oidcSsoSettingsTabIdpGroupRoleClaimMappings}
                 </h3>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {fmt(tr(isTh).oidcSsoSettingsTabMapsIncomingValuesInTheID, { roleClaimName: roleClaimName || 'roles' })}
+                  {fmt(tr(lang).oidcSsoSettingsTabMapsIncomingValuesInTheID, { roleClaimName: roleClaimName || 'roles' })}
                 </p>
               </div>
               {canManageSettings && (
@@ -873,7 +872,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                  <span>{tr(isTh).oidcSsoSettingsTabAddMapping}</span>
+                  <span>{tr(lang).oidcSsoSettingsTabAddMapping}</span>
                 </button>
               )}
             </div>
@@ -999,8 +998,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
               <ShieldCheck className={`w-3.5 h-3.5 text-[var(--accent-dispatch)] ${testing ? 'animate-spin' : ''}`} />
               <span>
                 {testing
-                  ? tr(isTh).oidcSsoSettingsTabTestingDiscovery
-                  : tr(isTh).oidcSsoSettingsTabTestOIDCDiscovery}
+                  ? tr(lang).oidcSsoSettingsTabTestingDiscovery
+                  : tr(lang).oidcSsoSettingsTabTestOIDCDiscovery}
               </span>
             </button>
 
@@ -1012,8 +1011,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
               <Save className="w-3.5 h-3.5" />
               <span>
                 {saving
-                  ? tr(isTh).oidcSsoSettingsTabSaving
-                  : tr(isTh).oidcSsoSettingsTabSaveOIDCConfiguration}
+                  ? tr(lang).oidcSsoSettingsTabSaving
+                  : tr(lang).oidcSsoSettingsTabSaveOIDCConfiguration}
               </span>
             </button>
           </div>

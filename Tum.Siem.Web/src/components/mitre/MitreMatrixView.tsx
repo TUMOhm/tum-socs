@@ -110,7 +110,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
   };
 
   const displayedTactics = (matrix?.tactics ?? []).filter((t) => (onlyCoveredTactics ? t.techniques.length > 0 : true));
-  const windowLabel = WINDOWS.find((w) => w.hours === hours)?.[isTh ? 'th' : 'en'];
+  const windowLabel = WINDOWS.find((w) => w.hours === hours)?.[lang];
 
   return (
     <div className="space-y-5">
@@ -118,7 +118,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).mitreMatrixEnterpriseTacticsCovered}
+            {tr(lang).mitreMatrixEnterpriseTacticsCovered}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {matrix ? `${matrix.tacticsCovered} / ${matrix.tactics.length}` : '—'}
@@ -128,7 +128,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).mitreMatrixDistinctTechniques}
+            {tr(lang).mitreMatrixDistinctTechniques}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--accent-dispatch)] mt-1">
             {matrix ? matrix.distinctTechniquesCovered : '—'}
@@ -138,7 +138,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).mitreMatrixMappedSigmaRules}
+            {tr(lang).mitreMatrixMappedSigmaRules}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--state-verified)] mt-1">
             {matrix ? matrix.totalRulesMapped : '—'}
@@ -148,13 +148,13 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {tr(isTh).mitreMatrixObservedLiveHits}
+            {tr(lang).mitreMatrixObservedLiveHits}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--state-critical)] mt-1">
             {matrix ? matrix.totalObservedHits : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {windowLabel} · {matrix?.entriesScanned ?? '—'} {tr(isTh).mitreMatrixNewestEventsScanned}
+            {windowLabel} · {matrix?.entriesScanned ?? '—'} {tr(lang).mitreMatrixNewestEventsScanned}
           </span>
         </div>
       </section>
@@ -207,7 +207,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
                       type="button"
                       role="switch"
                       aria-checked={r.enabled}
-                      aria-label={`${r.enabled ? (tr(isTh).mitreMatrixDisable) : tr(isTh).mitreMatrixEnable} ${r.title}`}
+                      aria-label={`${r.enabled ? (tr(lang).mitreMatrixDisable) : tr(lang).mitreMatrixEnable} ${r.title}`}
                       disabled={toggling === r.ruleId}
                       onClick={() => void toggleRule(r.ruleId, !r.enabled)}
                       className={`px-2 py-0.5 rounded-[3px] border text-[10px] cursor-pointer disabled:opacity-50 ${
@@ -229,22 +229,22 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
           {selectedCell.alertHitCount > 0 && (
             <div className="space-y-1.5">
               <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-                {tr(isTh).mitreMatrixMatchingEvents} ({windowLabel})
+                {tr(lang).mitreMatrixMatchingEvents} ({windowLabel})
               </div>
               {hitsError && <div className="text-xs text-[var(--state-critical)] font-tabular">{hitsError}</div>}
-              {!hits && !hitsError && <div className="text-xs text-[var(--ink-muted)]">{tr(isTh).mitreMatrixLoading}</div>}
+              {!hits && !hitsError && <div className="text-xs text-[var(--ink-muted)]">{tr(lang).mitreMatrixLoading}</div>}
               {hits && hits.length === 0 && (
-                <div className="text-xs text-[var(--ink-muted)]">{tr(isTh).mitreMatrixNoneInThisWindow}</div>
+                <div className="text-xs text-[var(--ink-muted)]">{tr(lang).mitreMatrixNoneInThisWindow}</div>
               )}
               {hits && hits.length > 0 && (
                 <div className="overflow-x-auto">
                   <table className="w-full text-[11px] font-tabular">
                     <thead className="text-[var(--ink-muted)] text-left">
                       <tr>
-                        <th className="py-1 pr-3 font-normal">{tr(isTh).mitreMatrixTimeUTC}</th>
-                        <th className="py-1 pr-3 font-normal">{tr(isTh).mitreMatrixEvent}</th>
+                        <th className="py-1 pr-3 font-normal">{tr(lang).mitreMatrixTimeUTC}</th>
+                        <th className="py-1 pr-3 font-normal">{tr(lang).mitreMatrixEvent}</th>
                         <th className="py-1 pr-3 font-normal">IP</th>
-                        <th className="py-1 pr-3 font-normal">{tr(isTh).mitreMatrixRule}</th>
+                        <th className="py-1 pr-3 font-normal">{tr(lang).mitreMatrixRule}</th>
                         <th className="py-1 font-normal">Log ID</th>
                       </tr>
                     </thead>
@@ -273,12 +273,12 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {fmt(tr(isTh).mitreMatrixMitreATTCKEnterpriseFrameworkCoverage, { tacticsCount: matrix?.tactics.length ?? 15 })}
+              {fmt(tr(lang).mitreMatrixMitreATTCKEnterpriseFrameworkCoverage, { tacticsCount: matrix?.tactics.length ?? 15 })}
             </h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-[3px] border border-[var(--border-hairline)] overflow-hidden" role="group" aria-label={tr(isTh).mitreMatrixHitWindow}>
+            <div className="flex rounded-[3px] border border-[var(--border-hairline)] overflow-hidden" role="group" aria-label={tr(lang).mitreMatrixHitWindow}>
               {WINDOWS.map((w) => (
                 <button
                   key={w.en}
@@ -311,7 +311,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
               type="button"
               onClick={exportNavigator}
               disabled={!matrix}
-              title={tr(isTh).mitreMatrixExportAMitreATTCKNavigator}
+              title={tr(lang).mitreMatrixExportAMitreATTCKNavigator}
               className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
@@ -324,7 +324,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
               className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{tr(isTh).mitreMatrixRefresh}</span>
+              <span>{tr(lang).mitreMatrixRefresh}</span>
             </button>
           </div>
         </div>
@@ -351,11 +351,11 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
                       <button
                         type="button"
                         onClick={onOpenRules}
-                        title={fmt(tr(isTh).mitreMatrixAddARuleFor, { tacticName: tactic.tacticName })}
+                        title={fmt(tr(lang).mitreMatrixAddARuleFor, { tacticName: tactic.tacticName })}
                         className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />
-                        {tr(isTh).mitreMatrixAddRule}
+                        {tr(lang).mitreMatrixAddRule}
                       </button>
                     )}
                   </div>

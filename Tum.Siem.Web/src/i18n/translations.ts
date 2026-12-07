@@ -14,9 +14,9 @@ export type Dictionary = Record<TranslationKey, string>;
 
 export const translations: Record<Language, Dictionary> = { th, en };
 
-/** The dictionary for a language, or for a component that only knows `isTh`. */
-export const tr = (lang: Language | boolean): Dictionary => translations[lang === true || lang === 'th' ? 'th' : 'en'];
+/** The dictionary for a language. Pass `lang`, not an `isTh` boolean, so a third language needs no component changes. */
+export const tr = (lang: Language): Dictionary => translations[lang];
 
-/** Fills `{name}` placeholders: fmt(tr(lang).fimEvents, { eventsCount: 3 }). Unknown names stay as written. */
+/** Fills `{name}` placeholders: fmt(tr(lang).fimFIMAlertEvents, { eventsCount: 3 }). Unknown names stay as written. */
 export const fmt = (text: string, values: Record<string, unknown>): string =>
   text.replace(/\{(\w+)\}/g, (match, name: string) => (name in values ? String(values[name]) : match));

@@ -48,7 +48,6 @@ const SAMPLE_PDPA_TEXT =
 
 export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lang = 'th' }) => {
   const canWriteCompliance = hasPermission(user, PERMISSIONS.COMPLIANCE_WRITE);
-  const isTh = lang === 'th';
   const [activeTab, setActiveTab] = useState<ComplianceTab>(() => {
     const q = getQueryParam('section');
     if (q === 'policy' || q === 'tester' || q === 'frameworks') return q;
@@ -125,12 +124,12 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       setFrameworksError(
         err instanceof Error
           ? err.message
-          : tr(isTh).complianceUnableToLoadMultiFrameworkCompliance
+          : tr(lang).complianceUnableToLoadMultiFrameworkCompliance
       );
     } finally {
       setFrameworksLoading(false);
     }
-  }, [isTh]);
+  }, [lang]);
 
   useEffect(() => {
     if (activeTab !== 'frameworks') return;
@@ -235,7 +234,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       syncDraftFromPolicy(updated);
       setPolicyNotice({
         type: 'success',
-        text: tr(isTh).complianceSavedPDPAAndThaiCCASec,
+        text: tr(lang).complianceSavedPDPAAndThaiCCASec,
       });
       await loadAll();
     } catch (err) {
@@ -243,8 +242,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
       setPolicyNotice({
         type: 'error',
         text: msg.includes('403')
-          ? tr(isTh).complianceAdministratorPermissionRequiredToModifyPDPA
-          : fmt(tr(isTh).complianceFailedToSavePolicy, { msg }),
+          ? tr(lang).complianceAdministratorPermissionRequiredToModifyPDPA
+          : fmt(tr(lang).complianceFailedToSavePolicy, { msg }),
       });
     } finally {
       setSavingPolicy(false);
@@ -279,32 +278,32 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
   const standards = [
     {
-      name: tr(isTh).complianceThaiComputerCrimeActBE,
-      detail: tr(isTh).compliance90DayAppendOnlyWORMLedger,
+      name: tr(lang).complianceThaiComputerCrimeActBE,
+      detail: tr(lang).compliance90DayAppendOnlyWORMLedger,
       badge: statusStamp(report?.computerCrimeActSec26Compliant, 'VERIFIED', 'UNVERIFIED CHAIN'),
       evidence: policy
-        ? `${policy.storedEventsSampled.toLocaleString()} stored events | Retention ${policy.wormRetentionDays} ${tr(isTh).complianceDays}`
+        ? `${policy.storedEventsSampled.toLocaleString()} stored events | Retention ${policy.wormRetentionDays} ${tr(lang).complianceDays}`
         : report
         ? `${report.totalAuditedEvents.toLocaleString()} audited events`
         : 'Telemetry unavailable',
     },
     {
-      name: tr(isTh).complianceThailandPersonalDataProtectionActPDPA,
-      detail: tr(isTh).complianceAutomaticPreStoragePIIRedactionModulo,
+      name: tr(lang).complianceThailandPersonalDataProtectionActPDPA,
+      detail: tr(lang).complianceAutomaticPreStoragePIIRedactionModulo,
       badge: policy
         ? pdpaMaskingActive
           ? { label: `ACTIVE (${enabledPdpaCount}/${totalPdpaCount})`, cls: 'stamp-verified' }
           : { label: 'MASKING DISABLED', cls: 'stamp-critical' }
         : statusStamp(report?.thaiPdpaCompliant, 'ACTIVE', 'NON-COMPLIANT'),
       evidence: policy
-        ? fmt(tr(isTh).complianceElementsRedactedAcrossEvents, { redactedElements: policy.redactedElementsTotal.toLocaleString(), redactedEvents: policy.redactedEventsCount.toLocaleString() })
+        ? fmt(tr(lang).complianceElementsRedactedAcrossEvents, { redactedElements: policy.redactedElementsTotal.toLocaleString(), redactedEvents: policy.redactedEventsCount.toLocaleString() })
         : report
         ? `${report.totalPiiRedactedElements.toLocaleString()} PII elements redacted`
         : 'Telemetry unavailable',
     },
     {
       name: 'ISO/IEC 27001:2022 Control A.12.4 (Logging & Monitoring)',
-      detail: tr(isTh).complianceTamperEvidentEventLoggingWithConfigured,
+      detail: tr(lang).complianceTamperEvidentEventLoggingWithConfigured,
       badge: statusStamp(report?.iso27001Compliant, 'CERTIFIED', 'SELF-ASSESSED'),
       evidence: report
         ? `NTP Stratum-1: ${report.ntpStratum1Synchronized ? 'SYNCHRONIZED' : 'UNSYNCHRONIZED (Local UTC)'}`
@@ -328,21 +327,21 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         </div>
       )}
 
-      <PersonaReportPanel isTh={isTh} />
+      <PersonaReportPanel lang={lang} />
 
       {/* Top Header + Sub-Tab Navigation */}
       <section
         data-tour="compliance-summary"
-        aria-label={tr(isTh).complianceDigitalCustodyCCASec26PDPA}
+        aria-label={tr(lang).complianceDigitalCustodyCCASec26PDPA}
         className="dispatch-surface overflow-hidden"
       >
         <div className="px-4 sm:px-5 py-4 border-b border-[var(--border-hairline)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-[var(--ink-primary)]">
-              {tr(isTh).complianceDigitalCustodyCCASec26PDPA2}
+              {tr(lang).complianceDigitalCustodyCCASec26PDPA2}
             </h2>
             <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-              {tr(isTh).complianceVerifyTheWORMSHA256Chain}
+              {tr(lang).complianceVerifyTheWORMSHA256Chain}
             </p>
           </div>
 
@@ -356,8 +355,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               <RefreshCw className={`w-3.5 h-3.5 text-[var(--accent-dispatch)] ${verifyingWorm ? 'animate-spin' : ''}`} />
               <span>
                 {verifyingWorm
-                  ? tr(isTh).complianceVerifying
-                  : tr(isTh).complianceVerifyWORMChain}
+                  ? tr(lang).complianceVerifying
+                  : tr(lang).complianceVerifyWORMChain}
               </span>
             </button>
 
@@ -368,7 +367,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               className="px-3.5 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{tr(isTh).complianceExportEvidenceJSON}</span>
+              <span>{tr(lang).complianceExportEvidenceJSON}</span>
             </button>
           </div>
         </div>
@@ -376,7 +375,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         {/* Sub-Tabs */}
         <div
           role="tablist"
-          aria-label={tr(isTh).complianceComplianceSections}
+          aria-label={tr(lang).complianceComplianceSections}
           className="px-4 sm:px-5 py-2.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex flex-wrap items-center gap-1.5"
         >
           <button
@@ -396,7 +395,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-            <span>{tr(isTh).complianceOverviewSec26Custody}</span>
+            <span>{tr(lang).complianceOverviewSec26Custody}</span>
           </button>
 
           <button
@@ -417,7 +416,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           >
             <Sliders className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
             <span>
-              {fmt(tr(isTh).compliancePDPAPolicy, { enabledPdpaCount, totalPdpaCount })}
+              {fmt(tr(lang).compliancePDPAPolicy, { enabledPdpaCount, totalPdpaCount })}
             </span>
           </button>
 
@@ -438,7 +437,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             }`}
           >
             <FlaskConical className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-            <span>{tr(isTh).compliancePDPATesterRedactedHistory}</span>
+            <span>{tr(lang).compliancePDPATesterRedactedHistory}</span>
           </button>
 
           <button
@@ -459,7 +458,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           >
             <Layers className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
             <span>
-              {tr(isTh).complianceGlobalFrameworksPCIDSSGDPRHipaa}
+              {tr(lang).complianceGlobalFrameworksPCIDSSGDPRHipaa}
             </span>
           </button>
         </div>
@@ -470,7 +469,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <AlertTriangle className="w-4 h-4 text-[var(--state-warning)] shrink-0 mt-0.5" />
             <div className="leading-relaxed">
               <strong className="text-[var(--state-warning)]">
-                {tr(isTh).complianceDiagnosticNotice}
+                {tr(lang).complianceDiagnosticNotice}
               </strong>
               {policy.diagnosticReason}
             </div>
@@ -504,7 +503,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
           <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
             <span className="text-xs text-[var(--ink-muted)] block mb-1">
-              {tr(isTh).compliancePDPAPIIMasking}
+              {tr(lang).compliancePDPAPIIMasking}
             </span>
             <div className="flex items-center gap-2 flex-wrap">
               <span className={`stamp ${pdpaMaskingActive ? 'stamp-verified' : 'stamp-critical'}`}>
@@ -512,13 +511,13 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               </span>
             </div>
             <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
-              {fmt(tr(isTh).complianceElementsRedacted, { totalPiiRedactedElements: policy?.redactedElementsTotal ?? report?.totalPiiRedactedElements ?? 0 })}
+              {fmt(tr(lang).complianceElementsRedacted, { totalPiiRedactedElements: policy?.redactedElementsTotal ?? report?.totalPiiRedactedElements ?? 0 })}
             </span>
           </div>
 
           <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
             <span className="text-xs text-[var(--ink-muted)] block mb-1">
-              {tr(isTh).complianceMerkleChainSec26}
+              {tr(lang).complianceMerkleChainSec26}
             </span>
             <span
               className={`stamp ${
@@ -537,24 +536,24 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             </span>
             <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
               {policy
-                ? fmt(tr(isTh).complianceStoredEvents, { storedEventsSampled: policy.storedEventsSampled })
+                ? fmt(tr(lang).complianceStoredEvents, { storedEventsSampled: policy.storedEventsSampled })
                 : '—'}
             </span>
           </div>
 
           <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
             <span className="text-xs text-[var(--ink-muted)] block mb-1">
-              {tr(isTh).complianceWORMRetentionPeriod}
+              {tr(lang).complianceWORMRetentionPeriod}
             </span>
             <span className="font-tabular text-sm font-semibold text-[var(--ink-primary)]">
               {policy
-                ? `${policy.wormRetentionDays} ${tr(isTh).complianceDays}`
+                ? `${policy.wormRetentionDays} ${tr(lang).complianceDays}`
                 : report
-                ? `${report.wormRetentionDaysEnforced} ${tr(isTh).complianceDays}`
+                ? `${report.wormRetentionDaysEnforced} ${tr(lang).complianceDays}`
                 : 'N/A'}
             </span>
             <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
-              {tr(isTh).complianceSec26StatutoryBaseline90Days}
+              {tr(lang).complianceSec26StatutoryBaseline90Days}
             </span>
           </div>
 
@@ -583,7 +582,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           <section className="dispatch-surface overflow-hidden">
             <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)]">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {tr(isTh).complianceRegulatoryTechnicalControlChecks}
+                {tr(lang).complianceRegulatoryTechnicalControlChecks}
               </h3>
             </div>
             <div className="divide-y divide-[var(--border-hairline)]">
@@ -639,10 +638,10 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).complianceConfigureMandatoryPDPAPIIRedactionCategories}
+                  {tr(lang).complianceConfigureMandatoryPDPAPIIRedactionCategories}
                 </h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                  {tr(isTh).complianceEnabledPIIPatternsAreMaskedBefore}
+                  {tr(lang).complianceEnabledPIIPatternsAreMaskedBefore}
                 </p>
               </div>
 
@@ -654,13 +653,13 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                   onChange={(e) => setDraft((p) => ({ ...p, enableAutoPiiMasking: e.target.checked }))}
                   className="accent-[var(--accent-dispatch)] w-4 h-4 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 />
-                <span>{tr(isTh).complianceEnableAutoPIIMaskingMasterSwitch}</span>
+                <span>{tr(lang).complianceEnableAutoPIIMaskingMasterSwitch}</span>
               </label>
             </div>
 
             {!canWriteCompliance && (
               <div className="px-4 sm:px-5 py-2.5 bg-[var(--state-warning-tint)] border-b border-[var(--state-warning-border)] text-[var(--state-warning)] text-xs font-tabular">
-                {tr(isTh).complianceReadOnlyModeComplianceReadCompliance}
+                {tr(lang).complianceReadOnlyModeComplianceReadCompliance}
               </div>
             )}
 
@@ -693,7 +692,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                           <span className="text-[var(--ink-muted)] font-normal">({rule.nameEn})</span>
                         </span>
                         <span className="block text-[11px] font-tabular text-[var(--ink-secondary)] mt-0.5">
-                          {tr(isTh).complianceAlgorithm}: {rule.algorithm}
+                          {tr(lang).complianceAlgorithm}: {rule.algorithm}
                         </span>
                       </span>
                     </label>
@@ -711,13 +710,13 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
           <section className="dispatch-surface p-4 sm:p-5 space-y-4">
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {tr(isTh).complianceSec26RetentionNTPReferencePolicy}
+              {tr(lang).complianceSec26RetentionNTPReferencePolicy}
             </h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label htmlFor="compliance-worm-retention" className="block text-xs text-[var(--ink-secondary)] mb-1.5">
-                  {tr(isTh).complianceWORMRetentionPeriodDaysStatutoryBaseline}
+                  {tr(lang).complianceWORMRetentionPeriodDaysStatutoryBaseline}
                 </label>
                 <input
                   id="compliance-worm-retention"
@@ -735,7 +734,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
               <div>
                 <label className="block text-xs text-[var(--ink-secondary)] mb-1.5">
-                  {tr(isTh).complianceNTPReferenceServerHost}
+                  {tr(lang).complianceNTPReferenceServerHost}
                 </label>
                 <input
                   type="text"
@@ -773,8 +772,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                   className="w-full sm:w-auto px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                 >
                   {savingPolicy
-                    ? tr(isTh).complianceSaving
-                    : tr(isTh).complianceSavePDPASec26Policy}
+                    ? tr(lang).complianceSaving
+                    : tr(lang).complianceSavePDPASec26Policy}
                 </button>
               </div>
             )}
@@ -791,10 +790,10 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).compliancePIIDetectionMaskingTesterLivePDPA}
+                  {tr(lang).compliancePIIDetectionMaskingTesterLivePDPA}
                 </h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                  {tr(isTh).complianceEnterOrPasteSampleTextContaining}
+                  {tr(lang).complianceEnterOrPasteSampleTextContaining}
                 </p>
               </div>
               <button
@@ -802,7 +801,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                 onClick={() => setTestInput(SAMPLE_PDPA_TEXT)}
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs cursor-pointer"
               >
-                {tr(isTh).complianceLoadSample}
+                {tr(lang).complianceLoadSample}
               </button>
             </div>
 
@@ -811,9 +810,9 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                 value={testInput}
                 onChange={(e) => setTestInput(e.target.value)}
                 rows={4}
-                aria-label={tr(isTh).complianceSampleLogTextForPIIMasking}
+                aria-label={tr(lang).complianceSampleLogTextForPIIMasking}
                 placeholder={
-                  tr(isTh).compliancePasteSampleLogTextContaining13
+                  tr(lang).compliancePasteSampleLogTextContaining13
                 }
                 className="w-full p-3 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none leading-relaxed"
               />
@@ -828,8 +827,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                   <FlaskConical className="w-3.5 h-3.5" />
                   <span>
                     {testingPdpa
-                      ? tr(isTh).complianceTesting
-                      : tr(isTh).complianceTestPIIMasking}
+                      ? tr(lang).complianceTesting
+                      : tr(lang).complianceTestPIIMasking}
                   </span>
                 </button>
               </div>
@@ -844,10 +843,10 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                 <div className="space-y-3 pt-2 border-t border-[var(--border-hairline)]">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-[var(--ink-primary)]">
-                      {tr(isTh).complianceSanitizedOutputAfterPDPAFilterAs}
+                      {tr(lang).complianceSanitizedOutputAfterPDPAFilterAs}
                     </span>
                     <span className={`stamp ${testResult.redactedCount > 0 ? 'stamp-verified' : 'stamp-info'}`}>
-                      {fmt(tr(isTh).complianceRedacted, { redactedCount: testResult.redactedCount })}
+                      {fmt(tr(lang).complianceRedacted, { redactedCount: testResult.redactedCount })}
                     </span>
                   </div>
 
@@ -878,14 +877,14 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[var(--state-verified)]" />
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {fmt(tr(isTh).complianceRecentLivePIIRedactedEvents, { redactedEventsCount: redactedEvents.length })}
+                  {fmt(tr(lang).complianceRecentLivePIIRedactedEvents, { redactedEventsCount: redactedEvents.length })}
                 </h3>
               </div>
             </div>
 
             {redactedEvents.length === 0 ? (
               <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
-                {tr(isTh).complianceNoPIIRedactedEventsRecordedYet}
+                {tr(lang).complianceNoPIIRedactedEventsRecordedYet}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -922,10 +921,10 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
               <div>
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {tr(isTh).complianceLiveMultiFrameworkControlAssessmentWORM}
+                  {tr(lang).complianceLiveMultiFrameworkControlAssessmentWORM}
                 </h3>
                 <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                  {tr(isTh).complianceDerivedFromWORMSHA256Chain}
+                  {tr(lang).complianceDerivedFromWORMSHA256Chain}
                 </p>
               </div>
               <div className="flex items-center gap-3">
@@ -943,8 +942,8 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                   <RefreshCw className={`w-3.5 h-3.5 text-[var(--accent-dispatch)] ${frameworksLoading ? 'animate-spin' : ''}`} />
                   <span>
                     {frameworksLoading
-                      ? tr(isTh).complianceAssessing
-                      : tr(isTh).complianceReassess}
+                      ? tr(lang).complianceAssessing
+                      : tr(lang).complianceReassess}
                   </span>
                 </button>
               </div>
@@ -1077,11 +1076,11 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
                       <div>
                         <h4 className="text-xs font-semibold text-[var(--ink-primary)] mb-2">
-                          {fmt(tr(isTh).complianceRecentWORMEventsMappedTo, { name: activeFw.name, recentEventsCount: activeFw.recentEvents.length })}
+                          {fmt(tr(lang).complianceRecentWORMEventsMappedTo, { name: activeFw.name, recentEventsCount: activeFw.recentEvents.length })}
                         </h4>
                         {activeFw.recentEvents.length === 0 ? (
                           <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">
-                            {tr(isTh).complianceNoRecentWORMEventsMappedTo}
+                            {tr(lang).complianceNoRecentWORMEventsMappedTo}
                           </div>
                         ) : (
                           <div className="space-y-1.5">

@@ -574,7 +574,6 @@ export const App: React.FC = () => {
   const firstAllowedTab = getFirstAllowedTab(user);
   const requiredPerms = formatRequiredPermissions(activeTab);
   const grantedPermCount = getEffectivePermissions(user).length;
-  const isTh = lang === 'th';
 
   return (
     <div className="flex min-h-screen bg-[var(--bg-ground)] text-[var(--ink-primary)] antialiased">
@@ -617,7 +616,7 @@ export const App: React.FC = () => {
         <main className="flex-1 min-w-0 px-3 sm:px-6 py-4 sm:py-5 pb-24 lg:pb-8 max-w-[1680px] w-full mx-auto">
           {telemetryError && isAuthorizedForActiveTab && (
             <div className="mb-5 px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular">
-              {tr(isTh).appTelemetryPollingDegraded}
+              {tr(lang).appTelemetryPollingDegraded}
               {telemetryError}
             </div>
           )}
@@ -631,7 +630,7 @@ export const App: React.FC = () => {
                 <div className="flex items-center gap-2.5 text-[var(--state-critical)]">
                   <ShieldAlert className="w-5 h-5 shrink-0" />
                   <h2 className="text-sm font-semibold">
-                    {tr(isTh).app403AccessDenied}
+                    {tr(lang).app403AccessDenied}
                   </h2>
                 </div>
                 <span className="stamp stamp-critical">HTTP 403 · RBAC GUARD</span>
@@ -639,19 +638,19 @@ export const App: React.FC = () => {
 
               <div className="p-5 sm:p-6 space-y-5">
                 <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                  {fmt(tr(isTh).appAccountDoesNotHoldTheRequired, { username: user.username, role: user.role, route: TAB_ROUTES[activeTab] })}
+                  {fmt(tr(lang).appAccountDoesNotHoldTheRequired, { username: user.username, role: user.role, route: TAB_ROUTES[activeTab] })}
                 </p>
 
                 <dl className="dispatch-well p-4 space-y-2.5 text-xs font-tabular">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {tr(isTh).appRequestedRoute}
+                      {tr(lang).appRequestedRoute}
                     </dt>
                     <dd className="text-[var(--ink-primary)] font-semibold">{TAB_ROUTES[activeTab]}</dd>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {tr(isTh).appRequiredPermission}
+                      {tr(lang).appRequiredPermission}
                     </dt>
                     <dd className="flex flex-wrap items-center gap-1.5">
                       {requiredPerms.map((perm) => (
@@ -663,7 +662,7 @@ export const App: React.FC = () => {
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <dt className="text-[var(--ink-muted)]">
-                      {tr(isTh).appCurrentSessionGrants}
+                      {tr(lang).appCurrentSessionGrants}
                     </dt>
                     <dd className="text-[var(--ink-secondary)]">
                       {user.role} · {grantedPermCount}/{ALL_PERMISSION_CODES.length} permissions
@@ -680,7 +679,7 @@ export const App: React.FC = () => {
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>
-                        {fmt(tr(isTh).appReturnToPermittedPage, { route: TAB_ROUTES[firstAllowedTab] })}
+                        {fmt(tr(lang).appReturnToPermittedPage, { route: TAB_ROUTES[firstAllowedTab] })}
                       </span>
                     </button>
                   ) : (
@@ -690,7 +689,7 @@ export const App: React.FC = () => {
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-[3px] bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-[var(--bg-ground)] text-[var(--state-critical)] border border-[var(--state-critical-border)] font-semibold text-xs cursor-pointer transition-colors"
                     >
                       <LogOut className="w-3.5 h-3.5" />
-                      <span>{tr(isTh).appSignOut}</span>
+                      <span>{tr(lang).appSignOut}</span>
                     </button>
                   )}
                 </div>

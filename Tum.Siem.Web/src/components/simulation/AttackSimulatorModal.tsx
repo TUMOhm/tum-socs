@@ -21,7 +21,6 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
   onAttackInjected,
   lang = 'th',
 }) => {
-  const isTh = lang === 'th';
   const [loadingType, setLoadingType] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<IngestLogResponse | null>(null);
   const [simError, setSimError] = useState<string | null>(null);
@@ -34,7 +33,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
       title: 'SQL Injection (UNION SELECT)',
       mitre: 'T1190',
       severity: 'Critical',
-      desc: tr(isTh).attackSimulatorModalSendASyntheticUnionSelectPayload,
+      desc: tr(lang).attackSimulatorModalSendASyntheticUnionSelectPayload,
       payload: {
         eventName: 'HTTP.EXPLOIT.SQLI',
         category: 2,
@@ -50,7 +49,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
       title: 'MCP Tool Poisoning / Prompt Injection',
       mitre: 'T1059',
       severity: 'Critical',
-      desc: tr(isTh).attackSimulatorModalSimulateAnAIAgentInstructionOverride,
+      desc: tr(lang).attackSimulatorModalSimulateAnAIAgentInstructionOverride,
       payload: {
         eventName: 'AI.AGENT.PROMPT_INJECTION',
         category: 2,
@@ -66,7 +65,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
       title: 'Prompt Exfiltration with Thai Citizen ID',
       mitre: 'T1059 / PDPA',
       severity: 'Critical',
-      desc: tr(isTh).attackSimulatorModalTestHighSeverityPromptExfiltrationDetection,
+      desc: tr(lang).attackSimulatorModalTestHighSeverityPromptExfiltrationDetection,
       payload: {
         eventName: 'LLM.JAILBREAK.ATTEMPT',
         category: 2,
@@ -82,7 +81,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
       title: 'Directory Traversal Probe (/.env / /etc/passwd)',
       mitre: 'T1083',
       severity: 'Warning',
-      desc: tr(isTh).attackSimulatorModalTestDetectionRulesForSensitiveWeb,
+      desc: tr(lang).attackSimulatorModalTestDetectionRulesForSensitiveWeb,
       payload: {
         eventName: 'HTTP.RECON.TRAVERSAL',
         category: 2,
@@ -98,7 +97,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
       title: 'Baseline Web Request (PII Sanitization Check)',
       mitre: 'Baseline',
       severity: 'Information',
-      desc: tr(isTh).attackSimulatorModalSendABaselineRequestWithThai,
+      desc: tr(lang).attackSimulatorModalSendABaselineRequestWithThai,
       payload: {
         eventName: 'HTTP.REQUEST.CATALOG',
         category: 1,
@@ -131,10 +130,10 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)]">
           <div>
             <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {tr(isTh).attackSimulatorModalAttackSimulatorRedTeamTestPayloads}
+              {tr(lang).attackSimulatorModalAttackSimulatorRedTeamTestPayloads}
             </h3>
             <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-              {tr(isTh).attackSimulatorModalInjectSyntheticEventsIntoApiLogs}
+              {tr(lang).attackSimulatorModalInjectSyntheticEventsIntoApiLogs}
             </p>
           </div>
           <button
@@ -187,7 +186,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
                   }`}
                 >
                   <Play className={`w-3 h-3 ${isLoading ? 'animate-spin' : 'fill-current'}`} />
-                  <span>{isLoading ? (tr(isTh).attackSimulatorModalSending) : tr(isTh).attackSimulatorModalRunTest}</span>
+                  <span>{isLoading ? (tr(lang).attackSimulatorModalSending) : tr(lang).attackSimulatorModalRunTest}</span>
                 </button>
               </div>
             );
@@ -219,7 +218,7 @@ export const AttackSimulatorModal: React.FC<AttackSimulatorModalProps> = ({
             onClick={onClose}
             className="px-3.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] text-xs font-medium cursor-pointer border border-[var(--border-strong)]"
           >
-            {tr(isTh).attackSimulatorModalClose}
+            {tr(lang).attackSimulatorModalClose}
           </button>
         </div>
       </div>
