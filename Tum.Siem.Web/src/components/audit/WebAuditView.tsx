@@ -344,7 +344,12 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
         </div>
 
-        <div className="overflow-x-auto">
+        <div
+          role="region"
+          aria-label={isTh ? 'ตารางบันทึกตรวจสอบ' : 'Audit events table'}
+          tabIndex={0}
+          className="overflow-x-auto"
+        >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
               <tr>

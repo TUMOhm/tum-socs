@@ -54,8 +54,8 @@ public sealed class EndpointDepthController : ControllerBase
     public async Task<IActionResult> IngestInventory(
         string agentId,
         [FromBody] AgentInventoryReportRequest? request,
-        CancellationToken cancellationToken = default,
-        [FromHeader(Name = AgentsController.AgentTokenHeaderName)] string? agentToken = null)
+        [FromHeader(Name = AgentsController.AgentTokenHeaderName)] string? agentToken = null,
+        CancellationToken cancellationToken = default)
     {
         var agent = AuthenticateAgent(agentId, agentToken, out IActionResult? errorResult);
         if (errorResult != null || agent == null)

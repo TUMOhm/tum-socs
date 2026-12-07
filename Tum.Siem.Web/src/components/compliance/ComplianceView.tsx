@@ -723,6 +723,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                       <input
                         id={inputId}
                         type="checkbox"
+                        aria-label={`${rule.nameTh} (${rule.nameEn})`}
                         checked={isChecked}
                         disabled={!draft.enableAutoPiiMasking || !canWriteCompliance}
                         onChange={() => toggleDraftKey(rule.key)}

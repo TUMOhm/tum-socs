@@ -4,15 +4,23 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5200';
 const skipWebServer = process.env.PLAYWRIGHT_SKIP_WEBSERVER === '1';
-const e2eAdminCred = (process.env.E2E_ADMIN_PASSWORD ??= `E2eAdmin!1${crypto.randomBytes(12).toString('hex')}`);
-const e2eAnalystCred = (process.env.E2E_ANALYST_PASSWORD ??= `E2eAnalyst!1${crypto.randomBytes(12).toString('hex')}`);
-const e2eAuthKey = (process.env.TUM_AUTH_SECRET ??= crypto.randomBytes(32).toString('hex'));
+const e2eAdminCred =
+  process.env.E2E_ADMIN_PASSWORD?.trim() || `E2eAdmin!1${crypto.randomBytes(12).toString('hex')}`;
+const e2eAnalystCred =
+  process.env.E2E_ANALYST_PASSWORD?.trim() || `E2eAnalyst!1${crypto.randomBytes(12).toString('hex')}`;
+const e2eAuthKey = process.env.TUM_AUTH_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+process.env.E2E_ADMIN_PASSWORD = e2eAdminCred;
+process.env.E2E_ANALYST_PASSWORD = e2eAnalystCred;
+const e2eStorageDir =
+  process.env.Siem__StorageDirectory?.trim() ||
+  fs.mkdtempSync(path.join(os.tmpdir(), 'tum-opensiem-e2e-'));
 
 export default defineConfig({
   fullyParallel: false,
@@ -56,9 +64,7 @@ export default defineConfig({
           TUM_ADMIN_PASSWORD: e2eAdminCred,
           TUM_ANALYST_PASSWORD: e2eAnalystCred,
           TUM_AUTH_SECRET: e2eAuthKey,
-          Siem__StorageDirectory:
-            process.env.Siem__StorageDirectory ||
-            path.join(os.tmpdir(), 'tum-opensiem-e2e-logs'),
+          Siem__StorageDirectory: e2eStorageDir,
         },
       },
 });
