@@ -409,6 +409,10 @@ public class AgentNativeReadersTests
             await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
                 fim, tailer, winReader, jnlReader, client, opts, CancellationToken.None);
             await serverTask;
+
+            (var createdWin, var createdJnl) = Tum.Siem.Agent.Program.CreateNativeReaders(opts);
+            Assert.Equal(OperatingSystem.IsWindows(), createdWin is not null);
+            Assert.Equal(OperatingSystem.IsLinux(), createdJnl is not null);
         }
         finally
         {

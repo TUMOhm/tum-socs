@@ -172,14 +172,8 @@ public static class Program
         // Seed initial offsets at end of existing log files so daemon tails new entries cleanly.
         _ = tailer.PollNewLines(1);
 
-        var winEvtReader = options.EnableWindowsEventLog && OperatingSystem.IsWindows()
-            ? new WindowsEventLogReader(options.WindowsEventChannels, options.CursorStateDirectory)
-            : null;
+        (var winEvtReader, var journaldReader) = CreateNativeReaders(options);
         winEvtReader?.SeedAtEnd();
-
-        var journaldReader = options.EnableJournald && OperatingSystem.IsLinux()
-            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory)
-            : null;
         journaldReader?.SeedAtEnd();
 
         using var client = new SiemServerClient(options);
@@ -260,6 +254,18 @@ public static class Program
         }
 
         return 0;
+    }
+
+    public static (WindowsEventLogReader? WindowsReader, SystemdJournaldReader? JournaldReader) CreateNativeReaders(AgentOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var win = options.EnableWindowsEventLog && OperatingSystem.IsWindows()
+            ? new WindowsEventLogReader(options.WindowsEventChannels, options.CursorStateDirectory)
+            : null;
+        var jnl = options.EnableJournald && OperatingSystem.IsLinux()
+            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory)
+            : null;
+        return (win, jnl);
     }
 
     public static async Task FlushPendingEventsAsync(

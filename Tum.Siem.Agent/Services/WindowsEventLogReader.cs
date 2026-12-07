@@ -75,6 +75,7 @@ public sealed partial class WindowsEventLogReader
     /// Seeds initial cursors at the latest record ID for channels without a persisted cursor,
     /// so daemon startup tails new events instead of flooding historical logs.
     /// </summary>
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
     public void SeedAtEnd()
     {
         if (!OperatingSystem.IsWindows())
@@ -105,6 +106,7 @@ public sealed partial class WindowsEventLogReader
     /// Polls new Windows Event Log / Sysmon records fairly across all configured channels.
     /// Call <see cref="CommitCheckpoints"/> after the SIEM accepts the batch.
     /// </summary>
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxEvents = 200)
     {
         if (!OperatingSystem.IsWindows() || maxEvents <= 0 || _channels.Count == 0)
