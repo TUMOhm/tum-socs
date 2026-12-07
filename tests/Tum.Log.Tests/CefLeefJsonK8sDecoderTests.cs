@@ -260,6 +260,18 @@ public sealed class CefLeefJsonK8sDecoderTests
             TumLogEntry leefEntry = await engine.LogAsync(leefWithSecret.ToTumLogEntry("leef-secret-test"));
             Assert.DoesNotContain("hunter2", leefEntry.PayloadSanitized);
             Assert.Contains("/api/v1/status", leefEntry.PayloadSanitized);
+
+            // Empty password before LEEF tab delimiter must preserve next field without false redaction
+            DecodedLogResult leefEmptySecret = _pipeline.Decode("LEEF:1.0|Vendor|Prod|1.0|AUTH|src=192.0.2.9\tpassword=\trequest=/api/v1/status");
+            TumLogEntry leefEmptyEntry = await engine.LogAsync(leefEmptySecret.ToTumLogEntry("leef-empty-test"));
+            Assert.Contains("request=/api/v1/status", leefEmptyEntry.PayloadSanitized);
+            Assert.Equal(0, leefEmptyEntry.PiiRedactedCount);
+
+            // Bearer JWT after authorization= must remain masked
+            DecodedLogResult leefBearer = _pipeline.Decode("LEEF:1.0|Vendor|Prod|1.0|AUTH|src=192.0.2.9\tauthorization=Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig\trequest=/api/v1/status");
+            TumLogEntry leefBearerEntry = await engine.LogAsync(leefBearer.ToTumLogEntry("leef-bearer-test"));
+            Assert.DoesNotContain("eyJhbGciOiJIUzI1NiJ9", leefBearerEntry.PayloadSanitized);
+            Assert.Contains("/api/v1/status", leefBearerEntry.PayloadSanitized);
         }
         finally
         {
