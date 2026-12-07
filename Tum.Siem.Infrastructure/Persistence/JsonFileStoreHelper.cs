@@ -55,7 +55,24 @@ internal static class JsonFileStoreHelper
 
         string tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         string json = serialize(records);
-        File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tempPath, filePath, overwrite: true);
+        try
+        {
+            File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.Move(tempPath, filePath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+                // Preserve any original save exception.
+            }
+        }
     }
 }

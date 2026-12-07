@@ -54,6 +54,7 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
     private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
     private readonly List<PersistedApiKeyRecord> _records = new();
+    private bool _loadFailed;
 
     public ReadOnlyApiKeyService(
         IOptions<SiemServerOptions> options,
@@ -120,6 +121,7 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
 
         lock (_lock)
         {
+            EnsureLoadedOrThrowNoLock();
             _records.Add(record);
             SaveAtomicNoLock();
         }
@@ -144,6 +146,7 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
         string? normalizedTenant = string.IsNullOrWhiteSpace(tenantId) ? null : TenantIds.Normalize(tenantId);
         lock (_lock)
         {
+            EnsureLoadedOrThrowNoLock();
             var match = _records.FirstOrDefault(r =>
                 string.Equals(r.KeyId, keyId.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (normalizedTenant == null || string.Equals(TenantIds.Normalize(r.TenantId), normalizedTenant, StringComparison.OrdinalIgnoreCase)));
@@ -274,15 +277,30 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
     };
 
     private void LoadNoLock() =>
-        JsonFileStoreHelper.TryLoadList(
+        _loadFailed = !JsonFileStoreHelper.TryLoadList(
             _filePath,
             json => AotJson.Deserialize<List<PersistedApiKeyRecord>>(json, JsonOptions),
             _records,
             _logger);
 
-    private void SaveAtomicNoLock() =>
+    private void EnsureLoadedOrThrowNoLock()
+    {
+        if (_loadFailed)
+        {
+            LoadNoLock();
+            if (_loadFailed)
+            {
+                throw new InvalidOperationException("Read-only API key store could not be loaded; refusing to overwrite existing keys.");
+            }
+        }
+    }
+
+    private void SaveAtomicNoLock()
+    {
+        EnsureLoadedOrThrowNoLock();
         JsonFileStoreHelper.SaveAtomic(
             _filePath,
             _records,
             records => AotJson.Serialize(records, JsonOptions));
+    }
 }

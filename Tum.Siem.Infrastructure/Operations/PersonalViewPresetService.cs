@@ -120,6 +120,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
 
         lock (_lock)
         {
+            EnsureLoadedOrThrowNoLock();
             PersistedPresetRecord? existing = !string.IsNullOrWhiteSpace(request.PresetId)
                 ? _records.FirstOrDefault(r =>
                     string.Equals(r.PresetId, request.PresetId.Trim(), StringComparison.OrdinalIgnoreCase) &&
@@ -218,7 +219,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
             _records,
             _logger);
 
-    private void SaveAtomicNoLock()
+    private void EnsureLoadedOrThrowNoLock()
     {
         if (_loadFailed)
         {
@@ -228,7 +229,11 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
                 throw new InvalidOperationException("Personal view presets store could not be loaded; refusing to overwrite existing presets.");
             }
         }
+    }
 
+    private void SaveAtomicNoLock()
+    {
+        EnsureLoadedOrThrowNoLock();
         JsonFileStoreHelper.SaveAtomic(
             _filePath,
             _records,
