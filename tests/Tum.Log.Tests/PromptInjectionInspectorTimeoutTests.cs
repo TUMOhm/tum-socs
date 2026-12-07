@@ -15,10 +15,11 @@ public class PromptInjectionInspectorTimeoutTests
     {
         // Nested quantifiers on a non-matching tail backtrack exponentially; 1 ms is always exceeded, both tries.
         var catastrophic = new Regex(@"^(a+)+$", RegexOptions.None, TimeSpan.FromMilliseconds(1));
-        var never = new Regex("never-reached", RegexOptions.None, TimeSpan.FromSeconds(1));
+        // Matches this text, so it would be reported if the scan went on after the timeout.
+        var wouldMatch = new Regex("a!", RegexOptions.None, TimeSpan.FromSeconds(1));
         string text = new string('a', 40) + "!";
 
-        var hits = PromptInjectionInspector.Inspect(text, [("slow-rule", catastrophic), ("later-rule", never)]);
+        var hits = PromptInjectionInspector.Inspect(text, [("slow-rule", catastrophic), ("later-rule", wouldMatch)]);
 
         Assert.Equal(["unscannable"], hits);
     }
