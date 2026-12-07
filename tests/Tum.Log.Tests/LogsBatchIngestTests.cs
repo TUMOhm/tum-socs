@@ -92,9 +92,9 @@ public sealed class LogsBatchIngestTests : IAsyncLifetime
     public async Task Empty_Oversized_Or_Null_Holding_Batches_Are_Rejected_Before_Anything_Is_Sealed()
     {
         Assert.Equal(HttpStatusCode.BadRequest, (await _admin!.PostAsJsonAsync("/api/logs/ingest/batch", new List<TumLogEntry>())).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsJsonAsync("/api/logs/ingest/batch",
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin!.PostAsJsonAsync("/api/logs/ingest/batch",
             Enumerable.Range(0, LogsController.MaxBatchSize + 1).Select(Event).ToList())).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await _admin.PostAsync("/api/logs/ingest/batch",
+        Assert.Equal(HttpStatusCode.BadRequest, (await _admin!.PostAsync("/api/logs/ingest/batch",
             new StringContent("[{\"eventName\":\"BATCH.EVENT\"}, null]", System.Text.Encoding.UTF8, "application/json"))).StatusCode);
 
         var ledger = await _app!.Services.GetRequiredService<ITamperProofLogStorage>().GetRecentEntriesAsync(10);

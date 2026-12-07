@@ -17,6 +17,7 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>Sigma value modifiers re, cidr, all, base64, base64offset, windash; unknown modifiers are rejected.</summary>
 public class SigmaModifierTests
 {
+    private static readonly string[] WindashModifier = ["windash"];
     private static SigmaRule Rule(string fieldWithModifiers, params string[] values) => new()
     {
         Id = "mod-test",
@@ -142,7 +143,7 @@ public class SigmaModifierTests
         Assert.True(Matches(engine, "powershell.exe /enc -nop x"));     // swapped forms
         Assert.True(Matches(engine, "powershell.exe –enc /nop x"));
         Assert.False(Matches(engine, "powershell.exe -enc nop x"));
-        Assert.True(SigmaModifiers.TryParse(new[] { "windash" }, out var windash, out _));
+        Assert.True(SigmaModifiers.TryParse(WindashModifier, out var windash, out _));
         Assert.Equal(25, windash.ExpandValue(" -enc /nop ").Count());
     }
 

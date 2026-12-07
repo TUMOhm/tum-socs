@@ -21,6 +21,7 @@ namespace Tum.Trust.Security.Tests
     public class TamperProofLogChainBoundedWindowTests : IDisposable
     {
         private static readonly DateTimeOffset Start = new(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+        private static readonly string[] ExpectedRestartRecentIds = ["e0029", "e0028", "e0027", "e0026", "e0025"];
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "ledger_window_" + Guid.NewGuid().ToString("N"));
 
         public void Dispose()
@@ -29,6 +30,7 @@ namespace Tum.Trust.Security.Tests
             {
                 try { Directory.Delete(_dir, true); } catch { }
             }
+            GC.SuppressFinalize(this);
         }
 
         private TamperProofLogChain CreateChain(int capacity)
@@ -91,7 +93,7 @@ namespace Tum.Trust.Security.Tests
 
             var restarted = CreateChain(capacity: 5);
             var recent = await restarted.GetRecentEntriesAsync(100);
-            Assert.Equal(new[] { "e0029", "e0028", "e0027", "e0026", "e0025" }, recent.Select(e => e.LogId));
+            Assert.Equal(ExpectedRestartRecentIds, recent.Select(e => e.LogId));
             Assert.True(await restarted.VerifyChainIntegrityAsync());
 
             await AppendAsync(restarted, 30, 3);

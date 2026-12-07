@@ -19,6 +19,12 @@ namespace Tum.Trust.Security.Tests
 {
     public class SigmaCorrelationParserTests
     {
+        private static readonly string[] ExpectedFullRules = ["base-auth-fail", "auth_fail_named"];
+        private static readonly string[] ExpectedClientIpGroupBy = ["ClientIp"];
+        private static readonly string[] ExpectedFlowRules = ["a", "b"];
+        private static readonly string[] ExpectedJsonRules = ["x"];
+        private static readonly string[] ExpectedUserIdGroupBy = ["UserId"];
+        private static readonly string[] ExpectedQuotedHashValues = ["issue #42", "C#compiler", "plain"];
         private const string FullYaml = @"
 title: Spraying
 id: corr-001
@@ -49,8 +55,8 @@ correlation:
             Assert.Equal("spraying_by_ip", rule.Name);
             var c = Assert.IsType<SigmaCorrelation>(rule.Correlation);
             Assert.Equal(SigmaCorrelationType.ValueCount, c.Type);
-            Assert.Equal(new[] { "base-auth-fail", "auth_fail_named" }, c.Rules);
-            Assert.Equal(new[] { "ClientIp" }, c.GroupBy);
+            Assert.Equal(ExpectedFullRules, c.Rules);
+            Assert.Equal(ExpectedClientIpGroupBy, c.GroupBy);
             Assert.Equal("UserId", c.Field);
             Assert.Equal(TimeSpan.FromMinutes(10), c.Timespan);
             Assert.Equal(5, c.Condition.Gte);
@@ -74,8 +80,8 @@ correlation:
     condition: { gte: 3 }
 ");
             var c = rule.Correlation!;
-            Assert.Equal(new[] { "a", "b" }, c.Rules);
-            Assert.Equal(new[] { "ClientIp" }, c.GroupBy);
+            Assert.Equal(ExpectedFlowRules, c.Rules);
+            Assert.Equal(ExpectedClientIpGroupBy, c.GroupBy);
             Assert.Equal(TimeSpan.FromSeconds(30), c.Timespan);
             Assert.Equal(3, c.Condition.Gte);
             Assert.False(c.Generate); // Sigma default
@@ -90,8 +96,8 @@ correlation:
                                 ""timespan"": ""1h"", ""condition"": { ""gt"": 9 }, ""generate"": true } }").Single();
 
             var c = rule.Correlation!;
-            Assert.Equal(new[] { "x" }, c.Rules);
-            Assert.Equal(new[] { "UserId" }, c.GroupBy);
+            Assert.Equal(ExpectedJsonRules, c.Rules);
+            Assert.Equal(ExpectedUserIdGroupBy, c.GroupBy);
             Assert.Equal(TimeSpan.FromHours(1), c.Timespan);
             Assert.Equal(9, c.Condition.Gt);
             Assert.True(c.Generate);
@@ -149,13 +155,15 @@ detection:
             - plain # trailing comment
     condition: selection
 ");
-            Assert.Equal(new[] { "issue #42", "C#compiler", "plain" }, rule.Selections["selection"]["PayloadSanitized|contains"]);
+            Assert.Equal(ExpectedQuotedHashValues, rule.Selections["selection"]["PayloadSanitized|contains"]);
         }
     }
 
     public class SigmaCorrelationEngineTests
     {
         private static readonly DateTimeOffset T0 = new(2026, 11, 29, 8, 0, 0, TimeSpan.Zero);
+        private static readonly string[] ExpectedCorrelationMitreTechniques = ["T1110.001"];
+        private static readonly int[] ExpectedBurstFiringPattern = [0, 0, 1, 0, 0, 1, 0];
 
         private static SigmaRule BaseRule(string id = "base-auth-fail", string? name = null) => new()
         {
@@ -233,7 +241,7 @@ detection:
             Assert.Equal("ClientIp=10.0.0.1", correlation.GroupKey);
             Assert.Equal(3, correlation.CorrelatedValue);
             Assert.Equal(third.LogId, correlation.LogId);
-            Assert.Equal(new[] { "T1110.001" }, correlation.MitreTechniques);
+            Assert.Equal(ExpectedCorrelationMitreTechniques, correlation.MitreTechniques);
             Assert.Contains(matches, m => m.RuleId == "base-auth-fail"); // generate: true keeps the base match
         }
 
@@ -259,7 +267,7 @@ detection:
                 .Select(i => Correlations(engine.Evaluate(Fail("10.0.0.1", i))).Count)
                 .ToList();
 
-            Assert.Equal(new[] { 0, 0, 1, 0, 0, 1, 0 }, fired);
+            Assert.Equal(ExpectedBurstFiringPattern, fired);
         }
 
         [Fact]
@@ -803,6 +811,8 @@ detection:
 
     public class SigmaCorrelationLoaderTests : IDisposable
     {
+        private static readonly string[] ExpectedCustomRules = ["some-base-rule"];
+        private static readonly string[] ExpectedCustomGroupBy = ["ClientIp", "Environment"];
         private readonly string _root = Path.Combine(Path.GetTempPath(), "sigma_corr_" + Guid.NewGuid().ToString("N"));
 
         public void Dispose()
@@ -811,6 +821,7 @@ detection:
             {
                 try { Directory.Delete(_root, true); } catch { }
             }
+            GC.SuppressFinalize(this);
         }
 
         private (SigmaRuleEngine Engine, SigmaRuleLoaderService Loader) Create()
@@ -858,8 +869,8 @@ correlation:
             Assert.Equal("custom_burst", reloaded.Name);
             var c = reloaded.Correlation!;
             Assert.Equal(SigmaCorrelationType.ValueCount, c.Type);
-            Assert.Equal(new[] { "some-base-rule" }, c.Rules);
-            Assert.Equal(new[] { "ClientIp", "Environment" }, c.GroupBy);
+            Assert.Equal(ExpectedCustomRules, c.Rules);
+            Assert.Equal(ExpectedCustomGroupBy, c.GroupBy);
             Assert.Equal("UserId", c.Field);
             Assert.Equal(TimeSpan.FromMinutes(90), c.Timespan);
             Assert.Equal(4, c.Condition.Gte);

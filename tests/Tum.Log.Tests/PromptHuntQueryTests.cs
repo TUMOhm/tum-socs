@@ -129,6 +129,15 @@ public sealed class PromptHuntQueryTests
         EventName = "AUTH.FAILED"
     };
 
+    private static readonly string[] ExpectedCitationRejectionReasons =
+    [
+        "no such event",
+        "tamper_proof_hash does not match the sealed event",
+        "timestamp does not match the sealed event",
+        "no tamper_proof_hash cited",
+        "not a log id"
+    ];
+
     [Fact]
     public async Task Only_Citations_Matching_A_Sealed_Event_Are_Verified()
     {
@@ -145,7 +154,7 @@ public sealed class PromptHuntQueryTests
         var result = await EvidenceCitationVerifier.VerifyAsync(citations, new Store(Sealed));
 
         Assert.Single(result.Verified);
-        Assert.Equal(new[] { "no such event", "tamper_proof_hash does not match the sealed event", "timestamp does not match the sealed event", "no tamper_proof_hash cited", "not a log id" },
+        Assert.Equal(ExpectedCitationRejectionReasons,
             result.Rejected.Select(r => r.Reason));
     }
 

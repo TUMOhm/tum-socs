@@ -21,6 +21,9 @@ namespace Tum.Trust.Security.Tests;
 public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
 {
     private static readonly string? Connection = Environment.GetEnvironmentVariable("TUM_TEST_POSTGRES_CONN");
+    private static readonly string[] ExpectedSortedPermissions = ["incidents:read", "logs:read"];
+    private static readonly string[] TestRelatedLogIds = ["log-1", "log-2"];
+    private static readonly string[] TestMitreTechniques = ["T1190"];
     private readonly string _suffix = Guid.NewGuid().ToString("N")[..10];
     private PostgresControlPlaneStore? _store;
 
@@ -75,7 +78,7 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
         var loaded = _store.LoadUsers().Single(u => u.Username == name);
         Assert.Equal(user.Salt, loaded.Salt);
         Assert.Equal(user.PasswordHash, loaded.PasswordHash);
-        Assert.Equal(new[] { "incidents:read", "logs:read" }, loaded.Permissions.OrderBy(p => p));
+        Assert.Equal(ExpectedSortedPermissions, loaded.Permissions.OrderBy(p => p));
         Assert.Equal(created, loaded.CreatedAtUtc);
 
         _store.UpsertUser(user with { FullName = "Renamed", IsActive = false, UpdatedAtUtc = created.AddMinutes(1) });
@@ -136,16 +139,16 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
             Description = "created by the live integration test",
             CreatedBy = "it",
             SourceIp = "203.0.113.9",
-            RelatedLogIds = new[] { "log-1", "log-2" },
-            MitreTechniques = new[] { "T1190" },
+            RelatedLogIds = TestRelatedLogIds,
+            MitreTechniques = TestMitreTechniques,
             CreatedAtUtc = at,
             UpdatedAtUtc = at
         });
 
         var loaded = _store.LoadIncidents().Single(i => i.IncidentId == id);
         Assert.Equal("High", loaded.Severity);
-        Assert.Equal(new[] { "log-1", "log-2" }, loaded.RelatedLogIds);
-        Assert.Equal(new[] { "T1190" }, loaded.MitreTechniques);
+        Assert.Equal(TestRelatedLogIds, loaded.RelatedLogIds);
+        Assert.Equal(TestMitreTechniques, loaded.MitreTechniques);
 
         _store.UpsertIncident(loaded with { Status = "resolved", UpdatedAtUtc = at.AddMinutes(5) });
         Assert.Equal("resolved", _store.LoadIncidents().Single(i => i.IncidentId == id).Status);

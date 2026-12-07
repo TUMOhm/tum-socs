@@ -33,6 +33,7 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>Store per tenant: each tenant's WORM ledger is its own chain, and tenant admins stay in their tenant.</summary>
 public sealed class TenantIsolationTests : IAsyncLifetime
 {
+    private static readonly string[] LogsReadPermission = ["logs:read"];
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "tenancy_" + Guid.NewGuid().ToString("N"));
     private WebApplication? _app;
     private readonly List<HttpClient> _clients = new();
@@ -145,7 +146,7 @@ public sealed class TenantIsolationTests : IAsyncLifetime
         var visible = (await acme.GetFromJsonAsync<List<ManagedUserDto>>("/api/users"))!;
         Assert.All(visible, u => Assert.Equal("acme", u.TenantId));
         Assert.Equal(HttpStatusCode.Forbidden,
-            (await acme.PostAsJsonAsync("/api/users/groups", new { groupId = "acme-group", name = "x", permissions = new[] { "logs:read" } })).StatusCode);
+            (await acme.PostAsJsonAsync("/api/users/groups", new { groupId = "acme-group", name = "x", permissions = LogsReadPermission })).StatusCode);
     }
 
     [Theory]

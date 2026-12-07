@@ -36,6 +36,7 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class WaveCComplianceAndConnectorsTests
 {
+    private static readonly string[] ExpectedIsoControlIds = ["A.5.15", "A.5.33", "A.8.12", "A.8.15", "A.8.16", "A.8.17", "A.8.24", "A.8.8"];
     private sealed class StubConnectorHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _responder;
@@ -207,7 +208,7 @@ public sealed class WaveCComplianceAndConnectorsTests
             Assert.Equal("Pass", frameworks.Frameworks.Single(f => f.FrameworkId == "th-pdpa-breach").Controls.Single(c => c.ControlId == "PDPA-37(4)-72H").Status);
             // ISO 27001 (develop's Annex A readiness checks).
             Assert.Contains("not a certification", iso.Description, StringComparison.Ordinal);
-            Assert.Equal(new[] { "A.5.15", "A.5.33", "A.8.12", "A.8.15", "A.8.16", "A.8.17", "A.8.24", "A.8.8" }, iso.Controls.Select(c => c.ControlId));
+            Assert.Equal(ExpectedIsoControlIds, iso.Controls.Select(c => c.ControlId));
             var clockControl = iso.Controls.Single(c => c.ControlId == "A.8.17");
             // Network-independent: unsynchronized or unconfigured time is never reported as a Pass.
             Assert.Contains("NTP", clockControl.Evidence, StringComparison.Ordinal);

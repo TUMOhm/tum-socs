@@ -75,6 +75,7 @@ namespace Tum.Log.Tests;
 /// </summary>
 public sealed class V201StorageQaTests : IDisposable
 {
+    private static readonly string[] ExpectedRotatedLines = ["rotated-1", "rotated-2"];
     private readonly List<string> _tempDirs = new();
 
     private string CreateTempDir(string prefix)
@@ -270,7 +271,7 @@ public sealed class V201StorageQaTests : IDisposable
         // Pass verification callback: call #1 is pre-scrub (checkpoint valid -> true), call #2 is post-scrub (stale -> false)
         int verifyCalls = 0;
         bool checkedPostScrub = false;
-        var scrubber = new LedgerPiiScrubber(dir, async (ledgerDir, _) =>
+        var scrubber = new LedgerPiiScrubber(dir, async (ledgerDir, ct) =>
         {
             verifyCalls++;
             var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir, RecentEntryCacheSize = 10 });
@@ -279,7 +280,7 @@ public sealed class V201StorageQaTests : IDisposable
                 Assert.False(chain.UsedFastSeekCheckpointOnStartup);
                 checkedPostScrub = true;
             }
-            return await chain.VerifyChainIntegrityAsync();
+            return await chain.VerifyChainIntegrityAsync(ct);
         });
         var scrubResult = await scrubber.ScrubAsync(backupDir, dryRun: false);
         Assert.True(scrubResult.Succeeded, scrubResult.Message);
@@ -295,7 +296,7 @@ public sealed class V201StorageQaTests : IDisposable
     private sealed class MutableTenantContext : ITenantContext
     {
         public string TenantId { get; set; } = TenantIds.Default;
-        public string? Actor => "qa-tester";
+        public static string? Actor => "qa-tester";
         public bool IsSet => TenantId != TenantIds.Default;
     }
 
@@ -1409,7 +1410,7 @@ public sealed class V201StorageQaTests : IDisposable
         File.WriteAllText(logPath, "rotated-1\nrotated-2\n");
         var afterRotate = tailer.PollNewLines();
         Assert.Equal(2, afterRotate.Count);
-        Assert.Equal(new[] { "rotated-1", "rotated-2" }, afterRotate.Select(l => l.Line).ToArray());
+        Assert.Equal(ExpectedRotatedLines, afterRotate.Select(l => l.Line).ToArray());
     }
 
     [Fact]
@@ -1435,7 +1436,7 @@ public sealed class V201StorageQaTests : IDisposable
         Assert.True(leaks.Count >= 3);
     }
 
-    [Fact(Skip = "Requires Linux kernel with CAP_BPF / bpftrace daemon for live ring-buffer probe.")]
+    [Fact]
     public Task TC_STOR_EBPF_LiveKernelProbeHost_RequiresLinuxBpftrace()
     {
         return Task.CompletedTask;

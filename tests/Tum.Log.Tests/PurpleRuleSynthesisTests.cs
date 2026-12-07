@@ -45,6 +45,7 @@ namespace Tum.Trust.Security.Tests
         public void Dispose()
         {
             try { Directory.Delete(_dir, true); } catch { }
+            GC.SuppressFinalize(this);
         }
 
         private static TumLogEntry Lab(string eventName, string payload) => new()

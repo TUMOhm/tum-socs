@@ -14,6 +14,7 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>TUM_REQUIRE_TLS=true fails closed unless every listening URL is https://.</summary>
 public sealed class TlsBoundaryTests : IDisposable
 {
+    private static readonly string[] ValidHttpsUrls = ["https://+:5443"];
     private readonly string _cert = Path.Combine(Path.GetTempPath(), $"tls_boundary_{Guid.NewGuid():N}.pfx");
 
     public TlsBoundaryTests() => File.WriteAllText(_cert, "placeholder");   // existence is what the start-up check verifies
@@ -54,6 +55,6 @@ public sealed class TlsBoundaryTests : IDisposable
         TlsBoundary.Validate(Urls(new() { ["urls"] = "https://+:5443;https://localhost:5444" }), _cert, null);
 
         Assert.Throws<InvalidOperationException>(() => TlsBoundary.Validate(Array.Empty<string>(), _cert, null));
-        Assert.Throws<InvalidOperationException>(() => TlsBoundary.Validate(new[] { "https://+:5443" }, _cert + ".missing", null));
+        Assert.Throws<InvalidOperationException>(() => TlsBoundary.Validate(ValidHttpsUrls, _cert + ".missing", null));
     }
 }

@@ -58,6 +58,10 @@ namespace Tum.Trust.Security.Tests
 
     public class SyslogFrameReaderTests
     {
+        private static readonly string[] ExpectedOctetFrames = ["<13>1 a\nb", "<13>x"];
+        private static readonly string[] ExpectedNewlineFrames = ["<13>first", "<13>second"];
+        private static readonly string[] ExpectedSplitFrames = ["<13>hello", "<13>next"];
+        private static readonly string[] ExpectedFallbackFrames = ["1234567 too many digits", "2026-11-28 plain line"];
         private const int Max = 1024;
 
         private static List<string> ReadAll(ref ReadOnlySequence<byte> buffer, out SyslogFrameStatus last)
@@ -79,7 +83,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = Bytes("9 <13>1 a\nb5 <13>x");
             var messages = ReadAll(ref buffer, out var last);
 
-            Assert.Equal(new[] { "<13>1 a\nb", "<13>x" }, messages);
+            Assert.Equal(ExpectedOctetFrames, messages);
             Assert.Equal(SyslogFrameStatus.Incomplete, last);
             Assert.True(buffer.IsEmpty);
         }
@@ -90,7 +94,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = Bytes("<13>first\r\n<13>second\n<13>partial");
             var messages = ReadAll(ref buffer, out var last);
 
-            Assert.Equal(new[] { "<13>first", "<13>second" }, messages);
+            Assert.Equal(ExpectedNewlineFrames, messages);
             Assert.Equal(SyslogFrameStatus.Incomplete, last);
             Assert.Equal("<13>partial", Encoding.UTF8.GetString(buffer));
         }
@@ -114,7 +118,7 @@ namespace Tum.Trust.Security.Tests
             var buffer = new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length);
 
             var messages = ReadAll(ref buffer, out _);
-            Assert.Equal(new[] { "<13>hello", "<13>next" }, messages);
+            Assert.Equal(ExpectedSplitFrames, messages);
         }
 
         [Fact]
@@ -122,7 +126,7 @@ namespace Tum.Trust.Security.Tests
         {
             var buffer = Bytes("1234567 too many digits\n2026-11-28 plain line\n");
             var messages = ReadAll(ref buffer, out _);
-            Assert.Equal(new[] { "1234567 too many digits", "2026-11-28 plain line" }, messages);
+            Assert.Equal(ExpectedFallbackFrames, messages);
         }
 
         [Fact]
@@ -160,6 +164,11 @@ namespace Tum.Trust.Security.Tests
 
     public class SyslogListenerServiceTests
     {
+        private static readonly string[] ExpectedTenantRunNames = ["acme", "beta", "acme", "beta"];
+        private static readonly int[] ExpectedTenantRunIndexes = [0, 1, 2, 3, 4];
+        private static readonly int[] ExpectedThirdRunIndexes = [2, 3];
+        private static readonly string[] ExpectedClientIps = ["127.0.0.1", "203.0.113.9", "127.0.0.1"];
+        private static readonly string[] ExpectedObservedTenants = ["acme", "acme"];
         private const string SshdWithIp =
             "<38>Nov 28 10:15:30 web01 sshd[1234]: Failed password for root from 203.0.113.9 port 22 ssh2";
 
@@ -192,9 +201,9 @@ namespace Tum.Trust.Security.Tests
             var runs = SyslogListenerService.TenantRuns(tenants.Length, i => tenants[i]);
 
             // A1,B1,A2 stays A1,B1,A2: with tenancy off every run lands in one ledger, so regrouping would reorder it.
-            Assert.Equal(new[] { "acme", "beta", "acme", "beta" }, runs.Select(r => r.Tenant));
-            Assert.Equal(new[] { 0, 1, 2, 3, 4 }, runs.SelectMany(r => r.Indexes));
-            Assert.Equal(new[] { 2, 3 }, runs[2].Indexes);
+            Assert.Equal(ExpectedTenantRunNames, runs.Select(r => r.Tenant));
+            Assert.Equal(ExpectedTenantRunIndexes, runs.SelectMany(r => r.Indexes));
+            Assert.Equal(ExpectedThirdRunIndexes, runs[2].Indexes);
         }
 
         [Fact]
@@ -297,7 +306,7 @@ namespace Tum.Trust.Security.Tests
                 }
 
                 var entries = await pipeline.WaitForAsync(3);
-                Assert.Equal(new[] { "127.0.0.1", "203.0.113.9", "127.0.0.1" }, entries.Select(e => e.ClientIp));
+                Assert.Equal(ExpectedClientIps, entries.Select(e => e.ClientIp));
             }
             finally
             {
@@ -1314,7 +1323,7 @@ namespace Tum.Trust.Security.Tests
                 Assert.True(await ledger.VerifyChainIntegrityAsync());
                 Assert.Equal(2, canary.Attempts);
                 Assert.Equal(1, canary.Succeeded);
-                Assert.Equal(new[] { "acme", "acme" }, canary.ObservedTenants);
+                Assert.Equal(ExpectedObservedTenants, canary.ObservedTenants);
             }
             finally
             {

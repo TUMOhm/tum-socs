@@ -32,16 +32,16 @@ public sealed class ProcessLineageTests
     }
 
     /// <summary>Same intent, different tools and argument styles: each variant must produce exactly one chain.</summary>
-    public static IEnumerable<object[]> PolymorphicChains()
+    public static TheoryData<string, string, string, string, string, string> PolymorphicChains() => new()
     {
         // service, shell/interpreter, credential access (as file event or on the command line), exfil tool, destination
-        yield return ["nginx", "/bin/bash", "FILE.READ", "path=/root/.aws/credentials", "curl", "dst=203.0.113.50:443"];
-        yield return ["node", "/usr/bin/python3", "FILE.OPEN", "path=/home/app/.kube/config", "python3", "dst=198.51.100.7:8080"];
-        yield return ["php-fpm", "/bin/sh", "PROCESS.START", "exe=/usr/bin/head cmd=\"head -c 400 /etc/shadow\"", "wget", "dest_ip=203.0.113.99"];
-        yield return ["gunicorn", "/bin/dash", "PROCESS.START", "exe=/usr/bin/base64 cmd=\"base64 -w0 /proc/1/environ\"", "nc", "remote_ip=192.0.2.200"];
-        yield return ["langflow", "/usr/bin/env", "FILE.ACCESS", "path=/srv/app/.env", "openssl", "dst=exfil.example.net:443 dst_ip=203.0.113.77"];
-        yield return ["w3wp.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "FILE.READ", "path=C:\\Windows\\NTDS\\ntds.dit", "certutil.exe", "dst=203.0.113.8"];
-    }
+        { "nginx", "/bin/bash", "FILE.READ", "path=/root/.aws/credentials", "curl", "dst=203.0.113.50:443" },
+        { "node", "/usr/bin/python3", "FILE.OPEN", "path=/home/app/.kube/config", "python3", "dst=198.51.100.7:8080" },
+        { "php-fpm", "/bin/sh", "PROCESS.START", "exe=/usr/bin/head cmd=\"head -c 400 /etc/shadow\"", "wget", "dest_ip=203.0.113.99" },
+        { "gunicorn", "/bin/dash", "PROCESS.START", "exe=/usr/bin/base64 cmd=\"base64 -w0 /proc/1/environ\"", "nc", "remote_ip=192.0.2.200" },
+        { "langflow", "/usr/bin/env", "FILE.ACCESS", "path=/srv/app/.env", "openssl", "dst=exfil.example.net:443 dst_ip=203.0.113.77" },
+        { "w3wp.exe", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "FILE.READ", "path=C:\\Windows\\NTDS\\ntds.dit", "certutil.exe", "dst=203.0.113.8" }
+    };
 
     [Theory]
     [MemberData(nameof(PolymorphicChains))]

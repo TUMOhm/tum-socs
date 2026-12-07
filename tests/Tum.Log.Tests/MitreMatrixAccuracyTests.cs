@@ -56,6 +56,8 @@ public sealed class MitreMatrixAccuracyTests
         return new ThreatHuntingService(Stub<ITamperProofLogStorage>(newestFirst), engine, Stub<IAgentFleetService>(), Stub<IEndpointDepthService>(), timeProvider: new FixedClock());
     }
 
+    private static readonly string[] ExpectedT1550Tactics = ["defense_evasion", "lateral_movement"];
+
     [Fact]
     public async Task Every_Bundled_Technique_Has_Its_Official_Name_And_Sits_Under_One_Of_Its_Tactics()
     {
@@ -74,7 +76,7 @@ public sealed class MitreMatrixAccuracyTests
         // A rule tag naming a tactic the technique does not belong to never moves it.
         Assert.Equal("credential_access", Assert.Single(cells, c => c.Cell.TechniqueId == "T1528").Tactic);
         Assert.Equal("execution", Assert.Single(cells, c => c.Cell.TechniqueId == "T1569.002").Tactic);
-        Assert.Contains(Assert.Single(cells, c => c.Cell.TechniqueId == "T1550.001").Tactic, new[] { "defense_evasion", "lateral_movement" });
+        Assert.Contains(Assert.Single(cells, c => c.Cell.TechniqueId == "T1550.001").Tactic, ExpectedT1550Tactics);
     }
 
     private static TumLogEntry Brute(string id, int hoursAgo) => new()
