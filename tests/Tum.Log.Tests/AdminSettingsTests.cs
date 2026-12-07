@@ -789,9 +789,28 @@ public sealed class AdminSettingsTests
             var recoveredEntries = await storage.GetRecentEntriesAsync(20);
             Assert.Contains(recoveredEntries, e => e.PayloadSanitized.Contains("Recovered completion audit", StringComparison.Ordinal));
 
+            // Boundary BadRequest checks on SettingsController
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { AdvisoryMinRetentionDays = -1 }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { MaxWormRetentionDays = 0 }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 0 }));
+
             // ClickHouseStorageOptions validates OtTelemetryRetentionDays bounds
             var badCh = new ClickHouseStorageOptions { Endpoint = "https://ch.internal:8443", OtTelemetryRetentionDays = 40000 };
             Assert.Throws<InvalidOperationException>(() => badCh.Validate());
+
+            // ClickHouseSinkAdapter.ListTablesAsync parses TabSeparatedRaw table names
+            using var mockHttp = new System.Net.Http.HttpClient(new StubChHandler("ot_telemetry_metrics_t_acme\not_telemetry_metrics_t_beta\n"));
+            var chAdapter = new Tum.Trust.Security.Infrastructure.Adapters.ClickHouse.ClickHouseSinkAdapter(
+                new Tum.Trust.Security.Infrastructure.Adapters.ClickHouse.ClickHouseSinkOptions
+                {
+                    EndpointUri = "https://ch.internal:8443",
+                    Database = "tum_logs",
+                    TableName = "security_logs",
+                    IsEnabled = true
+                },
+                mockHttp);
+            var tables = await chAdapter.ListTablesAsync("tum_logs", "ot_telemetry_metrics_t_");
+            Assert.Equal(new[] { "ot_telemetry_metrics_t_acme", "ot_telemetry_metrics_t_beta" }, tables);
         }
         finally
         {
@@ -800,5 +819,14 @@ public sealed class AdminSettingsTests
                 try { Directory.Delete(testDir, true); } catch { }
             }
         }
+    }
+
+    private sealed class StubChHandler(string body) : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(body)
+            });
     }
 }
