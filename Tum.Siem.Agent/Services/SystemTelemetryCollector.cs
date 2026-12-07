@@ -15,7 +15,7 @@ namespace Tum.Siem.Agent.Services;
 /// Collects authentic OS and kernel telemetry without synthetic fallbacks.
 /// Any metric that cannot be read from real OS/kernel interfaces returns null.
 /// </summary>
-public sealed class SystemTelemetryCollector
+public sealed partial class SystemTelemetryCollector
 {
     private readonly object _cpuLock = new();
     private CpuSample? _previousCpuSample;
@@ -455,11 +455,11 @@ public sealed class SystemTelemetryCollector
         public uint dwHighDateTime;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    private static partial bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
+    private static partial bool GetSystemTimes(out FILETIME lpIdleTime, out FILETIME lpKernelTime, out FILETIME lpUserTime);
 }

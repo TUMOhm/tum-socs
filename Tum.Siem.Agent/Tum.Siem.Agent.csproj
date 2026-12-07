@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Tum.Siem.Agent</RootNamespace>
     <AssemblyName>Tum.Siem.Agent</AssemblyName>
     <LangVersion>latest</LangVersion>
