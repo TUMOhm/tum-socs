@@ -39,6 +39,12 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         /// If true, drops incoming items when buffer is full; otherwise awaits slot availability.
         /// </summary>
         public bool DropOnOverflow { get; set; } = false;
+
+        /// <summary>
+        /// On dispose, how long queued items may take to reach the batch handler before the rest are counted as failed.
+        /// Defaults to 5,000ms, so a sink that stops answering cannot hang shutdown.
+        /// </summary>
+        public int DrainTimeoutMs { get; set; } = 5_000;
     }
 
     /// <summary>
@@ -174,23 +180,26 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
             {
                 try
                 {
-                    if (await _channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
+                    if (!await _channel.Reader.WaitToReadAsync(ct).ConfigureAwait(false))
                     {
-                        while (batch.Count < _options.BatchSize && _channel.Reader.TryRead(out var item))
+                        break; // writer completed and channel empty: stop instead of spinning on a ValueTask that stays false
+                    }
+
+                    while (batch.Count < _options.BatchSize && _channel.Reader.TryRead(out var item))
+                    {
+                        batch.Add(item);
+                    }
+
+                    if (batch.Count > 0)
+                    {
+                        if (_batchHandler != null)
                         {
-                            batch.Add(item);
+                            // WaitAsync: dispose cancels ct, and the worker must stop even if the handler ignores the token.
+                            await _batchHandler(batch, ct).WaitAsync(ct).ConfigureAwait(false);
                         }
 
-                        if (batch.Count > 0)
-                        {
-                            if (_batchHandler != null)
-                            {
-                                await _batchHandler(batch, ct).ConfigureAwait(false);
-                            }
-
-                            Interlocked.Add(ref _totalProcessed, batch.Count);
-                            batch.Clear();
-                        }
+                        Interlocked.Add(ref _totalProcessed, batch.Count);
+                        batch.Clear();
                     }
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -213,51 +222,45 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
                 }
             }
 
+            // Shutdown drain: hand what is still queued to the handler, but only for DrainTimeoutMs. The handler gets
+            // a token that fires then, and WaitAsync stops waiting even if the handler ignores it, so a sink that never
+            // answers cannot hang Dispose. Whatever is left after the deadline is counted as failed.
+            using var drainCts = new CancellationTokenSource(_options.DrainTimeoutMs);
             while (_channel.Reader.TryRead(out var item))
             {
                 batch.Add(item);
                 if (batch.Count >= _options.BatchSize)
                 {
-                    if (_batchHandler != null)
-                    {
-                        try
-                        {
-                            await _batchHandler(batch, CancellationToken.None).ConfigureAwait(false);
-                            Interlocked.Add(ref _totalProcessed, batch.Count);
-                        }
-                        catch
-                        {
-                            Interlocked.Add(ref _totalFailed, batch.Count);
-                        }
-                    }
-                    else
-                    {
-                        Interlocked.Add(ref _totalProcessed, batch.Count);
-                    }
-                    batch.Clear();
+                    await DrainBatchAsync(batch, drainCts.Token).ConfigureAwait(false);
                 }
             }
 
             if (batch.Count > 0)
             {
+                await DrainBatchAsync(batch, drainCts.Token).ConfigureAwait(false);
+            }
+        }
+
+        private async Task DrainBatchAsync(List<TumLogEntry> batch, CancellationToken drainToken)
+        {
+            try
+            {
                 if (_batchHandler != null)
                 {
-                    try
-                    {
-                        await _batchHandler(batch, CancellationToken.None).ConfigureAwait(false);
-                        Interlocked.Add(ref _totalProcessed, batch.Count);
-                    }
-                    catch
-                    {
-                        Interlocked.Add(ref _totalFailed, batch.Count);
-                    }
+                    drainToken.ThrowIfCancellationRequested();
+                    await _batchHandler(batch, drainToken).WaitAsync(drainToken).ConfigureAwait(false);
                 }
-                else
-                {
-                    Interlocked.Add(ref _totalProcessed, batch.Count);
-                }
-                batch.Clear();
+                Interlocked.Add(ref _totalProcessed, batch.Count);
             }
+            catch (Exception ex)
+            {
+                if (ex is not OperationCanceledException)
+                {
+                    _logger.LogError(ex, "Error draining ingestion ring buffer batch on shutdown: {Message}", ex.Message);
+                }
+                Interlocked.Add(ref _totalFailed, batch.Count);
+            }
+            batch.Clear();
         }
 
         /// <inheritdoc />
