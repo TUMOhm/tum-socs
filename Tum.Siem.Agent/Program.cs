@@ -263,7 +263,7 @@ public static class Program
             ? new WindowsEventLogReader(options.WindowsEventChannels, options.CursorStateDirectory)
             : null;
         var jnl = options.EnableJournald && OperatingSystem.IsLinux()
-            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory)
+            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory, options.JournaldPriority)
             : null;
         return (win, jnl);
     }

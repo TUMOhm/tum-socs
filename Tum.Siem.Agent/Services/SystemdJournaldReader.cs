@@ -27,7 +27,14 @@ public sealed class SystemdJournaldReader
         "/usr/sbin/journalctl",
     ];
 
+    // A journalctl -p value: one level or a "from..to" range, by number or name.
+    private static readonly System.Text.RegularExpressions.Regex PriorityPattern = new(
+        @"^(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug)(?:\.\.(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug))?$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
     private readonly IReadOnlyList<string> _units;
+    private readonly string? _priority;
+    private readonly Func<int, string?, (List<string> Lines, int ExitCode)>? _runJournalctl;
     private readonly string? _cursorDirectory;
     private readonly object _lock = new();
     private string? _lastCursor;
@@ -35,8 +42,24 @@ public sealed class SystemdJournaldReader
     private bool _seededEmpty;
     private bool _journalctlMissing;
 
-    public SystemdJournaldReader(IEnumerable<string>? units = null, string? cursorDirectory = null)
+    /// <param name="priority">Optional journalctl <c>-p</c> filter; see <see cref="IsValidPriority"/>.</param>
+    /// <param name="runJournalctl">Test seam replacing the journalctl process: (maxLines, cursor) to (lines, exit code).</param>
+    /// <exception cref="ArgumentException"><paramref name="priority"/> is not a journalctl priority or range.</exception>
+    public SystemdJournaldReader(
+        IEnumerable<string>? units = null,
+        string? cursorDirectory = null,
+        string? priority = null,
+        Func<int, string?, (List<string> Lines, int ExitCode)>? runJournalctl = null)
     {
+        if (!string.IsNullOrWhiteSpace(priority) && !IsValidPriority(priority))
+        {
+            throw new ArgumentException(
+                $"Journald priority '{priority}' is not 0-7, a level name (emerg..debug), or a range such as err..warning.",
+                nameof(priority));
+        }
+
+        _priority = string.IsNullOrWhiteSpace(priority) ? null : priority.Trim().ToLowerInvariant();
+        _runJournalctl = runJournalctl;
         _units = units is null
             ? Array.Empty<string>()
             : units.Where(u => !string.IsNullOrWhiteSpace(u)).Select(u => u.Trim()).Distinct(StringComparer.Ordinal).ToArray();
@@ -56,7 +79,7 @@ public sealed class SystemdJournaldReader
     [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
     public void SeedAtEnd()
     {
-        if (!OperatingSystem.IsLinux() || _journalctlMissing || !string.IsNullOrWhiteSpace(_lastCursor) || _seededEmpty)
+        if ((_runJournalctl is null && !OperatingSystem.IsLinux()) || _journalctlMissing || !string.IsNullOrWhiteSpace(_lastCursor) || _seededEmpty)
         {
             return;
         }
@@ -94,7 +117,7 @@ public sealed class SystemdJournaldReader
     [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxEvents = 200)
     {
-        if (!OperatingSystem.IsLinux() || _journalctlMissing || maxEvents <= 0)
+        if ((_runJournalctl is null && !OperatingSystem.IsLinux()) || _journalctlMissing || maxEvents <= 0)
         {
             return Array.Empty<AgentEventDto>();
         }
@@ -188,7 +211,11 @@ public sealed class SystemdJournaldReader
         return null;
     }
 
-    public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? cursor, IReadOnlyList<string> units)
+    /// <summary>True for a journalctl <c>-p</c> value: 0-7 or emerg..debug, optionally as a <c>from..to</c> range.</summary>
+    public static bool IsValidPriority(string? priority) =>
+        !string.IsNullOrWhiteSpace(priority) && PriorityPattern.IsMatch(priority.Trim());
+
+    public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? cursor, IReadOnlyList<string> units, string? priority = null)
     {
         var args = new List<string> { "--output=json", "--no-pager" };
         if (!string.IsNullOrWhiteSpace(cursor))
@@ -204,6 +231,12 @@ public sealed class SystemdJournaldReader
         {
             args.Add("-u");
             args.Add(unit);
+        }
+
+        if (IsValidPriority(priority))
+        {
+            args.Add("-p");
+            args.Add(priority!.Trim().ToLowerInvariant());
         }
 
         return args;
@@ -331,6 +364,11 @@ public sealed class SystemdJournaldReader
     [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
     private (List<string> Lines, int ExitCode) RunJournalctl(int maxLines, string? cursor)
     {
+        if (_runJournalctl is not null)
+        {
+            return _runJournalctl(maxLines, cursor);
+        }
+
         var lines = new List<string>();
         string? executable = ResolveJournalctlPath();
         if (executable is null)
@@ -349,7 +387,7 @@ public sealed class SystemdJournaldReader
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            foreach (string arg in BuildJournalctlArgs(maxLines, cursor, _units))
+            foreach (string arg in BuildJournalctlArgs(maxLines, cursor, _units, _priority))
             {
                 psi.ArgumentList.Add(arg);
             }
