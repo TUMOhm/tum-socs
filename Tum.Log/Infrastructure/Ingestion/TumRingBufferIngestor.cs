@@ -280,7 +280,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         public async ValueTask DisposeAsync()
         {
             _channel.Writer.TryComplete();
-            await Task.Run(_cts.Cancel).ConfigureAwait(false);
+            await Task.Run(_cts.Cancel, CancellationToken.None).ConfigureAwait(false);
             try { await _workerTask.ConfigureAwait(false); } catch { }
             _cts.Dispose();
             GC.SuppressFinalize(this);
