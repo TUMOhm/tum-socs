@@ -347,7 +347,6 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
         <div
           role="region"
           aria-label={isTh ? 'ตารางบันทึกตรวจสอบ' : 'Audit events table'}
-          tabIndex={0}
           className="overflow-x-auto"
         >
           <table className="w-full text-left border-collapse text-xs">

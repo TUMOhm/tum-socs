@@ -338,7 +338,6 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
             <div
               role="region"
               aria-label="Hunting alerts table"
-              tabIndex={0}
               className="overflow-x-auto"
             >
               <table className="w-full text-left border-collapse text-xs">
@@ -414,7 +413,6 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
             <div
               role="region"
               aria-label="Endpoint malware findings table"
-              tabIndex={0}
               className="overflow-x-auto"
             >
               <table className="w-full text-left border-collapse text-xs">

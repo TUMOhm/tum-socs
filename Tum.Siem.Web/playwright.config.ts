@@ -11,16 +11,9 @@ import { defineConfig, devices } from '@playwright/test';
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:5200';
 const skipWebServer = process.env.PLAYWRIGHT_SKIP_WEBSERVER === '1';
-const e2eAdminCred =
-  process.env.E2E_ADMIN_PASSWORD?.trim() || `E2eAdmin!1${crypto.randomBytes(12).toString('hex')}`;
-const e2eAnalystCred =
-  process.env.E2E_ANALYST_PASSWORD?.trim() || `E2eAnalyst!1${crypto.randomBytes(12).toString('hex')}`;
-const e2eAuthKey = process.env.TUM_AUTH_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-process.env.E2E_ADMIN_PASSWORD = e2eAdminCred;
-process.env.E2E_ANALYST_PASSWORD = e2eAnalystCred;
-const e2eStorageDir =
-  process.env.Siem__StorageDirectory?.trim() ||
-  fs.mkdtempSync(path.join(os.tmpdir(), 'tum-opensiem-e2e-'));
+const e2eEnv = (k: string, gen: () => string) => (process.env[k] = process.env[k]?.trim() || gen());
+const e2eAdminCred = e2eEnv('E2E_ADMIN_PASSWORD', () => `E2eAdmin!1${crypto.randomBytes(12).toString('hex')}`);
+const e2eAnalystCred = e2eEnv('E2E_ANALYST_PASSWORD', () => `E2eAnalyst!1${crypto.randomBytes(12).toString('hex')}`);
 
 export default defineConfig({
   fullyParallel: false,
@@ -63,8 +56,8 @@ export default defineConfig({
           ASPNETCORE_ENVIRONMENT: 'Production',
           TUM_ADMIN_PASSWORD: e2eAdminCred,
           TUM_ANALYST_PASSWORD: e2eAnalystCred,
-          TUM_AUTH_SECRET: e2eAuthKey,
-          Siem__StorageDirectory: e2eStorageDir,
+          TUM_AUTH_SECRET: e2eEnv('TUM_AUTH_SECRET', () => crypto.randomBytes(32).toString('hex')),
+          Siem__StorageDirectory: e2eEnv('Siem__StorageDirectory', () => fs.mkdtempSync(path.join(os.tmpdir(), 'tum-opensiem-e2e-'))),
         },
       },
 });
