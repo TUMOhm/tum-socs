@@ -431,12 +431,13 @@ namespace Tum.Trust.Security.Tests
                 Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
 
                 // 2. Wrong X-Agent-Token -> 401 Unauthorized (fail-closed)
-                controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = "0000000000000000000000000000000000000000000000000000000000000000";
-                Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
+                const string wrongToken = "0000000000000000000000000000000000000000000000000000000000000000";
+                controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = wrongToken;
+                Assert.IsType<UnauthorizedObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch, agentToken: wrongToken));
 
                 // 3. Valid X-Agent-Token with empty batch -> 400 BadRequest
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrolled.EnrollmentToken;
-                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, new AgentEventBatchRequest { Events = Array.Empty<AgentSubmittedEventDto>() }));
+                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, new AgentEventBatchRequest { Events = Array.Empty<AgentSubmittedEventDto>() }, agentToken: enrolled.EnrollmentToken));
 
                 // 4. Valid X-Agent-Token with oversized batch (> 100 events) -> 400 BadRequest
                 var oversized = new AgentEventBatchRequest
@@ -445,10 +446,10 @@ namespace Tum.Trust.Security.Tests
                         .Select(i => new AgentSubmittedEventDto { EventName = "AGENT.LOG_LINE", Message = $"line {i}" })
                         .ToList()
                 };
-                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, oversized));
+                Assert.IsType<BadRequestObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, oversized, agentToken: enrolled.EnrollmentToken));
 
                 // 5. Valid X-Agent-Token with valid batch -> 200 OK & persisted into WORM Merkle storage
-                var okResult = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch));
+                var okResult = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, sampleBatch, agentToken: enrolled.EnrollmentToken));
                 var batchResp = Assert.IsType<AgentEventBatchResponse>(okResult.Value);
 
                 Assert.Equal(enrolled.Agent.AgentId, batchResp.AgentId);
@@ -512,7 +513,7 @@ namespace Tum.Trust.Security.Tests
                         .ToList()
                 };
 
-                var ok = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, batch));
+                var ok = Assert.IsType<OkObjectResult>(await controller.IngestEvents(enrolled.Agent.AgentId, batch, agentToken: enrolled.EnrollmentToken));
                 var response = Assert.IsType<AgentEventBatchResponse>(ok.Value);
                 Assert.Equal(batch.Events.Count, response.IngestedCount);
 

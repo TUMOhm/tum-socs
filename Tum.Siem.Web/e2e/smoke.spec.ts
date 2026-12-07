@@ -5,8 +5,8 @@
 
 import { test, expect, type Page } from '@playwright/test';
 
-const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || 'PlaywrightAdmin!2026';
-const ANALYST_PASSWORD = process.env.E2E_ANALYST_PASSWORD || 'PlaywrightAnalyst!2026';
+const ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD ?? '';
+const ANALYST_PASSWORD = process.env.E2E_ANALYST_PASSWORD ?? '';
 
 async function signIn(page: Page, username: string, password: string): Promise<void> {
   await page.goto('/');
