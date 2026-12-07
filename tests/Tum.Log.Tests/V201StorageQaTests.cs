@@ -830,8 +830,11 @@ public sealed class V201StorageQaTests : IDisposable
                 req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                     new OidCollection { new Oid("1.3.6.1.5.5.7.3.2") }, false));
             }
-            var cert = req.Create(Certificate, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12));
-            return cert.CopyWithPrivateKey(key);
+            using var cert = req.Create(Certificate, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12));
+            using var withKey = cert.CopyWithPrivateKey(key);
+            // Round-trip through PFX: Windows SChannel can't use the ephemeral key CopyWithPrivateKey leaves, so a client
+            // certificate built that way fails the handshake with "credentials supplied to the package were not recognized".
+            return new X509Certificate2(withKey.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
         }
 
         public byte[] BuildExpiredCrl()
