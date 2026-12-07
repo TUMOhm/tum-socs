@@ -11,7 +11,7 @@ import { Globe, Minus, Plus, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import worldAtlas from 'world-atlas/countries-110m.json';
 import thailandProvincesRaw from '../../assets/thailand-provinces.json';
 import type { AttackGraphData } from '../../types/siem';
-import { type Language } from '../../i18n/translations';
+import { fmt, tr, type Language, type TranslationKey } from '../../i18n/translations';
 import {
   buildSphericalArcPath,
   buildThreatMapOrigins,
@@ -32,12 +32,12 @@ const MIN_SCALE = 1;
 const MAX_SCALE = 18;
 const clampScale = (s: number) => Math.min(MAX_SCALE, Math.max(MIN_SCALE, s));
 
-const CATEGORY_TABS: Array<{ id: AttackCategory; en: string; th: string }> = [
-  { id: 'all', en: 'All', th: 'ทั้งหมด' },
-  { id: 'bruteForce', en: 'Brute Force', th: 'Brute Force' },
-  { id: 'exploit', en: 'Exploit', th: 'Exploit' },
-  { id: 'c2', en: 'C2 / Beacon', th: 'C2 / Beacon' },
-  { id: 'lateral', en: 'Lateral Movement', th: 'Lateral Movement' },
+const CATEGORY_TABS: Array<{ id: AttackCategory; label: TranslationKey }> = [
+  { id: 'all', label: 'threatMapTabAll' },
+  { id: 'bruteForce', label: 'threatMapTabBruteForce' },
+  { id: 'exploit', label: 'threatMapTabExploit' },
+  { id: 'c2', label: 'threatMapTabC2' },
+  { id: 'lateral', label: 'threatMapTabLateral' },
 ];
 
 const sevColor = (sev: string) => {
@@ -47,7 +47,7 @@ const sevColor = (sev: string) => {
 };
 
 export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th', compact = false }) => {
-  const isTh = lang === 'th';
+  const t = tr(lang);
   const [category, setCategory] = useState<AttackCategory>('all');
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -162,7 +162,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
     <div className="flex flex-col gap-2">
       {/* Attack category tabs + GeoIP status */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={isTh ? 'ประเภทการโจมตี' : 'Attack categories'}>
+        <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label={t.threatMapAttackCategories}>
           {CATEGORY_TABS.map((tab) => (
             <button
               key={tab.id}
@@ -176,7 +176,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
                   : 'bg-[var(--bg-elevated)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              {isTh ? tab.th : tab.en}
+              {t[tab.label]}
             </button>
           ))}
         </div>
@@ -190,18 +190,10 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
             }`}
           >
             <Globe className="w-3 h-3" />
-            {data?.geoAvailable
-              ? isTh
-                ? 'Offline GeoLite2 (.mmdb) พร้อมใช้งาน'
-                : 'Offline GeoLite2 (.mmdb) active'
-              : isTh
-                ? 'ยังไม่ได้โหลดไฟล์ .mmdb'
-                : 'GeoIP DB (.mmdb) not loaded'}
+            {data?.geoAvailable ? t.threatMapGeoIpActive : t.threatMapGeoIpNotLoaded}
           </span>
           <span className="text-[var(--ink-muted)]">
-            {isTh
-              ? `ระบุพิกัด ${summary.located.length} · LAN/Private ${summary.privateIpCount}`
-              : `Located ${summary.located.length} · Private ${summary.privateIpCount}`}
+            {fmt(t.threatMapLocatedSummary, { locatedCount: summary.located.length, privateCount: summary.privateIpCount })}
           </span>
         </div>
       </div>
@@ -328,7 +320,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
           <button
             type="button"
             onClick={() => zoomAt(1 / 1.4)}
-            title={isTh ? 'ซูมออก' : 'Zoom out'}
+            title={t.threatMapZoomOut}
             className="p-1 rounded-[3px] hover:bg-[var(--bg-elevated)] text-[var(--ink-primary)] cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -337,7 +329,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
           <button
             type="button"
             onClick={() => zoomAt(1.4)}
-            title={isTh ? 'ซูมเข้า' : 'Zoom in'}
+            title={t.threatMapZoomIn}
             className="p-1 rounded-[3px] hover:bg-[var(--bg-elevated)] text-[var(--ink-primary)] cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -345,7 +337,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
           <button
             type="button"
             onClick={resetView}
-            title={isTh ? 'รีเซ็ตมุมมอง' : 'Reset view'}
+            title={t.threatMapResetView}
             className="p-1 rounded-[3px] hover:bg-[var(--bg-elevated)] text-[var(--ink-primary)] cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -354,12 +346,8 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
 
         <div className="absolute bottom-2.5 left-2.5 px-2 py-1 rounded-[3px] bg-[var(--bg-surface)]/90 border border-[var(--border-hairline)] text-[10px] text-[var(--ink-muted)]">
           {showProvinces
-            ? isTh
-              ? 'กำลังแสดงขอบเขต 77 จังหวัด (Semantic Zoom)'
-              : '77-Province layer active (Semantic Zoom)'
-            : isTh
-              ? `Scroll หรือดับเบิลคลิกประเทศ (ซูม ≥ ${PROVINCE_ZOOM_THRESHOLD}x เพื่อดูระดับจังหวัด)`
-              : `Scroll or double-click country (zoom ≥ ${PROVINCE_ZOOM_THRESHOLD}x for province borders)`}
+            ? t.threatMapProvinceLayerActive
+            : fmt(t.threatMapZoomHint, { zoomThreshold: PROVINCE_ZOOM_THRESHOLD })}
         </div>
 
         {/* Empty / No GeoIP notice */}
@@ -368,16 +356,10 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
             <div className="px-4 py-2.5 rounded-[4px] bg-[var(--bg-surface)]/92 border border-[var(--border-strong)] text-center max-w-sm">
               <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                 <ShieldAlert className="w-4 h-4 text-[var(--accent-dispatch)]" />
-                {isTh ? 'ยังไม่มีข้อมูลพิกัดโจมตีภายนอก' : 'No geo-located external attack origins'}
+                {t.threatMapNoOrigins}
               </div>
               <p className="text-[11px] text-[var(--ink-muted)] mt-1">
-                {data?.geoAvailable
-                  ? isTh
-                    ? 'ทราฟฟิกที่ตรวจจับได้ในขณะนี้เป็น IP ภายใน (Private/LAN) หรือยังไม่มีเหตุการณ์ในหมวดนี้'
-                    : 'Current events are private/LAN IPs or no events match this attack category.'
-                  : isTh
-                    ? 'ตั้งค่า Siem:GeoIp:DatabasePath ชี้ไปยังไฟล์ GeoLite2-City.mmdb เพื่อแสดงพิกัดประเทศและจังหวัดแบบ Offline'
-                    : 'Configure Siem:GeoIp:DatabasePath to a GeoLite2-City.mmdb file for offline country & province mapping.'}
+                {data?.geoAvailable ? t.threatMapNoOriginsPrivateOnly : t.threatMapConfigureGeoIp}
               </p>
             </div>
           </div>
@@ -406,11 +388,11 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
             </div>
             <div className="mt-2 space-y-1 text-[11px] border-t border-[var(--border-hairline)] pt-2">
               <div className="flex justify-between">
-                <span className="text-[var(--ink-muted)]">{isTh ? 'ความรุนแรง' : 'Severity'}</span>
+                <span className="text-[var(--ink-muted)]">{t.threatMapSeverity}</span>
                 <span className="font-semibold">{selectedOrigin.node.riskLevel}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--ink-muted)]">{isTh ? 'จำนวนเหตุการณ์' : 'Events'}</span>
+                <span className="text-[var(--ink-muted)]">{t.threatMapEvents}</span>
                 <span className="font-mono">{selectedOrigin.eventCount}</span>
               </div>
               {selectedOrigin.geo.asn && (
