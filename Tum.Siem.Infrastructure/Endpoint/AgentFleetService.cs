@@ -650,18 +650,32 @@ public sealed class AgentFleetService : IAgentFleetService
         return value.Replace("'", "''", StringComparison.Ordinal);
     }
 
+    private static string SanitizeGroupForUnit(string group)
+    {
+        var sb = new StringBuilder(group.Length);
+        foreach (char c in group)
+        {
+            if (char.IsLetterOrDigit(c) || c is '-' or '_' or '.')
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.Length > 0 ? sb.ToString() : "default";
+    }
+
     private static string RenderLinuxInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup)
     {
         string safeUrl = EscapeSingleQuotedShell(serverUrl);
         string safeId = EscapeSingleQuotedShell(agentId);
         string safeToken = EscapeSingleQuotedShell(agentToken);
-        string safeGroup = EscapeSingleQuotedShell(agentGroup);
+        string cleanGroup = SanitizeGroupForUnit(agentGroup);
+        string safeGroup = EscapeSingleQuotedShell(cleanGroup);
         string configJson = AotJson.Serialize(new BootstrapAgentConfig
         {
             ServerUrl = serverUrl,
             AgentId = agentId,
             AgentToken = agentToken,
-            AgentGroup = agentGroup,
+            AgentGroup = cleanGroup,
             HeartbeatIntervalSeconds = 30
         }, JsonOptions);
 
@@ -679,19 +693,21 @@ public sealed class AgentFleetService : IAgentFleetService
             SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
 
             if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
+              if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
+                echo "ERROR: TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set." >&2
+                exit 1
+              fi
               TMP_BIN="$(mktemp)"
               curl -fsSL --proto '=https' --tlsv1.2 "${TUM_AGENT_BINARY_URL}" -o "${TMP_BIN}"
-              if [[ -n "${TUM_AGENT_SHA256:-}" ]]; then
-                echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
-              fi
+              echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
               install -m 0755 "${TMP_BIN}" "${BIN_PATH}"
               rm -f "${TMP_BIN}"
             fi
 
             install -d -m 0750 "${CONFIG_DIR}"
-            cat <<'EOF' > "${CONFIG_PATH}"
+            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${CONFIG_PATH}"
             {{configJson}}
-            EOF
+            __TUM_AGENT_CONFIG_EOF__
             chmod 0600 "${CONFIG_PATH}"
 
             if command -v systemctl >/dev/null 2>&1 && [[ -x "${BIN_PATH}" ]]; then
@@ -717,14 +733,14 @@ public sealed class AgentFleetService : IAgentFleetService
 
             if [[ -x "${BIN_PATH}" ]]; then
               "${BIN_PATH}" --config "${CONFIG_PATH}" --once
+              echo "TUM-OpenSIEM agent '${AGENT_ID}' installed, registered, and verified."
             else
               curl -fsS -X POST "${SERVER_URL}/api/agents/${AGENT_ID}/heartbeat" \
                 -H 'Content-Type: application/json' \
                 -H "X-Agent-Token: ${AGENT_TOKEN}" \
                 -d '{"osVersion":"Linux"}' >/dev/null
+              echo "TUM-OpenSIEM config written and heartbeat verified for '${AGENT_ID}'. Place Tum.Siem.Agent binary at ${BIN_PATH} and re-run to register systemd service."
             fi
-
-            echo "TUM-OpenSIEM agent '${AGENT_ID}' configured and verified."
             """.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
@@ -733,13 +749,14 @@ public sealed class AgentFleetService : IAgentFleetService
         string safeUrl = EscapeSingleQuotedPowerShell(serverUrl);
         string safeId = EscapeSingleQuotedPowerShell(agentId);
         string safeToken = EscapeSingleQuotedPowerShell(agentToken);
-        string safeGroup = EscapeSingleQuotedPowerShell(agentGroup);
+        string cleanGroup = SanitizeGroupForUnit(agentGroup);
+        string safeGroup = EscapeSingleQuotedPowerShell(cleanGroup);
         string configJson = AotJson.Serialize(new BootstrapAgentConfig
         {
             ServerUrl = serverUrl,
             AgentId = agentId,
             AgentToken = agentToken,
-            AgentGroup = agentGroup,
+            AgentGroup = cleanGroup,
             HeartbeatIntervalSeconds = 30
         }, JsonOptions);
 
@@ -757,15 +774,16 @@ public sealed class AgentFleetService : IAgentFleetService
             $BinPath = Join-Path $BinDir 'Tum.Siem.Agent.exe'
 
             if ($env:TUM_AGENT_BINARY_URL) {
+                if (-not $env:TUM_AGENT_SHA256) {
+                    throw "TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set."
+                }
                 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
                 $TmpBin = Join-Path $env:TEMP ("tum-siem-agent-" + [Guid]::NewGuid().ToString("N") + ".exe")
                 Invoke-WebRequest -Uri $env:TUM_AGENT_BINARY_URL -OutFile $TmpBin -UseBasicParsing
-                if ($env:TUM_AGENT_SHA256) {
-                    $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
-                    if ($ActualHash -ne $env:TUM_AGENT_SHA256.Trim().ToLowerInvariant()) {
-                        Remove-Item -Force $TmpBin
-                        throw "SHA-256 checksum mismatch for Tum.Siem.Agent.exe"
-                    }
+                $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($ActualHash -ne $env:TUM_AGENT_SHA256.Trim().ToLowerInvariant()) {
+                    Remove-Item -Force $TmpBin
+                    throw "SHA-256 checksum mismatch for Tum.Siem.Agent.exe"
                 }
                 Move-Item -Force $TmpBin $BinPath
             }
@@ -775,22 +793,23 @@ public sealed class AgentFleetService : IAgentFleetService
             {{configJson}}
             '@
             [System.IO.File]::WriteAllText($ConfigPath, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+            & icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
 
             if (Test-Path $BinPath) {
-                $ServiceName = 'TumSiemAgent'
-                $Existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-                if (-not $Existing) {
-                    & sc.exe create $ServiceName binPath= "`"$BinPath`" --config `"$ConfigPath`"" start= auto | Out-Null
-                }
-                & sc.exe start $ServiceName | Out-Null
                 & $BinPath --config $ConfigPath --once
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Tum.Siem.Agent --once verification failed with exit code $LASTEXITCODE"
+                }
+                $TaskName = 'TumSiemAgent'
+                & schtasks /Create /F /SC ONSTART /RU SYSTEM /TN $TaskName /TR "`"$BinPath`" --config `"$ConfigPath`"" | Out-Null
+                & schtasks /Run /TN $TaskName | Out-Null
+                Write-Output "TUM-OpenSIEM agent '$AgentId' (group: $AgentGroup) installed, scheduled, and verified."
             } else {
                 $Headers = @{ 'X-Agent-Token' = $AgentToken }
                 $Body = @{ osVersion = [System.Environment]::OSVersion.VersionString } | ConvertTo-Json
                 Invoke-RestMethod -Method Post -Uri "$ServerUrl/api/agents/$AgentId/heartbeat" -Headers $Headers -ContentType 'application/json' -Body $Body | Out-Null
+                Write-Output "TUM-OpenSIEM config written and heartbeat verified for '$AgentId'. Place Tum.Siem.Agent.exe at $BinPath to register background task."
             }
-
-            Write-Output "TUM-OpenSIEM agent '$AgentId' (group: $AgentGroup) configured and verified."
             """;
     }
 }

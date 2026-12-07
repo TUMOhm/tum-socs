@@ -198,11 +198,7 @@ public sealed class AgentsController : ControllerBase
             Response.Headers.Pragma = "no-cache";
         }
 
-        string? baseUrl = Request?.Host.HasValue == true
-            ? $"{Request.Scheme}://{Request.Host}"
-            : null;
-
-        string? script = _agentFleet.RedeemInstallScript(token, osPlatform, baseUrl);
+        string? script = _agentFleet.RedeemInstallScript(token, osPlatform);
         if (script == null)
         {
             return Unauthorized(new ProblemDetails

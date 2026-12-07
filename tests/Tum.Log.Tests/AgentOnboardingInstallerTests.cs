@@ -113,7 +113,9 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("SecurityProtocolType]::Tls12", psScript);
         Assert.Contains("Get-FileHash -Path $TmpBin -Algorithm SHA256", psScript);
         Assert.Contains("appsettings.json", psScript);
-        Assert.Contains("sc.exe create", psScript);
+        Assert.Contains("icacls $ConfigPath", psScript);
+        Assert.Contains("schtasks /Create", psScript);
+        Assert.Contains("LASTEXITCODE", psScript);
         Assert.Contains("--once", psScript);
         Assert.Contains(winEnroll.Agent.AgentId, psScript);
         Assert.Contains(winEnroll.EnrollmentToken, psScript);
