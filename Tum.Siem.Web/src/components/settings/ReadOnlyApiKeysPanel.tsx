@@ -54,6 +54,7 @@ export const ReadOnlyApiKeysPanel: React.FC = () => {
   };
 
   const handleRevoke = async (keyId: string) => {
+    setError(null);
     try {
       await telemetryApi.revokeKey(keyId);
       await loadKeys();
