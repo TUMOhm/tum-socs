@@ -39,6 +39,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(List<TumLogEntry>))]
 // Endpoint
 [JsonSerializable(typeof(List<AgentFleetService.PersistedAgentRecord>))]
+[JsonSerializable(typeof(AgentFleetService.BootstrapAgentConfig))]
 [JsonSerializable(typeof(Dictionary<string, AgentInventorySnapshotDto>))]
 [JsonSerializable(typeof(Dictionary<string, AgentFimSnapshotDto>))]
 [JsonSerializable(typeof(Dictionary<string, AgentGroupDto>))]

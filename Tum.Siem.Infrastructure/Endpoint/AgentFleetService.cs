@@ -39,6 +39,15 @@ public sealed class AgentFleetService : IAgentFleetService
         byte[] Tag,
         DateTimeOffset ExpiresAtUtc);
 
+    internal sealed class BootstrapAgentConfig
+    {
+        public string ServerUrl { get; set; } = string.Empty;
+        public string AgentId { get; set; } = string.Empty;
+        public string AgentToken { get; set; } = string.Empty;
+        public string AgentGroup { get; set; } = string.Empty;
+        public int HeartbeatIntervalSeconds { get; set; } = 30;
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -647,7 +656,7 @@ public sealed class AgentFleetService : IAgentFleetService
         string safeId = EscapeSingleQuotedShell(agentId);
         string safeToken = EscapeSingleQuotedShell(agentToken);
         string safeGroup = EscapeSingleQuotedShell(agentGroup);
-        string configJson = JsonSerializer.Serialize(new
+        string configJson = AotJson.Serialize(new BootstrapAgentConfig
         {
             ServerUrl = serverUrl,
             AgentId = agentId,
@@ -725,7 +734,7 @@ public sealed class AgentFleetService : IAgentFleetService
         string safeId = EscapeSingleQuotedPowerShell(agentId);
         string safeToken = EscapeSingleQuotedPowerShell(agentToken);
         string safeGroup = EscapeSingleQuotedPowerShell(agentGroup);
-        string configJson = JsonSerializer.Serialize(new
+        string configJson = AotJson.Serialize(new BootstrapAgentConfig
         {
             ServerUrl = serverUrl,
             AgentId = agentId,
