@@ -107,8 +107,8 @@ jobs:
           (cd release-dist/agent-win-x64 && zip -rq "../assets/tum-siem-agent-${SEMVER}-win-x64.zip" .)
 
           cp -r deploy/helm/tum-opensiem/* release-dist/helm-stage/
-          sed -i "s|repository: tum-trust/tum-opensiem|repository: ${IMAGE}|g" release-dist/helm-stage/values.yaml
-          sed -i "s|tag: \"2.0.0\"|tag: \"${SEMVER}\"|g" release-dist/helm-stage/values.yaml
+          sed -i -E "s|repository: (tum-trust/tum-opensiem\|ghcr\.io/tumohm/tum-opensiem)|repository: ${IMAGE}|g" release-dist/helm-stage/values.yaml
+          sed -i -E "s|tag: \"2\.0\.[0-9]+\"|tag: \"${SEMVER}\"|g" release-dist/helm-stage/values.yaml
           helm lint release-dist/helm-stage
           helm template tum-opensiem release-dist/helm-stage > /dev/null
           helm package release-dist/helm-stage --version "${SEMVER}" --app-version "${SEMVER}" -d release-dist/assets
