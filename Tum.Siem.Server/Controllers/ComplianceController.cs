@@ -111,6 +111,7 @@ public sealed record RedactedEventSummaryDto
 public sealed class ComplianceController : ControllerBase
 {
     private static readonly object PolicyLock = new();
+    private static readonly SemaphoreSlim PolicyGate = new(1, 1);
     private readonly TumLogOptions _options;
     private readonly SiemServerOptions _siemOptions;
     private readonly ITumPiiSanitizer _piiSanitizer;
@@ -155,15 +156,12 @@ public sealed class ComplianceController : ControllerBase
             });
         }
 
-        int previousRetention;
-        int advisoryMin;
-        bool enforceFloor;
-        string policyName;
-        lock (PolicyLock)
+        await PolicyGate.WaitAsync(cancellationToken);
+        try
         {
             int maxDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, 1, 36500);
-            advisoryMin = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
-            enforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
+            int advisoryMin = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+            bool enforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
 
             if (advisoryMin < 0)
             {
@@ -195,7 +193,7 @@ public sealed class ComplianceController : ControllerBase
                 });
             }
 
-            previousRetention = _options.WormRetentionDays;
+            int previousRetention = _options.WormRetentionDays;
             if (request.WormRetentionDays < previousRetention && !request.ConfirmRetentionShortening)
             {
                 return BadRequest(new ProblemDetails
@@ -206,47 +204,51 @@ public sealed class ComplianceController : ControllerBase
                 });
             }
 
-            policyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
+            string policyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
                 ? request.RetentionPolicyName.Trim()
                 : _siemOptions.RetentionPolicyName;
-        }
 
-        if (request.WormRetentionDays < previousRetention)
-        {
-            await _storage.AppendEntryAsync(new TumLogEntry
+            if (request.WormRetentionDays < previousRetention)
             {
-                EventName = "WORM.RETENTION.SHORTENED",
-                StandardAction = "WORM.RETENTION.SHORTENED",
-                Category = LogCategory.AuditTrail,
-                Severity = "Warning",
-                UserId = User?.Identity?.Name ?? "admin",
-                PayloadSanitized = $"WORM retention shortened from {previousRetention} to {request.WormRetentionDays} days under policy '{policyName}'.",
-                TimestampUtc = DateTimeOffset.UtcNow
-            }, cancellationToken);
-        }
-
-        lock (PolicyLock)
-        {
-            _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
-            _options.WormRetentionDays = request.WormRetentionDays;
-            _siemOptions.WormRetentionDays = request.WormRetentionDays;
-            _siemOptions.RetentionPolicyName = policyName;
-            _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
-            _siemOptions.EnforcePolicyFloor = enforceFloor;
-            if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
-            {
-                _options.NtpServerHost = request.NtpServerHost.Trim();
-                _siemOptions.NtpServerHost = _options.NtpServerHost;
+                await _storage.AppendEntryAsync(new TumLogEntry
+                {
+                    EventName = "WORM.RETENTION.SHORTENED",
+                    StandardAction = "WORM.RETENTION.SHORTENED",
+                    Category = LogCategory.AuditTrail,
+                    Severity = "Warning",
+                    UserId = User?.Identity?.Name ?? "admin",
+                    PayloadSanitized = $"WORM retention shortened from {previousRetention} to {request.WormRetentionDays} days under policy '{policyName}'.",
+                    TimestampUtc = DateTimeOffset.UtcNow
+                }, cancellationToken);
             }
-            _options.MaskThaiNationalId = request.MaskThaiNationalId;
-            _options.MaskCreditCard = request.MaskCreditCard;
-            _options.MaskPhoneNumber = request.MaskPhoneNumber;
-            _options.MaskEmailAddress = request.MaskEmailAddress;
-            _options.MaskPassportNumber = request.MaskPassportNumber;
-            _options.MaskBearerToken = request.MaskBearerToken;
-            _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
 
-            PersistPolicySnapshotUnderLock();
+            lock (PolicyLock)
+            {
+                _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
+                _options.WormRetentionDays = request.WormRetentionDays;
+                _siemOptions.WormRetentionDays = request.WormRetentionDays;
+                _siemOptions.RetentionPolicyName = policyName;
+                _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
+                _siemOptions.EnforcePolicyFloor = enforceFloor;
+                if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
+                {
+                    _options.NtpServerHost = request.NtpServerHost.Trim();
+                    _siemOptions.NtpServerHost = _options.NtpServerHost;
+                }
+                _options.MaskThaiNationalId = request.MaskThaiNationalId;
+                _options.MaskCreditCard = request.MaskCreditCard;
+                _options.MaskPhoneNumber = request.MaskPhoneNumber;
+                _options.MaskEmailAddress = request.MaskEmailAddress;
+                _options.MaskPassportNumber = request.MaskPassportNumber;
+                _options.MaskBearerToken = request.MaskBearerToken;
+                _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
+
+                PersistPolicySnapshotUnderLock();
+            }
+        }
+        finally
+        {
+            PolicyGate.Release();
         }
 
         var updated = await BuildPolicyResponseAsync(cancellationToken);

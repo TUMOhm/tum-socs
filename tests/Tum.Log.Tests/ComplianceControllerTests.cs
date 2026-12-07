@@ -117,5 +117,65 @@ namespace Tum.Trust.Security.Tests
                 }
             }
         }
+
+        [Fact]
+        public async Task UpdatePolicy_PersistsGovernanceFields_AndRestoresViaCompliancePolicyPersistence()
+        {
+            string testDir = Path.Combine(Path.GetTempPath(), $"tum-comp-gov-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(testDir);
+            try
+            {
+                var logOptions = new TumLogOptions { StorageDirectory = testDir, WormRetentionDays = 90 };
+                var siemOptions = new Tum.Siem.Domain.Configuration.SiemServerOptions { StorageDirectory = testDir };
+                var storage = new TamperProofLogChain(logOptions);
+                var controller = new ComplianceController(
+                    logOptions,
+                    new TumPiiSanitizer(),
+                    storage,
+                    Microsoft.Extensions.Options.Options.Create(siemOptions));
+
+                // Rejects below enforced floor
+                var floorBad = Assert.IsType<BadRequestObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
+                {
+                    WormRetentionDays = 30,
+                    AdvisoryMinRetentionDays = 90,
+                    EnforcePolicyFloor = true,
+                    RetentionPolicyName = "PCI-DSS",
+                    EnableAutoPiiMasking = true
+                }, CancellationToken.None));
+                Assert.Equal(400, floorBad.StatusCode);
+
+                // Persists custom retention (7d warn-only) + governance fields
+                var ok = Assert.IsType<OkObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
+                {
+                    WormRetentionDays = 7,
+                    AdvisoryMinRetentionDays = 90,
+                    EnforcePolicyFloor = false,
+                    RetentionPolicyName = "Short-Lab",
+                    ConfirmRetentionShortening = true,
+                    EnableAutoPiiMasking = true
+                }, CancellationToken.None));
+                Assert.IsType<CompliancePolicyResponse>(ok.Value);
+
+                // Restores all fields cleanly into fresh options
+                var restoredLog = new TumLogOptions { StorageDirectory = testDir, WormRetentionDays = 90 };
+                CompliancePolicyPersistence.ApplyIfPresent(restoredLog);
+                Assert.Equal(7, restoredLog.WormRetentionDays);
+
+                Assert.True(CompliancePolicyPersistence.TryReadGovernancePolicy(
+                    testDir, out string? policyName, out int? advisoryMin, out bool? enforceFloor, out int? maxRetention));
+                Assert.Equal("Short-Lab", policyName);
+                Assert.Equal(90, advisoryMin);
+                Assert.False(enforceFloor);
+                Assert.Equal(3650, maxRetention);
+            }
+            finally
+            {
+                if (Directory.Exists(testDir))
+                {
+                    try { Directory.Delete(testDir, true); } catch { }
+                }
+            }
+        }
     }
 }

@@ -362,29 +362,30 @@ public sealed class SettingsController : ControllerBase
                     });
                 }
 
-                // Append the mandatory audit entry before committing the reduced retention.
-                if (resolvedRetention < previousRetention && _ledgerStorage != null)
+                // Audit-first: record the shortening attempt before persistence so an unavailable ledger blocks the reduction.
+                bool isShortening = resolvedRetention < previousRetention;
+                if (isShortening && _ledgerStorage != null)
                 {
                     try
                     {
                         _ledgerStorage.AppendEntryAsync(new TumLogEntry
                         {
-                            EventName = "WORM.RETENTION.SHORTENED",
-                            StandardAction = "WORM.RETENTION.SHORTENED",
+                            EventName = "WORM.RETENTION.SHORTENING_ATTEMPT",
+                            StandardAction = "WORM.RETENTION.SHORTENING_ATTEMPT",
                             Category = LogCategory.AuditTrail,
                             Severity = "Warning",
                             UserId = User?.Identity?.Name ?? "admin",
-                            PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
+                            PayloadSanitized = $"Attempting to shorten WORM retention from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'.",
                             TimestampUtc = DateTimeOffset.UtcNow
                         }).GetAwaiter().GetResult();
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, "Failed to append WORM.RETENTION.SHORTENED audit entry; aborting retention reduction.");
+                        _logger.LogError(ex, "Failed to append WORM.RETENTION.SHORTENING_ATTEMPT audit entry; aborting retention reduction.");
                         return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
                         {
                             Title = "Audit Ledger Unavailable",
-                            Detail = "Unable to record WORM.RETENTION.SHORTENED audit event; retention reduction aborted.",
+                            Detail = "Unable to record WORM.RETENTION.SHORTENING_ATTEMPT audit event; retention reduction aborted.",
                             Status = StatusCodes.Status503ServiceUnavailable
                         });
                     }
@@ -455,7 +456,45 @@ public sealed class SettingsController : ControllerBase
 
                 if (_controlPlaneStore == null)
                 {
-                    PersistSettingsAtomicallyLocked(persisted);
+                    try
+                    {
+                        PersistSettingsAtomicallyLocked(persisted);
+                    }
+                    catch
+                    {
+                        if (isShortening && _ledgerStorage != null)
+                        {
+                            try
+                            {
+                                _ledgerStorage.AppendEntryAsync(new TumLogEntry
+                                {
+                                    EventName = "WORM.RETENTION.SHORTENING_FAILED",
+                                    StandardAction = "WORM.RETENTION.SHORTENING_FAILED",
+                                    Category = LogCategory.AuditTrail,
+                                    Severity = "Error",
+                                    UserId = User?.Identity?.Name ?? "admin",
+                                    PayloadSanitized = $"Failed to persist WORM retention reduction from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'.",
+                                    TimestampUtc = DateTimeOffset.UtcNow
+                                }).GetAwaiter().GetResult();
+                            }
+                            catch { }
+                        }
+                        throw;
+                    }
+                }
+
+                if (isShortening && _ledgerStorage != null)
+                {
+                    _ledgerStorage.AppendEntryAsync(new TumLogEntry
+                    {
+                        EventName = "WORM.RETENTION.SHORTENED",
+                        StandardAction = "WORM.RETENTION.SHORTENED",
+                        Category = LogCategory.AuditTrail,
+                        Severity = "Warning",
+                        UserId = User?.Identity?.Name ?? "admin",
+                        PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
+                        TimestampUtc = updatedAt
+                    }).GetAwaiter().GetResult();
                 }
 
                 _logger.LogInformation(

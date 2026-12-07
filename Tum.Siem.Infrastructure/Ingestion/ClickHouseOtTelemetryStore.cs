@@ -251,7 +251,7 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
             // Align existing tables' TTL with configured retention (including reductions; when AutoCreateSchema is false,
             // operators remain responsible for provisioning the matching TTL).
             await _clickHouse.ExecuteAsync(
-                $"ALTER TABLE {_clickHouse.Database}.{TableName} MODIFY TTL timestamp + INTERVAL {_retentionDays} DAY",
+                $"ALTER TABLE {_clickHouse.Database}.{TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
                 cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
@@ -402,7 +402,7 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
 
         await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, table, _retentionDays), cancellationToken).ConfigureAwait(false);
         await _clickHouse.ExecuteAsync(
-            $"ALTER TABLE {_clickHouse.Database}.{table} MODIFY TTL timestamp + INTERVAL {_retentionDays} DAY",
+            $"ALTER TABLE {_clickHouse.Database}.{table} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
             cancellationToken).ConfigureAwait(false);
         _tenantTablesReady.Add(table);
     }

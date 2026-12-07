@@ -175,13 +175,17 @@ public static class DependencyInjection
             opts.RecentEntryCacheSize = siemOptions.RecentEntryCacheSize;
             opts.LedgerHmacKey = ledgerHmacKey;
             Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(opts);
+        });
+
+        services.PostConfigure<SiemServerOptions>(opts =>
+        {
             if (Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.TryReadGovernancePolicy(
-                opts.StorageDirectory, out string? policyName, out int? advisoryMin, out bool? enforceFloor, out int? maxRetention))
+                storageDirectory, out string? policyName, out int? advisoryMin, out bool? enforceFloor, out int? maxRetention))
             {
-                if (!string.IsNullOrWhiteSpace(policyName)) siemOptions.RetentionPolicyName = policyName;
-                if (advisoryMin.HasValue) siemOptions.AdvisoryMinRetentionDays = advisoryMin.Value;
-                if (enforceFloor.HasValue) siemOptions.EnforcePolicyFloor = enforceFloor.Value;
-                if (maxRetention.HasValue) siemOptions.MaxWormRetentionDays = maxRetention.Value;
+                if (!string.IsNullOrWhiteSpace(policyName)) opts.RetentionPolicyName = policyName;
+                if (advisoryMin.HasValue) opts.AdvisoryMinRetentionDays = advisoryMin.Value;
+                if (enforceFloor.HasValue) opts.EnforcePolicyFloor = enforceFloor.Value;
+                if (maxRetention.HasValue) opts.MaxWormRetentionDays = maxRetention.Value;
             }
         });
 
