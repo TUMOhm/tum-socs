@@ -110,13 +110,35 @@ public class GeoIpLookupTests
         var okNull = Assert.IsType<OkObjectResult>(controllerWithNullGeo.GetAttackGraph(null));
         var dtoNull = Assert.IsType<AttackGraphResponseDto>(okNull.Value);
         Assert.False(dtoNull.GeoAvailable);
+        Assert.Null(dtoNull.OrgLocation);
         Assert.Empty(dtoNull.NodeGeo);
 
         var controllerWithGeo = new DashboardController(new StubThreatAnalytics(graph), new StubGeoIpPort());
         var okGeo = Assert.IsType<OkObjectResult>(controllerWithGeo.GetAttackGraph(10));
         var dtoGeo = Assert.IsType<AttackGraphResponseDto>(okGeo.Value);
         Assert.True(dtoGeo.GeoAvailable);
+        Assert.Null(dtoGeo.OrgLocation);
         Assert.Equal("DE", dtoGeo.NodeGeo["185.220.101.4"].CountryIso);
+
+        var controllerWithAnchor = new DashboardController(
+            new StubThreatAnalytics(graph),
+            new StubGeoIpPort(),
+            Options.Create(new GeoIpOptions { OrgLabel = "HQ", OrgLatitude = 13.75, OrgLongitude = 100.5 }));
+        var okAnchor = Assert.IsType<OkObjectResult>(controllerWithAnchor.GetAttackGraph(10));
+        var dtoAnchor = Assert.IsType<AttackGraphResponseDto>(okAnchor.Value);
+        Assert.NotNull(dtoAnchor.OrgLocation);
+        Assert.Equal("HQ", dtoAnchor.OrgLocation!.Label);
+        Assert.Equal(13.75, dtoAnchor.OrgLocation.Latitude);
+        Assert.Equal(100.5, dtoAnchor.OrgLocation.Longitude);
+    }
+
+    [Fact]
+    public void RelativeDatabasePath_MissingFileDegradesGracefully()
+    {
+        var opts = Options.Create(new GeoIpOptions { DatabasePath = "relative-missing-geo.mmdb" });
+        using var adapter = new MaxMindGeoIpLookupAdapter(opts, NullLogger<MaxMindGeoIpLookupAdapter>.Instance);
+        Assert.False(adapter.IsAvailable);
+        Assert.Null(adapter.Lookup("8.8.8.8"));
     }
 
     [Fact]
