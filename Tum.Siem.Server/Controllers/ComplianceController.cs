@@ -111,7 +111,6 @@ public sealed record RedactedEventSummaryDto
 public sealed class ComplianceController : ControllerBase
 {
     private static readonly object PolicyLock = new();
-    private static readonly SemaphoreSlim PolicyGate = new(1, 1);
     private readonly TumLogOptions _options;
     private readonly SiemServerOptions _siemOptions;
     private readonly ITumPiiSanitizer _piiSanitizer;
@@ -156,7 +155,7 @@ public sealed class ComplianceController : ControllerBase
             });
         }
 
-        await PolicyGate.WaitAsync(cancellationToken);
+        await RetentionPolicyGate.Gate.WaitAsync(cancellationToken);
         try
         {
             int maxDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, 1, 36500);
@@ -248,7 +247,7 @@ public sealed class ComplianceController : ControllerBase
         }
         finally
         {
-            PolicyGate.Release();
+            RetentionPolicyGate.Gate.Release();
         }
 
         var updated = await BuildPolicyResponseAsync(cancellationToken);

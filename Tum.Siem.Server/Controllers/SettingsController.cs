@@ -68,6 +68,9 @@ public sealed class SettingsController : ControllerBase
         public string? DisplayTimeZone { get; init; }
         public string[]? CorsOrigins { get; init; }
         public DateTimeOffset? UpdatedAtUtc { get; init; }
+        public int? PendingShorteningPreviousRetention { get; set; }
+        public int? PendingShorteningTargetRetention { get; set; }
+        public string? PendingShorteningPolicyName { get; set; }
     }
 
     private readonly TumLogOptions _tumLogOptions;
@@ -310,10 +313,13 @@ public sealed class SettingsController : ControllerBase
                 .ToArray();
         }
 
+        RetentionPolicyGate.Gate.Wait();
         try
         {
             lock (SettingsLock)
             {
+                // Recover any pending shortening completion outcome from a prior interrupted save.
+                RecoverPendingShorteningCompletionLocked();
                 // Ensure any prior persisted values are loaded before merging partial updates.
                 ApplyPersistedSettingsIfPresentLocked();
 
@@ -421,7 +427,10 @@ public sealed class SettingsController : ControllerBase
                     DisplayCalendar = resolvedDisplayCalendar,
                     DisplayTimeZone = resolvedDisplayTimeZone,
                     CorsOrigins = resolvedCors,
-                    UpdatedAtUtc = updatedAt
+                    UpdatedAtUtc = updatedAt,
+                    PendingShorteningPreviousRetention = isShortening ? previousRetention : null,
+                    PendingShorteningTargetRetention = isShortening ? resolvedRetention : null,
+                    PendingShorteningPolicyName = isShortening ? resolvedPolicyName : null
                 };
 
                 if (_controlPlaneStore != null)
@@ -495,6 +504,14 @@ public sealed class SettingsController : ControllerBase
                         PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
                         TimestampUtc = updatedAt
                     }).GetAwaiter().GetResult();
+
+                    if (_controlPlaneStore == null)
+                    {
+                        persisted.PendingShorteningPreviousRetention = null;
+                        persisted.PendingShorteningTargetRetention = null;
+                        persisted.PendingShorteningPolicyName = null;
+                        PersistSettingsAtomicallyLocked(persisted);
+                    }
                 }
 
                 _logger.LogInformation(
@@ -515,6 +532,48 @@ public sealed class SettingsController : ControllerBase
                 Detail = "PostgreSQL control-plane persistence is unavailable. Operation failed closed.",
                 Status = StatusCodes.Status503ServiceUnavailable
             });
+        }
+        finally
+        {
+            RetentionPolicyGate.Gate.Release();
+        }
+    }
+
+    private void RecoverPendingShorteningCompletionLocked()
+    {
+        if (_controlPlaneStore != null || _ledgerStorage == null || !System.IO.File.Exists(_settingsFilePath))
+        {
+            return;
+        }
+
+        try
+        {
+            string json = System.IO.File.ReadAllText(_settingsFilePath, Encoding.UTF8);
+            var persisted = ServerAotJson.Deserialize<PersistedSystemSettings>(json, IndentedJsonOptions);
+            if (persisted?.PendingShorteningPreviousRetention is int prev &&
+                persisted.PendingShorteningTargetRetention is int target)
+            {
+                string policy = persisted.PendingShorteningPolicyName ?? _siemOptions.RetentionPolicyName;
+                _ledgerStorage.AppendEntryAsync(new TumLogEntry
+                {
+                    EventName = "WORM.RETENTION.SHORTENED",
+                    StandardAction = "WORM.RETENTION.SHORTENED",
+                    Category = LogCategory.AuditTrail,
+                    Severity = "Warning",
+                    UserId = User?.Identity?.Name ?? "admin",
+                    PayloadSanitized = $"Recovered completion audit: WORM retention shortened from {prev} to {target} days under policy '{policy}'.",
+                    TimestampUtc = DateTimeOffset.UtcNow
+                }).GetAwaiter().GetResult();
+
+                persisted.PendingShorteningPreviousRetention = null;
+                persisted.PendingShorteningTargetRetention = null;
+                persisted.PendingShorteningPolicyName = null;
+                PersistSettingsAtomicallyLocked(persisted);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Pending WORM retention shortening completion recovery will retry on next settings access.");
         }
     }
 

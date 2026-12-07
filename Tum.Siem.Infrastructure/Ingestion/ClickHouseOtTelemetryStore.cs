@@ -253,6 +253,15 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
             await _clickHouse.ExecuteAsync(
                 $"ALTER TABLE {_clickHouse.Database}.{TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
                 cancellationToken).ConfigureAwait(false);
+
+            IReadOnlyList<string> tenantTables = await _clickHouse.ListTablesAsync(_clickHouse.Database, $"{TableName}_t_", cancellationToken).ConfigureAwait(false);
+            foreach (string tenantTable in tenantTables)
+            {
+                await _clickHouse.ExecuteAsync(
+                    $"ALTER TABLE {_clickHouse.Database}.{tenantTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
+                    cancellationToken).ConfigureAwait(false);
+                _tenantTablesReady.Add(tenantTable);
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {

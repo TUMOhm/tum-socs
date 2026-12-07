@@ -85,6 +85,11 @@ public sealed class ClickHouseStorageOptions
             throw new InvalidOperationException($"{SectionName}:BatchSize must be at least 1.");
         }
 
+        if (OtTelemetryRetentionDays < 1 || OtTelemetryRetentionDays > 36500)
+        {
+            throw new InvalidOperationException($"{SectionName}:OtTelemetryRetentionDays must be between 1 and 36500.");
+        }
+
         bool sendsCredentials = !string.IsNullOrEmpty(Username) || !string.IsNullOrEmpty(Password);
         bool isLoopback = uri.IsLoopback || (IPAddress.TryParse(uri.Host, out var ip) && IPAddress.IsLoopback(ip));
         if (sendsCredentials && uri.Scheme == Uri.UriSchemeHttp && !isLoopback)
