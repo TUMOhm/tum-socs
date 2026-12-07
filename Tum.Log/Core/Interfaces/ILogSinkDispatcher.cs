@@ -32,10 +32,7 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// <returns>Dispatch tasks matching <paramref name="entries"/> by index.</returns>
         IReadOnlyList<Task<List<StorageSinkType>>> DispatchMany(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
         {
-            if (entries == null)
-            {
-                throw new System.ArgumentNullException(nameof(entries));
-            }
+            System.ArgumentNullException.ThrowIfNull(entries);
 
             var tasks = new Task<List<StorageSinkType>>[entries.Count];
             for (int i = 0; i < entries.Count; i++)

@@ -492,5 +492,6 @@ public class EbpfFileHookMonitor : IEbpfFileHookMonitor
         Interlocked.Exchange(ref _kernel, null)?.StopAsync().GetAwaiter().GetResult();
         _isRunning = false;
         _processRecentModifications.Clear();
+        GC.SuppressFinalize(this);
     }
 }

@@ -32,6 +32,7 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>CISA KEV catalog sync/import and the fleet KEV urgent queue (matching, due dates, overdue ordering).</summary>
 public sealed class KevPrioritizerTests : IAsyncLifetime
 {
+    private static readonly string[] ExpectedRescanHosts = ["old-01"];
     /// <summary>An IEndpointDepthService that only answers GetFleetVulnerabilitySummary.</summary>
     public class FleetOnlyDepth : System.Reflection.DispatchProxy
     {
@@ -276,6 +277,6 @@ public sealed class KevPrioritizerTests : IAsyncLifetime
             Microsoft.Extensions.Options.Options.Create(new Tum.Siem.Domain.Configuration.SiemServerOptions { StorageDirectory = _dir }),
             new ConfigurationBuilder().Build(), Microsoft.Extensions.Logging.Abstractions.NullLogger<KevPrioritizerService>.Instance);
 
-        Assert.Equal(new[] { "old-01" }, kev.GetUrgentQueue().RescanRecommendedHosts);
+        Assert.Equal(ExpectedRescanHosts, kev.GetUrgentQueue().RescanRecommendedHosts);
     }
 }

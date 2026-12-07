@@ -192,7 +192,7 @@ public static class SiemPermissions
             [AdminUserRoles.ComplianceAuditor] = BuildRoleTemplate(AdminUserRoles.ComplianceAuditor)
         };
 
-    private static IReadOnlyList<string> BuildRoleTemplate(string role) =>
+    private static string[] BuildRoleTemplate(string role) =>
         Catalog
             .Where(d => d.DefaultRoles.Contains(role, StringComparer.OrdinalIgnoreCase))
             .Select(d => d.Code)

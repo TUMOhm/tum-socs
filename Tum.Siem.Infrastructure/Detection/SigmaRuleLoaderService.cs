@@ -398,7 +398,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     public const string BenignBaselineRelativePath = "baseline/benign_events.json";
 
     /// <summary>Loads the approved benign corpus; without it the AI gate cannot dry-run, so AI rules are refused (fail closed).</summary>
-    private IReadOnlyList<TumLogEntry> LoadBenignBaseline()
+    private List<TumLogEntry> LoadBenignBaseline()
     {
         string? rulesDir = ResolveRulesDirectory();
         string? path = rulesDir == null ? null : Path.Combine(rulesDir, BenignBaselineRelativePath);

@@ -41,7 +41,7 @@ public sealed class SystemTelemetryCollector
         return BuildPayload(cpuPercent);
     }
 
-    private AgentHeartbeatPayload BuildPayload(double? cpuPercent)
+    private static AgentHeartbeatPayload BuildPayload(double? cpuPercent)
     {
         return new AgentHeartbeatPayload
         {

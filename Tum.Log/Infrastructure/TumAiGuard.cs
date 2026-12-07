@@ -25,6 +25,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     /// <summary>The outcome of one guard check.</summary>
     /// <param name="Text">The text to pass on (masked in Redact/Block mode; empty when blocked).</param>
     /// <param name="Decision">allowed, redacted or blocked.</param>
+    /// <param name="PiiCategories">Detected PII categories found in the text.</param>
+    /// <param name="InjectionSignals">Detected prompt-injection signals found in the text.</param>
     /// <param name="Reported">False when telemetry could not be delivered (the local decision still stands).</param>
     public sealed record AiGuardResult(string Text, string Decision, IReadOnlyList<string> PiiCategories, IReadOnlyList<string> InjectionSignals, bool Reported)
     {

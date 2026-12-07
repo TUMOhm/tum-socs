@@ -90,7 +90,7 @@ public sealed class SyslogListenerService : BackgroundService
     private readonly IReadOnlyList<(IPNetwork Range, string TenantId)> _tenantSources;
 
     /// <summary>Bad ranges or tenant ids stop startup instead of silently sending a tenant's logs to the default tenant.</summary>
-    private static IReadOnlyList<(IPNetwork Range, string TenantId)> ParseTenantSources(IEnumerable<SyslogTenantSource>? sources)
+    private static List<(IPNetwork Range, string TenantId)> ParseTenantSources(IEnumerable<SyslogTenantSource>? sources)
     {
         var parsed = new List<(IPNetwork Range, string TenantId)>();
         foreach (var source in sources ?? Enumerable.Empty<SyslogTenantSource>())

@@ -461,5 +461,6 @@ public class EbpfPacketSniffer : IEbpfPacketSniffer
         Interlocked.Exchange(ref _kernel, null)?.StopAsync().GetAwaiter().GetResult();
         _isRunning = false;
         _synTrackers.Clear();
+        GC.SuppressFinalize(this);
     }
 }

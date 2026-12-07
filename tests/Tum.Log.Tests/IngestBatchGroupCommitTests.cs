@@ -29,6 +29,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             if (Directory.Exists(_dir))
             {
                 try { Directory.Delete(_dir, true); } catch { }

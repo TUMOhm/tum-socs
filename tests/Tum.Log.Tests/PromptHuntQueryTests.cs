@@ -129,6 +129,15 @@ public sealed class PromptHuntQueryTests
         EventName = "AUTH.FAILED"
     };
 
+    private static readonly string[] ExpectedCitationRejectionReasons =
+    [
+        "no such event",
+        "tamper_proof_hash does not match the sealed event",
+        "timestamp does not match the sealed event",
+        "no tamper_proof_hash cited",
+        "not a log id"
+    ];
+
     [Fact]
     public async Task Only_Citations_Matching_A_Sealed_Event_Are_Verified()
     {
@@ -145,7 +154,7 @@ public sealed class PromptHuntQueryTests
         var result = await EvidenceCitationVerifier.VerifyAsync(citations, new Store(Sealed));
 
         Assert.Single(result.Verified);
-        Assert.Equal(new[] { "no such event", "tamper_proof_hash does not match the sealed event", "timestamp does not match the sealed event", "no tamper_proof_hash cited", "not a log id" },
+        Assert.Equal(ExpectedCitationRejectionReasons,
             result.Rejected.Select(r => r.Reason));
     }
 
@@ -163,9 +172,9 @@ public sealed class PromptHuntQueryTests
     {
         public string? LastQuestion { get; private set; }
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<string> ProposeHuntQueryAsync(string question, DateTimeOffset nowUtc, CancellationToken cancellationToken = default)
         {

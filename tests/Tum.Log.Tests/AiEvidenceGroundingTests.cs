@@ -22,6 +22,13 @@ namespace Tum.Trust.Security.Tests;
 public sealed partial class AiThreatAnalyzerTests
 {
     private static readonly DateTimeOffset GroundingT0 = new(2026, 11, 29, 10, 0, 0, TimeSpan.Zero);
+    private static readonly string[] GroundedTwoIndicators = ["198.51.100.7", "UNION SELECT"];
+    private static readonly string[] MixedGroundingIndicators = ["198.51.100.7", "203.0.113.250"];
+    private static readonly string[] OnlyFirstIpIndicator = ["198.51.100.7"];
+    private static readonly string[] OnlySecondIpIndicator = ["203.0.113.250"];
+    private static readonly string[] CaseSensitiveIndicators = ["union select", "UNION SELECT"];
+    private static readonly string[] UppercaseUnionIndicator = ["UNION SELECT"];
+    private static readonly string[] LowercaseUnionIndicator = ["union select"];
 
     private static readonly TumLogEntry[] GroundingEvidenceEntries =
     [
@@ -56,7 +63,7 @@ public sealed partial class AiThreatAnalyzerTests
         var result = await AnalyzeWithModelOutput(new
         {
             summary = "SQL injection then brute force from one source",
-            indicatorsOfCompromise = new[] { "198.51.100.7", "UNION SELECT" },
+            indicatorsOfCompromise = GroundedTwoIndicators,
             evidenceRefs = new object[]
             {
                 new { logId = "evt-1", timestampUtc = GroundingT0.ToString("O"), claim = "SQL injection attempt" },
@@ -66,7 +73,7 @@ public sealed partial class AiThreatAnalyzerTests
 
         Assert.False(result.HasUngroundedClaims);
         Assert.All(result.EvidenceRefs, r => Assert.True(r.Grounded));
-        Assert.Equal(new[] { "198.51.100.7", "UNION SELECT" }, result.IndicatorsOfCompromise);
+        Assert.Equal(GroundedTwoIndicators, result.IndicatorsOfCompromise);
         Assert.Empty(result.UngroundedIndicators);
         Assert.Equal(1.0, result.GroundingRatio);
     }
@@ -77,7 +84,7 @@ public sealed partial class AiThreatAnalyzerTests
         var result = await AnalyzeWithModelOutput(new
         {
             summary = "C2 beaconing",
-            indicatorsOfCompromise = new[] { "198.51.100.7", "203.0.113.250" },
+            indicatorsOfCompromise = MixedGroundingIndicators,
             evidenceRefs = new object[]
             {
                 new { logId = "evt-1", claim = "initial access" },
@@ -88,15 +95,15 @@ public sealed partial class AiThreatAnalyzerTests
         Assert.True(result.HasUngroundedClaims);
         Assert.False(result.EvidenceRefs.Single(r => r.LogId == "evt-999").Grounded);
         Assert.True(result.EvidenceRefs.Single(r => r.LogId == "evt-1").Grounded);
-        Assert.Equal(new[] { "198.51.100.7" }, result.IndicatorsOfCompromise);
-        Assert.Equal(new[] { "203.0.113.250" }, result.UngroundedIndicators);
+        Assert.Equal(OnlyFirstIpIndicator, result.IndicatorsOfCompromise);
+        Assert.Equal(OnlySecondIpIndicator, result.UngroundedIndicators);
         Assert.Equal(0.5, result.GroundingRatio);
     }
 
     [Fact]
     public async Task An_Answer_Without_Citations_Is_Flagged_As_Missing_Them()
     {
-        var result = await AnalyzeWithModelOutput(new { summary = "Looks like an attack", indicatorsOfCompromise = new[] { "198.51.100.7" } });
+        var result = await AnalyzeWithModelOutput(new { summary = "Looks like an attack", indicatorsOfCompromise = OnlyFirstIpIndicator });
 
         Assert.True(result.EvidenceRefsMissing);
         Assert.True(result.HasUngroundedClaims);
@@ -122,12 +129,12 @@ public sealed partial class AiThreatAnalyzerTests
         var result = await AnalyzeWithModelOutput(new
         {
             summary = "s",
-            indicatorsOfCompromise = new[] { "union select", "UNION SELECT" },
+            indicatorsOfCompromise = CaseSensitiveIndicators,
             evidenceRefs = new object[] { new { logId = "evt-1", claim = "c" } }
         });
 
-        Assert.Equal(new[] { "UNION SELECT" }, result.IndicatorsOfCompromise);
-        Assert.Equal(new[] { "union select" }, result.UngroundedIndicators);
+        Assert.Equal(UppercaseUnionIndicator, result.IndicatorsOfCompromise);
+        Assert.Equal(LowercaseUnionIndicator, result.UngroundedIndicators);
     }
 
     [Fact]

@@ -88,16 +88,13 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
             };
 
             _channel = Channel.CreateBounded<TumLogEntry>(channelOptions);
-            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token));
+            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token), CancellationToken.None);
         }
 
         /// <inheritdoc />
         public bool TryEnqueue(TumLogEntry entry)
         {
-            if (entry == null)
-            {
-                throw new ArgumentNullException(nameof(entry));
-            }
+            ArgumentNullException.ThrowIfNull(entry);
 
             if (_channel.Writer.TryWrite(entry))
             {
@@ -112,10 +109,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         /// <inheritdoc />
         public async ValueTask<bool> EnqueueAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
-            if (entry == null)
-            {
-                throw new ArgumentNullException(nameof(entry));
-            }
+            ArgumentNullException.ThrowIfNull(entry);
 
             if (_options.DropOnOverflow)
             {

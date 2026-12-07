@@ -39,6 +39,10 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed partial class AiThreatAnalyzerTests
 {
+    private static readonly string[] SshBruteForceMitreTechniques = ["T1110"];
+    private static readonly string[] SshBruteForceIndicators = ["203.0.113.42"];
+    private static readonly string[] SshBruteForceActions = ["Enable fail2ban"];
+    private static readonly string[] AllowedPrivateHosts = ["tum-local-ai", "10.0.0.7"];
     private sealed class CapturedRequest
     {
         public required HttpMethod Method { get; init; }
@@ -611,9 +615,9 @@ public sealed partial class AiThreatAnalyzerTests
                 attackClassification = "Credential Brute Force",
                 severityAssessment = "High",
                 confidence = "High",
-                mitreTechniques = new[] { "T1110" },
-                indicatorsOfCompromise = new[] { "203.0.113.42" },
-                recommendedActions = new[] { "Enable fail2ban" },
+                mitreTechniques = SshBruteForceMitreTechniques,
+                indicatorsOfCompromise = SshBruteForceIndicators,
+                recommendedActions = SshBruteForceActions,
                 suggestedRuleYaml = (string?)null
             });
 
@@ -1391,7 +1395,7 @@ public sealed partial class AiThreatAnalyzerTests
         File.WriteAllText(ConfigPath(dir), node.ToJsonString());
     }
 
-    private static Task SaveKeyedConfig(AiThreatAnalyzerService service, string? apiKey = SecretKey, string model = "m")
+    private static Task<AiProviderConfigResponse> SaveKeyedConfig(AiThreatAnalyzerService service, string? apiKey = SecretKey, string model = "m")
         => service.UpdateConfigAsync(new UpdateAiProviderConfigRequest
         {
             Enabled = true,
@@ -1599,7 +1603,7 @@ public sealed partial class AiThreatAnalyzerTests
     [InlineData("10.0.0.7", "10.0.0.7", true)]             // allowlisted by IP
     public void Private_Network_Policy_Allows_Only_Listed_Private_Hosts(string host, string address, bool allowed)
     {
-        var policy = new AiNetworkPolicy(new[] { "tum-local-ai", "10.0.0.7" });
+        var policy = new AiNetworkPolicy(AllowedPrivateHosts);
         Assert.Equal(allowed, policy.IsAllowed(host, System.Net.IPAddress.Parse(address)));
     }
 

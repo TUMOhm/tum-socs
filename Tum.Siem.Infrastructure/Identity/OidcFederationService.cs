@@ -1364,7 +1364,7 @@ public sealed class OidcFederationService : IOidcFederationService
         return _httpClientFactory!.CreateClient(HttpClientName);
     }
 
-    private PersistedFederationConfig BuildValidatedConfig(
+    private static PersistedFederationConfig BuildValidatedConfig(
         UpdateExternalOidcConfigRequest request,
         PersistedFederationConfig existing,
         DateTimeOffset? updatedAtUtc)

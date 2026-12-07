@@ -160,7 +160,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public void RegisterRule(SigmaRule rule)
         {
-            if (rule == null) throw new ArgumentNullException(nameof(rule));
+            ArgumentNullException.ThrowIfNull(rule);
 
             if (rule.Correlation != null)
             {
@@ -257,7 +257,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public void RegisterRules(IEnumerable<SigmaRule> rules)
         {
-            if (rules == null) throw new ArgumentNullException(nameof(rules));
+            ArgumentNullException.ThrowIfNull(rules);
             foreach (var rule in rules)
             {
                 RegisterRule(rule);
@@ -731,7 +731,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return Expression.Property(entryParam, prop);
         }
 
-        private static Expression? BuildFieldComparison(Expression propExpr, string value, SigmaModifiers modifiers, bool normalized, out string? error)
+        private static BinaryExpression? BuildFieldComparison(Expression propExpr, string value, SigmaModifiers modifiers, bool normalized, out string? error)
         {
             error = null;
             var comparisonConst = Expression.Constant(StringComparison.OrdinalIgnoreCase);

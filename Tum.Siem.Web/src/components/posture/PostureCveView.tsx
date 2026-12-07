@@ -380,7 +380,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
           </div>
 
           <div className="dispatch-surface border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
-            <div role="region" aria-label="Fleet posture summary table" tabIndex={0} className="overflow-x-auto">
+            <div role="region" aria-label="Fleet posture summary table" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[var(--bg-well)] border-b border-[var(--border-hairline)] text-[var(--ink-muted)]">
@@ -673,7 +673,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             <div className="px-4 py-3 border-b border-[var(--border-hairline)] text-xs font-semibold text-[var(--ink-primary)]">
               {lang === 'th' ? 'สถานะการสแกนรายเครื่อง (Enrolled Agents)' : 'Enrolled Endpoint CVE Coverage'}
             </div>
-            <div role="region" aria-label="Fleet CVE findings table" tabIndex={0} className="overflow-x-auto">
+            <div role="region" aria-label="Fleet CVE findings table" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>
@@ -747,7 +747,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   ? `รายการช่องโหว่ที่พบทั้งหมดในฝูงเครื่อง (${fleetCve.findings.length})`
                   : `All Fleet CVE Findings (${fleetCve.findings.length})`}
               </div>
-              <div role="region" aria-label="SCA package vulnerabilities table" tabIndex={0} className="overflow-x-auto">
+              <div role="region" aria-label="SCA package vulnerabilities table" className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                     <tr>

@@ -44,10 +44,10 @@ public sealed class ContainmentApprovalTests : IAsyncLifetime
     private sealed class StubAnalyzer : IAiThreatAnalyzerService
     {
         public AiThreatAnalysisResponse Response { get; set; } = new();
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
             => Task.FromResult(Response);
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

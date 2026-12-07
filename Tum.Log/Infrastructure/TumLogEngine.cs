@@ -66,10 +66,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <inheritdoc />
         public async Task<TumLogEntry> LogAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
-            if (entry == null)
-            {
-                throw new ArgumentNullException(nameof(entry));
-            }
+            ArgumentNullException.ThrowIfNull(entry);
 
             Prepare(entry);
             return await DispatchPreparedAsync(entry, cancellationToken).ConfigureAwait(false);
@@ -90,10 +87,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// </remarks>
         public IReadOnlyList<Task<TumLogEntry>> LogMany(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
         {
-            if (entries == null)
-            {
-                throw new ArgumentNullException(nameof(entries));
-            }
+            ArgumentNullException.ThrowIfNull(entries);
 
             var failures = new Exception?[entries.Count];
             void PrepareAt(int i)

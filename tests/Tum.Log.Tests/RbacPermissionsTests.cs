@@ -46,6 +46,10 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class RbacPermissionsTests
 {
+    private static readonly string[] NormalizeInputPermissions = ["SETTINGS:MANAGE", "radar:read", "radar:read"];
+    private static readonly string[] UnknownActionPermissions = ["unknown:action"];
+    private static readonly string[] AnalystMember = ["analyst"];
+    private static readonly string[] AdminMember = ["admin"];
     private sealed class InMemoryUsersControlPlaneHarness : IControlPlaneStore
     {
         private readonly Dictionary<string, ControlPlaneUserRecord> _users = new(StringComparer.OrdinalIgnoreCase);
@@ -304,7 +308,7 @@ public sealed class RbacPermissionsTests
         Assert.Equal(expectedAuditor, SiemPermissions.RoleTemplates[AdminUserRoles.ComplianceAuditor]);
 
         Assert.True(SiemPermissions.TryNormalizePermissions(
-            new[] { "SETTINGS:MANAGE", "radar:read", "radar:read" },
+            NormalizeInputPermissions,
             out var normalized,
             out var invalid));
         Assert.Empty(invalid);
@@ -593,7 +597,7 @@ public sealed class RbacPermissionsTests
                 // 3. Updating a user with an invalid permission code fails closed with 400 Bad Request
                 var invalidUpdateResp = await client.PutAsJsonAsync("/api/users/auditor", new UpdateUserRequest
                 {
-                    Permissions = new[] { "unknown:action" }
+                    Permissions = UnknownActionPermissions
                 });
                 Assert.Equal(HttpStatusCode.BadRequest, invalidUpdateResp.StatusCode);
 
@@ -691,7 +695,7 @@ public sealed class RbacPermissionsTests
                     Name = "SOC Tier-2 Audit",
                     Description = "Extended audit and deployment view for tier-2 responders",
                     Permissions = new[] { SiemPermissions.AuditRead, SiemPermissions.DeploymentRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
                 var created = await createResp.Content.ReadFromJsonAsync<PermissionGroupDto>();
@@ -712,7 +716,7 @@ public sealed class RbacPermissionsTests
                     Name = "SOC Tier-2 Audit Updated",
                     Description = "Auditing + System read-only view",
                     Permissions = new[] { SiemPermissions.AuditRead, SiemPermissions.SettingsRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
 
@@ -746,7 +750,7 @@ public sealed class RbacPermissionsTests
                 {
                     Name = "User Directory ReadOnly",
                     Permissions = new[] { SiemPermissions.UsersRead },
-                    MemberUsernames = new[] { "analyst" }
+                    MemberUsernames = AnalystMember
                 });
                 Assert.Equal(HttpStatusCode.Created, userReadGroup.StatusCode);
                 var readGrpDto = await userReadGroup.Content.ReadFromJsonAsync<PermissionGroupDto>();
@@ -847,7 +851,7 @@ public sealed class RbacPermissionsTests
                 GroupId = "mgr-group",
                 Name = "Managers Group",
                 Permissions = new[] { SiemPermissions.UsersManage, SiemPermissions.GroupsManage, SiemPermissions.UsersRead },
-                MemberUsernames = new[] { "admin" }
+                MemberUsernames = AdminMember
             }, "admin");
             Assert.Null(mgrGrpErr);
 
@@ -905,7 +909,7 @@ public sealed class RbacPermissionsTests
                     name = "BOM Audit",
                     description = "Loaded from UTF-8 BOM JSON",
                     permissions = new[] { SiemPermissions.AuditRead },
-                    memberUsernames = new[] { "analyst" },
+                    memberUsernames = AnalystMember,
                     createdAtUtc = DateTimeOffset.UtcNow,
                     updatedAtUtc = DateTimeOffset.UtcNow
                 }
@@ -937,7 +941,7 @@ public sealed class RbacPermissionsTests
                 GroupId = "ops-group",
                 Name = "Ops Group",
                 Permissions = new[] { SiemPermissions.AlertsRead },
-                MemberUsernames = new[] { "analyst" }
+                MemberUsernames = AnalystMember
             }, "admin");
             Assert.Null(grpErr);
 
@@ -976,7 +980,7 @@ public sealed class RbacPermissionsTests
             GroupId = "super-group",
             Name = "Super Group",
             Permissions = new[] { SiemPermissions.SettingsManage },
-            MemberUsernames = new[] { "admin" }
+            MemberUsernames = AdminMember
         }, "admin");
         Assert.Null(adminGrpErr);
 
@@ -1001,7 +1005,7 @@ public sealed class RbacPermissionsTests
             GroupId = "non-admin-grp-with-admin",
             Name = "Non Admin Grp With Admin",
             Permissions = new[] { SiemPermissions.LogsRead },
-            MemberUsernames = new[] { "admin" }
+            MemberUsernames = AdminMember
         }, "delegated");
         Assert.Contains("Privilege escalation blocked", adminMemberGrpErr!, StringComparison.OrdinalIgnoreCase);
 

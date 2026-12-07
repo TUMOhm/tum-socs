@@ -141,6 +141,7 @@ namespace Tum.Trust.Security.Tests
 
     public class ClickHouseLogQueryStoreTests
     {
+        private static readonly string[] ExpectedOrderedLogIds = ["a1", "a0"];
         private const string RowsBody =
             "{\"log_id\":\"a1\",\"timestamp\":\"2026-11-28 10:15:30.123\",\"event_name\":\"AUTH.FAIL\",\"category\":\"SecurityThreat\",\"severity\":\"Critical\",\"application_name\":\"sshd\",\"environment\":\"Production\",\"user_id\":\"root\",\"client_ip\":\"203.0.113.9\",\"request_path\":null,\"http_method\":null,\"status_code\":null,\"execution_duration_ms\":0,\"payload_sanitized\":\"Failed password for root\",\"pii_redacted_count\":0,\"tamper_proof_hash\":\"h1\",\"previous_entry_hash\":\"h0\",\"merkle_root\":\"m1\",\"correlation_id\":\"c1\",\"standard_action\":\"AUTH.FAIL\",\"defense_mode\":\"AuditOnly\",\"compliance_flags\":0}\n" +
             "{\"log_id\":\"a0\",\"timestamp\":\"2026-11-28 10:15:29.000\",\"event_name\":\"AUTH.FAIL\",\"category\":\"SecurityThreat\",\"severity\":\"Warning\",\"application_name\":\"nginx\",\"environment\":\"Production\",\"user_id\":null,\"client_ip\":\"198.51.100.4\",\"request_path\":\"/login\",\"http_method\":\"POST\",\"status_code\":401,\"execution_duration_ms\":1.5,\"payload_sanitized\":\"POST /login 401\",\"pii_redacted_count\":0,\"tamper_proof_hash\":\"h0\",\"previous_entry_hash\":\"g\",\"merkle_root\":\"m0\",\"correlation_id\":\"c0\",\"standard_action\":\"HTTP.REQUEST\",\"defense_mode\":\"AuditOnly\",\"compliance_flags\":0}\n";
@@ -199,7 +200,7 @@ namespace Tum.Trust.Security.Tests
             Assert.Equal(LogQueryBackends.ClickHouse, result.Backend);
             Assert.Equal(2, result.TotalMatched);
             Assert.Equal(1234L, result.TotalScanned);
-            Assert.Equal(new[] { "a1", "a0" }, result.Items.Select(i => i.LogId));
+            Assert.Equal(ExpectedOrderedLogIds, result.Items.Select(i => i.LogId));
 
             var first = result.Items[0];
             Assert.Equal(new DateTimeOffset(2026, 11, 28, 10, 15, 30, 123, TimeSpan.Zero), first.TimestampUtc);
@@ -396,7 +397,7 @@ namespace Tum.Trust.Security.Tests
             var results = await Task.WhenAll(queries);
 
             Assert.Equal(2, handler.Requests);   // one count + one page, not 20 of each
-            Assert.All(results, r => Assert.Equal(new[] { "a1", "a0" }, r.Items.Select(i => i.LogId)));
+            Assert.All(results, r => Assert.Equal(ExpectedOrderedLogIds, r.Items.Select(i => i.LogId)));
 
             // Each caller gets its own copy: changing one (as the replication-tail merge does) leaves the others alone.
             results[0].Items.Clear();

@@ -380,7 +380,7 @@ public sealed class SystemInventoryCollector
     }
 
     [SupportedOSPlatform("windows")]
-    private static IReadOnlyList<AgentPackageItem> CollectWindowsPackages(List<string> warnings)
+    private static List<AgentPackageItem> CollectWindowsPackages(List<string> warnings)
     {
         var collected = new Dictionary<string, AgentPackageItem>(StringComparer.OrdinalIgnoreCase);
 

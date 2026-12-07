@@ -38,6 +38,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             if (Directory.Exists(Dir))
             {
                 try { Directory.Delete(Dir, true); } catch { }
@@ -191,7 +192,7 @@ namespace Tum.Trust.Security.Tests
         public async Task Verify_Snapshot_Head_Belongs_To_The_Verified_Ledger()
         {
             var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = Dir });
-            ITamperProofLogStorage storage = chain;
+            TamperProofLogChain storage = chain;
 
             var genesis = await storage.VerifyChainWithRecentEntriesAsync(500);
             Assert.True(genesis.ChainIntact);
@@ -258,6 +259,15 @@ namespace Tum.Trust.Security.Tests
 
     public class LedgerFileReaderTests : LedgerDirectoryFixture
     {
+        private static readonly string[] ExpectedFirstBatch = ["a1", "a2", "b1"];
+        private static readonly string[] ExpectedSecondBatch = ["b2", "b3"];
+        private static readonly string[] ExpectedSingleA1 = ["a1"];
+        private static readonly string[] ExpectedSingleA2 = ["a2"];
+        private static readonly string[] ExpectedA1B1 = ["a1", "b1"];
+        private static readonly string[] ExpectedSingleC1 = ["c1"];
+        private static readonly string[] ExpectedPurgedNew = ["new1", "new2", "new3"];
+        private static readonly string[] ExpectedSingleA3 = ["a3"];
+        private static readonly string[] ExpectedA1A2 = ["a1", "a2"];
         [Fact]
         public async Task Reads_Across_Files_In_Order_Honors_Max_And_Resumes()
         {
@@ -266,10 +276,10 @@ namespace Tum.Trust.Security.Tests
             var reader = new LedgerFileReader(Dir);
 
             var first = await reader.ReadAsync(null, 3);
-            Assert.Equal(new[] { "a1", "a2", "b1" }, first.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedFirstBatch, first.Entries.Select(e => e.LogId));
 
             var second = await reader.ReadAsync(first.Next, 10);
-            Assert.Equal(new[] { "b2", "b3" }, second.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSecondBatch, second.Entries.Select(e => e.LogId));
 
             var caughtUp = await reader.ReadAsync(second.Next, 10);
             Assert.Empty(caughtUp.Entries);
@@ -285,11 +295,11 @@ namespace Tum.Trust.Security.Tests
             var reader = new LedgerFileReader(Dir);
 
             var partial = await reader.ReadAsync(null, 10);
-            Assert.Equal(new[] { "a1" }, partial.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSingleA1, partial.Entries.Select(e => e.LogId));
 
-            AppendRaw("20261101", full.Substring(20) + "\n");
+            AppendRaw("20261101", string.Concat(full.AsSpan(20), "\n"));
             var completed = await reader.ReadAsync(partial.Next, 10);
-            Assert.Equal(new[] { "a2" }, completed.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSingleA2, completed.Entries.Select(e => e.LogId));
         }
 
         [Fact]
@@ -300,7 +310,7 @@ namespace Tum.Trust.Security.Tests
             WriteLedger("20261102", "b1");
 
             var result = await new LedgerFileReader(Dir).ReadAsync(null, 10);
-            Assert.Equal(new[] { "a1", "b1" }, result.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedA1B1, result.Entries.Select(e => e.LogId));
             Assert.Equal("tumlog_20261102.jsonl", result.Next!.FileName);
         }
 
@@ -311,10 +321,10 @@ namespace Tum.Trust.Security.Tests
             var reader = new LedgerFileReader(Dir);
 
             var afterDeletedFile = await reader.ReadAsync(new LedgerPosition("tumlog_20261101.jsonl", 999), 10);
-            Assert.Equal(new[] { "c1" }, afterDeletedFile.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSingleC1, afterDeletedFile.Entries.Select(e => e.LogId));
 
             var recreated = await reader.ReadAsync(new LedgerPosition("tumlog_20261103.jsonl", 1_000_000), 10);
-            Assert.Equal(new[] { "c1" }, recreated.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSingleC1, recreated.Entries.Select(e => e.LogId));
         }
 
         [Fact]
@@ -331,7 +341,7 @@ namespace Tum.Trust.Security.Tests
             Assert.True(new FileInfo(Path.Combine(Dir, "tumlog_20261101.jsonl")).Length >= checkpoint.Offset);
 
             var afterPurge = await reader.ReadAsync(checkpoint, 10);
-            Assert.Equal(new[] { "new1", "new2", "new3" }, afterPurge.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedPurgedNew, afterPurge.Entries.Select(e => e.LogId));
         }
 
         [Fact]
@@ -343,7 +353,7 @@ namespace Tum.Trust.Security.Tests
 
             WriteLedger("20261101", "a3");
             var grown = await reader.ReadAsync(checkpoint, 10);
-            Assert.Equal(new[] { "a3" }, grown.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedSingleA3, grown.Entries.Select(e => e.LogId));
             Assert.Equal(checkpoint.Fingerprint, grown.Next!.Fingerprint);
         }
 
@@ -355,13 +365,16 @@ namespace Tum.Trust.Security.Tests
             WriteLedger("20261101", "a2");
 
             var result = await new LedgerFileReader(Dir).ReadAsync(null, 10);
-            Assert.Equal(new[] { "a1", "a2" }, result.Entries.Select(e => e.LogId));
+            Assert.Equal(ExpectedA1A2, result.Entries.Select(e => e.LogId));
             Assert.Equal(1, result.SkippedLines);
         }
     }
 
     public class ColumnarLedgerReplicatorTests : LedgerDirectoryFixture
     {
+        private static readonly string[] ExpectedFourEntries = ["a1", "a2", "a3", "a4"];
+        private static readonly string[] ExpectedTwoEntries = ["a1", "a2"];
+        private static readonly string[] ExpectedEarlyEntries = ["early1", "early2"];
         private ColumnarLedgerReplicator Create(FakeSink sink, int batchSize = 2)
             => new(sink, new LedgerFileReader(Dir), CheckpointPath, batchSize);
 
@@ -380,7 +393,7 @@ namespace Tum.Trust.Security.Tests
             var restarted = Create(sink);
             Assert.Equal(1, await restarted.ReplicateBatchAsync());
 
-            Assert.Equal(new[] { "a1", "a2", "a3", "a4" }, sink.Written.Select(e => e.LogId));
+            Assert.Equal(ExpectedFourEntries, sink.Written.Select(e => e.LogId));
             Assert.Equal(2, sink.InitializeCalls); // once per replicator instance, not per batch
         }
 
@@ -395,7 +408,7 @@ namespace Tum.Trust.Security.Tests
             Assert.Null(replicator.Checkpoint);
 
             Assert.Equal(2, await replicator.ReplicateBatchAsync());
-            Assert.Equal(new[] { "a1", "a2" }, sink.Written.Select(e => e.LogId));
+            Assert.Equal(ExpectedTwoEntries, sink.Written.Select(e => e.LogId));
         }
 
         [Fact]
@@ -408,7 +421,7 @@ namespace Tum.Trust.Security.Tests
             await Assert.ThrowsAsync<HttpRequestException>(() => replicator.ReplicateBatchAsync());
             await Assert.ThrowsAsync<HttpRequestException>(() => replicator.ReplicateBatchAsync());
             Assert.Equal(2, await replicator.ReplicateBatchAsync());
-            Assert.Equal(new[] { "early1", "early2" }, sink.Written.Select(e => e.LogId));
+            Assert.Equal(ExpectedEarlyEntries, sink.Written.Select(e => e.LogId));
         }
 
         [Fact]
@@ -519,7 +532,7 @@ namespace Tum.Trust.Security.Tests
             var restarted = Create(sink, batchSize: 10);
             Assert.Null(restarted.Checkpoint);
             Assert.Equal(2, await restarted.ReplicateBatchAsync());
-            Assert.Equal(new[] { "a1", "a2" }, sink.Written.Select(e => e.LogId));
+            Assert.Equal(ExpectedTwoEntries, sink.Written.Select(e => e.LogId));
             Assert.False(File.Exists(CheckpointPath + ".reset-pending"));
         }
 

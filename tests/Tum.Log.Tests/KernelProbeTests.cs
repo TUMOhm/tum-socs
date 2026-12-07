@@ -30,16 +30,18 @@ public sealed class LiveEbpfFactAttribute : FactAttribute
 /// bpftrace >= 0.17 and root/CAP_BPF: set TUM_TEST_EBPF=1 (e.g. in a privileged container, see docs/development/TESTING.md).
 /// </summary>
 [Trait("Category", "KernelEbpf")]
-public sealed class KernelProbeTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed partial class KernelProbeTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [GeneratedRegex(@"\bargs\.")]
+    private static partial Regex ArgsDotRegex();
 
     [Fact]
     public void Probe_Scripts_Use_Arrow_Syntax_For_Tracepoint_Args_And_Define_All_File_Tracepoints()
     {
         // bpftrace 0.17 (Debian 12 Bookworm) types tracepoint `args` as a pointer (`struct _tracepoint_* *`),
         // rejecting dot access (`args.field`). Arrow syntax (`args->field`) compiles on both 0.17 and >= 0.20.
-        Assert.DoesNotMatch(new Regex(@"\bargs\."), KernelProbeScripts.FileScript);
-        Assert.DoesNotMatch(new Regex(@"\bargs\."), KernelProbeScripts.PacketScript);
+        Assert.DoesNotMatch(ArgsDotRegex(), KernelProbeScripts.FileScript);
+        Assert.DoesNotMatch(ArgsDotRegex(), KernelProbeScripts.PacketScript);
 
         Assert.Contains("BEGIN { printf(\"ready\\n\"); }", KernelProbeScripts.FileScript, StringComparison.Ordinal);
         Assert.Contains("BEGIN { printf(\"ready\\n\"); }", KernelProbeScripts.PacketScript, StringComparison.Ordinal);

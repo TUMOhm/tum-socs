@@ -14,7 +14,6 @@ using Tum.Trust.Security.Infrastructure.Logging;
 using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Application.Ports.Audit;
 using Tum.Siem.Application.Ports.Endpoint;
-using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Authorization;

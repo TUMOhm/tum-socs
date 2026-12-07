@@ -144,6 +144,8 @@ public sealed class AgentOptions
         }
     }
 
+    private static readonly char[] PathSeparators = [';', ','];
+
     public static List<string> SplitPathList(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
@@ -152,7 +154,7 @@ public sealed class AgentOptions
         }
 
         return raw
-            .Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(p => !string.IsNullOrWhiteSpace(p))
             .Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal)
             .ToList();

@@ -24,6 +24,7 @@ namespace Tum.Trust.Security.Tests
             {
                 try { Directory.Delete(_dir, true); } catch { }
             }
+            GC.SuppressFinalize(this);
         }
 
         /// <summary>Pauses one ledger read of a verify (by default the first) until the test releases it.</summary>

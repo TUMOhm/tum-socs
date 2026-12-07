@@ -25,8 +25,13 @@ public interface IAiThreatAnalyzerService
     /// <param name="actor">Authenticated operator recorded as the change author.</param>
     Task<AiProviderConfigResponse> UpdateConfigAsync(
         UpdateAiProviderConfigRequest request,
-        CancellationToken cancellationToken = default,
-        string? actor = null);
+        CancellationToken cancellationToken)
+        => UpdateConfigAsync(request, null, cancellationToken);
+
+    Task<AiProviderConfigResponse> UpdateConfigAsync(
+        UpdateAiProviderConfigRequest request,
+        string? actor = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Performs a live connectivity check against the submitted draft configuration or saved configuration.
@@ -42,8 +47,13 @@ public interface IAiThreatAnalyzerService
     /// <param name="actor">Authenticated operator recorded in the analysis history.</param>
     Task<AiThreatAnalysisResponse> AnalyzeAsync(
         AnalyzeAttackRequest request,
-        CancellationToken cancellationToken = default,
-        string? actor = null);
+        CancellationToken cancellationToken)
+        => AnalyzeAsync(request, null, cancellationToken);
+
+    Task<AiThreatAnalysisResponse> AnalyzeAsync(
+        AnalyzeAttackRequest request,
+        string? actor = null,
+        CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Asks the configured model to turn an analyst's hunt question into event-query DSL, answered as JSON

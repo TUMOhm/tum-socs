@@ -11,7 +11,7 @@ using Tum.Siem.Domain.Entities.Operations;
 
 namespace Tum.Siem.Infrastructure.Operations;
 
-public sealed class HostTelemetryService : IHostTelemetryService
+public sealed partial class HostTelemetryService : IHostTelemetryService
 {
     private readonly Dictionary<string, HostNodeMetrics> _nodes = new();
     private readonly object _lock = new();
@@ -342,7 +342,7 @@ public sealed class HostTelemetryService : IHostTelemetryService
         public ulong ullAvailExtendedVirtual;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
+    private static partial bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX lpBuffer);
 }

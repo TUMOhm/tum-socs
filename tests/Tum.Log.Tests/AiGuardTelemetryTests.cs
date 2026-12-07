@@ -129,9 +129,14 @@ public sealed class AiGuardTelemetryTests : IAsyncLifetime
         Assert.True((await response.Content.ReadFromJsonAsync<IngestLogResponse>())!.SigmaMatchesCount >= 1);
     }
 
+    public static TheoryData<string[], bool> SignalLabelCases { get; } = new()
+    {
+        { ["safety-bypass-custom"], false },                     // longer label sharing a prefix
+        { ["custom-label", "persona-jailbreak"], true },        // an SDK label among several
+    };
+
     [Theory]
-    [InlineData(new[] { "safety-bypass-custom" }, false)]                     // longer label sharing a prefix
-    [InlineData(new[] { "custom-label", "persona-jailbreak" }, true)]        // an SDK label among several
+    [MemberData(nameof(SignalLabelCases))]
     public async Task The_Rule_Matches_Whole_Signal_Labels_Only(string[] signals, bool fires)
     {
         var response = await _client!.PostAsJsonAsync("/api/ai-guard/events", new AiGuardEventDto

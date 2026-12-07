@@ -75,7 +75,7 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         }
 
         /// <summary>Rule IDs of the last ingestion-time verdict for the entry, or null if it was never evaluated.</summary>
-        public IReadOnlyList<string>? RulesFor(Func<TumLogEntry, bool> pick)
+        public List<string>? RulesFor(Func<TumLogEntry, bool> pick)
             => _verdicts.LastOrDefault(v => pick(v.Entry)).Matches?.Select(m => m.RuleId).ToList();
     }
 

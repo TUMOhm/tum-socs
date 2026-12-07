@@ -147,13 +147,17 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       aria-modal="true"
       aria-label={isTh ? 'ค้นหาคำสั่งและหน้าจอ (Ctrl+K)' : 'Command Palette'}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-[var(--overlay-scrim)]"
-      onClick={handleClose}
+      onKeyDown={handleKeyDown}
     >
+      <button
+        type="button"
+        aria-label={isTh ? 'ปิด' : 'Close'}
+        tabIndex={-1}
+        className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
+        onClick={handleClose}
+      />
       <div
-        role="presentation"
-        className="w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[4px] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={handleKeyDown}
+        className="relative w-full max-w-lg bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[4px] shadow-2xl overflow-hidden"
       >
         <div className="flex items-center gap-2.5 px-3.5 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-well)]">
           <Search className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />

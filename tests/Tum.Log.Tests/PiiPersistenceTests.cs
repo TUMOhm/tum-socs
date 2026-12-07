@@ -31,6 +31,7 @@ namespace Tum.Trust.Security.Tests
             {
                 try { Directory.Delete(_dir, true); } catch { }
             }
+            GC.SuppressFinalize(this);
         }
 
         private (TumLogEngine Engine, TamperProofLogChain Storage) CreateEngine()

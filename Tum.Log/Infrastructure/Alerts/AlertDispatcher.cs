@@ -64,7 +64,7 @@ namespace Tum.Trust.Security.Infrastructure.Alerts
         /// <inheritdoc />
         public void RegisterChannel(AlertChannelConfig channel)
         {
-            if (channel == null) throw new ArgumentNullException(nameof(channel));
+            ArgumentNullException.ThrowIfNull(channel);
             lock (_lock)
             {
                 _channels.Add(channel);
@@ -74,7 +74,7 @@ namespace Tum.Trust.Security.Infrastructure.Alerts
         /// <inheritdoc />
         public async Task<int> DispatchAlertAsync(AlertNotification alert, CancellationToken cancellationToken = default)
         {
-            if (alert == null) throw new ArgumentNullException(nameof(alert));
+            ArgumentNullException.ThrowIfNull(alert);
 
             List<AlertChannelConfig> activeChannels;
             lock (_lock)
@@ -269,6 +269,7 @@ namespace Tum.Trust.Security.Infrastructure.Alerts
         public ValueTask DisposeAsync()
         {
             Dispose();
+            GC.SuppressFinalize(this);
             return ValueTask.CompletedTask;
         }
     }

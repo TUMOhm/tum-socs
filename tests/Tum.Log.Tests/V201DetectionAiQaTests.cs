@@ -56,8 +56,12 @@ namespace Tum.Trust.Security.Tests;
 /// v2.0.1 Epic 2 QA suite covering Detection, Sigma Temporal Correlation, BYOM AI Security,
 /// Autonomous Hunt, Dynamic/Identity Risk, KEV, Canary Tokens, Containment, SOAR, and OT/ICS.
 /// </summary>
-public sealed class V201DetectionAiQaTests
+public sealed partial class V201DetectionAiQaTests
 {
+    private static readonly string[] ExpectedT1021MitreTechniques = ["T1021"];
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\bip_[0-9a-f]{12}\b")]
+    private static partial System.Text.RegularExpressions.Regex PseudonymIpPattern();
     private static readonly DateTimeOffset T0 = new(2026, 12, 6, 10, 0, 0, TimeSpan.Zero);
 
     private static WebApplicationBuilder CreateIsolatedWebAppBuilder(Dictionary<string, string?> config)
@@ -772,7 +776,7 @@ public sealed class V201DetectionAiQaTests
             var handler = new CapturingHttpMessageHandler((_, body) =>
             {
                 // Extract the pseudonym token ip_<12hex> sent to the upstream LLM and echo it back.
-                var match = System.Text.RegularExpressions.Regex.Match(body, @"\bip_[0-9a-f]{12}\b");
+                var match = PseudonymIpPattern().Match(body);
                 capturedToken = match.Success ? match.Value : "UNKNOWN";
                 string json = JsonSerializer.Serialize(new
                 {
@@ -780,7 +784,7 @@ public sealed class V201DetectionAiQaTests
                     attackClassification = "LateralMovement",
                     severityAssessment = "High",
                     confidence = "High",
-                    mitreTechniques = new[] { "T1021" },
+                    mitreTechniques = ExpectedT1021MitreTechniques,
                     indicatorsOfCompromise = new[] { capturedToken },
                     recommendedActions = new[] { $"Block {capturedToken}" }
                 });
@@ -828,7 +832,7 @@ public sealed class V201DetectionAiQaTests
 
     private sealed class EvalStubAnalyzer(bool validJson) : IAiThreatAnalyzerService
     {
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
         {
             if (!validJson)
             {
@@ -855,7 +859,7 @@ public sealed class V201DetectionAiQaTests
         }
 
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

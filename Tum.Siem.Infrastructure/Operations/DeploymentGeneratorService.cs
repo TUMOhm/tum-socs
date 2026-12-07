@@ -55,17 +55,17 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
 
         if (config.HttpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.HttpPort), "HttpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.HttpPort, "HttpPort must be between 1 and 65535.");
         }
 
         if (config.SyslogUdpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.SyslogUdpPort), "SyslogUdpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.SyslogUdpPort, "SyslogUdpPort must be between 1 and 65535.");
         }
 
         if (config.SyslogTcpPort is < 1 or > 65535)
         {
-            throw new ArgumentOutOfRangeException(nameof(config.SyslogTcpPort), "SyslogTcpPort must be between 1 and 65535.");
+            throw new ArgumentOutOfRangeException(nameof(config), config.SyslogTcpPort, "SyslogTcpPort must be between 1 and 65535.");
         }
     }
 
