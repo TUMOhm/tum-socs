@@ -343,13 +343,24 @@ public class AgentNativeReadersTests
             MaxRetryAttempts = 0,
             HttpTimeoutSeconds = 1,
         };
-        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
-        var tailer = new LogFileTailer([]);
-        var winReader = new WindowsEventLogReader([]);
-        var jnlReader = new SystemdJournaldReader([]);
-        using var client = new SiemServerClient(opts);
+        string tempDir = Path.Combine(Path.GetTempPath(), "tum_flush_test_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string logFile = Path.Combine(tempDir, "app.log");
+        File.WriteAllText(logFile, "2026-12-07T12:00:00Z INFO test event\n");
+        try
+        {
+            using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+            var tailer = new LogFileTailer([logFile]);
+            var winReader = new WindowsEventLogReader([]);
+            var jnlReader = new SystemdJournaldReader([]);
+            using var client = new SiemServerClient(opts);
 
-        await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
-            fim, tailer, winReader, jnlReader, client, opts, CancellationToken.None);
+            await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+                fim, tailer, winReader, jnlReader, client, opts, CancellationToken.None);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
     }
 }
