@@ -12,7 +12,7 @@ namespace Tum.Siem.Infrastructure.Operations;
 
 public sealed class InfraOrchestratorService : IInfraOrchestratorService
 {
-    private static readonly IReadOnlySet<string> AllowlistedDiagnostics = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> AllowlistedDiagnostics = new(StringComparer.OrdinalIgnoreCase)
     {
         "uptime",
         "disk-usage",

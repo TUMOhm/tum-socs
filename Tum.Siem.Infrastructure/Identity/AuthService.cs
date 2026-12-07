@@ -848,7 +848,7 @@ public sealed class AuthService : IAuthService, IDisposable
         return records;
     }
 
-    private string Fingerprint(UserRecord user) => AotJson.Serialize(ToPersisted(user), RegistryJsonOptions);
+    private static string Fingerprint(UserRecord user) => AotJson.Serialize(ToPersisted(user), RegistryJsonOptions);
 
     private void RememberSyncedUsersLocked(IEnumerable<UserRecord> users)
     {

@@ -516,10 +516,18 @@ public sealed class WebAuditService : IWebAuditService
                     }
                 }
 
-                _logger.LogError(ex, restored
-                    ? "Failed writing {Count} web audit records to '{Path}'; the file was restored and later records re-chained."
-                    : "Failed writing {Count} web audit records to '{Path}' and could not restore it; audit appends are halted.",
-                    batch.Count, _auditFilePath);
+                if (restored)
+                {
+                    _logger.LogError(ex,
+                        "Failed writing {Count} web audit records to '{Path}'; the file was restored and later records re-chained.",
+                        batch.Count, _auditFilePath);
+                }
+                else
+                {
+                    _logger.LogError(ex,
+                        "Failed writing {Count} web audit records to '{Path}' and could not restore it; audit appends are halted.",
+                        batch.Count, _auditFilePath);
+                }
                 foreach (var (_, _, done) in batch)
                 {
                     done.SetException(ex);

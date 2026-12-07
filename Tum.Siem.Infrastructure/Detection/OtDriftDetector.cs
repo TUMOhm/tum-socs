@@ -105,7 +105,7 @@ public sealed class OtDriftDetector : IOtDriftMonitor, IOtDriftObserver
     private enum OtKind { Write, Setpoint, Door, Sample }
 
     /// <summary>The OT events the engine reads; anything else is not OT telemetry and is passed over.</summary>
-    private static readonly IReadOnlyDictionary<string, OtKind> Kinds = new Dictionary<string, OtKind>(StringComparer.Ordinal)
+    private static readonly Dictionary<string, OtKind> Kinds = new(StringComparer.Ordinal)
     {
         ["OT.COMMAND.WRITE"] = OtKind.Write,
         ["OT.SETPOINT.CHANGE"] = OtKind.Setpoint,

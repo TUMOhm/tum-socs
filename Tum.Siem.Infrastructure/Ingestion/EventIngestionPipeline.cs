@@ -13,7 +13,6 @@ using Tum.Siem.Application.Ports.Detection;
 using Tum.Trust.Security.Core.Models.Risk;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Detection;
-using Tum.Trust.Security.Core.Models.Risk;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Ingestion;

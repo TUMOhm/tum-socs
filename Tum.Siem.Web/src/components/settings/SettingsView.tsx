@@ -1444,12 +1444,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               : `Edit user and permissions for ${editingUser.username}`
           }
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
-          onClick={() => setEditingUser(null)}
         >
+          <button
+            type="button"
+            aria-label={isTh ? 'ปิดหน้าต่าง' : 'Close modal'}
+            tabIndex={-1}
+            className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
+            onClick={() => setEditingUser(null)}
+          />
           <div
-            role="presentation"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
+            className="relative w-full max-w-5xl max-h-[90vh] flex flex-col dispatch-surface border-[var(--border-strong)] overflow-hidden"
           >
             <div className="px-5 py-3.5 bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] flex items-center justify-between gap-3 shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">

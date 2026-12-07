@@ -11,7 +11,6 @@ using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
 
-using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Ingestion;
 
 /// <summary>
@@ -19,6 +18,11 @@ namespace Tum.Siem.Infrastructure.Ingestion;
 /// </summary>
 public sealed class DatasetIngestionService : IDatasetIngestionService
 {
+    private static readonly string[] SshBruteforceMitreTechniques = ["T1110: Brute Force", "T1078: Valid Accounts"];
+    private static readonly string[] WebCveMitreTechniques = ["T1190: Exploit Public App", "T1059: Command Scripting", "T1083: File Discovery"];
+    private static readonly string[] PdpaEcommerceMitreTechniques = ["PDPA Sec 26: PII Sanitization", "ISO 27001 A.12.4"];
+    private static readonly string[] RansomwareCanaryMitreTechniques = ["T1486: Data Encrypted for Impact", "T1003.001: LSASS Memory"];
+
     private readonly IEventIngestionPipeline _pipeline;
     private readonly ITamperProofLogStorage _storage;
     private readonly SiemServerOptions _options;
@@ -48,7 +52,7 @@ public sealed class DatasetIngestionService : IDatasetIngestionService
                 Category = "Credential Access",
                 Source = "Authentic Loghub OpenSSH / SecRepo Telemetry",
                 Description = "ชุด Log จริงจากการสแกนและพยายามเจาะระบบ SSH (Auth Failures, Invalid Users, Tor/Botnet IPs)",
-                MitreTechniques = new[] { "T1110: Brute Force", "T1078: Valid Accounts" },
+                MitreTechniques = SshBruteforceMitreTechniques,
                 RecordCount = GenerateAuthenticEntries("ssh_bruteforce", int.MaxValue).Count
             },
             new()
@@ -58,7 +62,7 @@ public sealed class DatasetIngestionService : IDatasetIngestionService
                 Category = "Initial Access",
                 Source = "CVE Database & Threat Hunter Real-World Feeds",
                 Description = "ชุด Log จริงจากการเจาะช่องโหว่เว็บ: Log4Shell (CVE-2021-44228), Struts OGNL, SQLi UNION SELECT, และ Path Traversal",
-                MitreTechniques = new[] { "T1190: Exploit Public App", "T1059: Command Scripting", "T1083: File Discovery" },
+                MitreTechniques = WebCveMitreTechniques,
                 RecordCount = GenerateAuthenticEntries("web_cve_exploits", int.MaxValue).Count
             },
             new()
@@ -68,7 +72,7 @@ public sealed class DatasetIngestionService : IDatasetIngestionService
                 Category = "Audit & Privacy",
                 Source = "Sovereign Banking & Payment Transactions",
                 Description = "ชุด Log ธุรกรรมการชำระเงินจริงที่มีข้อมูลส่วนบุคคล (เลขบัตรประชาชนไทย 13 หลัก, เลขบัตรเครดิต Visa/Mastercard) เพื่อทดสอบ AI PII Masking",
-                MitreTechniques = new[] { "PDPA Sec 26: PII Sanitization", "ISO 27001 A.12.4" },
+                MitreTechniques = PdpaEcommerceMitreTechniques,
                 RecordCount = GenerateAuthenticEntries("pdpa_ecommerce", int.MaxValue).Count
             },
             new()
@@ -78,7 +82,7 @@ public sealed class DatasetIngestionService : IDatasetIngestionService
                 Category = "Impact",
                 Source = "Advanced Threat Research Lab",
                 Description = "การพยายามแก้ไขไฟล์ Honeypot, คำสั่งลบ Shadow Copies (vssadmin), และการอ่านหน่วยความจำ LSASS ด้วย Mimikatz",
-                MitreTechniques = new[] { "T1486: Data Encrypted for Impact", "T1003.001: LSASS Memory" },
+                MitreTechniques = RansomwareCanaryMitreTechniques,
                 RecordCount = GenerateAuthenticEntries("ransomware_canary", int.MaxValue).Count
             }
         };
@@ -127,7 +131,7 @@ public sealed class DatasetIngestionService : IDatasetIngestionService
         };
     }
 
-    private List<TumLogEntry> GenerateAuthenticEntries(string datasetId, int limit)
+    private static List<TumLogEntry> GenerateAuthenticEntries(string datasetId, int limit)
     {
         var list = new List<TumLogEntry>();
         var now = DateTimeOffset.UtcNow;

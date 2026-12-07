@@ -16,7 +16,7 @@ namespace Tum.Siem.Infrastructure.Audit;
 /// ponytail: software custody; the file is as safe as the host. An HSM / PKCS#11 / KMS custodian implements
 /// IKeyCustody the same way and replaces this registration.
 /// </summary>
-public sealed class SoftwareKeyCustody : IKeyCustody, IDisposable
+public sealed partial class SoftwareKeyCustody : IKeyCustody, IDisposable
 {
     private readonly ECDsa _key;
 
@@ -141,18 +141,18 @@ public sealed class SoftwareKeyCustody : IKeyCustody, IDisposable
         }
         finally
         {
-            PosixClose(fd);
+            _ = PosixClose(fd);
         }
     }
 
-    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
-    private static extern int PosixOpen([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+    [LibraryImport("libc", EntryPoint = "open", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int PosixOpen(string path, int flags);
 
-    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
-    private static extern int PosixFsync(int fd);
+    [LibraryImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static partial int PosixFsync(int fd);
 
-    [DllImport("libc", EntryPoint = "close")]
-    private static extern int PosixClose(int fd);
+    [LibraryImport("libc", EntryPoint = "close")]
+    private static partial int PosixClose(int fd);
 }
 
 /// <summary>Reads the ledger head (verifying the chain) and signs it with the custody key.</summary>

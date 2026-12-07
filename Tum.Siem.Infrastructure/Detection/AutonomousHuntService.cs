@@ -273,7 +273,7 @@ public sealed class AutonomousHuntService : IAutonomousHuntService
         try
         {
             var registered = await _containment.RegisterAsync(analysis, "autonomous-hunt", ct).ConfigureAwait(false);
-            return registered.ContainmentProposals.FirstOrDefault()?.Id;
+            return registered.ContainmentProposals.Count > 0 ? registered.ContainmentProposals[0].Id : null;
         }
         catch
         {
