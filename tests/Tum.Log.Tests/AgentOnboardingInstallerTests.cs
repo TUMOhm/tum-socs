@@ -180,6 +180,25 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
 
         var missing = Assert.IsType<UnauthorizedObjectResult>(controller.GetWindowsInstallScript(null));
         Assert.Equal(StatusCodes.Status401Unauthorized, missing.StatusCode);
+
+        // When behind a TLS-terminating proxy (Request.Scheme == http), PublicBaseUrl supplies the HTTPS origin
+        var proxiedController = new AgentsController(svc, Options.Create(new SiemServerOptions
+        {
+            StorageDirectory = _tempDir,
+            PublicBaseUrl = "https://siem-public.example.org"
+        }))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        proxiedController.HttpContext.Request.Scheme = "http";
+        proxiedController.HttpContext.Request.Host = new HostString("127.0.0.1", 5200);
+        var proxiedCreated = Assert.IsType<CreatedResult>(proxiedController.EnrollAgent(new EnrollAgentRequest
+        {
+            Hostname = "proxied-host-01",
+            OsPlatform = "linux"
+        }));
+        var proxiedEnroll = Assert.IsType<EnrollAgentResponse>(proxiedCreated.Value);
+        Assert.Contains("https://siem-public.example.org/api/agents/install.sh?token=", proxiedEnroll.LinuxInstallCommand);
     }
 
     private AgentFleetService CreateService(ILogger<AgentFleetService> logger, TimeProvider timeProvider)

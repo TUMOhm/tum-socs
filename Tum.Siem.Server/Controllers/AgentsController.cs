@@ -4,8 +4,10 @@
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Operations;
 
 namespace Tum.Siem.Server.Controllers;
@@ -19,10 +21,12 @@ public sealed class AgentsController : ControllerBase
     public const string AgentTokenHeaderName = "X-Agent-Token";
 
     private readonly IAgentFleetService _agentFleet;
+    private readonly SiemServerOptions _siemOptions;
 
-    public AgentsController(IAgentFleetService agentFleet)
+    public AgentsController(IAgentFleetService agentFleet, IOptions<SiemServerOptions>? siemOptions = null)
     {
         _agentFleet = agentFleet ?? throw new ArgumentNullException(nameof(agentFleet));
+        _siemOptions = siemOptions?.Value ?? new SiemServerOptions();
     }
 
     /// <summary>
@@ -60,7 +64,7 @@ public sealed class AgentsController : ControllerBase
             string? baseUrl = Request?.Host.HasValue == true &&
                               string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
                 ? $"{Request.Scheme}://{Request.Host}"
-                : null;
+                : (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) ? _siemOptions.PublicBaseUrl : null);
 
             var enrolled = _agentFleet.EnrollAgent(request, baseUrl);
             return Created($"/api/agents/{enrolled.Agent.AgentId}", enrolled);
