@@ -80,6 +80,7 @@ try {
         Write-Host "`n=== [4/4] Local CodeRabbit Review ===" -ForegroundColor Cyan
         if (Get-Command coderabbit -ErrorAction SilentlyContinue) {
             coderabbit review --agent
+            if ($LASTEXITCODE -ne 0) { throw "coderabbit review --agent failed." }
         } else {
             Write-Host "coderabbit CLI not installed; skipping local AI review." -ForegroundColor Yellow
         }
