@@ -455,7 +455,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         // A tenant's store: its own schema, and every unqualified table name resolves inside it.
         if (schema != null)
         {
-            if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z][a-z0-9_]{0,62}$"))
+            if (!System.Text.RegularExpressions.Regex.IsMatch(schema, "^[a-z][a-z0-9_]{0,62}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))
             {
                 throw new ArgumentException($"Invalid schema name '{schema}'.", nameof(schema));
             }

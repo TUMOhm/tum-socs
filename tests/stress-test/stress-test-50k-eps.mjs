@@ -14,13 +14,24 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
+function sanitizeLogValue(value) {
+  return String(value).replace(/[\r\n\x00-\x1f\x7f]/g, '');
+}
+
+function assertCleanEnvValue(name, raw) {
+  if (/[\r\n\x00-\x1f\x7f]/.test(raw) || raw.length === 0) {
+    throw new Error(`Invalid ${name}: must be non-empty without control characters`);
+  }
+  return raw;
+}
+
 const CONFIG = {
   targetEps: Number.parseInt(process.env.TARGET_EPS || '1000', 10),
   durationSeconds: Number.parseInt(process.env.DURATION_SECONDS || '60', 10),
-  targetHost: process.env.TARGET_HOST || '127.0.0.1',
+  targetHost: assertCleanEnvValue('TARGET_HOST', process.env.TARGET_HOST || '127.0.0.1'),
   targetPort: Number.parseInt(process.env.TARGET_PORT || '5200', 10),
   syslogPort: Number.parseInt(process.env.SYSLOG_PORT || '514', 10),
-  protocol: process.env.TEST_PROTOCOL || 'http-batch', // 'http-batch' | 'udp-syslog'
+  protocol: assertCleanEnvValue('TEST_PROTOCOL', process.env.TEST_PROTOCOL || 'http-batch'), // 'http-batch' | 'udp-syslog'
   batchSize: Number.parseInt(process.env.BATCH_SIZE || '100', 10),
   maxInFlight: Number.parseInt(process.env.MAX_IN_FLIGHT || '256', 10),
   maxErrorRate: Number.parseFloat(process.env.MAX_ERROR_RATE || '0.05'),
@@ -31,8 +42,8 @@ console.log('=================================================================')
 console.log(' TUM-OpenSIEM Load & Stress Test Harness');
 console.log(` Target Throughput : ${CONFIG.targetEps.toLocaleString()} EPS`);
 console.log(` Test Duration     : ${CONFIG.durationSeconds}s (${(CONFIG.durationSeconds / 3600).toFixed(2)}h)`);
-console.log(` Target Endpoint   : ${CONFIG.targetHost}:${CONFIG.protocol === 'udp-syslog' ? CONFIG.syslogPort : CONFIG.targetPort}`);
-console.log(` Protocol          : ${CONFIG.protocol}`);
+console.log(` Target Endpoint   : ${sanitizeLogValue(CONFIG.targetHost)}:${CONFIG.protocol === 'udp-syslog' ? CONFIG.syslogPort : CONFIG.targetPort}`);
+console.log(` Protocol          : ${sanitizeLogValue(CONFIG.protocol)}`);
 console.log(` Batch Size        : ${CONFIG.batchSize}`);
 console.log('=================================================================\n');
 
@@ -222,11 +233,14 @@ async function runLoadLoop() {
     const health = await httpGetJson('/health');
     const status = await sampleTargetStatus();
     if (!health.ok || !status) {
-      console.error(`[ERROR] Server unreachable at http://${CONFIG.targetHost}:${CONFIG.targetPort} (/health or /api/status failed). Aborting without generating a report.`);
+      console.error(`[ERROR] Server unreachable at http://${sanitizeLogValue(CONFIG.targetHost)}:${CONFIG.targetPort} (/health or /api/status failed). Aborting without generating a report.`);
       httpAgent.destroy();
       process.exit(1);
     }
-    console.log(`[PREFLIGHT] Server reachable: ${status.engine || 'TUM-OpenSIEM'} (${status.status || 'OK'}), activeSigmaRules=${status.activeSigmaRules ?? 'N/A'}\n`);
+    const safeEngine = sanitizeLogValue(status.engine || 'TUM-OpenSIEM');
+    const safeStatus = sanitizeLogValue(status.status || 'OK');
+    const safeRules = sanitizeLogValue(status.activeSigmaRules ?? 'N/A');
+    console.log(`[PREFLIGHT] Server reachable: ${safeEngine} (${safeStatus}), activeSigmaRules=${safeRules}\n`);
   }
 
   const startTime = Date.now();

@@ -518,7 +518,7 @@ public sealed class OAuth2OidcTests
                 tokenController.HttpContext.Request.ContentType = "application/x-www-form-urlencoded";
                 tokenController.HttpContext.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(formBody));
 
-                var tokenAction = await tokenController.Token(CancellationToken.None);
+                var tokenAction = await tokenController.Token(cancellationToken: CancellationToken.None);
                 var tokenOk = Assert.IsType<OkObjectResult>(tokenAction);
                 var tokenPayload = Assert.IsType<OAuth2TokenResponse>(tokenOk.Value);
 
@@ -530,7 +530,7 @@ public sealed class OAuth2OidcTests
 
                 // Step 3: GET /oauth2/userinfo with Bearer access_token
                 var userInfoController = CreateOidcController(provider, tokenPayload.AccessToken);
-                var userInfoOk = Assert.IsType<OkObjectResult>(userInfoController.UserInfo());
+                var userInfoOk = Assert.IsType<OkObjectResult>(userInfoController.UserInfo($"Bearer {tokenPayload.AccessToken}"));
                 var userInfo = Assert.IsType<OidcUserInfoResponse>(userInfoOk.Value);
 
                 Assert.Equal("analyst", userInfo.Sub);
@@ -606,7 +606,7 @@ public sealed class OAuth2OidcTests
                 tokenController.HttpContext.Request.ContentType = "application/json";
                 tokenController.HttpContext.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(jsonBody));
 
-                var tokenAction = await tokenController.Token(CancellationToken.None);
+                var tokenAction = await tokenController.Token(cancellationToken: CancellationToken.None);
                 var errorObj = Assert.IsType<ObjectResult>(tokenAction);
                 Assert.Equal(400, errorObj.StatusCode);
                 var err = Assert.IsType<OAuth2ErrorResponse>(errorObj.Value);
@@ -879,7 +879,7 @@ public sealed class OAuth2OidcTests
                 // Access token is now rejected by ValidateAccessToken and /oauth2/userinfo
                 Assert.Null(provider.ValidateAccessToken(tokens.AccessToken));
                 var userInfoCtrl = CreateOidcController(provider, tokens.AccessToken);
-                Assert.IsType<UnauthorizedObjectResult>(userInfoCtrl.UserInfo());
+                Assert.IsType<UnauthorizedObjectResult>(userInfoCtrl.UserInfo($"Bearer {tokens.AccessToken}"));
 
                 // Revoking refresh_token prevents further refresh exchanges
                 Assert.True(provider.RevokeToken(tokens.RefreshToken));

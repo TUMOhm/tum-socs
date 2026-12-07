@@ -79,7 +79,11 @@ public sealed class SoarController : ControllerBase
     [AllowAnonymous]
     [HttpPost("runs/{id}/callback")]
     [RequestSizeLimit(16 * 1024)]
-    public async Task<IActionResult> Callback(string id, CancellationToken cancellationToken)
+    public async Task<IActionResult> Callback(
+        string id,
+        [FromHeader(Name = SoarHeaders.Timestamp)] string? timestamp = null,
+        [FromHeader(Name = SoarHeaders.Signature)] string? signature = null,
+        CancellationToken cancellationToken = default)
     {
         string body;
         using (var reader = new StreamReader(Request.Body, Encoding.UTF8))
@@ -89,8 +93,7 @@ public sealed class SoarController : ControllerBase
 
         try
         {
-            var run = await _soar.RecordCallbackAsync(id,
-                Request.Headers[SoarHeaders.Timestamp].FirstOrDefault(), Request.Headers[SoarHeaders.Signature].FirstOrDefault(), body, cancellationToken);
+            var run = await _soar.RecordCallbackAsync(id, timestamp, signature, body, cancellationToken);
             return Ok(new { runId = run.Id, status = run.Status });   // the run itself stays behind the analyst API
         }
         catch (UnauthorizedAccessException ex)

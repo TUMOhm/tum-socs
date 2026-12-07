@@ -1412,6 +1412,29 @@ public sealed class V201StorageQaTests : IDisposable
         Assert.Equal(new[] { "rotated-1", "rotated-2" }, afterRotate.Select(l => l.Line).ToArray());
     }
 
+    [Fact]
+    public async Task TC_STOR_SecurityHardening_ReplicatorBatchCap_DuckDbTruncate_And_OutboundLeakDetector()
+    {
+        string dir = CreateTempDir("qa_sec_");
+        using var duck = new DuckDbSinkAdapter(new DuckDbSinkOptions { DatabasePath = Path.Combine(dir, "qa_sec.duckdb") });
+        await duck.InitializeAsync();
+        int inserted = await duck.IngestBatchAsync(new[] { MakeEntry("SEC.TRUNCATE.TEST", 1) });
+        Assert.Equal(1, inserted);
+        await duck.TruncateAsync();
+
+        var reader = new LedgerFileReader(dir);
+        var replicator = new ColumnarLedgerReplicator(duck, reader, Path.Combine(dir, "ckpt.json"), batchSize: 500_000);
+        Assert.Equal(ColumnarLedgerReplicator.MaxBatchSize, replicator.BatchSize);
+
+        var detector = new OutboundLeakDetector();
+        var (sanitized, leaks) = detector.InspectAndSanitizeOutbound(
+            "-----BEGIN RSA PRIVATE KEY-----\nABC\n-----END RSA PRIVATE KEY-----\nORA-00942: table or view does not exist\nTraceback (most recent call last):",
+            500);
+        Assert.DoesNotContain("-----BEGIN RSA PRIVATE KEY-----", sanitized, StringComparison.Ordinal);
+        Assert.DoesNotContain("ORA-00942", sanitized, StringComparison.Ordinal);
+        Assert.True(leaks.Count >= 3);
+    }
+
     [Fact(Skip = "Requires Linux kernel with CAP_BPF / bpftrace daemon for live ring-buffer probe.")]
     public Task TC_STOR_EBPF_LiveKernelProbeHost_RequiresLinuxBpftrace()
     {

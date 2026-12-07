@@ -416,6 +416,20 @@ describe('v2.0.1 Web QA unit suite', () => {
       assert.equal(localStorage.getItem(TOKEN_STORAGE_KEY), 'tok-valid');
       assert.equal(localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), 'ref-valid');
 
+      // Rejected replacement refresh/id token must not overwrite or wipe existing refresh token
+      assert.throws(
+        () =>
+          persistOAuth2Session({
+            access_token: 'tok-new',
+            refresh_token: 'bad token with spaces',
+            token_type: 'Bearer',
+            expires_in: 3600,
+          }),
+        /Invalid refresh token/,
+      );
+      assert.equal(localStorage.getItem(TOKEN_STORAGE_KEY), 'tok-valid');
+      assert.equal(localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY), 'ref-valid');
+
       const pkce = await generatePkcePair();
       assert.ok(pkce.codeChallenge.length > 0);
       assert.ok(!pkce.codeChallenge.includes('='));
@@ -429,6 +443,43 @@ describe('v2.0.1 Web QA unit suite', () => {
       const me = await siemApi.getCurrentUser();
       assert.equal(me.username, 'bob');
       assert.ok(localStorage.getItem(USER_STORAGE_KEY)?.includes('bob'));
+
+      // Legacy login path exercises validateStorageToken + persistSanitizedUserProfile
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/oauth2/')) {
+          return new Response(JSON.stringify({ error: 'not_found' }), { status: 404 });
+        }
+        return new Response(
+          JSON.stringify({
+            token: 'legacy-tok-123',
+            user: { username: 'carol', fullName: 'Carol', role: 'Admin', permissions: [] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }) as typeof fetch;
+      const loginRes = await siemApi.login('carol', 'Pass!123');
+      assert.equal(loginRes.authFlow, 'legacy_password');
+      assert.equal(localStorage.getItem(TOKEN_STORAGE_KEY), 'legacy-tok-123');
+      assert.ok(localStorage.getItem(USER_STORAGE_KEY)?.includes('carol'));
+    });
+
+    it('preserves federated usernames including emoji and clears stale profile when session user is absent', () => {
+      persistOAuth2Session({
+        access_token: 'tok-emoji',
+        token_type: 'Bearer',
+        expires_in: 3600,
+        user: { username: 'federated🦊+user@corp.example', fullName: 'Fed User', role: 'Viewer', department: 'SOC' },
+      });
+      const stored = JSON.parse(localStorage.getItem(USER_STORAGE_KEY) || '{}') as { username?: string };
+      assert.equal(stored.username, 'federated🦊+user@corp.example');
+
+      persistOAuth2Session({
+        access_token: 'tok-no-user',
+        token_type: 'Bearer',
+        expires_in: 3600,
+      });
+      assert.equal(localStorage.getItem(USER_STORAGE_KEY), null);
     });
   });
 });

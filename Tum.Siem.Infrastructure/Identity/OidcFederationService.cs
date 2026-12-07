@@ -1228,10 +1228,16 @@ public sealed class OidcFederationService : IOidcFederationService
         HashSet<string> externalRoles = ExtractExternalRoleValues(principal, pending.RoleClaimName);
         string mappedRole = ResolveMappedSiemRole(externalRoles, pending);
 
+        string trimmedFullName = fullName.Trim();
+        if (trimmedFullName.Length > 256)
+        {
+            trimmedFullName = trimmedFullName[..256];
+        }
+
         return new OidcUserIdentity
         {
             Username = username.Trim(),
-            FullName = fullName.Trim(),
+            FullName = trimmedFullName,
             Role = mappedRole,
             Department = department.Trim(),
             Email = email,

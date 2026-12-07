@@ -34,6 +34,7 @@ import random
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -346,6 +347,19 @@ def main() -> int:
     ap.add_argument("--report", type=pathlib.Path)
     args = ap.parse_args()
 
+    raw_base = args.raw_dir.resolve()
+    report_path: pathlib.Path | None = None
+    if args.report:
+        report_path = args.report.resolve()
+        allowed_bases = (
+            pathlib.Path.cwd().resolve(),
+            raw_base,
+            pathlib.Path(args.repo).resolve(),
+            pathlib.Path(tempfile.gettempdir()).resolve(),
+        )
+        if not any(report_path.is_relative_to(base) for base in allowed_bases):
+            raise ValueError(f"--report path {report_path} must reside under cwd, --raw-dir, --repo, or temp directory")
+
     if args.mode == "selftest":
         selftest()
         return 0
@@ -358,8 +372,8 @@ def main() -> int:
     report += ["", *lines, "## Raw evidence (kept outside Git)", "", "| File | SHA-256 | Written (UTC) | Rows |", "| :--- | :--- | :--- | ---: |"]
     report += [f"| `{pathlib.Path(r['file']).name}` | `{r['sha256']}` | {r['written_utc']} | {r['rows']} |" for r in raw]
     text = "\n".join(report) + "\n"
-    if args.report:
-        args.report.write_text(text, encoding="utf-8")
+    if report_path is not None:
+        report_path.write_text(text, encoding="utf-8")
     print(text)
     return 0
 

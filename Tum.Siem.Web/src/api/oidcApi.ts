@@ -145,28 +145,106 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
   return text ? (JSON.parse(text) as T) : ({} as T);
 }
 
+const SAFE_TOKEN_RE = /^[A-Za-z0-9._~+/=:-]{1,8192}$/;
+const SAFE_USERNAME_RE = /^[^\p{Cc}<>]{1,256}$/u;
+const SAFE_PROFILE_FIELD_RE = /^[\p{L}\p{M}\p{N} _.,:@/()[\]+-]{0,256}$/u;
+const SAFE_PROFILE_DISALLOW_RE = /[^\p{L}\p{M}\p{N} _.,:@/()[\]+-]/gu;
+
+function stripControlChars(value: string): string {
+  let out = '';
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += value[i];
+    }
+  }
+  return out;
+}
+
+function sanitizeProfileText(value: unknown, maxLen: number): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const cleaned = stripControlChars(value).replace(SAFE_PROFILE_DISALLOW_RE, '').slice(0, maxLen);
+  return SAFE_PROFILE_FIELD_RE.test(cleaned) ? cleaned : '';
+}
+
+export function validateStorageToken(token: unknown): string | null {
+  if (typeof token !== 'string' || !SAFE_TOKEN_RE.test(token)) {
+    return null;
+  }
+  return token;
+}
+
+export function sanitizeUserProfileForStorage(user: unknown): UserProfile | null {
+  if (!user || typeof user !== 'object') {
+    return null;
+  }
+  const candidate = user as Record<string, unknown>;
+  if (typeof candidate.username !== 'string') {
+    return null;
+  }
+  const username = stripControlChars(candidate.username).trim().slice(0, 256);
+  if (!username || !SAFE_USERNAME_RE.test(username)) {
+    return null;
+  }
+  const sanitized: UserProfile = {
+    username,
+    fullName: sanitizeProfileText(candidate.fullName, 256),
+    role: sanitizeProfileText(candidate.role, 128),
+    department: sanitizeProfileText(candidate.department, 128),
+  };
+  if (Array.isArray(candidate.permissions)) {
+    sanitized.permissions = candidate.permissions
+      .filter((p): p is string => typeof p === 'string')
+      .map((p) => sanitizeProfileText(p, 128))
+      .filter(Boolean);
+  }
+  return sanitized;
+}
+
+export function persistSanitizedUserProfile(user: unknown): UserProfile | null {
+  const safeUser = sanitizeUserProfileForStorage(user);
+  if (safeUser) {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(safeUser));
+  } else {
+    localStorage.removeItem(USER_STORAGE_KEY);
+  }
+  return safeUser;
+}
+
 export function persistOAuth2Session(
   tokenResponse: OAuth2TokenResponse,
   recordInitialActivity = false
 ): void {
-  if (typeof tokenResponse.access_token !== 'string' || !tokenResponse.access_token) {
+  const safeAccessToken = validateStorageToken(tokenResponse.access_token);
+  if (!safeAccessToken) {
     throw new OidcApiError(500, 'Invalid access token in OAuth2 response');
   }
+  const hasRefresh = typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token.length > 0;
+  const safeRefreshToken = hasRefresh ? validateStorageToken(tokenResponse.refresh_token) : null;
+  if (hasRefresh && !safeRefreshToken) {
+    throw new OidcApiError(500, 'Invalid refresh token in OAuth2 response');
+  }
+  const hasIdToken = typeof tokenResponse.id_token === 'string' && tokenResponse.id_token.length > 0;
+  const safeIdToken = hasIdToken ? validateStorageToken(tokenResponse.id_token) : null;
+  if (hasIdToken && !safeIdToken) {
+    throw new OidcApiError(500, 'Invalid ID token in OAuth2 response');
+  }
+
   expiryNotified = false;
-  localStorage.setItem(TOKEN_STORAGE_KEY, tokenResponse.access_token);
-  if (typeof tokenResponse.refresh_token === 'string' && tokenResponse.refresh_token) {
-    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, tokenResponse.refresh_token);
+  localStorage.setItem(TOKEN_STORAGE_KEY, safeAccessToken);
+  if (safeRefreshToken) {
+    localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, safeRefreshToken);
   } else {
     localStorage.removeItem(REFRESH_TOKEN_STORAGE_KEY);
   }
-  if (typeof tokenResponse.id_token === 'string' && tokenResponse.id_token) {
-    localStorage.setItem(ID_TOKEN_STORAGE_KEY, tokenResponse.id_token);
+  if (safeIdToken) {
+    localStorage.setItem(ID_TOKEN_STORAGE_KEY, safeIdToken);
   } else {
     localStorage.removeItem(ID_TOKEN_STORAGE_KEY);
   }
-  if (tokenResponse.user && typeof tokenResponse.user.username === 'string') {
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(tokenResponse.user));
-  }
+  persistSanitizedUserProfile(tokenResponse.user);
   if (recordInitialActivity) {
     try {
       localStorage.setItem(SHARED_ACTIVITY_STORAGE_KEY, String(Date.now()));

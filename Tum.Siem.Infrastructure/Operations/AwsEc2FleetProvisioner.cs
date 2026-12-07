@@ -39,8 +39,8 @@ public sealed class AwsEc2FleetOptions
 public sealed class AwsEc2FleetProvisioner
 {
     public const string FleetTag = "tum:fleet";
-    private static readonly Regex FleetName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
-    private static readonly Regex InstanceTypeFormat = new(@"^[a-z0-9-]{1,16}\.[a-z0-9-]{1,16}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex FleetName = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex InstanceTypeFormat = new(@"^[a-z0-9-]{1,16}\.[a-z0-9-]{1,16}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     /// <summary>
     /// How long an accepted launch/termination is remembered on top of DescribeInstances, which is eventually consistent

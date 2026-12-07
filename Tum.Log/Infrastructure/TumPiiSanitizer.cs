@@ -23,6 +23,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private static readonly Regex DigitRunRegex = new(@"(?<![0-9])[0-9](?:[ .-]?[0-9])*", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex PassportRegex = new(@"\b[A-Z]{1,2}\d{7,8}\b", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex ThaiPhoneRegex = new(@"(?:(?<!\d)0[689](?:[ .-]?\d){8}|(?<!\w)\+66[ .-]?[689](?:[ .-]?\d){8})(?!\d)", RegexOptions.Compiled, RegexTimeout);   // separators anywhere after the 0/+66 prefix digit
+        private static readonly Regex PhoneSeparatorRegex = new(@"[ .+-]", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex EmailRegex = new(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex BearerJwtRegex = new(@"Bearer\s+(eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+)", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex SecretJsonRegex = new(@"(""(?i)(?:password|secret|apiKey|api_key|token|access_token|private_key|pin)""\s*:\s*"")((?:[^""]|""(?!\s*(?:[,}\]]|$)))+)("")", RegexOptions.Compiled, RegexTimeout);
@@ -244,7 +245,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             sanitized = ThaiPhoneRegex.Replace(sanitized, match =>
             {
                 string raw = match.Value;
-                string digits = Regex.Replace(raw, @"[ .+-]", string.Empty);
+                string digits = PhoneSeparatorRegex.Replace(raw, string.Empty);
                 string masked;
                 if (digits.Length >= 10)
                 {

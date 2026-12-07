@@ -32,10 +32,11 @@ import {
   loginWithOAuth2Pkce,
   notifySessionExpired,
   OidcApiError,
+  persistSanitizedUserProfile,
   REFRESH_TOKEN_STORAGE_KEY,
   revokeOAuth2Token,
   TOKEN_STORAGE_KEY,
-  USER_STORAGE_KEY,
+  validateStorageToken,
   WebCryptoUnavailableError,
 } from './oidcApi.ts';
 
@@ -97,8 +98,12 @@ export const siemApi = {
         body: JSON.stringify({ username, password }),
       });
       const data = await handleResponse<LoginResponse>(res);
-      localStorage.setItem(TOKEN_STORAGE_KEY, data.token);
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
+      const safeToken = validateStorageToken(data.token);
+      if (!safeToken) {
+        throw new Error('Invalid token in login response');
+      }
+      localStorage.setItem(TOKEN_STORAGE_KEY, safeToken);
+      persistSanitizedUserProfile(data.user);
       return { ...data, authFlow: 'legacy_password' };
     }
   },
@@ -106,9 +111,7 @@ export const siemApi = {
   async getCurrentUser(): Promise<UserProfile> {
     const res = await authorizedFetch(`${API_BASE}/auth/me`);
     const profile = await handleResponse<UserProfile>(res);
-    if (typeof profile.username === 'string' && profile.username) {
-      localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(profile));
-    }
+    persistSanitizedUserProfile(profile);
     return profile;
   },
 
