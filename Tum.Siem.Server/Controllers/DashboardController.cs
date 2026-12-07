@@ -121,6 +121,11 @@ public sealed class DashboardController : ControllerBase
     [ProducesResponseType(typeof(IReadOnlyList<PersonalViewPresetDto>), StatusCodes.Status200OK)]
     public IActionResult ListPersonalPresets()
     {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
         if (_viewPresets == null)
         {
             return Ok(Array.Empty<PersonalViewPresetDto>());
@@ -137,6 +142,11 @@ public sealed class DashboardController : ControllerBase
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     public IActionResult SavePersonalPreset([FromBody] SavePersonalViewPresetRequest? request)
     {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
         if (_viewPresets == null || request == null)
         {
             return BadRequest(new ProblemDetails
@@ -170,6 +180,11 @@ public sealed class DashboardController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public IActionResult DeletePersonalPreset(string presetId)
     {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
         if (_viewPresets == null)
         {
             return NotFound();
@@ -179,4 +194,8 @@ public sealed class DashboardController : ControllerBase
         string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
         return _viewPresets.DeletePreset(user, tenant, presetId) ? NoContent() : NotFound();
     }
+
+    private bool IsReadOnlyApiKeyCaller() =>
+        User?.HasClaim(BearerAuthenticationDefaults.AuthSourceClaimType, "api_key") == true ||
+        User?.IsInRole("ReadOnlyApiKey") == true;
 }

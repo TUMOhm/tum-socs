@@ -100,11 +100,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
     setSelectedPresetId(presetId);
     const preset = presets.find((p) => p.presetId === presetId);
     if (!preset) return;
-    setQuery(preset.query || '*');
+    const nextQuery = preset.query || '*';
+    const nextRange = (preset.timeRange as TimeRangeKey) || '24h';
+    setQuery(nextQuery);
     if (preset.columns && preset.columns.length > 0) {
       setVisibleColumns(preset.columns);
     }
-    changeTimeRange((preset.timeRange as TimeRangeKey) || '24h');
+    changeTimeRange(nextRange, nextQuery);
   };
 
   const handleSavePreset = async () => {
@@ -141,7 +143,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const handleExportJson = async () => {
     setExporting(true);
     try {
-      const blob = await telemetryApi.exportJson(query, bounds?.fromUtc, bounds?.toUtc, 500);
+      const blob = await telemetryApi.exportJson(query, bounds?.fromUtc ?? fromUtcFor(timeRange), bounds?.toUtc, 500);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -225,7 +227,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
     }
   }, [timeRange, bounds, deepLink]);
 
-  const changeTimeRange = (range: TimeRangeKey) => {
+  const changeTimeRange = (range: TimeRangeKey, searchTermOverride?: string) => {
     setTimeRange(range);
     try {
       const allowedRange = TIME_RANGES.find((r) => r.key === range);
@@ -237,7 +239,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
       // storage unavailable (private mode): the choice just isn't remembered
     }
     setBounds(null);
-    void executeSearch(query, range, null);
+    void executeSearch(searchTermOverride ?? query, range, null);
   };
 
   useEffect(() => {

@@ -14,6 +14,7 @@ using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Persistence;
 using Tum.Siem.Infrastructure.Serialization;
 
 namespace Tum.Siem.Infrastructure.Operations;
@@ -57,6 +58,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
     private readonly TimeProvider _timeProvider;
     private readonly object _lock = new();
     private readonly List<PersistedPresetRecord> _records = new();
+    private bool _loadFailed;
 
     public PersonalViewPresetService(
         IOptions<SiemServerOptions> options,
@@ -168,13 +170,26 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
         string tenant = TenantIds.Normalize(tenantId);
         lock (_lock)
         {
-            int removed = _records.RemoveAll(r =>
+            var removedItems = _records.Where(r =>
                 string.Equals(r.PresetId, presetId.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(r.Username, user, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase));
-            if (removed > 0)
+                string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (removedItems.Count > 0)
             {
-                SaveAtomicNoLock();
+                foreach (var item in removedItems)
+                {
+                    _records.Remove(item);
+                }
+
+                try
+                {
+                    SaveAtomicNoLock();
+                }
+                catch
+                {
+                    _records.AddRange(removedItems);
+                    throw;
+                }
                 return true;
             }
             return false;
@@ -196,40 +211,27 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
         UpdatedAtUtc = r.UpdatedAtUtc
     };
 
-    private void LoadNoLock()
-    {
-        if (!File.Exists(_filePath))
-        {
-            return;
-        }
-
-        try
-        {
-            string json = File.ReadAllText(_filePath, Encoding.UTF8);
-            var loaded = AotJson.Deserialize<List<PersistedPresetRecord>>(json, JsonOptions);
-            if (loaded != null)
-            {
-                _records.Clear();
-                _records.AddRange(loaded);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to load personal view presets from '{Path}'.", _filePath);
-        }
-    }
+    private void LoadNoLock() =>
+        _loadFailed = !JsonFileStoreHelper.TryLoadList(
+            _filePath,
+            json => AotJson.Deserialize<List<PersistedPresetRecord>>(json, JsonOptions),
+            _records,
+            _logger);
 
     private void SaveAtomicNoLock()
     {
-        string? dir = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrWhiteSpace(dir))
+        if (_loadFailed)
         {
-            Directory.CreateDirectory(dir);
+            LoadNoLock();
+            if (_loadFailed)
+            {
+                throw new InvalidOperationException("Personal view presets store could not be loaded; refusing to overwrite existing presets.");
+            }
         }
 
-        string tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
-        string json = AotJson.Serialize(_records, JsonOptions);
-        File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tempPath, _filePath, overwrite: true);
+        JsonFileStoreHelper.SaveAtomic(
+            _filePath,
+            _records,
+            records => AotJson.Serialize(records, JsonOptions));
     }
 }

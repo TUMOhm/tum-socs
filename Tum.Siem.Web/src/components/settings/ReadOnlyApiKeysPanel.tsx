@@ -19,9 +19,11 @@ export const ReadOnlyApiKeysPanel: React.FC = () => {
 
   const loadKeys = useCallback(async () => {
     try {
-      setKeys(await telemetryApi.listKeys());
-    } catch {
-      // Non-fatal
+      const list = await telemetryApi.listKeys();
+      setKeys(list);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load read-only API keys');
     }
   }, []);
 
@@ -118,7 +120,16 @@ export const ReadOnlyApiKeysPanel: React.FC = () => {
       </form>
 
       {error && (
-        <div className="text-xs font-tabular text-[var(--state-critical)]">{error}</div>
+        <div className="flex items-center justify-between gap-2 text-xs font-tabular text-[var(--state-critical)]">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadKeys()}
+            className="px-2 py-0.5 rounded-[2px] border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {createdKey && (

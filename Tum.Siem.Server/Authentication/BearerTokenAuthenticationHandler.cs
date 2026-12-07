@@ -94,6 +94,11 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
                 return Task.FromResult(AuthenticateResult.Fail("Invalid, expired, or revoked read-only API key."));
             }
 
+            if (!_tenancyEnabled && !string.Equals(apiPrincipal.TenantId, TenantIds.Default, StringComparison.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(AuthenticateResult.Fail("Cross-tenant API keys are disabled when multi-tenancy is off."));
+            }
+
             var roClaims = new List<Claim>
             {
                 new(ClaimTypes.NameIdentifier, $"apikey:{apiPrincipal.KeyId}"),

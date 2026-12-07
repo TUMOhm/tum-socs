@@ -15,6 +15,7 @@ using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Persistence;
 using Tum.Siem.Infrastructure.Serialization;
 using Tum.Trust.Security.Infrastructure.Logging;
 
@@ -152,8 +153,17 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
                 return false;
             }
 
+            bool previousRevoked = match.Revoked;
             match.Revoked = true;
-            SaveAtomicNoLock();
+            try
+            {
+                SaveAtomicNoLock();
+            }
+            catch
+            {
+                match.Revoked = previousRevoked;
+                throw;
+            }
             return true;
         }
     }
@@ -202,7 +212,14 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
             }
 
             matched.LastUsedAtUtc = now;
-            SaveAtomicNoLock();
+            try
+            {
+                SaveAtomicNoLock();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Best-effort LastUsedAtUtc persistence failed for key '{KeyId}'.", LogText.Sanitize(matched.KeyId));
+            }
 
             return new ReadOnlyApiKeyPrincipal
             {
@@ -225,15 +242,17 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
         foreach (string raw in requested)
         {
             string trimmed = (raw ?? string.Empty).Trim();
-            if (!ReadOnlyTelemetryScopes.AllowedScopes.Contains(trimmed))
+            string? canonical = ReadOnlyTelemetryScopes.AllowedScopes.FirstOrDefault(s =>
+                string.Equals(s, trimmed, StringComparison.OrdinalIgnoreCase));
+            if (canonical == null)
             {
                 throw new ArgumentException(
                     $"Scope '{trimmed}' is not permitted on read-only telemetry API keys. Allowed: {string.Join(", ", ReadOnlyTelemetryScopes.AllowedScopes)}.");
             }
 
-            if (!result.Contains(trimmed, StringComparer.OrdinalIgnoreCase))
+            if (!result.Contains(canonical, StringComparer.OrdinalIgnoreCase))
             {
-                result.Add(trimmed);
+                result.Add(canonical);
             }
         }
 
@@ -254,40 +273,16 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
         Revoked = r.Revoked
     };
 
-    private void LoadNoLock()
-    {
-        if (!File.Exists(_filePath))
-        {
-            return;
-        }
+    private void LoadNoLock() =>
+        JsonFileStoreHelper.TryLoadList(
+            _filePath,
+            json => AotJson.Deserialize<List<PersistedApiKeyRecord>>(json, JsonOptions),
+            _records,
+            _logger);
 
-        try
-        {
-            string json = File.ReadAllText(_filePath, Encoding.UTF8);
-            var loaded = AotJson.Deserialize<List<PersistedApiKeyRecord>>(json, JsonOptions);
-            if (loaded != null)
-            {
-                _records.Clear();
-                _records.AddRange(loaded);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Failed to load read-only API keys from '{Path}'.", _filePath);
-        }
-    }
-
-    private void SaveAtomicNoLock()
-    {
-        string? dir = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        string tempPath = $"{_filePath}.{Guid.NewGuid():N}.tmp";
-        string json = AotJson.Serialize(_records, JsonOptions);
-        File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        File.Move(tempPath, _filePath, overwrite: true);
-    }
+    private void SaveAtomicNoLock() =>
+        JsonFileStoreHelper.SaveAtomic(
+            _filePath,
+            _records,
+            records => AotJson.Serialize(records, JsonOptions));
 }
