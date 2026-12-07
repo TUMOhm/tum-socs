@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 using MaxMind.GeoIP2;
@@ -49,6 +50,17 @@ public sealed class MaxMindGeoIpLookupAdapter : IGeoIpLookupPort, IDisposable
             return new GeoIpLocation(null, null, null, null, null, null, null, IsPrivateIp: true);
         }
 
+        if (_cityReader is null)
+        {
+            return null;
+        }
+
+        return LookupFromReaders(ip, ipAddress);
+    }
+
+    [ExcludeFromCodeCoverage(Justification = "Requires external GeoLite2-City.mmdb binary dataset.")]
+    private GeoIpLocation? LookupFromReaders(IPAddress ip, string ipAddress)
+    {
         if (_cityReader is null)
         {
             return null;
