@@ -19,6 +19,7 @@ using Tum.Trust.Security.Core.Models.Query;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Server.Authentication;
+using Tum.Siem.Server.Serialization;
 
 namespace Tum.Siem.Server.Controllers;
 
@@ -127,18 +128,18 @@ public sealed class TelemetryQueryController : ControllerBase
             Response.Headers.CacheControl = "no-store";
         }
 
-        var payload = new
+        var payload = new TelemetryExportResponse
         {
-            exportedAtUtc = DateTimeOffset.UtcNow,
-            query = string.IsNullOrWhiteSpace(q) ? "*" : q.Trim(),
-            fromUtc = from,
-            toUtc = to,
-            total = result.TotalMatched,
-            returned = result.Items.Count,
-            items = result.Items
+            ExportedAtUtc = DateTimeOffset.UtcNow,
+            Query = string.IsNullOrWhiteSpace(q) ? "*" : q.Trim(),
+            FromUtc = from,
+            ToUtc = to,
+            Total = result.TotalMatched,
+            Returned = result.Items.Count,
+            Items = result.Items
         };
 
-        byte[] bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, ExportJsonOptions));
+        byte[] bytes = Encoding.UTF8.GetBytes(ServerAotJson.Serialize(payload, ExportJsonOptions));
         return File(bytes, "application/json; charset=utf-8", $"tum-telemetry-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json");
     }
 
@@ -204,4 +205,15 @@ public sealed class TelemetryQueryController : ControllerBase
 
     private string GetCallerTenant() =>
         User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
+}
+
+public sealed record TelemetryExportResponse
+{
+    public DateTimeOffset ExportedAtUtc { get; init; }
+    public string? Query { get; init; }
+    public DateTimeOffset FromUtc { get; init; }
+    public DateTimeOffset ToUtc { get; init; }
+    public long Total { get; init; }
+    public int Returned { get; init; }
+    public IReadOnlyList<TumLogEntry>? Items { get; init; }
 }

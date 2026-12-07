@@ -123,8 +123,8 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
             SaveAtomicNoLock();
         }
 
-        _logger.LogInformation("Created read-only telemetry API key '{KeyId}' ({Name}) with scopes [{Scopes}].",
-            LogText.Sanitize(keyId), LogText.Sanitize(name), string.Join(",", validatedScopes));
+        _logger.LogInformation("Created read-only telemetry API key '{KeyId}' with {ScopeCount} scope(s).",
+            keyId, validatedScopes.Count);
 
         return new CreateReadOnlyApiKeyResponse
         {
