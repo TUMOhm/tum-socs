@@ -104,6 +104,23 @@ namespace Tum.Trust.Security.Tests
         }
 
         [Fact]
+        public async Task RingBuffer_DisposeAsync_GivesUpOnAHandlerThatNeverCompletes()
+        {
+            var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ingestor = new TumRingBufferIngestor(
+                new TumRingBufferOptions { Capacity = 100, BatchSize = 5, FlushIntervalMs = 10, DrainTimeoutMs = 200 },
+                (_, _) => never.Task);
+
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.True(ingestor.TryEnqueue(new TumLogEntry { LogId = $"stuck-{i}" }));
+            }
+
+            // The shutdown drain used to call the handler with CancellationToken.None and await it, so this never returned.
+            await ingestor.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        [Fact]
         public async Task RingBuffer_FlushAsync_CompletesWhenBatchHandlerThrows()
         {
             await using var ingestor = new TumRingBufferIngestor(
