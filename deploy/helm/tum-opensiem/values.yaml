@@ -5,9 +5,9 @@
 replicaCount: 1
 
 image:
-  repository: tum-trust/tum-opensiem
+  repository: ghcr.io/tumohm/tum-opensiem
   pullPolicy: IfNotPresent
-  tag: "2.0.0"
+  tag: "2.0.1"
 
 imagePullSecrets: []
 nameOverride: ""

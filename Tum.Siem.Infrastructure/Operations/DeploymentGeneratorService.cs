@@ -149,7 +149,7 @@ services:
         hard: 262144
 
   tum-siem-appliance:
-    image: tum-trust/tum-opensiem:2.0.0
+    image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-appliance
     hostname: {c.DomainName.Split('.')[0]}
     networks:
@@ -435,7 +435,7 @@ services:
 
   # 4. OpenSIEM Ingestion Gateway & Hallmark Web Console
   tum-siem-gateway:
-    image: tum-trust/tum-opensiem:2.0.0
+    image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-gateway
     hostname: {c.DomainName.Split('.')[0]}
     networks:
@@ -470,7 +470,7 @@ services:
 
   # 5. Dedicated Ingestion Worker 1 (Scalable Sigma Evaluation Engine)
   tum-siem-worker-1:
-    image: tum-trust/tum-opensiem:2.0.0
+    image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-worker-1
     networks:
       - tum-cluster-mesh
@@ -489,7 +489,7 @@ services:
 
   # 6. Dedicated Ingestion Worker 2 (Scalable Sigma Evaluation Engine)
   tum-siem-worker-2:
-    image: tum-trust/tum-opensiem:2.0.0
+    image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-worker-2
     networks:
       - tum-cluster-mesh
@@ -639,8 +639,8 @@ echo ""[+] Clustered Fleet successfully initiated!""
 replicaCount: {Math.Max(4, c.ReplicaCount)}
 
 image:
-  repository: tum-trust/tum-opensiem
-  tag: ""2.0.0""
+  repository: ghcr.io/tumohm/tum-opensiem
+  tag: ""2.0.1""
   pullPolicy: IfNotPresent
 
 service:
