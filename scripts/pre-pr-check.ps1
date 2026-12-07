@@ -65,12 +65,15 @@ try {
             $dotnetArgs += @('--filter', $DotnetFilter)
         }
         if ($WithCoverage) {
-            $dotnetArgs += @('--collect:XPlat Code Coverage;Format=opencover')
+            $dotnetArgs += @('--collect:XPlat Code Coverage;Format=opencover', '--results-directory', '/src/TestResults')
         }
 
-        $cmdStr = ($dotnetArgs | ForEach-Object { if ($_ -match '\s|;') { "`"$_`"" } else { $_ } }) -join ' '
-        docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 sh -c "dotnet $cmdStr"
-        if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }
+        try {
+            & docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet @dotnetArgs
+            if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }
+        } finally {
+            Remove-Item -Recurse -Force TestResults -ErrorAction SilentlyContinue
+        }
     }
 
     if ($RunCodeRabbit) {
