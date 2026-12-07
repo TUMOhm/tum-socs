@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -118,6 +119,37 @@ namespace Tum.Trust.Security.Tests
 
             // The shutdown drain used to call the handler with CancellationToken.None and await it, so this never returned.
             await ingestor.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        [Fact]
+        public async Task RingBuffer_DisposeAsync_LeavesAStillRunningHandlerItsOwnBatch()
+        {
+            IReadOnlyList<TumLogEntry>? held = null;
+            string[] seen = Array.Empty<string>();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ingestor = new TumRingBufferIngestor(
+                new TumRingBufferOptions { Capacity = 100, BatchSize = 5, FlushIntervalMs = 10, DrainTimeoutMs = 200 },
+                (batch, _) =>
+                {
+                    if (held != null) return Task.CompletedTask;
+                    held = batch;
+                    seen = batch.Select(e => e.LogId).ToArray();
+                    started.TrySetResult();
+                    return release.Task; // ignores the token, like a sink stuck in a non-cancellable call
+                });
+
+            for (int i = 0; i < 20; i++)
+            {
+                Assert.True(ingestor.TryEnqueue(new TumLogEntry { LogId = $"own-{i}" }));
+            }
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            await ingestor.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            release.TrySetResult();
+
+            // The worker gave up waiting, but the handler is still running: its list must not be cleared or refilled.
+            Assert.Equal(seen, held!.Select(e => e.LogId).ToArray());
         }
 
         [Fact]
