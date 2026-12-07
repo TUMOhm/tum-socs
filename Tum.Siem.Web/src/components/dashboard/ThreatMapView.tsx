@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useMemo, useRef, useState } from 'react';
-import { geoGraticule10, geoNaturalEarth1, geoPath } from 'd3-geo';
+import { geoGraticule10, geoInterpolate, geoNaturalEarth1, geoPath } from 'd3-geo';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import type { FeatureCollection, Geometry } from 'geojson';
@@ -13,8 +13,8 @@ import thailandProvincesRaw from '../../assets/thailand-provinces.json';
 import type { AttackGraphData } from '../../types/siem';
 import { type Language } from '../../i18n/translations';
 import {
+  buildArcSvgPath,
   buildThreatMapOrigins,
-  computeGreatCircleArcPath,
   PROVINCE_ZOOM_THRESHOLD,
   shouldShowProvinceLayer,
   type AttackCategory,
@@ -254,7 +254,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
             {summary.located.map((item) => {
               const lon = item.geo.longitude!;
               const lat = item.geo.latitude!;
-              const arcPath = computeGreatCircleArcPath([lon, lat], orgPoint.lonLat, projection);
+              const arcPath = buildArcSvgPath([lon, lat], orgPoint.lonLat, geoInterpolate, projection);
               if (!arcPath) return null;
               const col = sevColor(item.node.riskLevel);
               return (

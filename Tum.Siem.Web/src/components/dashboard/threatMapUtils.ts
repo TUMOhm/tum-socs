@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { geoInterpolate, type GeoProjection } from 'd3-geo';
 import type { AttackGraphData, AttackGraphNode, AttackGraphNodeGeo } from '../../types/siem';
 
 export type AttackCategory = 'all' | 'bruteForce' | 'exploit' | 'c2' | 'lateral';
@@ -119,16 +118,17 @@ export function buildThreatMapOrigins(
   return { located, unlocatedCount, privateIpCount };
 }
 
-export function computeGreatCircleArcPath(
+export function buildArcSvgPath(
   fromLonLat: [number, number],
   toLonLat: [number, number],
-  projection: GeoProjection,
+  interpolate: (a: [number, number], b: [number, number]) => (t: number) => [number, number],
+  project: (lonLat: [number, number]) => [number, number] | null,
   steps = 20,
 ): string | null {
-  const interp = geoInterpolate(fromLonLat, toLonLat);
+  const interp = interpolate(fromLonLat, toLonLat);
   const pts: string[] = [];
   for (let i = 0; i <= steps; i++) {
-    const p = projection(interp(i / steps));
+    const p = project(interp(i / steps));
     if (!p || Number.isNaN(p[0]) || Number.isNaN(p[1])) return null;
     pts.push(`${i === 0 ? 'M' : 'L'}${p[0].toFixed(2)},${p[1].toFixed(2)}`);
   }

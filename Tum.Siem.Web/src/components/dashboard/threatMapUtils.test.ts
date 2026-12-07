@@ -4,12 +4,11 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { geoNaturalEarth1 } from 'd3-geo';
 import type { AttackGraphData } from '../../types/siem.ts';
 import {
+  buildArcSvgPath,
   buildThreatMapOrigins,
   classifyNodeAttackCategory,
-  computeGreatCircleArcPath,
   PROVINCE_ZOOM_THRESHOLD,
   shouldShowProvinceLayer,
 } from './threatMapUtils.ts';
@@ -79,8 +78,10 @@ test('buildThreatMapOrigins separates public geo, private IPs, and filters by ca
   assert.equal(c2.located.length, 0);
 });
 
-test('computeGreatCircleArcPath generates valid SVG path between coordinates', () => {
-  const proj = geoNaturalEarth1().scale(175).translate([480, 252]);
-  const d = computeGreatCircleArcPath([8.6821, 50.1109], [100.5018, 13.7563], proj, 10);
+test('buildArcSvgPath generates valid SVG path between coordinates', () => {
+  const linearInterp =
+    (a: [number, number], b: [number, number]) =>
+    (t: number): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  const d = buildArcSvgPath([8.68, 50.11], [100.5, 13.75], linearInterp, (p) => [p[0] * 2, p[1] * 2], 10);
   assert.ok(d && d.startsWith('M') && d.includes(' L'));
 });
