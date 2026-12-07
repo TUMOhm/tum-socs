@@ -41,6 +41,17 @@ public sealed class AgentOptions
     public List<string> FimWebRoots { get; set; } = new();
     public List<string> LogFiles { get; set; } = new();
     public int LogTailMaxLinesPerPoll { get; set; } = DefaultLogTailMaxLinesPerPoll;
+    public bool EnableWindowsEventLog { get; set; } = true;
+    public List<string> WindowsEventChannels { get; set; } =
+    [
+        "Security",
+        "System",
+        "Application",
+        "Microsoft-Windows-Sysmon/Operational",
+    ];
+    public bool EnableJournald { get; set; } = true;
+    public List<string> JournaldUnits { get; set; } = new();
+    public string? CursorStateDirectory { get; set; }
     public int HttpTimeoutSeconds { get; set; } = DefaultHttpTimeoutSeconds;
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
     public bool AllowInsecureTransport { get; set; }
@@ -142,6 +153,50 @@ public sealed class AgentOptions
         {
             options.AllowInsecureTransport = parsedInsecure;
         }
+
+        string? enableWinEvt = Environment.GetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG");
+        if (!string.IsNullOrWhiteSpace(enableWinEvt) && bool.TryParse(enableWinEvt.Trim(), out bool parsedWinEvt))
+        {
+            options.EnableWindowsEventLog = parsedWinEvt;
+        }
+
+        string? winChannels = Environment.GetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS");
+        if (!string.IsNullOrWhiteSpace(winChannels))
+        {
+            options.WindowsEventChannels = SplitCommaOrSemicolonList(winChannels);
+        }
+
+        string? enableJournald = Environment.GetEnvironmentVariable("TUM_ENABLE_JOURNALD");
+        if (!string.IsNullOrWhiteSpace(enableJournald) && bool.TryParse(enableJournald.Trim(), out bool parsedJournald))
+        {
+            options.EnableJournald = parsedJournald;
+        }
+
+        string? journaldUnits = Environment.GetEnvironmentVariable("TUM_JOURNALD_UNITS");
+        if (!string.IsNullOrWhiteSpace(journaldUnits))
+        {
+            options.JournaldUnits = SplitCommaOrSemicolonList(journaldUnits);
+        }
+
+        string? cursorDir = Environment.GetEnvironmentVariable("TUM_CURSOR_STATE_DIR");
+        if (!string.IsNullOrWhiteSpace(cursorDir))
+        {
+            options.CursorStateDirectory = cursorDir.Trim();
+        }
+    }
+
+    private static List<string> SplitCommaOrSemicolonList(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return new List<string>();
+        }
+
+        return raw
+            .Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static readonly char[] PathSeparators = [';', ','];

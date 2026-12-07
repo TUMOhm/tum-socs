@@ -172,6 +172,16 @@ public static class Program
         // Seed initial offsets at end of existing log files so daemon tails new entries cleanly.
         _ = tailer.PollNewLines(1);
 
+        var winEvtReader = options.EnableWindowsEventLog && OperatingSystem.IsWindows()
+            ? new WindowsEventLogReader(options.WindowsEventChannels, options.CursorStateDirectory)
+            : null;
+        winEvtReader?.SeedAtEnd();
+
+        var journaldReader = options.EnableJournald && OperatingSystem.IsLinux()
+            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory)
+            : null;
+        journaldReader?.SeedAtEnd();
+
         using var client = new SiemServerClient(options);
 
         Console.WriteLine(
@@ -224,7 +234,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, client, options, cancellationToken).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -239,7 +249,7 @@ public static class Program
             try
             {
                 using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, client, options, shutdownCts.Token).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token).ConfigureAwait(false);
             }
             catch
             {
@@ -255,6 +265,8 @@ public static class Program
     private static async Task FlushPendingEventsAsync(
         FileIntegrityMonitor fim,
         LogFileTailer tailer,
+        WindowsEventLogReader? winEvtReader,
+        SystemdJournaldReader? journaldReader,
         SiemServerClient client,
         AgentOptions options,
         CancellationToken cancellationToken)
@@ -271,6 +283,16 @@ public static class Program
         foreach (TailedLogLine line in logLines)
         {
             pending.Add(line.ToAgentEvent());
+        }
+
+        if (winEvtReader is not null)
+        {
+            pending.AddRange(winEvtReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+        }
+
+        if (journaldReader is not null)
+        {
+            pending.AddRange(journaldReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
         }
 
         if (pending.Count > 0)
