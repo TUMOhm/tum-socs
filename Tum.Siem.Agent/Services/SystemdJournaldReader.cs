@@ -30,7 +30,8 @@ public sealed class SystemdJournaldReader
     // A journalctl -p value: one level or a "from..to" range, by number or name.
     private static readonly System.Text.RegularExpressions.Regex PriorityPattern = new(
         @"^(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug)(?:\.\.(?:[0-7]|emerg|alert|crit|err|warning|notice|info|debug))?$",
-        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
 
     private readonly IReadOnlyList<string> _units;
     private readonly string? _priority;
@@ -213,7 +214,19 @@ public sealed class SystemdJournaldReader
 
     /// <summary>True for a journalctl <c>-p</c> value: 0-7 or emerg..debug, optionally as a <c>from..to</c> range.</summary>
     public static bool IsValidPriority(string? priority) =>
-        !string.IsNullOrWhiteSpace(priority) && PriorityPattern.IsMatch(priority.Trim());
+        !string.IsNullOrWhiteSpace(priority) && MatchesPriority(priority.Trim());
+
+    private static bool MatchesPriority(string priority)
+    {
+        try
+        {
+            return PriorityPattern.IsMatch(priority);
+        }
+        catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+        {
+            return false; // treat as invalid
+        }
+    }
 
     public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? cursor, IReadOnlyList<string> units, string? priority = null)
     {
