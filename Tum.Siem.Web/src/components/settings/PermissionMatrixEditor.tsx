@@ -5,7 +5,7 @@
 import React from 'react';
 import { CheckSquare, Square, RotateCcw } from 'lucide-react';
 import type { PermissionDefinition } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
@@ -155,7 +155,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                 className="px-2 py-1 rounded-[2px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] font-tabular text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                <span>{isTh ? `ใช้ค่าเริ่มต้น ${role}` : `Reset to ${role}`}</span>
+                <span>{fmt(tr(isTh).permissionMatrixEditorResetTo, { role })}</span>
               </button>
             ) : (
               <button

@@ -26,7 +26,7 @@ import type {
   OidcProvidersResponse,
   UpdateOidcConfigRequest,
 } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 
 interface OidcSsoSettingsTabProps {
   lang: Language;
@@ -863,9 +863,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   {tr(isTh).oidcSsoSettingsTabIdpGroupRoleClaimMappings}
                 </h3>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? `เมื่อผู้ใช้ลงชื่อเข้าใช้ผ่าน SSO ระบบจะอ่านค่าใน Claim "${roleClaimName || 'roles'}" แล้วกำหนดบทบาทตามตารางนี้`
-                    : `Maps incoming values in the "${roleClaimName || 'roles'}" ID token claim to TUM-OpenSIEM RBAC roles.`}
+                  {fmt(tr(isTh).oidcSsoSettingsTabMapsIncomingValuesInTheID, { roleClaimName: roleClaimName || 'roles' })}
                 </p>
               </div>
               {canManageSettings && (

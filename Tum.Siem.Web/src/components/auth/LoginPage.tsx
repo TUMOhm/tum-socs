@@ -26,7 +26,7 @@ import {
   TOKEN_STORAGE_KEY,
 } from '../../api/oidcApi';
 import type { OidcProvidersResponse, UserProfile } from '../../types/auth';
-import { tr, translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 
 interface LoginPageProps {
   onLoginSuccess: (user: UserProfile) => void;
@@ -107,9 +107,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               throw new Error(
                 callbackError
                   ? `SSO Error (${callbackError}): ${callbackErrorDesc ?? callbackError}`
-                  : isThRef.current
-                  ? 'การตรวจสอบ OAuth PKCE state ไม่ตรงกัน'
-                  : 'OAuth 2.0 PKCE state verification failed.'
+                  : tr(isThRef.current).loginPagePkceStateMismatch
               );
             }
             const redirectUri = `${window.location.origin}/auth/callback`;
@@ -133,9 +131,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : isThRef.current
-                  ? 'แลกเปลี่ยนรหัส OAuth 2.0 PKCE ไม่สำเร็จ'
-                  : 'OAuth 2.0 PKCE authorization code exchange failed.'
+                  : tr(isThRef.current).loginPagePkceCodeExchangeFailed
               );
             }
             window.history.replaceState({}, '', '/');
@@ -170,9 +166,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     : `SSO Authentication failed: ${callbackError}`
                   : err instanceof Error
                   ? err.message
-                  : isThRef.current
-                  ? 'ไม่สามารถยืนยันตัวตนจากเซสชัน OIDC SSO ได้'
-                  : 'Unable to validate OIDC SSO session token.'
+                  : tr(isThRef.current).loginPageOidcSessionInvalid
               );
             }
             window.history.replaceState({}, '', '/');
@@ -374,9 +368,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               >
                 <Building2 className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <span>
-                  {isTh
-                    ? `เข้าสู่ระบบด้วย Enterprise SSO (${externalProvider.displayName})`
-                    : `Enterprise SSO (OIDC) — ${externalProvider.displayName}`}
+                  {fmt(tr(isTh).loginPageEnterpriseSSOOIDC, { displayName: externalProvider.displayName })}
                 </span>
               </button>
 

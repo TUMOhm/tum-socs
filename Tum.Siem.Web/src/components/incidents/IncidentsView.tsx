@@ -31,7 +31,7 @@ import {
 } from '../../api/operationsApi';
 import type { TumLogEntry } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { buildIncidentDraftFromEntries } from '../explorer/explorerState';
 
@@ -348,9 +348,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       onClearPrefillEvent();
       setNotice({
         type: 'success',
-        text: isTh
-          ? `สร้างเคสเหตุการณ์ "${created.title}" เรียบร้อยแล้ว`
-          : `Incident case "${created.title}" created.`,
+        text: fmt(tr(isTh).incidentsIncidentCaseCreated, { title: created.title }),
       });
       await loadIncidents(statusFilter);
       if (created.incidentId) {
@@ -381,9 +379,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setDraftNote((prev) => ({ ...prev, [inc.incidentId]: '' }));
       setNotice({
         type: 'success',
-        text: isTh
-          ? `อัปเดตเคส ${inc.incidentId} เรียบร้อยแล้ว`
-          : `Incident ${inc.incidentId} updated.`,
+        text: fmt(tr(isTh).incidentsIncidentUpdated, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -409,7 +405,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       if (expandedId === inc.incidentId) setExpandedId(null);
       setNotice({
         type: 'success',
-        text: isTh ? `ลบเคส ${inc.incidentId} เรียบร้อยแล้ว` : `Incident ${inc.incidentId} deleted.`,
+        text: fmt(tr(isTh).incidentsIncidentDeleted, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -737,9 +733,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       <section className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            {isTh
-              ? `คิวจัดการเหตุการณ์ความมั่นคง (${incidents.length})`
-              : `Security Incident Triage Queue (${incidents.length})`}
+            {fmt(tr(isTh).incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
           </h2>
         </div>
 
@@ -862,7 +856,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       {/* Notes / Timeline */}
                       <div className="space-y-2">
                         <span className="text-[11px] text-[var(--ink-muted)] block">
-                          {isTh ? `บันทึกการสืบสวน & ไทม์ไลน์ (${inc.notes.length})` : `Triage Notes & Timeline (${inc.notes.length})`}
+                          {fmt(tr(isTh).incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
                         </span>
                         {inc.notes.length > 0 && (
                           <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)]">

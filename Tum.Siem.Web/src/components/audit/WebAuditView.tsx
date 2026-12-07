@@ -20,7 +20,7 @@ import {
   type WebAuditEventItem,
   type WebAuditQueryResponse,
 } from '../../api/auditApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
@@ -215,9 +215,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           <div className="flex items-center gap-2">
             <ClipboardList className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `บันทึกการใช้งานเว็บและ API ของผู้ปฏิบัติงาน (${data?.totalMatched ?? 0} รายการ)`
-                : `Operator Web Usage & API Activity Audit Log (${data?.totalMatched ?? 0} records)`}
+              {fmt(tr(isTh).webAuditOperatorWebUsageAPIActivityAudit, { totalMatched: data?.totalMatched ?? 0 })}
             </h2>
           </div>
 
@@ -237,9 +235,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
               <Filter className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
               <span>
                 {!includePolling
-                  ? isTh
-                    ? `ซ่อน Polling (${summary?.pollingFilteredCount ?? 0})`
-                    : `Polling Hidden (${summary?.pollingFilteredCount ?? 0})`
+                  ? fmt(tr(isTh).webAuditPollingHidden, { pollingFilteredCount: summary?.pollingFilteredCount ?? 0 })
                   : tr(isTh).webAuditShowingAllPolling}
               </span>
             </button>

@@ -38,7 +38,7 @@ import {
 } from '../../api/operationsApi';
 import { oidcApi } from '../../api/oidcApi';
 import type { PermissionDefinition, UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import {
   COMMON_IANA_TIMEZONES,
@@ -412,9 +412,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       setUserNotice({
         type: 'success',
-        text: isTh
-          ? `อัปเดตสถานะผู้ใช้ "${target.username}" เป็น ${!target.isActive ? 'เปิดใช้งาน' : 'ระงับใช้งาน'} แล้ว`
-          : `Updated "${target.username}" to ${!target.isActive ? 'Active' : 'Disabled'}.`,
+        text: fmt(!target.isActive ? tr(isTh).settingsUserActivated : tr(isTh).settingsUserDisabled, { username: target.username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -484,9 +482,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEditResetPassword('');
       setUserNotice({
         type: 'success',
-        text: isTh
-          ? `บันทึกข้อมูลและเมทริกซ์สิทธิ์ของ "${editingUser.username}" เรียบร้อยแล้ว`
-          : `Saved profile and permission matrix for "${editingUser.username}".`,
+        text: fmt(tr(isTh).settingsSavedProfileAndPermissionMatrixFor, { username: editingUser.username }),
       });
       await loadUsersAndCatalog();
       if (isEditingSelf) {
@@ -515,7 +511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (editingUser?.username === username) setEditingUser(null);
       setUserNotice({
         type: 'success',
-        text: isTh ? `ลบบัญชีผู้ใช้ "${username}" ออกจากระบบแล้ว` : `Deleted user "${username}".`,
+        text: fmt(tr(isTh).settingsDeletedUser, { username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -825,7 +821,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <Users className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{isTh ? `บัญชีผู้ใช้งาน (${users.length})` : `User Accounts (${users.length})`}</span>
+                    <span>{fmt(tr(isTh).settingsUserAccounts, { usersCount: users.length })}</span>
                   </button>
                   <button
                     type="button"
@@ -837,7 +833,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <FolderLock className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{isTh ? `กลุ่มสิทธิ์ (${permissionGroups.length})` : `Permission Groups (${permissionGroups.length})`}</span>
+                    <span>{fmt(tr(isTh).settingsPermissionGroups2, { permissionGroupsCount: permissionGroups.length })}</span>
                   </button>
                 </div>
               </div>
@@ -1390,9 +1386,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     >
                       {creatingUser
                         ? tr(isTh).settingsCreatingAccount
-                        : isTh
-                        ? `เพิ่มผู้ใช้งานใหม่ (${newPermissions.length} สิทธิ์)`
-                        : `Create User (${newPermissions.length} perms)`}
+                        : fmt(tr(isTh).settingsCreateUserPerms, { newPermissionsCount: newPermissions.length })}
                     </button>
                   </form>
                 </section>
@@ -1409,9 +1403,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={
-            isTh
-              ? `แก้ไขผู้ใช้งานและสิทธิ์ ${editingUser.username}`
-              : `Edit user and permissions for ${editingUser.username}`
+            fmt(tr(isTh).settingsEditUserAndPermissionsFor, { username: editingUser.username })
           }
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
         >
@@ -1585,9 +1577,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <span>
                     {savingUser
                       ? tr(isTh).settingsSaving
-                      : isTh
-                      ? `บันทึกบัญชีและสิทธิ์ (${editPermissions.length})`
-                      : `Save User & Permissions (${editPermissions.length})`}
+                      : fmt(tr(isTh).settingsSaveUserPermissions, { editPermissionsCount: editPermissions.length })}
                   </span>
                 </button>
               </div>

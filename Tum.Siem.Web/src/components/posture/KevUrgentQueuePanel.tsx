@@ -5,7 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { endpointDepthApi, type KevUrgentQueue } from '../../api/endpointDepthApi';
 
-import { tr } from '../../i18n/translations';
+import { fmt, tr } from '../../i18n/translations';
 interface KevUrgentQueuePanelProps {
   isTh: boolean;
   /** Changes whenever fleet findings are reloaded (e.g. after an agent scan), so the queue reloads with them. */
@@ -37,12 +37,8 @@ export const KevUrgentQueuePanel: React.FC<KevUrgentQueuePanelProps> = ({ isTh, 
 
   const countdown = (days: number) =>
     days < 0
-      ? isTh
-        ? `เกินกำหนด ${-days} วัน`
-        : `${-days} days overdue`
-      : isTh
-        ? `เหลือ ${days} วัน`
-        : `${days} days left`;
+      ? fmt(tr(isTh).kevUrgentQueuePanelDaysOverdue, { days: -days })
+      : fmt(tr(isTh).kevUrgentQueuePanelDaysLeft, { days });
 
   return (
     <section className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label="KEV Urgent Queue">
@@ -57,9 +53,7 @@ export const KevUrgentQueuePanel: React.FC<KevUrgentQueuePanelProps> = ({ isTh, 
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {queue && (queue.rescanRecommendedHosts?.length ?? 0) > 0 && (
         <p className="text-xs text-[var(--state-warning)]">
-          {isTh
-            ? `สแกนใหม่เพื่อจับคู่ KEV ให้ครบ (ผลสแกนเก่าไม่มี alias): ${queue.rescanRecommendedHosts!.join(', ')}`
-            : `Rescan for complete KEV matching (stored scan predates aliases): ${queue.rescanRecommendedHosts!.join(', ')}`}
+          {fmt(tr(isTh).kevUrgentQueuePanelRescanForCompleteKEVMatchingStored, { hosts: queue.rescanRecommendedHosts!.join(', ') })}
         </p>
       )}
       {queue && queue.catalogEntryCount === 0 && (

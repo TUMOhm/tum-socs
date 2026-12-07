@@ -36,7 +36,7 @@ import type {
   UpdateAiProviderConfigRequest,
 } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { ContainmentProposalCards } from './ContainmentProposalCards';
@@ -363,9 +363,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       hydrateFormFromConfig(updated);
       setSaveMessage({
         type: 'success',
-        text: isTh
-          ? `บันทึกการตั้งค่าแล้ว (${formatProviderLabel(updated.provider)} / ${updated.model || '—'})`
-          : `Configuration saved (${formatProviderLabel(updated.provider)} / ${updated.model || '—'})`,
+        text: fmt(tr(isTh).aiThreatAnalyzerConfigurationSaved, { provider: formatProviderLabel(updated.provider), model: updated.model || '—' }),
       });
     } catch (err) {
       setSaveMessage({
@@ -452,9 +450,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
       const reg = await siemApi.registerSigmaRule(yaml, 'ai-suggested', analyzedEvent ? [analyzedEvent] : []);
       setRuleStatus({
         type: 'success',
-        text: isTh
-          ? `กฎผ่านการตรวจและถูกพักไว้แบบปิดใช้งาน: ${reg.title} (${reg.ruleId}) ผู้ดูแลระบบต้องเปิดใช้งานเอง`
-          : `Rule passed the gate and is staged disabled: ${reg.title} (${reg.ruleId}). An Administrator must enable it.`,
+        text: fmt(tr(isTh).aiThreatAnalyzerRulePassedTheGateAndIs, { title: reg.title, ruleId: reg.ruleId }),
       });
       onRuleRegistered?.();
     } catch (err) {
@@ -723,9 +719,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                     {tr(isTh).aiThreatAnalyzerRecentTelemetryWindow}
                   </div>
                   <div className="text-[11px] text-[var(--ink-muted)]">
-                    {isTh
-                      ? `เหตุการณ์ที่พร้อมในบัฟเฟอร์สดปัจจุบัน: ${liveEvents.length} รายการ`
-                      : `Events currently in live buffer: ${liveEvents.length}`}
+                    {fmt(tr(isTh).aiThreatAnalyzerEventsCurrentlyInLiveBuffer, { liveEventsCount: liveEvents.length })}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -763,9 +757,7 @@ export const AiThreatAnalyzerView: React.FC<AiThreatAnalyzerViewProps> = ({
                         {preselectedEvent && (
                           <span className="stamp stamp-info">
                             {preselectedEvents && preselectedEvents.length > 1
-                              ? isTh
-                                ? `ส่งต่อ ${preselectedEvents.length} รายการ`
-                                : `HANDOFF (${preselectedEvents.length} EVENTS)`
+                              ? fmt(tr(isTh).aiThreatAnalyzerHandoffEvents, { preselectedEventsCount: preselectedEvents.length })
                               : tr(isTh).aiThreatAnalyzerHandoffEvent}
                           </span>
                         )}

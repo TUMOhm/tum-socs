@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Play, RefreshCw } from 'lucide-react';
 import { waveBApi, type HuntRunRecord } from '../../api/waveBApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 
 interface AutonomousHuntPanelProps {
   lang: Language;
@@ -108,7 +108,7 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                 type="button"
                 onClick={() => void run(t)}
                 disabled={busy !== null}
-                aria-label={isTh ? `รันตอนนี้: ${label(t)}` : `Run now: ${label(t)}`}
+                aria-label={fmt(tr(isTh).autonomousHuntPanelRunNow2, { hunt: label(t) })}
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {busy === t ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}

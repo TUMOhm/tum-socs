@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
 import type { EventQueryResult, TumLogEntry } from '../../types/siem';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { TIME_RANGES, TIME_RANGE_STORAGE_KEY, fromUtcFor, loadTimeRange, type TimeRangeKey } from './timeRange';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { ExplorerActionDrawer, type ExplorerDrawerMode } from './ExplorerActionDrawer';
@@ -263,9 +263,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               <option value="__citation" disabled>
                 {bounds.toUtc
                   ? `${formatTimestamp(bounds.fromUtc)} – ${formatTimestamp(bounds.toUtc)}`
-                  : lang === 'th'
-                    ? `ตั้งแต่ ${formatTimestamp(bounds.fromUtc)}`
-                    : `Since ${formatTimestamp(bounds.fromUtc)}`}
+                  : fmt(tr(lang).logExplorerSince, { fromUtc: formatTimestamp(bounds.fromUtc) })}
               </option>
             )}
             {TIME_RANGES.map((r) => (
@@ -348,9 +346,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             </label>
             <span className="font-tabular text-xs text-[var(--ink-muted)]">
               {selectedEntries.length > 0
-                ? isTh
-                  ? `เลือกแล้ว ${selectedEntries.length} รายการ`
-                  : `${selectedEntries.length} selected`
+                ? fmt(tr(isTh).logExplorerSelected, { selectedEntriesCount: selectedEntries.length })
                 : tr(isTh).logExplorer0Selected}
             </span>
             {selectedEntries.length > 0 && (

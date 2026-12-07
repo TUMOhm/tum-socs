@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -167,7 +167,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                           <button
                             type="button"
                             onClick={() => void reset(b.deviceId)}
-                            aria-label={isTh ? `เรียนรู้ใหม่สำหรับ ${b.deviceId}` : `Relearn baseline for ${b.deviceId}`}
+                            aria-label={fmt(tr(isTh).otDriftRelearnBaselineFor, { deviceId: b.deviceId })}
                             className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />

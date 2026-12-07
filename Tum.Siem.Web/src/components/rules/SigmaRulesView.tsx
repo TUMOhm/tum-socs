@@ -24,7 +24,7 @@ import { siemApi } from '../../api/siemApi';
 import { operationsApi, type SigmaRuleTestResult } from '../../api/operationsApi';
 import type { SigmaRuleItem, SigmaRulesSummary, UploadSigmaRulesResult } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { SigmaBacktestPanel } from './SigmaBacktestPanel';
@@ -254,9 +254,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await siemApi.registerSigmaRule(yamlInput);
       setStatusMessage({
         type: 'success',
-        text: isTh
-          ? `คอมไพล์และลงทะเบียนกฎสำเร็จ: "${res.title}" (ID: ${res.ruleId})`
-          : `Compiled and registered rule: "${res.title}" (ID: ${res.ruleId})`,
+        text: fmt(tr(isTh).sigmaRulesCompiledAndRegisteredRuleID, { title: res.title, ruleId: res.ruleId }),
       });
       setEditingRuleId(res.ruleId);
       setExpandedRuleId(res.ruleId);
@@ -265,7 +263,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const msg = err instanceof Error ? err.message : 'Compilation failed';
       setStatusMessage({
         type: 'error',
-        text: isTh ? `เกิดข้อผิดพลาดในการคอมไพล์: ${msg}` : `Rule compilation error: ${msg}`,
+        text: fmt(tr(isTh).sigmaRulesRuleCompilationError, { msg }),
       });
     } finally {
       setRegistering(false);
@@ -280,16 +278,14 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await operationsApi.toggleSigmaRule(rule.id, nextEnabled);
       setStatusMessage({
         type: 'success',
-        text: isTh
-          ? `${res.enabled ? 'เปิดใช้งาน' : 'ปิดการใช้งาน'}กฎ "${rule.title}" แล้ว (ทำงานอยู่ ${res.activeRuleCount} กฎ)`
-          : `${res.enabled ? 'Enabled' : 'Disabled'} rule "${rule.title}" (${res.activeRuleCount} active)`,
+        text: fmt(res.enabled ? tr(isTh).sigmaRulesRuleEnabled : tr(isTh).sigmaRulesRuleDisabled, { title: rule.title, activeRuleCount: res.activeRuleCount }),
       });
       await loadRulesSummary();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Toggle failed';
       setStatusMessage({
         type: 'error',
-        text: isTh ? `ไม่สามารถเปลี่ยนสถานะกฎได้: ${msg}` : `Unable to toggle rule state: ${msg}`,
+        text: fmt(tr(isTh).sigmaRulesUnableToToggleRuleState, { msg }),
       });
     } finally {
       setTogglingId(null);
@@ -308,9 +304,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const res = await siemApi.deleteSigmaRule(rule.id);
       setStatusMessage({
         type: 'success',
-        text: isTh
-          ? `ลบกฎ "${rule.title}" เรียบร้อยแล้ว (คงเหลือ ${res.activeRuleCount} กฎ)`
-          : `Deleted rule "${rule.title}" (${res.activeRuleCount} remaining)`,
+        text: fmt(tr(isTh).sigmaRulesDeletedRuleRemaining, { title: rule.title, activeRuleCount: res.activeRuleCount }),
       });
       setConfirmDeleteId(null);
       if (expandedRuleId === rule.id) setExpandedRuleId(null);
@@ -320,7 +314,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       const msg = err instanceof Error ? err.message : 'Delete failed';
       setStatusMessage({
         type: 'error',
-        text: isTh ? `ไม่สามารถลบกฎได้: ${msg}` : `Unable to delete rule: ${msg}`,
+        text: fmt(tr(isTh).sigmaRulesUnableToDeleteRule, { msg }),
       });
     } finally {
       setDeletingId(null);
@@ -350,14 +344,12 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
       handleRightModeChange('editor');
       setStatusMessage({
         type: 'success',
-        text: isTh
-          ? `โหลดไฟล์ "${file.name}" ลง Editor แล้ว กดปุ่มคอมไพล์เพื่อลงทะเบียนกฎ`
-          : `Loaded "${file.name}" into the YAML editor; click Compile & Register to activate.`,
+        text: fmt(tr(isTh).sigmaRulesLoadedIntoTheYAMLEditorClick, { name: file.name }),
       });
     } catch {
       setStatusMessage({
         type: 'error',
-        text: isTh ? `ไม่สามารถอ่านไฟล์ "${file.name}" ได้` : `Unable to read file "${file.name}".`,
+        text: fmt(tr(isTh).sigmaRulesUnableToReadFile, { name: file.name }),
       });
     }
   };
@@ -561,9 +553,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
           <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh
-                  ? `รายการกฎตรวจจับ (${filteredRules.length} / ${allRules.length})`
-                  : `Detection Rules (${filteredRules.length} / ${allRules.length})`}
+                {fmt(tr(isTh).sigmaRulesDetectionRules, { filteredRulesCount: filteredRules.length, allRulesCount: allRules.length })}
               </h2>
             </div>
 
@@ -1004,7 +994,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                 <div className="border border-[var(--border-hairline)] rounded-[3px] bg-[var(--bg-well)] divide-y divide-[var(--border-hairline)]">
                   <div className="px-3 py-2 flex items-center justify-between text-[11px] text-[var(--ink-muted)] font-tabular">
                     <span>
-                      {isTh ? `ไฟล์ที่รอการอัปโหลด (${queuedFiles.length})` : `Queued files (${queuedFiles.length})`}
+                      {fmt(tr(isTh).sigmaRulesQueuedFiles, { queuedFilesCount: queuedFiles.length })}
                     </span>
                     <button
                       type="button"
@@ -1063,9 +1053,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                       <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                     )}
                     <div>
-                      {isTh
-                        ? `นำเข้าสำเร็จ ${uploadResult.importedCount} กฎ, ล้มเหลว ${uploadResult.failedCount} รายการ (กฎทำงานทั้งหมด ${uploadResult.activeRuleCount} กฎ)`
-                        : `Imported ${uploadResult.importedCount} rule(s), ${uploadResult.failedCount} failed (${uploadResult.activeRuleCount} active total)`}
+                      {fmt(tr(isTh).sigmaRulesImportedRuleSFailedActiveTotal, { importedCount: uploadResult.importedCount, failedCount: uploadResult.failedCount, activeRuleCount: uploadResult.activeRuleCount })}
                     </div>
                   </div>
 
@@ -1102,9 +1090,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   <span>
                     {uploading
                       ? tr(isTh).sigmaRulesUploadingCompiling
-                      : isTh
-                      ? `อัปโหลดและคอมไพล์ (${queuedFiles.length} ไฟล์)`
-                      : `Upload & Compile (${queuedFiles.length} file(s))`}
+                      : fmt(tr(isTh).sigmaRulesUploadCompileFileS, { queuedFilesCount: queuedFiles.length })}
                   </span>
                 </button>
               </div>
@@ -1294,9 +1280,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
                   <div>
                     <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                      {isTh
-                        ? `กฎที่ตรวจจับตรงกัน (${sandboxResult.matchedRules.length})`
-                        : `Matched Rules (${sandboxResult.matchedRules.length})`}
+                      {fmt(tr(isTh).sigmaRulesMatchedRules, { matchedRulesCount: sandboxResult.matchedRules.length })}
                     </span>
                     {sandboxResult.matchedRules.length === 0 ? (
                       <div className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)]">

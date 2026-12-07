@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 import { TAB_ROUTES } from '../../utils/router';
 import { ALL_PERMISSION_CODES, canAccessTab, getEffectivePermissions } from '../../utils/permissions';
 
@@ -294,9 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : 'stamp-critical'
                 }`}
                 title={
-                  lang === 'th'
-                    ? `สิทธิ์ที่ได้รับ ${grantedPermCount} จาก ${totalPermCount} รายการ`
-                    : `${grantedPermCount} of ${totalPermCount} granular permissions granted`
+                  fmt(tr(lang).sidebarOfGranularPermissionsGranted, { grantedPermCount, totalPermCount })
                 }
               >
                 {grantedPermCount}/{totalPermCount} PERMS

@@ -11,7 +11,7 @@ import {
   type MitreTechniqueHit,
 } from '../../api/waveBApi';
 import { operationsApi } from '../../api/operationsApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { toNavigatorLayer } from './mitreNavigator';
@@ -273,9 +273,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
           <div className="flex items-center gap-2">
             <ShieldAlert className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `ตารางครอบคลุม MITRE ATT&CK Enterprise Matrix (${matrix?.tactics.length ?? 15} Tactics)`
-                : `MITRE ATT&CK Enterprise Framework Coverage (${matrix?.tactics.length ?? 15} Tactics)`}
+              {fmt(tr(isTh).mitreMatrixMitreATTCKEnterpriseFrameworkCoverage, { tacticsCount: matrix?.tactics.length ?? 15 })}
             </h2>
           </div>
 
@@ -353,7 +351,7 @@ export const MitreMatrixView: React.FC<MitreMatrixViewProps> = ({ lang, user, on
                       <button
                         type="button"
                         onClick={onOpenRules}
-                        title={isTh ? `เพิ่มกฎสำหรับ ${tactic.tacticName}` : `Add a rule for ${tactic.tacticName}`}
+                        title={fmt(tr(isTh).mitreMatrixAddARuleFor, { tacticName: tactic.tacticName })}
                         className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />

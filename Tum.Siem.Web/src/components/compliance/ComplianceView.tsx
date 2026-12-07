@@ -32,7 +32,7 @@ import {
 } from '../../api/waveCApi';
 import type { ComplianceAuditSummary } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -244,9 +244,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         type: 'error',
         text: msg.includes('403')
           ? tr(isTh).complianceAdministratorPermissionRequiredToModifyPDPA
-          : isTh
-          ? `ไม่สามารถบันทึกนโยบายได้: ${msg}`
-          : `Failed to save policy: ${msg}`,
+          : fmt(tr(isTh).complianceFailedToSavePolicy, { msg }),
       });
     } finally {
       setSavingPolicy(false);
@@ -299,9 +297,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           : { label: 'MASKING DISABLED', cls: 'stamp-critical' }
         : statusStamp(report?.thaiPdpaCompliant, 'ACTIVE', 'NON-COMPLIANT'),
       evidence: policy
-        ? isTh
-          ? `ปิดบังแล้ว ${policy.redactedElementsTotal.toLocaleString()} รายการ ใน ${policy.redactedEventsCount.toLocaleString()} เหตุการณ์`
-          : `${policy.redactedElementsTotal.toLocaleString()} elements redacted across ${policy.redactedEventsCount.toLocaleString()} events`
+        ? fmt(tr(isTh).complianceElementsRedactedAcrossEvents, { redactedElements: policy.redactedElementsTotal.toLocaleString(), redactedEvents: policy.redactedEventsCount.toLocaleString() })
         : report
         ? `${report.totalPiiRedactedElements.toLocaleString()} PII elements redacted`
         : 'Telemetry unavailable',
@@ -421,9 +417,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
           >
             <Sliders className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
             <span>
-              {isTh
-                ? `จัดการนโยบาย PDPA (${enabledPdpaCount}/${totalPdpaCount})`
-                : `PDPA Policy (${enabledPdpaCount}/${totalPdpaCount})`}
+              {fmt(tr(isTh).compliancePDPAPolicy, { enabledPdpaCount, totalPdpaCount })}
             </span>
           </button>
 
@@ -518,9 +512,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               </span>
             </div>
             <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
-              {isTh
-                ? `ปิดบังแล้ว ${policy?.redactedElementsTotal ?? report?.totalPiiRedactedElements ?? 0} จุด`
-                : `${policy?.redactedElementsTotal ?? report?.totalPiiRedactedElements ?? 0} elements redacted`}
+              {fmt(tr(isTh).complianceElementsRedacted, { totalPiiRedactedElements: policy?.redactedElementsTotal ?? report?.totalPiiRedactedElements ?? 0 })}
             </span>
           </div>
 
@@ -545,9 +537,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
             </span>
             <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
               {policy
-                ? isTh
-                  ? `${policy.storedEventsSampled} เหตุการณ์ในคลัง`
-                  : `${policy.storedEventsSampled} stored events`
+                ? fmt(tr(isTh).complianceStoredEvents, { storedEventsSampled: policy.storedEventsSampled })
                 : '—'}
             </span>
           </div>
@@ -857,7 +847,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
                       {tr(isTh).complianceSanitizedOutputAfterPDPAFilterAs}
                     </span>
                     <span className={`stamp ${testResult.redactedCount > 0 ? 'stamp-verified' : 'stamp-info'}`}>
-                      {isTh ? `ปิดบังไป ${testResult.redactedCount} จุด` : `${testResult.redactedCount} redacted`}
+                      {fmt(tr(isTh).complianceRedacted, { redactedCount: testResult.redactedCount })}
                     </span>
                   </div>
 
@@ -888,9 +878,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-[var(--state-verified)]" />
                 <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh
-                    ? `เหตุการณ์จริงล่าสุดที่มีการตัดกำบัง PII (${redactedEvents.length} รายการ)`
-                    : `Recent Live PII-Redacted Events (${redactedEvents.length})`}
+                  {fmt(tr(isTh).complianceRecentLivePIIRedactedEvents, { redactedEventsCount: redactedEvents.length })}
                 </h3>
               </div>
             </div>
@@ -1089,9 +1077,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
 
                       <div>
                         <h4 className="text-xs font-semibold text-[var(--ink-primary)] mb-2">
-                          {isTh
-                            ? `เหตุการณ์ WORM ล่าสุดที่เกี่ยวข้องกับ ${activeFw.name} (${activeFw.recentEvents.length})`
-                            : `Recent WORM Events Mapped to ${activeFw.name} (${activeFw.recentEvents.length})`}
+                          {fmt(tr(isTh).complianceRecentWORMEventsMappedTo, { name: activeFw.name, recentEventsCount: activeFw.recentEvents.length })}
                         </h4>
                         {activeFw.recentEvents.length === 0 ? (
                           <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)] text-xs text-[var(--ink-muted)]">

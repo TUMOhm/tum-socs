@@ -20,7 +20,7 @@ import {
   type UserAccountItem,
 } from '../../api/operationsApi';
 import type { PermissionDefinition } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { ALL_PERMISSION_CODES, PERMISSIONS } from '../../utils/permissions';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
 
@@ -88,9 +88,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setNewMembers([]);
       onNotice({
         type: 'success',
-        text: isTh
-          ? `สร้างกลุ่มสิทธิ์ "${created.name}" (${created.permissions.length} สิทธิ์, ${created.memberUsernames.length} สมาชิก) แล้ว`
-          : `Created permission group "${created.name}".`,
+        text: fmt(tr(isTh).permissionGroupsPanelCreatedGroup, { name: created.name, permissionCount: created.permissions.length, memberCount: created.memberUsernames.length }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -126,9 +124,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setEditingGroup(null);
       onNotice({
         type: 'success',
-        text: isTh
-          ? `อัปเดตกลุ่ม "${updated.name}" (${updated.permissions.length} สิทธิ์, ${updated.memberUsernames.length} สมาชิก) แล้ว`
-          : `Updated permission group "${updated.name}".`,
+        text: fmt(tr(isTh).permissionGroupsPanelUpdatedGroup, { name: updated.name, permissionCount: updated.permissions.length, memberCount: updated.memberUsernames.length }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -173,7 +169,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
       setConfirmDeleteId(null);
       onNotice({
         type: 'success',
-        text: isTh ? `ลบกลุ่มสิทธิ์ "${name}" แล้ว` : `Deleted permission group "${name}".`,
+        text: fmt(tr(isTh).permissionGroupsPanelDeletedPermissionGroup, { name }),
       });
       await onGroupsChanged();
     } catch (err) {
@@ -194,9 +190,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
           <div className="flex items-center gap-2">
             <FolderLock className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `กลุ่มสิทธิ์ RBAC (${groups.length} กลุ่ม)`
-                : `RBAC Permission Groups (${groups.length})`}
+              {fmt(tr(isTh).permissionGroupsPanelRBACPermissionGroups, { groupsCount: groups.length })}
             </h2>
           </div>
           <span className="text-[11px] text-[var(--ink-muted)]">
@@ -311,7 +305,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                             <span>{uname}</span>
                             <button
                               type="button"
-                              title={isTh ? `นำ ${uname} ออกจากกลุ่ม` : `Remove ${uname}`}
+                              title={fmt(tr(isTh).permissionGroupsPanelRemove, { uname })}
                               disabled={busyKey === `${grp.groupId}:remove:${uname}`}
                               onClick={() => void handleQuickMemberChange(grp.groupId, uname, 'remove')}
                               className="text-[var(--state-critical)] hover:opacity-80 cursor-pointer disabled:opacity-40"
@@ -327,7 +321,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                       <div className="flex items-center gap-1">
                         <UserPlus className="w-3 h-3 text-[var(--accent-dispatch)]" />
                         <select
-                          aria-label={isTh ? `เพิ่มสมาชิกเข้ากลุ่ม ${grp.name}` : `Add member to ${grp.name}`}
+                          aria-label={fmt(tr(isTh).permissionGroupsPanelAddMemberTo, { name: grp.name })}
                           value=""
                           disabled={busyKey !== null}
                           onChange={(e) => {
@@ -448,9 +442,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
           >
             {creating
               ? tr(isTh).permissionGroupsPanelCreatingGroup
-              : isTh
-              ? `สร้างกลุ่มสิทธิ์ (${newPermissions.length} สิทธิ์)`
-              : `Create Group (${newPermissions.length} perms)`}
+              : fmt(tr(isTh).permissionGroupsPanelCreateGroupPerms, { newPermissionsCount: newPermissions.length })}
           </button>
         </form>
       </section>
@@ -578,7 +570,7 @@ export const PermissionGroupsPanel: React.FC<PermissionGroupsPanelProps> = ({
                   <span>
                     {saving
                       ? tr(isTh).permissionGroupsPanelSaving
-                      : isTh ? `บันทึกกลุ่ม (${editPermissions.length} สิทธิ์)` : `Save Group (${editPermissions.length} perms)`}
+                      : fmt(tr(isTh).permissionGroupsPanelSaveGroupPerms, { editPermissionsCount: editPermissions.length })}
                   </span>
                 </button>
               </div>

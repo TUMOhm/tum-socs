@@ -16,7 +16,7 @@ import {
   type ThreatHuntingSummaryResponse,
   type MalwareDetectionSummaryResponse,
 } from '../../api/waveBApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { AutonomousHuntPanel } from './AutonomousHuntPanel';
@@ -177,9 +177,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
           >
             <Biohazard className="w-3.5 h-3.5" />
             <span>
-              {isTh
-                ? `ตรวจจับมัลแวร์ & โปรเซสต้องสงสัย (${malware?.totalDetections ?? 0})`
-                : `Malware & Process Anomaly (${malware?.totalDetections ?? 0})`}
+              {fmt(tr(isTh).threatHuntingMalwareProcessAnomaly, { totalDetections: malware?.totalDetections ?? 0 })}
             </span>
           </button>
 
@@ -425,9 +423,7 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                   {(malware?.findings ?? []).length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
-                        {isTh
-                          ? `ตรวจโปรเซสจริง ${malware?.evaluatedProcessCount ?? 0} รายการจาก ${malware?.agentsEvaluated ?? 0} โฮสต์แล้ว — ยังไม่พบสัญญาณมัลแวร์หรือพอร์ตต้องสงสัย`
-                          : `Inspected ${malware?.evaluatedProcessCount ?? 0} authentic OS processes across ${malware?.agentsEvaluated ?? 0} agent(s) — zero malware or suspicious backdoor indicators found.`}
+                        {fmt(tr(isTh).threatHuntingInspectedAuthenticOSProcessesAcrossAgent, { evaluatedProcessCount: malware?.evaluatedProcessCount ?? 0, agentsEvaluated: malware?.agentsEvaluated ?? 0 })}
                       </td>
                     </tr>
                   ) : (

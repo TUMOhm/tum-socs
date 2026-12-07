@@ -29,7 +29,7 @@ import {
 import { operationsApi, type AgentItem } from '../../api/operationsApi';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { KevUrgentQueuePanel } from './KevUrgentQueuePanel';
@@ -323,9 +323,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
           >
             <Database className="w-3.5 h-3.5" />
             <span>
-              {lang === 'th'
-                ? `ช่องโหว่ระดับฝูงเครื่อง (${fleetCve?.totalFindings ?? 0})`
-                : `Fleet Vulnerability Inventory (${fleetCve?.totalFindings ?? 0})`}
+              {fmt(tr(lang).postureCveFleetVulnerabilityInventory, { totalFindings: fleetCve?.totalFindings ?? 0 })}
             </span>
           </button>
         </div>
@@ -727,9 +725,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
           {fleetCve && fleetCve.findings.length > 0 && (
             <div className="dispatch-surface overflow-hidden">
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] text-xs font-semibold text-[var(--ink-primary)]">
-                {lang === 'th'
-                  ? `รายการช่องโหว่ที่พบทั้งหมดในฝูงเครื่อง (${fleetCve.findings.length})`
-                  : `All Fleet CVE Findings (${fleetCve.findings.length})`}
+                {fmt(tr(lang).postureCveAllFleetCVEFindings, { findingsCount: fleetCve.findings.length })}
               </div>
               <div role="region" aria-label="SCA package vulnerabilities table" className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">

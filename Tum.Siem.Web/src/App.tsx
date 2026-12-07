@@ -57,7 +57,7 @@ import type {
   IngestLogResponse,
 } from './types/siem';
 import type { UserProfile } from './types/auth';
-import { tr, translations, type Language } from './i18n/translations';
+import { fmt, tr, translations, type Language } from './i18n/translations';
 import { getInitialTab, navigateToTab, parseTabFromPath, TAB_ROUTES } from './utils/router';
 import {
   ALL_PERMISSION_CODES,
@@ -639,9 +639,7 @@ export const App: React.FC = () => {
 
               <div className="p-5 sm:p-6 space-y-5">
                 <p className="text-xs sm:text-sm text-[var(--ink-secondary)] leading-relaxed">
-                  {isTh
-                    ? `บัญชี "${user.username}" (${user.role}) ไม่ได้รับสิทธิ์ในการเข้าถึงเส้นทาง ${TAB_ROUTES[activeTab]} หากต้องการสิทธิ์เพิ่มเติม กรุณาติดต่อผู้ดูแลระบบ (Administrator)`
-                    : `Account "${user.username}" (${user.role}) does not hold the required permission to access ${TAB_ROUTES[activeTab]}. Contact an Administrator if access is required.`}
+                  {fmt(tr(isTh).appAccountDoesNotHoldTheRequired, { username: user.username, role: user.role, route: TAB_ROUTES[activeTab] })}
                 </p>
 
                 <dl className="dispatch-well p-4 space-y-2.5 text-xs font-tabular">
@@ -682,9 +680,7 @@ export const App: React.FC = () => {
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       <span>
-                        {isTh
-                          ? `กลับไปยังหน้าที่มีสิทธิ์ (${TAB_ROUTES[firstAllowedTab]})`
-                          : `Return to Permitted Page (${TAB_ROUTES[firstAllowedTab]})`}
+                        {fmt(tr(isTh).appReturnToPermittedPage, { route: TAB_ROUTES[firstAllowedTab] })}
                       </span>
                     </button>
                   ) : (

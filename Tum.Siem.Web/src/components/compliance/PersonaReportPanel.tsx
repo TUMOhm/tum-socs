@@ -6,7 +6,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { complianceApi, type PersonaReport } from '../../api/complianceApi';
 import { formatTimestamp } from '../../utils/dateFormat';
 
-import { tr } from '../../i18n/translations';
+import { fmt, tr } from '../../i18n/translations';
 type Persona = 'executive' | 'itops' | 'technical';
 
 const LIGHT: Record<string, string> = {
@@ -98,7 +98,7 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
           >
             {[7, 30, 90].map((d) => (
               <option key={d} value={d}>
-                {isTh ? `${d} \u0E27\u0E31\u0E19` : `${d} days`}
+                {fmt(tr(isTh).personaReportPanelDays, { days: d })}
               </option>
             ))}
           </select>
@@ -116,7 +116,7 @@ export const PersonaReportPanel: React.FC<{ isTh: boolean }> = ({ isTh }) => {
       {error && <p className="text-xs text-[var(--state-critical)]">{error}</p>}
       {loading && (
         <p role="status" className="text-xs text-[var(--ink-muted)]">
-          {isTh ? `กำลังสร้างรายงาน ${days} วัน...` : `Building the ${days}-day report...`}
+          {fmt(tr(isTh).personaReportPanelBuildingTheDayReport, { days })}
         </p>
       )}
       {current && persona === 'executive' && (

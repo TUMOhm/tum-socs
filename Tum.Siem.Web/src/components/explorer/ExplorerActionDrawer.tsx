@@ -19,7 +19,7 @@ import {
   type IncidentSeverity,
 } from '../../api/operationsApi';
 import type { AiThreatAnalysisResult, TumLogEntry } from '../../types/siem';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import {
   MAX_AI_SELECTED_EVENTS,
   buildAnalyzeRequestFromEntries,
@@ -207,9 +207,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] bg-[var(--bg-rail)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-2 py-0.5 rounded-[3px] bg-[var(--accent-dispatch)]/15 border border-[var(--accent-dispatch)]/35 text-[var(--accent-dispatch)] font-tabular text-xs font-semibold">
-              {isTh
-                ? `เลือก ${selectedEntries.length} รายการ`
-                : `${selectedEntries.length} selected`}
+              {fmt(tr(isTh).explorerActionDrawerSelected, { selectedEntriesCount: selectedEntries.length })}
             </span>
             <div role="tablist" className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
               {canAnalyze && (
@@ -323,9 +321,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               {exceedsAiLimit && (
                 <div className="p-2.5 rounded-[3px] border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300">
-                  {isTh
-                    ? `เลือกได้สูงสุด ${MAX_AI_SELECTED_EVENTS} รายการต่อการวิเคราะห์ 1 ครั้ง (ปัจจุบันเลือก ${selectedEntries.length} รายการ)`
-                    : `Select at most ${MAX_AI_SELECTED_EVENTS} events per AI analysis (currently ${selectedEntries.length} selected).`}
+                  {fmt(tr(isTh).explorerActionDrawerSelectAtMostEventsPerAI, { MAX_AI_SELECTED_EVENTS, selectedEntriesCount: selectedEntries.length })}
                 </div>
               )}
 
@@ -345,9 +341,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                     <Bot className="w-3.5 h-3.5" />
                     {aiResult
                       ? tr(isTh).explorerActionDrawerReRunAIAnalysis
-                      : isTh
-                        ? `วิเคราะห์ ${selectedEntries.length} รายการด้วย AI`
-                        : `Analyze ${selectedEntries.length} Event${selectedEntries.length > 1 ? 's' : ''} with AI`}
+                      : fmt(selectedEntries.length > 1 ? tr(isTh).explorerActionDrawerAnalyzeEvents : tr(isTh).explorerActionDrawerAnalyzeEvent, { count: selectedEntries.length })}
                   </>
                 )}
               </button>
@@ -509,9 +503,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 ) : (
                   <>
                     <ShieldAlert className="w-3.5 h-3.5" />
-                    {isTh
-                      ? `เปิด Incident จาก ${selectedEntries.length} Log`
-                      : `Create Incident (${selectedEntries.length} Log${selectedEntries.length > 1 ? 's' : ''})`}
+                    {fmt(selectedEntries.length > 1 ? tr(isTh).explorerActionDrawerCreateIncidentLogs : tr(isTh).explorerActionDrawerCreateIncidentLog, { count: selectedEntries.length })}
                   </>
                 )}
               </button>

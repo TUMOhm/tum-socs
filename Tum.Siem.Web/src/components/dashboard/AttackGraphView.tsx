@@ -5,7 +5,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Maximize2, Minimize2, Minus, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { AttackGraphData, AttackGraphNode } from '../../types/siem';
-import { tr, translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 import {
   COLUMN_ORDER,
   RISK_ORDER,
@@ -222,9 +222,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
           </span>
           {displayEdges.isCapped && (
             <span className="px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[10px] text-[var(--ink-secondary)]">
-              {isTh
-                ? `แสดง ${displayEdges.edges.length} เส้นสำคัญ (คลิกโหนดเพื่อดูทั้งหมด)`
-                : `Top ${displayEdges.edges.length} edges (click node for all)`}
+              {fmt(tr(isTh).attackGraphTopEdgesClickNodeForAll, { edgesCount: displayEdges.edges.length })}
             </span>
           )}
         </div>

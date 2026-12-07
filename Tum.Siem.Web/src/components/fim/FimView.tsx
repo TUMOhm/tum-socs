@@ -16,7 +16,7 @@ import {
   endpointDepthApi,
   type FimModuleSummaryResponse,
 } from '../../api/endpointDepthApi';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 
 interface FimViewProps {
@@ -197,7 +197,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               }`}
             >
               <ShieldAlert className="w-3.5 h-3.5" />
-              <span>{isTh ? `เหตุการณ์ FIM (${events.length})` : `FIM Alert Events (${events.length})`}</span>
+              <span>{fmt(tr(isTh).fimFIMAlertEvents, { eventsCount: events.length })}</span>
             </button>
             <button
               ref={(el) => { fimTabRefs.current.inventory = el; }}
@@ -216,7 +216,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               }`}
             >
               <FileCheck2 className="w-3.5 h-3.5" />
-              <span>{isTh ? `คลังไฟล์ Baseline (${files.length})` : `Baselined File Inventory (${files.length})`}</span>
+              <span>{fmt(tr(isTh).fimBaselinedFileInventory, { filesCount: files.length })}</span>
             </button>
             <button
               ref={(el) => { fimTabRefs.current.paths = el; }}

@@ -38,7 +38,7 @@ import {
 } from '../../api/endpointDepthApi';
 import type { UserProfile } from '../../types/auth';
 import { AiRuntimesPanel } from './AiRuntimesPanel';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
 interface AgentsViewProps {
@@ -403,7 +403,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           }`}
         >
           <Server className="w-3.5 h-3.5" />
-          <span>{isTh ? `ฝูง Agent (${agents.length})` : `Fleet Inventory (${agents.length})`}</span>
+          <span>{fmt(tr(isTh).agentsFleetInventory, { agentsCount: agents.length })}</span>
         </button>
 
         {canManageAgents && (
@@ -431,7 +431,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>{isTh ? `กลุ่มเครื่อง (${groups.length})` : `Agent Groups (${groups.length})`}</span>
+          <span>{fmt(tr(isTh).agentsAgentGroups, { groupsCount: groups.length })}</span>
         </button>
       </div>
 
@@ -782,9 +782,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `รายการ Endpoint Agents (${filteredAgents.length} / ${agents.length})`
-                : `Endpoint Agents Fleet (${filteredAgents.length} / ${agents.length})`}
+              {fmt(tr(isTh).agentsEndpointAgentsFleet, { filteredAgentsCount: filteredAgents.length, agentsCount: agents.length })}
             </h2>
           </div>
 

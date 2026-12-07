@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
+import { fmt } from '../../Tum.Siem.Web/src/i18n/translations.ts';
 
 const dir = new URL('../../Tum.Siem.Web/src/i18n/locales/', import.meta.url);
 const load = (file: string): Record<string, unknown> => JSON.parse(readFileSync(new URL(file, dir), 'utf8'));
@@ -26,4 +27,20 @@ test('every locale value is a non-empty string', () => {
       assert.ok(typeof value === 'string' && value.trim() !== '', `${file}: ${key}`);
     }
   }
+});
+
+test('every {placeholder} in en.json is also used by each locale', () => {
+  const names = (s: unknown) => new Set(String(s).match(/\{\w+\}/g) ?? []);
+  for (const file of locales) {
+    const values = load(file);
+    for (const [key, value] of Object.entries(reference)) {
+      for (const name of names(value)) {
+        assert.ok(names(values[key]).has(name), `${file}: ${key} drops ${name}`);
+      }
+    }
+  }
+});
+
+test('fmt fills known placeholders once and leaves unknown ones', () => {
+  assert.equal(fmt('{a} of {b}, {c}', { a: 1, b: '{a}' }), '1 of {a}, {c}');
 });
