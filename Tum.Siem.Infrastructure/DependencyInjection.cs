@@ -62,7 +62,9 @@ public static class DependencyInjection
 
         // 0.5 ClickHouse columnar log store (registered ONLY when Siem:Storage:ClickHouse:Endpoint is configured).
         // Registered before AddTumLog so its TryAdd registration of ClickHouseSinkAdapter picks up these options.
-        var clickHouseOptions = configuration.GetSection(ClickHouseStorageOptions.SectionName).Get<ClickHouseStorageOptions>()
+        var clickHouseSection = configuration.GetSection(ClickHouseStorageOptions.SectionName);
+        services.Configure<ClickHouseStorageOptions>(clickHouseSection);
+        var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
             ?? new ClickHouseStorageOptions();
         clickHouseOptions.Validate();
         if (clickHouseOptions.IsConfigured)
@@ -173,6 +175,14 @@ public static class DependencyInjection
             opts.RecentEntryCacheSize = siemOptions.RecentEntryCacheSize;
             opts.LedgerHmacKey = ledgerHmacKey;
             Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(opts);
+            if (Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.TryReadGovernancePolicy(
+                opts.StorageDirectory, out string? policyName, out int? advisoryMin, out bool? enforceFloor, out int? maxRetention))
+            {
+                if (!string.IsNullOrWhiteSpace(policyName)) siemOptions.RetentionPolicyName = policyName;
+                if (advisoryMin.HasValue) siemOptions.AdvisoryMinRetentionDays = advisoryMin.Value;
+                if (enforceFloor.HasValue) siemOptions.EnforcePolicyFloor = enforceFloor.Value;
+                if (maxRetention.HasValue) siemOptions.MaxWormRetentionDays = maxRetention.Value;
+            }
         });
 
         // Tenant routers only when multi-tenancy is on: with it off every service is registered exactly as before.

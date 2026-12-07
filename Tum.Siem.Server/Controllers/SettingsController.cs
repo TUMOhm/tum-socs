@@ -168,33 +168,7 @@ public sealed class SettingsController : ControllerBase
             });
         }
 
-        int effectiveMaxRetention = request.MaxWormRetentionDays ?? Math.Clamp(_siemOptions.MaxWormRetentionDays, MinWormRetentionDays, AbsoluteMaxWormRetentionDays);
-        int effectiveAdvisory = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
-        bool effectiveEnforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
-
-        if (request.WormRetentionDays.HasValue &&
-            (request.WormRetentionDays.Value < MinWormRetentionDays || request.WormRetentionDays.Value > effectiveMaxRetention))
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Invalid WORM Retention Policy",
-                Detail = $"WormRetentionDays must be between {MinWormRetentionDays} and {effectiveMaxRetention} days.",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
-
-        if (request.WormRetentionDays.HasValue &&
-            effectiveEnforceFloor &&
-            effectiveAdvisory > 0 &&
-            request.WormRetentionDays.Value < effectiveAdvisory)
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Policy Floor Enforced",
-                Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({request.WormRetentionDays.Value}) cannot be below AdvisoryMinRetentionDays ({effectiveAdvisory}).",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
+        // Retention limits and floor validation are resolved inside SettingsLock after loading persisted policy.
 
         if (request.AlertRiskThreshold.HasValue &&
             (double.IsNaN(request.AlertRiskThreshold.Value) ||
@@ -354,9 +328,29 @@ public sealed class SettingsController : ControllerBase
                 string resolvedPolicyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
                     ? request.RetentionPolicyName.Trim()
                     : _siemOptions.RetentionPolicyName;
-                int resolvedAdvisory = request.AdvisoryMinRetentionDays ?? _siemOptions.AdvisoryMinRetentionDays;
-                int resolvedMaxRetention = request.MaxWormRetentionDays ?? _siemOptions.MaxWormRetentionDays;
+                int resolvedAdvisory = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+                int resolvedMaxRetention = Math.Clamp(request.MaxWormRetentionDays ?? _siemOptions.MaxWormRetentionDays, MinWormRetentionDays, AbsoluteMaxWormRetentionDays);
                 bool resolvedEnforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
+
+                if (resolvedRetention < MinWormRetentionDays || resolvedRetention > resolvedMaxRetention)
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Invalid WORM Retention Policy",
+                        Detail = $"WormRetentionDays must be between {MinWormRetentionDays} and {resolvedMaxRetention} days.",
+                        Status = StatusCodes.Status400BadRequest
+                    });
+                }
+
+                if (resolvedEnforceFloor && resolvedAdvisory > 0 && resolvedRetention < resolvedAdvisory)
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Policy Floor Enforced",
+                        Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({resolvedRetention}) cannot be below AdvisoryMinRetentionDays ({resolvedAdvisory}).",
+                        Status = StatusCodes.Status400BadRequest
+                    });
+                }
 
                 if (resolvedRetention < previousRetention && !request.ConfirmRetentionShortening)
                 {
@@ -366,6 +360,34 @@ public sealed class SettingsController : ControllerBase
                         Detail = $"Lowering WormRetentionDays from {previousRetention} to {resolvedRetention} days requires explicit confirmation (ConfirmRetentionShortening=true). Existing WORM ledger files are never purged immediately upon saving.",
                         Status = StatusCodes.Status400BadRequest
                     });
+                }
+
+                // Append the mandatory audit entry before committing the reduced retention.
+                if (resolvedRetention < previousRetention && _ledgerStorage != null)
+                {
+                    try
+                    {
+                        _ledgerStorage.AppendEntryAsync(new TumLogEntry
+                        {
+                            EventName = "WORM.RETENTION.SHORTENED",
+                            StandardAction = "WORM.RETENTION.SHORTENED",
+                            Category = LogCategory.AuditTrail,
+                            Severity = "Warning",
+                            UserId = User?.Identity?.Name ?? "admin",
+                            PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
+                            TimestampUtc = DateTimeOffset.UtcNow
+                        }).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to append WORM.RETENTION.SHORTENED audit entry; aborting retention reduction.");
+                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                        {
+                            Title = "Audit Ledger Unavailable",
+                            Detail = "Unable to record WORM.RETENTION.SHORTENED audit event; retention reduction aborted.",
+                            Status = StatusCodes.Status503ServiceUnavailable
+                        });
+                    }
                 }
                 string resolvedNtp = nextNtpHost ?? _tumLogOptions.NtpServerHost;
                 ThreatDefenseMode resolvedDefenseMode = parsedDefenseMode ?? _tumLogOptions.DefenseMode;
@@ -434,20 +456,6 @@ public sealed class SettingsController : ControllerBase
                 if (_controlPlaneStore == null)
                 {
                     PersistSettingsAtomicallyLocked(persisted);
-                }
-
-                if (resolvedRetention < previousRetention && _ledgerStorage != null)
-                {
-                    _ = _ledgerStorage.AppendEntryAsync(new TumLogEntry
-                    {
-                        EventName = "WORM.RETENTION.SHORTENED",
-                        StandardAction = "WORM.RETENTION.SHORTENED",
-                        Category = LogCategory.AuditTrail,
-                        Severity = "Warning",
-                        UserId = User?.Identity?.Name ?? "admin",
-                        PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
-                        TimestampUtc = updatedAt
-                    });
                 }
 
                 _logger.LogInformation(
@@ -523,10 +531,8 @@ public sealed class SettingsController : ControllerBase
             string? dir = Path.GetDirectoryName(_settingsFilePath);
             if (string.IsNullOrWhiteSpace(dir)) return (null, null, null);
             string fullDir = Path.GetFullPath(dir);
-            string? root = Path.GetPathRoot(fullDir);
-            if (string.IsNullOrWhiteSpace(root)) return (null, null, null);
-            var drive = new DriveInfo(root);
-            if (!drive.IsReady || drive.TotalSize <= 0) return (null, null, null);
+            DriveInfo? drive = ResolveDriveForPath(fullDir);
+            if (drive == null || !drive.IsReady || drive.TotalSize <= 0) return (null, null, null);
 
             double usedPct = Math.Round((double)(drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize * 100.0, 1);
             string? alert = usedPct >= 85.0
@@ -556,6 +562,31 @@ public sealed class SettingsController : ControllerBase
         {
             return (null, null, null);
         }
+    }
+
+    private static DriveInfo? ResolveDriveForPath(string fullPath)
+    {
+        DriveInfo? best = null;
+        int bestLen = -1;
+        StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        string normalizedPath = fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            string mountRoot = d.RootDirectory.FullName;
+            string normalizedMount = mountRoot.Length > 1
+                ? mountRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar
+                : mountRoot;
+            if (normalizedPath.StartsWith(normalizedMount, cmp) && normalizedMount.Length > bestLen)
+            {
+                best = d;
+                bestLen = normalizedMount.Length;
+            }
+        }
+
+        if (best != null) return best;
+        string? root = Path.GetPathRoot(fullPath);
+        return string.IsNullOrWhiteSpace(root) ? null : new DriveInfo(root);
     }
 
     private string? InspectClockSkew()

@@ -155,44 +155,46 @@ public sealed class ComplianceController : ControllerBase
             });
         }
 
-        int maxDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, 1, 36500);
-        int advisoryMin = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
-        bool enforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
-
-        if (advisoryMin < 0)
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Invalid Advisory Minimum Retention",
-                Detail = "AdvisoryMinRetentionDays must be >= 0.",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
-
-        if (request.WormRetentionDays < 1 || request.WormRetentionDays > maxDays)
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Invalid WORM Retention Policy",
-                Detail = $"WormRetentionDays must be between 1 and {maxDays} days.",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
-
-        if (enforceFloor && advisoryMin > 0 && request.WormRetentionDays < advisoryMin)
-        {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Policy Floor Enforced",
-                Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({request.WormRetentionDays}) cannot be below AdvisoryMinRetentionDays ({advisoryMin}).",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
-
         int previousRetention;
+        int advisoryMin;
+        bool enforceFloor;
         string policyName;
         lock (PolicyLock)
         {
+            int maxDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, 1, 36500);
+            advisoryMin = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+            enforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
+
+            if (advisoryMin < 0)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Advisory Minimum Retention",
+                    Detail = "AdvisoryMinRetentionDays must be >= 0.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            if (request.WormRetentionDays < 1 || request.WormRetentionDays > maxDays)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid WORM Retention Policy",
+                    Detail = $"WormRetentionDays must be between 1 and {maxDays} days.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            if (enforceFloor && advisoryMin > 0 && request.WormRetentionDays < advisoryMin)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Policy Floor Enforced",
+                    Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({request.WormRetentionDays}) cannot be below AdvisoryMinRetentionDays ({advisoryMin}).",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
             previousRetention = _options.WormRetentionDays;
             if (request.WormRetentionDays < previousRetention && !request.ConfirmRetentionShortening)
             {
@@ -204,14 +206,31 @@ public sealed class ComplianceController : ControllerBase
                 });
             }
 
+            policyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
+                ? request.RetentionPolicyName.Trim()
+                : _siemOptions.RetentionPolicyName;
+        }
+
+        if (request.WormRetentionDays < previousRetention)
+        {
+            await _storage.AppendEntryAsync(new TumLogEntry
+            {
+                EventName = "WORM.RETENTION.SHORTENED",
+                StandardAction = "WORM.RETENTION.SHORTENED",
+                Category = LogCategory.AuditTrail,
+                Severity = "Warning",
+                UserId = User?.Identity?.Name ?? "admin",
+                PayloadSanitized = $"WORM retention shortened from {previousRetention} to {request.WormRetentionDays} days under policy '{policyName}'.",
+                TimestampUtc = DateTimeOffset.UtcNow
+            }, cancellationToken);
+        }
+
+        lock (PolicyLock)
+        {
             _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
             _options.WormRetentionDays = request.WormRetentionDays;
             _siemOptions.WormRetentionDays = request.WormRetentionDays;
-            if (!string.IsNullOrWhiteSpace(request.RetentionPolicyName))
-            {
-                _siemOptions.RetentionPolicyName = request.RetentionPolicyName.Trim();
-            }
-            policyName = _siemOptions.RetentionPolicyName;
+            _siemOptions.RetentionPolicyName = policyName;
             _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
             _siemOptions.EnforcePolicyFloor = enforceFloor;
             if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
@@ -228,20 +247,6 @@ public sealed class ComplianceController : ControllerBase
             _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
 
             PersistPolicySnapshotUnderLock();
-        }
-
-        if (request.WormRetentionDays < previousRetention)
-        {
-            await _storage.AppendEntryAsync(new TumLogEntry
-            {
-                EventName = "WORM.RETENTION.SHORTENED",
-                StandardAction = "WORM.RETENTION.SHORTENED",
-                Category = LogCategory.AuditTrail,
-                Severity = "Warning",
-                UserId = User?.Identity?.Name ?? "admin",
-                PayloadSanitized = $"WORM retention shortened from {previousRetention} to {request.WormRetentionDays} days under policy '{policyName}'.",
-                TimestampUtc = DateTimeOffset.UtcNow
-            }, cancellationToken);
         }
 
         var updated = await BuildPolicyResponseAsync(cancellationToken);
@@ -466,6 +471,10 @@ public sealed class ComplianceController : ControllerBase
             {
                 ["EnableAutoPiiMasking"] = _options.EnableAutoPiiMasking,
                 ["WormRetentionDays"] = _options.WormRetentionDays,
+                ["RetentionPolicyName"] = _siemOptions.RetentionPolicyName,
+                ["AdvisoryMinRetentionDays"] = _siemOptions.AdvisoryMinRetentionDays,
+                ["EnforcePolicyFloor"] = _siemOptions.EnforcePolicyFloor,
+                ["MaxWormRetentionDays"] = _siemOptions.MaxWormRetentionDays,
                 ["NtpServerHost"] = _options.NtpServerHost,
                 ["MaskThaiNationalId"] = _options.MaskThaiNationalId,
                 ["MaskCreditCard"] = _options.MaskCreditCard,

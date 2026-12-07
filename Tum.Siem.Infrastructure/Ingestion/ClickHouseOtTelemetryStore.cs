@@ -248,10 +248,15 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
         try
         {
             await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, TableName, _retentionDays), cancellationToken).ConfigureAwait(false);
+            // Align existing tables' TTL with configured retention (including reductions; when AutoCreateSchema is false,
+            // operators remain responsible for provisioning the matching TTL).
+            await _clickHouse.ExecuteAsync(
+                $"ALTER TABLE {_clickHouse.Database}.{TableName} MODIFY TTL timestamp + INTERVAL {_retentionDays} DAY",
+                cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Could not create {Table}; samples stay buffered and the DDL is retried", TableName);
+            _logger.LogWarning(ex, "Could not create or align TTL on {Table}; samples stay buffered and the DDL is retried", TableName);
             return false;
         }
 
@@ -396,6 +401,9 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
         }
 
         await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, table, _retentionDays), cancellationToken).ConfigureAwait(false);
+        await _clickHouse.ExecuteAsync(
+            $"ALTER TABLE {_clickHouse.Database}.{table} MODIFY TTL timestamp + INTERVAL {_retentionDays} DAY",
+            cancellationToken).ConfigureAwait(false);
         _tenantTablesReady.Add(table);
     }
 }

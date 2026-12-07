@@ -2013,7 +2013,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </span>
                   {advisoryMinRetentionDays > 0 && wormRetentionDays < advisoryMinRetentionDays && (
                     <span className="block text-[11px] text-[var(--state-warning)] mt-1">
-                      {settings?.retentionWarning || `Warning: ${wormRetentionDays}d is below advisory minimum (${advisoryMinRetentionDays}d).`}
+                      {`Warning: ${wormRetentionDays}d is below advisory minimum (${advisoryMinRetentionDays}d) for policy '${retentionPolicyName}'.`}
                     </span>
                   )}
                   {wormRetentionDays < (settings?.wormRetentionDays ?? 90) && (
