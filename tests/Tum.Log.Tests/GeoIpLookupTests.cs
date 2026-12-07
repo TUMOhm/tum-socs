@@ -33,14 +33,20 @@ public class GeoIpLookupTests
     }
 
     [Theory]
+    [InlineData("0.0.0.0")]
     [InlineData("127.0.0.1")]
     [InlineData("10.0.0.5")]
     [InlineData("172.16.10.1")]
     [InlineData("192.168.1.50")]
     [InlineData("100.64.0.1")]
     [InlineData("169.254.1.1")]
+    [InlineData("224.0.0.1")]
     [InlineData("::1")]
     [InlineData("fd00::1")]
+    [InlineData("fe80::1")]
+    [InlineData("ff02::1")]
+    [InlineData("::ffff:10.0.0.1")]
+    [InlineData("::ffff:192.168.1.1")]
     public void NonPublicAddresses_FlaggedAsPrivateWithNullCoordinates(string ip)
     {
         var opts = Options.Create(new GeoIpOptions());
@@ -53,6 +59,64 @@ public class GeoIpLookupTests
         Assert.Null(result.Latitude);
         Assert.Null(result.Longitude);
         Assert.Null(result.CountryIso);
+    }
+
+    [Theory]
+    [InlineData("8.8.8.8")]
+    [InlineData("1.1.1.1")]
+    [InlineData("2001:4860:4860::8888")]
+    [InlineData("::ffff:8.8.8.8")]
+    public void PublicAddresses_ReturnNullWhenDatabaseAbsent(string ip)
+    {
+        var opts = Options.Create(new GeoIpOptions { AsnDatabasePath = "/nonexistent/GeoLite2-ASN.mmdb" });
+        using var adapter = new MaxMindGeoIpLookupAdapter(opts, NullLogger<MaxMindGeoIpLookupAdapter>.Instance);
+
+        Assert.False(adapter.IsAvailable);
+        Assert.Null(adapter.Lookup(ip));
+        Assert.Null(adapter.Lookup("   "));
+    }
+
+    [Fact]
+    public void CorruptDatabaseFile_DegradesGracefullyWithoutThrowing()
+    {
+        var tempFile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(tempFile, "not-a-valid-mmdb-file");
+            var opts = Options.Create(new GeoIpOptions { DatabasePath = tempFile });
+            using var adapter = new MaxMindGeoIpLookupAdapter(opts, NullLogger<MaxMindGeoIpLookupAdapter>.Instance);
+
+            Assert.False(adapter.IsAvailable);
+            Assert.Null(adapter.Lookup("8.8.8.8"));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
+
+    [Fact]
+    public void DashboardController_GetAttackGraph_HandlesNullGeoIpAndNonIpLabelFallback()
+    {
+        var graph = new AttackGraphData
+        {
+            Nodes =
+            [
+                new AttackGraphNode { Id = "185.220.101.4", Label = "Tor Exit Node", Type = "AttackerIp", RiskLevel = "Critical", Value = 12 },
+            ],
+        };
+
+        var controllerWithNullGeo = new DashboardController(new StubThreatAnalytics(graph));
+        var okNull = Assert.IsType<OkObjectResult>(controllerWithNullGeo.GetAttackGraph(null));
+        var dtoNull = Assert.IsType<AttackGraphResponseDto>(okNull.Value);
+        Assert.False(dtoNull.GeoAvailable);
+        Assert.Empty(dtoNull.NodeGeo);
+
+        var controllerWithGeo = new DashboardController(new StubThreatAnalytics(graph), new StubGeoIpPort());
+        var okGeo = Assert.IsType<OkObjectResult>(controllerWithGeo.GetAttackGraph(10));
+        var dtoGeo = Assert.IsType<AttackGraphResponseDto>(okGeo.Value);
+        Assert.True(dtoGeo.GeoAvailable);
+        Assert.Equal("DE", dtoGeo.NodeGeo["185.220.101.4"].CountryIso);
     }
 
     [Fact]

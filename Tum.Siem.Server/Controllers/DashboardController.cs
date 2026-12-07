@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
@@ -66,7 +67,7 @@ public sealed class DashboardController : ControllerBase
                     continue;
                 }
 
-                var ipCandidate = string.IsNullOrWhiteSpace(node.Label) ? node.Id : node.Label;
+                var ipCandidate = IPAddress.TryParse(node.Label, out _) ? node.Label : node.Id;
                 var loc = _geoIp.Lookup(ipCandidate);
                 if (loc is not null)
                 {
