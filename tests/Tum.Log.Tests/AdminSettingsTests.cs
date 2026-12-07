@@ -542,16 +542,51 @@ public sealed class AdminSettingsTests
             Assert.Equal(70.0, initialDto.AlertRiskThreshold);
             Assert.Equal("AuditOnly", initialDto.DefenseMode);
 
-            // Reject retention < 90 (Thai CCA Sec 26 floor)
+            // Reject retention < 1 (technical lower bound)
             Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {
-                WormRetentionDays = 89
+                WormRetentionDays = 0,
+                ConfirmRetentionShortening = true
             }));
 
             // Reject retention > 3650
             Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {
                 WormRetentionDays = 3651
+            }));
+
+            // Safeguard 1: Lowering retention without confirmation must fail closed
+            Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30
+            }));
+
+            // Warn-Only (default EnforcePolicyFloor=false): Lowering with confirmation succeeds (200 OK) with warning
+            var warnOnlyOk = Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                RetentionPolicyName = "Short Lab Policy",
+                AdvisoryMinRetentionDays = 90,
+                ConfirmRetentionShortening = true
+            }));
+            var warnOnlyDto = Assert.IsType<SystemSettingsDto>(warnOnlyOk.Value);
+            Assert.Equal(30, warnOnlyDto.WormRetentionDays);
+            Assert.NotNull(warnOnlyDto.RetentionWarning);
+            Assert.Equal("Gregorian UTC (tumlog_yyyyMMdd.jsonl)", warnOnlyDto.LedgerCalendarBasis);
+
+            // Safeguard 4: Opt-in EnforcePolicyFloor=true rejects < AdvisoryMinRetentionDays
+            Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                AdvisoryMinRetentionDays = 90,
+                EnforcePolicyFloor = true
+            }));
+
+            // Restore to 90 for subsequent assertions
+            Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 90,
+                EnforcePolicyFloor = false
             }));
 
             // Reject alertRiskThreshold outside 10..100

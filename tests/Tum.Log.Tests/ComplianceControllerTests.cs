@@ -52,12 +52,23 @@ namespace Tum.Trust.Security.Tests
                 Assert.DoesNotContain("1100500123451", testRes.SanitizedText);
                 Assert.DoesNotContain("alice@example.co.th", testRes.SanitizedText);
 
-                // 3. Rejects retention < 90 days (Thai CCA Sec 26 statutory minimum)
+                // 3a. Rejects shortening without explicit confirmation (Safeguard 1)
                 Assert.IsType<BadRequestObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
                 {
                     EnableAutoPiiMasking = true,
                     WormRetentionDays = 30
                 }, CancellationToken.None));
+
+                // 3b. Warn-Only: allows 30d with ConfirmRetentionShortening=true and emits RetentionWarning
+                var warnOk = Assert.IsType<OkObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
+                {
+                    EnableAutoPiiMasking = true,
+                    WormRetentionDays = 30,
+                    ConfirmRetentionShortening = true
+                }, CancellationToken.None));
+                var warnDto = Assert.IsType<CompliancePolicyResponse>(warnOk.Value);
+                Assert.Equal(30, warnDto.WormRetentionDays);
+                Assert.NotNull(warnDto.RetentionWarning);
 
                 // 4. Disable Email masking only -> Thai ID still masked, email preserved
                 var updateOk = Assert.IsType<OkObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest

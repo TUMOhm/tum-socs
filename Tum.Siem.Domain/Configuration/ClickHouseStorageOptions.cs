@@ -37,6 +37,11 @@ public sealed class ClickHouseStorageOptions
     /// </summary>
     public int RetentionDays { get; set; } = 90;
 
+    /// <summary>
+    /// Retention period in days for ClickHouse OT telemetry metrics TTL (<c>ot_telemetry_metrics</c>, default 90 days).
+    /// </summary>
+    public int OtTelemetryRetentionDays { get; set; } = 90;
+
     public bool IsConfigured => !string.IsNullOrWhiteSpace(Endpoint);
 
     /// <summary>

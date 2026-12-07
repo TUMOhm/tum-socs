@@ -14,7 +14,9 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
@@ -34,8 +36,8 @@ public sealed class SettingsController : ControllerBase
 {
     private const string SettingsFileName = "system_settings.json";
     private const string SystemSettingsKey = "system";
-    private const int MinWormRetentionDays = 90;
-    private const int MaxWormRetentionDays = 3650;
+    private const int MinWormRetentionDays = 1;
+    private const int AbsoluteMaxWormRetentionDays = 36500;
     private const double MinAlertRiskThreshold = 10.0;
     private const double MaxAlertRiskThreshold = 100.0;
 
@@ -56,6 +58,10 @@ public sealed class SettingsController : ControllerBase
         public bool? EnableThreatDetection { get; init; }
         public bool? EnableMerkleChaining { get; init; }
         public int? WormRetentionDays { get; init; }
+        public string? RetentionPolicyName { get; init; }
+        public int? AdvisoryMinRetentionDays { get; init; }
+        public int? MaxWormRetentionDays { get; init; }
+        public bool? EnforcePolicyFloor { get; init; }
         public string? NtpServerHost { get; init; }
         public string? DefenseMode { get; init; }
         public string? DisplayCalendar { get; init; }
@@ -68,18 +74,27 @@ public sealed class SettingsController : ControllerBase
     private readonly SiemServerOptions _siemOptions;
     private readonly ILogger<SettingsController> _logger;
     private readonly IControlPlaneStore? _controlPlaneStore;
+    private readonly ITamperProofLogStorage? _ledgerStorage;
+    private readonly ClickHouseStorageOptions? _clickHouseOptions;
+    private readonly ITimeSyncStatus? _timeSync;
     private readonly string _settingsFilePath;
 
     public SettingsController(
         TumLogOptions tumLogOptions,
         IOptions<SiemServerOptions> siemOptions,
         ILogger<SettingsController>? logger = null,
-        IControlPlaneStore? controlPlaneStore = null)
+        IControlPlaneStore? controlPlaneStore = null,
+        ITamperProofLogStorage? ledgerStorage = null,
+        IOptions<ClickHouseStorageOptions>? clickHouseOptions = null,
+        ITimeSyncStatus? timeSync = null)
     {
         _tumLogOptions = tumLogOptions ?? throw new ArgumentNullException(nameof(tumLogOptions));
         _siemOptions = siemOptions?.Value ?? throw new ArgumentNullException(nameof(siemOptions));
         _logger = logger ?? NullLogger<SettingsController>.Instance;
         _controlPlaneStore = controlPlaneStore;
+        _ledgerStorage = ledgerStorage;
+        _clickHouseOptions = clickHouseOptions?.Value;
+        _timeSync = timeSync;
         _settingsFilePath = ResolveSettingsFilePath(_tumLogOptions.StorageDirectory, _siemOptions.StorageDirectory);
     }
 
@@ -132,13 +147,51 @@ public sealed class SettingsController : ControllerBase
             });
         }
 
+        if (request.AdvisoryMinRetentionDays.HasValue && request.AdvisoryMinRetentionDays.Value < 0)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Advisory Minimum Retention",
+                Detail = "AdvisoryMinRetentionDays must be >= 0 (0 disables the advisory warning).",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        if (request.MaxWormRetentionDays.HasValue &&
+            (request.MaxWormRetentionDays.Value < MinWormRetentionDays || request.MaxWormRetentionDays.Value > AbsoluteMaxWormRetentionDays))
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Max WORM Retention",
+                Detail = $"MaxWormRetentionDays must be between {MinWormRetentionDays} and {AbsoluteMaxWormRetentionDays} days.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        int effectiveMaxRetention = request.MaxWormRetentionDays ?? Math.Clamp(_siemOptions.MaxWormRetentionDays, MinWormRetentionDays, AbsoluteMaxWormRetentionDays);
+        int effectiveAdvisory = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+        bool effectiveEnforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
+
         if (request.WormRetentionDays.HasValue &&
-            (request.WormRetentionDays.Value < MinWormRetentionDays || request.WormRetentionDays.Value > MaxWormRetentionDays))
+            (request.WormRetentionDays.Value < MinWormRetentionDays || request.WormRetentionDays.Value > effectiveMaxRetention))
         {
             return BadRequest(new ProblemDetails
             {
                 Title = "Invalid WORM Retention Policy",
-                Detail = $"WormRetentionDays must be between {MinWormRetentionDays} (Thai CCA Sec 26 minimum) and {MaxWormRetentionDays} days.",
+                Detail = $"WormRetentionDays must be between {MinWormRetentionDays} and {effectiveMaxRetention} days.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        if (request.WormRetentionDays.HasValue &&
+            effectiveEnforceFloor &&
+            effectiveAdvisory > 0 &&
+            request.WormRetentionDays.Value < effectiveAdvisory)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Policy Floor Enforced",
+                Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({request.WormRetentionDays.Value}) cannot be below AdvisoryMinRetentionDays ({effectiveAdvisory}).",
                 Status = StatusCodes.Status400BadRequest
             });
         }
@@ -290,6 +343,7 @@ public sealed class SettingsController : ControllerBase
                 // Ensure any prior persisted values are loaded before merging partial updates.
                 ApplyPersistedSettingsIfPresentLocked();
 
+                int previousRetention = _tumLogOptions.WormRetentionDays;
                 string resolvedAppName = nextAppName ?? _tumLogOptions.ApplicationName;
                 string resolvedEnv = nextEnvironment ?? _tumLogOptions.Environment;
                 double resolvedRisk = request.AlertRiskThreshold ?? _siemOptions.AlertRiskThreshold;
@@ -297,6 +351,22 @@ public sealed class SettingsController : ControllerBase
                 bool resolvedThreat = request.EnableThreatDetection ?? _tumLogOptions.EnableThreatDetection;
                 bool resolvedMerkle = request.EnableMerkleChaining ?? _tumLogOptions.EnableMerkleChaining;
                 int resolvedRetention = request.WormRetentionDays ?? _tumLogOptions.WormRetentionDays;
+                string resolvedPolicyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
+                    ? request.RetentionPolicyName.Trim()
+                    : _siemOptions.RetentionPolicyName;
+                int resolvedAdvisory = request.AdvisoryMinRetentionDays ?? _siemOptions.AdvisoryMinRetentionDays;
+                int resolvedMaxRetention = request.MaxWormRetentionDays ?? _siemOptions.MaxWormRetentionDays;
+                bool resolvedEnforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
+
+                if (resolvedRetention < previousRetention && !request.ConfirmRetentionShortening)
+                {
+                    return BadRequest(new ProblemDetails
+                    {
+                        Title = "Retention Shortening Confirmation Required",
+                        Detail = $"Lowering WormRetentionDays from {previousRetention} to {resolvedRetention} days requires explicit confirmation (ConfirmRetentionShortening=true). Existing WORM ledger files are never purged immediately upon saving.",
+                        Status = StatusCodes.Status400BadRequest
+                    });
+                }
                 string resolvedNtp = nextNtpHost ?? _tumLogOptions.NtpServerHost;
                 ThreatDefenseMode resolvedDefenseMode = parsedDefenseMode ?? _tumLogOptions.DefenseMode;
                 string resolvedDisplayCalendar = nextDisplayCalendar ??
@@ -319,6 +389,10 @@ public sealed class SettingsController : ControllerBase
                     EnableThreatDetection = resolvedThreat,
                     EnableMerkleChaining = resolvedMerkle,
                     WormRetentionDays = resolvedRetention,
+                    RetentionPolicyName = resolvedPolicyName,
+                    AdvisoryMinRetentionDays = resolvedAdvisory,
+                    MaxWormRetentionDays = resolvedMaxRetention,
+                    EnforcePolicyFloor = resolvedEnforceFloor,
                     NtpServerHost = resolvedNtp,
                     DefenseMode = resolvedDefenseMode.ToString(),
                     DisplayCalendar = resolvedDisplayCalendar,
@@ -346,6 +420,10 @@ public sealed class SettingsController : ControllerBase
                 _siemOptions.EnableMerkleChaining = resolvedMerkle;
                 _tumLogOptions.WormRetentionDays = resolvedRetention;
                 _siemOptions.WormRetentionDays = resolvedRetention;
+                _siemOptions.RetentionPolicyName = resolvedPolicyName;
+                _siemOptions.AdvisoryMinRetentionDays = resolvedAdvisory;
+                _siemOptions.MaxWormRetentionDays = resolvedMaxRetention;
+                _siemOptions.EnforcePolicyFloor = resolvedEnforceFloor;
                 _tumLogOptions.NtpServerHost = resolvedNtp;
                 _siemOptions.NtpServerHost = resolvedNtp;
                 _tumLogOptions.DefenseMode = resolvedDefenseMode;
@@ -356,6 +434,20 @@ public sealed class SettingsController : ControllerBase
                 if (_controlPlaneStore == null)
                 {
                     PersistSettingsAtomicallyLocked(persisted);
+                }
+
+                if (resolvedRetention < previousRetention && _ledgerStorage != null)
+                {
+                    _ = _ledgerStorage.AppendEntryAsync(new TumLogEntry
+                    {
+                        EventName = "WORM.RETENTION.SHORTENED",
+                        StandardAction = "WORM.RETENTION.SHORTENED",
+                        Category = LogCategory.AuditTrail,
+                        Severity = "Warning",
+                        UserId = User?.Identity?.Name ?? "admin",
+                        PayloadSanitized = $"WORM retention shortened from {previousRetention} to {resolvedRetention} days under policy '{resolvedPolicyName}'. Existing ledger files preserved until Gregorian UTC calendar expiration.",
+                        TimestampUtc = updatedAt
+                    });
                 }
 
                 _logger.LogInformation(
@@ -379,26 +471,115 @@ public sealed class SettingsController : ControllerBase
         }
     }
 
-    private SystemSettingsDto BuildDto(DateTimeOffset? updatedAtUtc) => new()
+    private SystemSettingsDto BuildDto(DateTimeOffset? updatedAtUtc)
     {
-        ApplicationName = _tumLogOptions.ApplicationName,
-        Environment = _tumLogOptions.Environment,
-        AlertRiskThreshold = _siemOptions.AlertRiskThreshold,
-        EnableAutoPiiMasking = _tumLogOptions.EnableAutoPiiMasking,
-        EnableThreatDetection = _tumLogOptions.EnableThreatDetection,
-        EnableMerkleChaining = _tumLogOptions.EnableMerkleChaining,
-        WormRetentionDays = _tumLogOptions.WormRetentionDays,
-        NtpServerHost = _tumLogOptions.NtpServerHost,
-        DefenseMode = _tumLogOptions.DefenseMode.ToString(),
-        DisplayCalendar = DisplayCalendarSystems.TryNormalizeCalendar(_siemOptions.DisplayCalendar, out var normCal)
-            ? normCal
-            : DisplayCalendarSystems.DefaultCalendar,
-        DisplayTimeZone = DisplayCalendarSystems.TryResolveTimeZone(_siemOptions.DisplayTimeZone, out var normTz, out _)
-            ? normTz
-            : DisplayCalendarSystems.DefaultTimeZone,
-        CorsOrigins = _siemOptions.CorsOrigins ?? Array.Empty<string>(),
-        UpdatedAtUtc = updatedAtUtc
-    };
+        int retentionDays = _tumLogOptions.WormRetentionDays;
+        int advisoryMin = Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+        string? retentionWarning = advisoryMin > 0 && retentionDays < advisoryMin
+            ? $"Warning: WORM retention ({retentionDays}d) is below advisory minimum ({advisoryMin}d) for policy '{_siemOptions.RetentionPolicyName}'."
+            : null;
+
+        (double? diskUsagePct, string? diskAlert, double? estDaysRemaining) = InspectDiskCapacity();
+        string? clockSkewWarning = InspectClockSkew();
+
+        return new()
+        {
+            ApplicationName = _tumLogOptions.ApplicationName,
+            Environment = _tumLogOptions.Environment,
+            AlertRiskThreshold = _siemOptions.AlertRiskThreshold,
+            EnableAutoPiiMasking = _tumLogOptions.EnableAutoPiiMasking,
+            EnableThreatDetection = _tumLogOptions.EnableThreatDetection,
+            EnableMerkleChaining = _tumLogOptions.EnableMerkleChaining,
+            WormRetentionDays = retentionDays,
+            RetentionPolicyName = _siemOptions.RetentionPolicyName,
+            AdvisoryMinRetentionDays = advisoryMin,
+            MaxWormRetentionDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, MinWormRetentionDays, AbsoluteMaxWormRetentionDays),
+            EnforcePolicyFloor = _siemOptions.EnforcePolicyFloor,
+            HotSearchRetentionDays = _clickHouseOptions?.RetentionDays ?? 90,
+            OtTelemetryRetentionDays = _clickHouseOptions?.OtTelemetryRetentionDays ?? 90,
+            RetentionWarning = retentionWarning,
+            DiskUsagePercent = diskUsagePct,
+            DiskWatermarkAlert = diskAlert,
+            EstimatedDaysRemaining = estDaysRemaining,
+            ClockSkewWarning = clockSkewWarning,
+            LedgerCalendarBasis = "Gregorian UTC (tumlog_yyyyMMdd.jsonl)",
+            NtpServerHost = _tumLogOptions.NtpServerHost,
+            DefenseMode = _tumLogOptions.DefenseMode.ToString(),
+            DisplayCalendar = DisplayCalendarSystems.TryNormalizeCalendar(_siemOptions.DisplayCalendar, out var normCal)
+                ? normCal
+                : DisplayCalendarSystems.DefaultCalendar,
+            DisplayTimeZone = DisplayCalendarSystems.TryResolveTimeZone(_siemOptions.DisplayTimeZone, out var normTz, out _)
+                ? normTz
+                : DisplayCalendarSystems.DefaultTimeZone,
+            CorsOrigins = _siemOptions.CorsOrigins ?? Array.Empty<string>(),
+            UpdatedAtUtc = updatedAtUtc
+        };
+    }
+
+    private (double? DiskUsagePercent, string? WatermarkAlert, double? EstimatedDaysRemaining) InspectDiskCapacity()
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(_settingsFilePath);
+            if (string.IsNullOrWhiteSpace(dir)) return (null, null, null);
+            string fullDir = Path.GetFullPath(dir);
+            string? root = Path.GetPathRoot(fullDir);
+            if (string.IsNullOrWhiteSpace(root)) return (null, null, null);
+            var drive = new DriveInfo(root);
+            if (!drive.IsReady || drive.TotalSize <= 0) return (null, null, null);
+
+            double usedPct = Math.Round((double)(drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize * 100.0, 1);
+            string? alert = usedPct >= 85.0
+                ? $"CRITICAL: Storage volume usage at {usedPct:F1}% (>= 85%). WORM files will not be silently evicted; expand storage."
+                : (usedPct >= 75.0
+                    ? $"WARNING: Storage volume usage at {usedPct:F1}% (>= 75%). Plan capacity expansion."
+                    : null);
+
+            double? estDays = null;
+            if (Directory.Exists(fullDir))
+            {
+                var ledgerFiles = Directory.GetFiles(fullDir, "tumlog_*.jsonl");
+                if (ledgerFiles.Length > 0)
+                {
+                    long totalBytes = ledgerFiles.Sum(f => new FileInfo(f).Length);
+                    double avgDailyBytes = (double)totalBytes / ledgerFiles.Length;
+                    if (avgDailyBytes > 0)
+                    {
+                        estDays = Math.Round(drive.AvailableFreeSpace / avgDailyBytes, 1);
+                    }
+                }
+            }
+
+            return (usedPct, alert, estDays);
+        }
+        catch
+        {
+            return (null, null, null);
+        }
+    }
+
+    private string? InspectClockSkew()
+    {
+        if (_timeSync == null) return null;
+        try
+        {
+            var status = _timeSync.Current;
+            if (status == null) return null;
+            if (!status.Synchronized)
+            {
+                return $"NTP time sync not synchronized (host: {status.Server}); Gregorian UTC ledger ordering may experience clock skew.";
+            }
+            if (status.Offset.HasValue && Math.Abs(status.Offset.Value.TotalMilliseconds) > 5000.0)
+            {
+                return $"Clock skew detected ({status.Offset.Value.TotalMilliseconds:F0} ms offset vs {status.Server}).";
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static bool TryParseDefenseMode(string raw, out ThreatDefenseMode mode)
     {
@@ -506,7 +687,28 @@ public sealed class SettingsController : ControllerBase
             _siemOptions.EnableMerkleChaining = persisted.EnableMerkleChaining.Value;
         }
 
-        if (persisted.WormRetentionDays is >= MinWormRetentionDays and <= MaxWormRetentionDays)
+        if (persisted.MaxWormRetentionDays is >= MinWormRetentionDays and <= AbsoluteMaxWormRetentionDays)
+        {
+            _siemOptions.MaxWormRetentionDays = persisted.MaxWormRetentionDays.Value;
+        }
+
+        if (persisted.AdvisoryMinRetentionDays >= 0)
+        {
+            _siemOptions.AdvisoryMinRetentionDays = persisted.AdvisoryMinRetentionDays.Value;
+        }
+
+        if (persisted.EnforcePolicyFloor.HasValue)
+        {
+            _siemOptions.EnforcePolicyFloor = persisted.EnforcePolicyFloor.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(persisted.RetentionPolicyName))
+        {
+            _siemOptions.RetentionPolicyName = persisted.RetentionPolicyName.Trim();
+        }
+
+        int maxCap = Math.Clamp(_siemOptions.MaxWormRetentionDays, MinWormRetentionDays, AbsoluteMaxWormRetentionDays);
+        if (persisted.WormRetentionDays >= MinWormRetentionDays && persisted.WormRetentionDays <= maxCap)
         {
             _tumLogOptions.WormRetentionDays = persisted.WormRetentionDays.Value;
             _siemOptions.WormRetentionDays = persisted.WormRetentionDays.Value;
