@@ -148,6 +148,17 @@ public sealed partial class WindowsEventLogReader
         }
     }
 
+    /// <summary>
+    /// Discards unacknowledged checkpoints after a failed SIEM send so the next poll retries them.
+    /// </summary>
+    public void ResetPendingCheckpoints()
+    {
+        lock (_lock)
+        {
+            _pendingRecordIds.Clear();
+        }
+    }
+
     [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
     private void PollChannel(string channel, int maxTotalResults, List<AgentEventDto> results)
     {
@@ -177,11 +188,10 @@ public sealed partial class WindowsEventLogReader
 
         try
         {
-            int remaining = maxTotalResults - results.Count;
-            int batchSize = Math.Clamp(remaining, 1, 64);
-            var handles = new IntPtr[batchSize];
-            while (results.Count < maxTotalResults &&
-                   EvtNext(hQuery, batchSize, handles, 500, 0, out int returned) &&
+            var handles = new IntPtr[64];
+            int remaining;
+            while ((remaining = maxTotalResults - results.Count) > 0 &&
+                   EvtNext(hQuery, Math.Clamp(remaining, 1, 64), handles, 500, 0, out int returned) &&
                    returned > 0)
             {
                 for (int i = 0; i < returned; i++)
@@ -287,7 +297,7 @@ public sealed partial class WindowsEventLogReader
                 : $"[{channel}] EventID={eventIdText} Provider={provider} Host={computer}";
 
             string deterministicId = recordId.HasValue
-                ? $"win_{ChannelKey(channel)}_{recordId.Value}"
+                ? $"win_{ChannelKey(channel)}_{recordId.Value}_{timestampUtc.ToUnixTimeMilliseconds()}"
                 : Guid.NewGuid().ToString("N");
 
             var dto = new AgentEventDto

@@ -36,7 +36,7 @@ public class AgentNativeReadersTests
 
         Assert.Equal(4242, recordId);
         Assert.NotNull(dto);
-        Assert.Equal($"win_{WindowsEventLogReader.ChannelKey("Microsoft-Windows-Sysmon/Operational")}_4242", dto!.EventId);
+        Assert.StartsWith($"win_{WindowsEventLogReader.ChannelKey("Microsoft-Windows-Sysmon/Operational")}_4242_", dto!.EventId);
         Assert.True(dto.EventId.Length <= 128);
         Assert.Equal("SysmonEvent_1_ProcessCreate", dto.EventName);
         Assert.Equal("Warning", dto.Severity);
@@ -305,14 +305,16 @@ public class AgentNativeReadersTests
             File.WriteAllText(Path.Combine(tempDir, $"winevt_{WindowsEventLogReader.ChannelKey("Security")}.cursor"), "not-a-number");
             var winReader = new WindowsEventLogReader(["Security"], tempDir);
             Assert.Null(winReader.GetCommittedRecordId("Security"));
+            winReader.ResetPendingCheckpoints();
 
             File.WriteAllText(Path.Combine(tempDir, "journald.cursor"), "   ");
             var jnlReader = new SystemdJournaldReader(null, tempDir);
             Assert.Null(jnlReader.CommittedCursor);
+            jnlReader.ResetPendingCheckpoints();
 
             File.WriteAllText(cfgFile, """{"WindowsEventChannels":null,"JournaldUnits":null}""");
             var loaded = AgentOptions.Load(cfgFile);
-            Assert.NotNull(loaded.WindowsEventChannels);
+            Assert.Equal(4, loaded.WindowsEventChannels.Count);
             Assert.NotNull(loaded.JournaldUnits);
 
             var clampedArgs = SystemdJournaldReader.BuildJournalctlArgs(0, null, ["a.service", "b.service"]);

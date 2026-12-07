@@ -124,14 +124,22 @@ public sealed class SystemdJournaldReader
                     continue;
                 }
 
-                if (!string.IsNullOrWhiteSpace(cursor))
+                if (dto is not null)
+                {
+                    if (results.Count >= maxEvents)
+                    {
+                        break;
+                    }
+
+                    results.Add(dto);
+                    if (!string.IsNullOrWhiteSpace(cursor))
+                    {
+                        _pendingCursor = cursor;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(cursor))
                 {
                     _pendingCursor = cursor;
-                }
-
-                if (dto is not null && results.Count < maxEvents)
-                {
-                    results.Add(dto);
                 }
             }
         }
@@ -152,6 +160,17 @@ public sealed class SystemdJournaldReader
                 SaveCursor(_pendingCursor);
                 _pendingCursor = null;
             }
+        }
+    }
+
+    /// <summary>
+    /// Discards the unacknowledged cursor after a failed SIEM send so the next poll retries those events.
+    /// </summary>
+    public void ResetPendingCheckpoints()
+    {
+        lock (_lock)
+        {
+            _pendingCursor = null;
         }
     }
 

@@ -274,7 +274,13 @@ public sealed class AgentOptions
         options.FimPaths ??= new List<string>();
         options.LogFiles ??= new List<string>();
         options.FimWebRoots ??= new List<string>();
-        options.WindowsEventChannels ??= new List<string>();
+        options.WindowsEventChannels ??= new List<string>
+        {
+            "Security",
+            "System",
+            "Application",
+            "Microsoft-Windows-Sysmon/Operational",
+        };
         options.JournaldUnits ??= new List<string>();
         ApplyWebUploadPolicy(options);
     }

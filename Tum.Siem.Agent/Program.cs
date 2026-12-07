@@ -303,6 +303,11 @@ public static class Program
                 winEvtReader?.CommitCheckpoints();
                 journaldReader?.CommitCheckpoints();
             }
+            else
+            {
+                winEvtReader?.ResetPendingCheckpoints();
+                journaldReader?.ResetPendingCheckpoints();
+            }
         }
     }
 
