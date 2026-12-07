@@ -16,6 +16,8 @@ jobs:
     name: SonarQube Cloud (.NET & Web OIDC)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    # A normal run takes ~5 min; a hung test used to hold the job for GitHub's 6 h default.
+    timeout-minutes: 30
 
     permissions:
       contents: read
@@ -80,5 +82,5 @@ jobs:
             /d:sonar.coverage.exclusions="Tum.Siem.Web/src/components/**/*.tsx,Tum.Siem.Web/public/**,docs/**,tests/**,cyber-range/**,deploy/**,scripts/**" \
             /d:sonar.exclusions="**/node_modules/**,**/bin/**,**/obj/**,Tum.Siem.Server/wwwroot/**,Tum.Siem.Web/coverage/**"
           dotnet build Tum.Socs.sln -c Release
-          dotnet test Tum.Socs.sln -c Release --no-build --collect:"XPlat Code Coverage;Format=opencover"
+          dotnet test Tum.Socs.sln -c Release --no-build --collect:"XPlat Code Coverage;Format=opencover" --blame-hang-timeout 240s
           ./.sonar/scanner/dotnet-sonarscanner end
