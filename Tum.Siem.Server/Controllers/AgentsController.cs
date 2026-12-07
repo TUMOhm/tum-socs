@@ -61,39 +61,9 @@ public sealed class AgentsController : ControllerBase
 
         try
         {
-            string? baseUrl;
-            if (Request?.Host.HasValue == true &&
-                string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            if (!TryResolveHttpsOrigin(out string? baseUrl, out IActionResult? originError))
             {
-                baseUrl = $"{Request.Scheme}://{Request.Host}";
-            }
-            else if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl))
-            {
-                if (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
-                    publicUri.Scheme != Uri.UriSchemeHttps)
-                {
-                    return BadRequest(new ProblemDetails
-                    {
-                        Title = "Invalid PublicBaseUrl Configuration",
-                        Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent enrollment.",
-                        Status = StatusCodes.Status400BadRequest
-                    });
-                }
-
-                baseUrl = publicUri.GetLeftPart(UriPartial.Authority);
-            }
-            else if (Request?.Host.HasValue == true && !IsLoopbackHost(Request.Host.Host))
-            {
-                return BadRequest(new ProblemDetails
-                {
-                    Title = "HTTPS Origin Required",
-                    Detail = "Agent enrollment over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
-                    Status = StatusCodes.Status400BadRequest
-                });
-            }
-            else
-            {
-                baseUrl = null;
+                return originError!;
             }
 
             var enrolled = _agentFleet.EnrollAgent(request, baseUrl);
@@ -233,7 +203,12 @@ public sealed class AgentsController : ControllerBase
             Response.Headers.Pragma = "no-cache";
         }
 
-        string? script = _agentFleet.RedeemInstallScript(token, osPlatform);
+        if (!TryResolveHttpsOrigin(out string? serverBaseUrl, out IActionResult? originError))
+        {
+            return originError!;
+        }
+
+        string? script = _agentFleet.RedeemInstallScript(token, osPlatform, serverBaseUrl);
         if (script == null)
         {
             return Unauthorized(new ProblemDetails
@@ -245,6 +220,53 @@ public sealed class AgentsController : ControllerBase
         }
 
         return Content(script, contentType);
+    }
+
+    private bool TryResolveHttpsOrigin(out string? baseUrl, out IActionResult? errorResult)
+    {
+        if (Request?.Host.HasValue == true &&
+            string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = $"{Request.Scheme}://{Request.Host}";
+            errorResult = null;
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl))
+        {
+            if (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
+                publicUri.Scheme != Uri.UriSchemeHttps)
+            {
+                baseUrl = null;
+                errorResult = BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid PublicBaseUrl Configuration",
+                    Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent onboarding.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+                return false;
+            }
+
+            baseUrl = publicUri.GetLeftPart(UriPartial.Authority);
+            errorResult = null;
+            return true;
+        }
+
+        if (Request?.Host.HasValue == true && !IsLoopbackHost(Request.Host.Host))
+        {
+            baseUrl = null;
+            errorResult = BadRequest(new ProblemDetails
+            {
+                Title = "HTTPS Origin Required",
+                Detail = "Agent onboarding over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
+                Status = StatusCodes.Status400BadRequest
+            });
+            return false;
+        }
+
+        baseUrl = null;
+        errorResult = null;
+        return true;
     }
 
     private static bool IsLoopbackHost(string? host)
