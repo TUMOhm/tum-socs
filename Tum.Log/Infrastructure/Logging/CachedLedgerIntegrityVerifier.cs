@@ -80,7 +80,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             TimeSpan? boundedWait = null,
             CancellationToken cancellationToken = default)
         {
-            if (storage == null) throw new ArgumentNullException(nameof(storage));
+            ArgumentNullException.ThrowIfNull(storage);
 
             // Key by lightweight tenant identifier so cold chain construction stays off the request thread.
             string targetKey = storage is ILedgerStorageTargetProvider provider

@@ -63,7 +63,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
         /// <inheritdoc />
         public async Task<EventQueryResult> QueryAsync(EventQueryRequest request, CancellationToken cancellationToken = default)
         {
-            if (request == null) throw new ArgumentNullException(nameof(request));
+            ArgumentNullException.ThrowIfNull(request);
 
             var result = await _columnar.QueryAsync(request, cancellationToken).ConfigureAwait(false);
 

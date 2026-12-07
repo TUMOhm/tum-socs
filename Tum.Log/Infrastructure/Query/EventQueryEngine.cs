@@ -43,8 +43,8 @@ namespace Tum.Trust.Security.Infrastructure.Query
         /// <inheritdoc />
         public EventQueryResult ExecuteQuery(IEnumerable<TumLogEntry> entries, EventQueryRequest request)
         {
-            if (entries == null) throw new ArgumentNullException(nameof(entries));
-            if (request == null) throw new ArgumentNullException(nameof(request));
+            ArgumentNullException.ThrowIfNull(entries);
+            ArgumentNullException.ThrowIfNull(request);
 
             var sw = Stopwatch.StartNew();
             var predicate = CompilePredicate(request.Query);
@@ -175,15 +175,15 @@ namespace Tum.Trust.Security.Infrastructure.Query
             if (string.IsNullOrEmpty(input) && string.IsNullOrEmpty(pattern)) return true;
             if (string.IsNullOrEmpty(input)) return false;
 
-            if (pattern.EndsWith("*") && pattern.StartsWith("*"))
+            if (pattern.EndsWith('*') && pattern.StartsWith('*'))
             {
                 return input.Contains(pattern.Trim('*'), StringComparison.OrdinalIgnoreCase);
             }
-            if (pattern.EndsWith("*"))
+            if (pattern.EndsWith('*'))
             {
                 return input.StartsWith(pattern.TrimEnd('*'), StringComparison.OrdinalIgnoreCase);
             }
-            if (pattern.StartsWith("*"))
+            if (pattern.StartsWith('*'))
             {
                 return input.EndsWith(pattern.TrimStart('*'), StringComparison.OrdinalIgnoreCase);
             }

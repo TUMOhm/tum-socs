@@ -81,7 +81,7 @@ public sealed class AgentIngestController : ControllerBase
     private static void Remember(string key, SealedEvent state)
         => SealedEvents.Set(key, state, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = SealedEventTtl });
 
-    private static readonly IReadOnlyDictionary<string, string> CanonicalSeverities =
+    private static readonly Dictionary<string, string> CanonicalSeverities =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["Trace"] = "Trace",
@@ -212,7 +212,7 @@ public sealed class AgentIngestController : ControllerBase
 
         // The agent's events belong to the tenant that enrolled it (the request itself is anonymous).
         using var tenantScope = TenantScope.Use(agent.TenantId);
-        var submittedEvents =request.Events.Where(submitted => submitted != null).ToList();
+        var submittedEvents = (request.Events ?? []).Where(submitted => submitted != null).ToList();
         var answers = new IngestLogResponse?[submittedEvents.Count];
         var fresh = new List<(int Index, string? Key, TumLogEntry Entry)>();
         var unfinished = new List<(int Index, string Key, TumLogEntry Raw, TumLogEntry Sealed)>();

@@ -314,7 +314,7 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
             string token = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(rows)));
             try
             {
-                await _clickHouse.InsertJsonEachRowAsync(table, rows, cancellationToken, deduplicationToken: token).ConfigureAwait(false);
+                await _clickHouse.InsertJsonEachRowAsync(table, rows, deduplicationToken: token, cancellationToken: cancellationToken).ConfigureAwait(false);
                 pending.Clear();
             }
             catch (ClickHouseRequestException ex) when (ex.IsPermanent)

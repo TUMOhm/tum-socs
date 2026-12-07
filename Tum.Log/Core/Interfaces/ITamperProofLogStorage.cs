@@ -41,10 +41,7 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// <returns>Receipt tasks matching <paramref name="entries"/> by index.</returns>
         IReadOnlyList<Task<TamperProofReceipt>> AppendEntries(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
         {
-            if (entries == null)
-            {
-                throw new ArgumentNullException(nameof(entries));
-            }
+            ArgumentNullException.ThrowIfNull(entries);
 
             var tasks = new Task<TamperProofReceipt>[entries.Count];
             for (int i = 0; i < entries.Count; i++)

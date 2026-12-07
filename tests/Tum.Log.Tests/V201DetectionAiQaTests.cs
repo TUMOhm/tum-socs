@@ -828,7 +828,7 @@ public sealed class V201DetectionAiQaTests
 
     private sealed class EvalStubAnalyzer(bool validJson) : IAiThreatAnalyzerService
     {
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
         {
             if (!validJson)
             {
@@ -855,7 +855,7 @@ public sealed class V201DetectionAiQaTests
         }
 
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

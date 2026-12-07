@@ -27,14 +27,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return correlation;
             }
 
-            int baseIndent = lines.Where(l => !l.Text.StartsWith("-", StringComparison.Ordinal)).Select(l => l.Indent).DefaultIfEmpty(lines[0].Indent).Min();
+            int baseIndent = lines.Where(l => !l.Text.StartsWith('-')).Select(l => l.Indent).DefaultIfEmpty(lines[0].Indent).Min();
             string? listKey = null;
             bool inCondition = false;
             bool hasType = false;
 
             foreach (var (indent, text) in lines)
             {
-                if (text.StartsWith("-", StringComparison.Ordinal))
+                if (text.StartsWith('-'))
                 {
                     if (listKey != null)
                     {
@@ -118,7 +118,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public static SigmaCorrelation ParseYamlInline(string inlineMapping)
         {
             string trimmed = inlineMapping.Trim();
-            if (!trimmed.StartsWith("{", StringComparison.Ordinal) || !trimmed.EndsWith("}", StringComparison.Ordinal))
+            if (!trimmed.StartsWith('{') || !trimmed.EndsWith('}'))
             {
                 throw new ArgumentException("Inline correlation value must be a YAML flow mapping '{ ... }'.");
             }

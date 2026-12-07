@@ -16,6 +16,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
     /// </summary>
     public static class SigmaRuleParser
     {
+        private static readonly char[] ColonSeparator = [':'];
         /// <summary>
         /// Parses a Sigma rule from a YAML string.
         /// </summary>
@@ -43,7 +44,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 line = StripInlineComment(line);
                 string trimmed = line.Trim();
-                if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith("#"))
+                if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith('#'))
                 {
                     continue;
                 }
@@ -117,17 +118,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     correlationLines.Add((indent, trimmed));
                 }
-                else if (currentSection == "tags" && trimmed.StartsWith("-"))
+                else if (currentSection == "tags" && trimmed.StartsWith('-'))
                 {
                     rule.Tags.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
                 }
-                else if (currentSection == "falsepositives" && trimmed.StartsWith("-"))
+                else if (currentSection == "falsepositives" && trimmed.StartsWith('-'))
                 {
                     rule.FalsePositives.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
                 }
                 else if (currentSection == "logsource")
                 {
-                    var parts = trimmed.Split(new[] { ':' }, 2);
+                    var parts = trimmed.Split(ColonSeparator, 2);
                     if (parts.Length == 2)
                     {
                         string k = parts[0].Trim().ToLowerInvariant();
@@ -140,12 +141,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 else if (currentSection == "detection")
                 {
                     var colonIdx = trimmed.IndexOf(':');
-                    if (colonIdx > 0 && !trimmed.StartsWith("-"))
+                    if (colonIdx > 0 && !trimmed.StartsWith('-'))
                     {
                         detectionSelectorIndent ??= indent;
                     }
 
-                    if (detectionSelectorIndent.HasValue && indent <= detectionSelectorIndent.Value && colonIdx > 0 && !trimmed.StartsWith("-"))
+                    if (detectionSelectorIndent.HasValue && indent <= detectionSelectorIndent.Value && colonIdx > 0 && !trimmed.StartsWith('-'))
                     {
                         string key = trimmed.Substring(0, colonIdx).Trim();
                         string val = trimmed.Substring(colonIdx + 1).Trim().Trim('\'', '"');
@@ -168,7 +169,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     }
                     else if (!string.IsNullOrEmpty(currentSelector))
                     {
-                        if (trimmed.StartsWith("-"))
+                        if (trimmed.StartsWith('-'))
                         {
                             // List item under currentField
                             string listItem = trimmed.Substring(1).Trim().Trim('\'', '"');
@@ -183,14 +184,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                             string val = trimmed.Substring(colonIdx + 1).Trim().Trim('\'', '"');
 
                             currentField = field;
-                            if (!rule.Selections[currentSelector].ContainsKey(field))
+                            if (!rule.Selections[currentSelector].TryGetValue(field, out var fieldValues))
                             {
-                                rule.Selections[currentSelector][field] = new List<string>();
+                                fieldValues = new List<string>();
+                                rule.Selections[currentSelector][field] = fieldValues;
                             }
 
                             if (!string.IsNullOrEmpty(val))
                             {
-                                rule.Selections[currentSelector][field].Add(val);
+                                fieldValues.Add(val);
                             }
                         }
                     }

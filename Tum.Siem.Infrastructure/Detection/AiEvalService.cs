@@ -68,7 +68,7 @@ public sealed class AiEvalService : IAiEvalService
         {
             try
             {
-                var analysis = await _ai.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "event", Event = c.Event, Language = "en" }, cancellationToken, actor).ConfigureAwait(false);
+                var analysis = await _ai.AnalyzeAsync(new AnalyzeAttackRequest { Mode = "event", Event = c.Event, Language = "en" }, actor, cancellationToken).ConfigureAwait(false);
                 results.Add(Score(c, analysis) with { Provider = analysis.Provider, Model = analysis.Model });
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not AiProviderUnconfiguredException)

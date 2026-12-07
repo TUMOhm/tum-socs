@@ -300,7 +300,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var day = entry.TimestampUtc.UtcDateTime.Date;
                 if (!distinctDays.Contains(day) && distinctDays.Count >= maxDaysPerInsert)
                 {
-                    await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+                    await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken: cancellationToken).ConfigureAwait(false);
                     chunk.Clear();
                     distinctDays.Clear();
                 }
@@ -311,7 +311,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
 
             if (chunk.Count > 0)
             {
-                await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken).ConfigureAwait(false);
+                await InsertJsonEachRowAsync(_options.TableName, FormatJsonEachRowPayload(chunk), cancellationToken: cancellationToken).ConfigureAwait(false);
             }
 
             return count;
@@ -328,7 +328,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// <paramref name="deduplicationToken"/>, a retry of an insert ClickHouse already committed is dropped (the table
         /// needs a deduplication window).
         /// </summary>
-        public async Task InsertJsonEachRowAsync(string table, string rows, CancellationToken cancellationToken = default, string? deduplicationToken = null)
+        public async Task InsertJsonEachRowAsync(string table, string rows, string? deduplicationToken = null, CancellationToken cancellationToken = default)
         {
             ValidateIdentifier(table, nameof(table));
             ValidateTransportSecurity(_options);
@@ -491,7 +491,7 @@ ORDER BY (timestamp, log_id){ttlClause};";
         /// <exception cref="LogStoreUnavailableException">ClickHouse is disabled, unreachable, or returned an error.</exception>
         public async Task<EventQueryResult> QueryAsync(EventQueryRequest request, CancellationToken cancellationToken = default)
         {
-            if (request == null) throw new ArgumentNullException(nameof(request));
+            ArgumentNullException.ThrowIfNull(request);
             if (!_options.IsEnabled)
             {
                 throw new LogStoreUnavailableException("ClickHouse log store is disabled.");
@@ -947,6 +947,7 @@ ORDER BY (timestamp, log_id){ttlClause};";
         public ValueTask DisposeAsync()
         {
             Dispose();
+            GC.SuppressFinalize(this);
             return ValueTask.CompletedTask;
         }
     }

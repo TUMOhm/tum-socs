@@ -15,7 +15,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     /// AI-powered PII detection and redaction engine for Thai and international compliance.
     /// Recognizes Thai National IDs via Modulo-11, Credit Cards via Luhn, Passports, Phones, Emails, and Secrets.
     /// </summary>
-    public class TumPiiSanitizer : ITumPiiSanitizer
+    public partial class TumPiiSanitizer : ITumPiiSanitizer
     {
         private static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(100);
         // A whole run of digit groups joined by single separators. IDs and cards are searched inside it group by group
@@ -458,6 +458,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return checkDigit == (digits[12] - '0');
         }
 
+        [GeneratedRegex(@"[ -]")]
+        private static partial Regex CardSeparatorRegex();
+
         /// <inheritdoc />
         public bool IsValidCreditCard(string cardNumber)
         {
@@ -466,7 +469,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return false;
             }
 
-            string digits = Regex.Replace(cardNumber, @"[ -]", string.Empty);
+            string digits = CardSeparatorRegex().Replace(cardNumber, string.Empty);
             if (digits.Length < 13 || digits.Length > 19)
             {
                 return false;

@@ -152,7 +152,7 @@ public static class KernelProbeScripts
     }
 
     /// <summary>
-    /// A packet line as (interface, Ethernet frame) for <see cref="EbpfPacketSniffer.IngestPacket"/>: the IP bytes behind
+    /// A packet line as (interface, Ethernet frame) for <see cref="EbpfPacketSniffer.IngestPacket(byte[], DateTime)"/>: the IP bytes behind
     /// a synthetic Ethernet header (zero MACs, EtherType IPv4), cut to the packet's real length.
     /// </summary>
     public static (string Interface, byte[] Frame)? ParsePacketLine(string line)

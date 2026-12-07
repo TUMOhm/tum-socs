@@ -70,7 +70,7 @@ public sealed class AiController : ControllerBase
 
         try
         {
-            var updated = await _aiService.UpdateConfigAsync(request, cancellationToken, actor: Actor);
+            var updated = await _aiService.UpdateConfigAsync(request, actor: Actor, cancellationToken: cancellationToken);
             return Ok(updated);
         }
         catch (AiProviderValidationException ex)
@@ -157,7 +157,7 @@ public sealed class AiController : ControllerBase
 
         try
         {
-            var response = await _aiService.AnalyzeAsync(request, cancellationToken, actor: Actor);
+            var response = await _aiService.AnalyzeAsync(request, actor: Actor, cancellationToken: cancellationToken);
             if (_containment != null)
             {
                 // Recommended containment becomes pending proposals awaiting an analyst; nothing is executed here.

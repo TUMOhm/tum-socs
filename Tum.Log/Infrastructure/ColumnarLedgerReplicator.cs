@@ -46,7 +46,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             _sink = sink ?? throw new ArgumentNullException(nameof(sink));
             _reader = reader ?? throw new ArgumentNullException(nameof(reader));
             _checkpointPath = checkpointPath ?? throw new ArgumentNullException(nameof(checkpointPath));
-            if (batchSize < 1) throw new ArgumentOutOfRangeException(nameof(batchSize));
+            ArgumentOutOfRangeException.ThrowIfLessThan(batchSize, 1);
             _batchSize = Math.Min(batchSize, MaxBatchSize);
             _logger = logger ?? (ILogger)NullLogger<ColumnarLedgerReplicator>.Instance;
             _resetPending = File.Exists(ResetMarkerPath);

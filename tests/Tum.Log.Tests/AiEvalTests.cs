@@ -29,7 +29,7 @@ public sealed class AiEvalTests : IAsyncLifetime
     /// <summary>Replays answers: right for every case, or degraded for the listed case ids.</summary>
     private sealed class ReplayAnalyzer(string model, ISet<string>? degraded = null, bool fail = false) : IAiThreatAnalyzerService
     {
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
         {
             if (fail)
             {
@@ -50,7 +50,7 @@ public sealed class AiEvalTests : IAsyncLifetime
         }
 
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
@@ -58,7 +58,7 @@ public sealed class AiEvalTests : IAsyncLifetime
     private sealed class SwitchingAnalyzer : IAiThreatAnalyzerService
     {
         private int _calls;
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
         {
             var c = AiEvalService.DefaultCases.Single(x => x.Event.PayloadSanitized == request.Event!.PayloadSanitized);
             return Task.FromResult(new AiThreatAnalysisResponse
@@ -72,18 +72,18 @@ public sealed class AiEvalTests : IAsyncLifetime
         }
 
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     /// <summary>Always answers with unstructured prose.</summary>
     private sealed class ProseAnalyzer : IAiThreatAnalyzerService
     {
-        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, CancellationToken cancellationToken = default, string? actor = null)
+        public Task<AiThreatAnalysisResponse> AnalyzeAsync(AnalyzeAttackRequest request, string? actor = null, CancellationToken cancellationToken = default)
             => Task.FromResult(new AiThreatAnalysisResponse { Provider = "ollama", Model = "prose", AttackClassification = "Unstructured Response" });
 
         public AiProviderConfigResponse GetConfig() => throw new NotSupportedException();
-        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, CancellationToken cancellationToken = default, string? actor = null) => throw new NotSupportedException();
+        public Task<AiProviderConfigResponse> UpdateConfigAsync(UpdateAiProviderConfigRequest request, string? actor = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiConnectionTestResponse> TestConnectionAsync(UpdateAiProviderConfigRequest? overrideRequest = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 

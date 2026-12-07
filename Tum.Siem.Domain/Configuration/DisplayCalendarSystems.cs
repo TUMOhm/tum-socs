@@ -30,7 +30,7 @@ public static class DisplayCalendarSystems
         Roc
     ];
 
-    private static readonly IReadOnlyDictionary<string, string> CanonicalLookup =
+    private static readonly Dictionary<string, string> CanonicalLookup =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [Gregorian] = Gregorian,

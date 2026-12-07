@@ -154,10 +154,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// </remarks>
         public async Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
-            if (entry == null)
-            {
-                throw new ArgumentNullException(nameof(entry));
-            }
+            ArgumentNullException.ThrowIfNull(entry);
 
             if (_appendBlockedReason != null)
             {
@@ -180,10 +177,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <inheritdoc />
         public IReadOnlyList<Task<TamperProofReceipt>> AppendEntries(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
         {
-            if (entries == null)
-            {
-                throw new ArgumentNullException(nameof(entries));
-            }
+            ArgumentNullException.ThrowIfNull(entries);
 
             if (entries.Count == 0)
             {
@@ -577,7 +571,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// Streams the ledger from the cursor up to <paramref name="frontier"/>, re-deriving each entry hash, the
         /// previous-hash link and the rolling Merkle root. Memory use is one line at a time regardless of ledger size.
         /// </summary>
+        /// <param name="cursor">The scan cursor tracking file progress and rolling hash state.</param>
+        /// <param name="frontier">The snapshot of ledger file paths and lengths to scan up to.</param>
         /// <param name="final">The pass under the lock: reads to the end of every file, an unterminated last record included.</param>
+        /// <param name="onEntry">Optional callback invoked for each verified entry.</param>
+        /// <param name="stopOnFirstBreak">True to stop scanning immediately when a chain break is detected.</param>
+        /// <param name="cancellationToken">A cancellation token.</param>
         /// <returns>Bytes read in this pass.</returns>
         private async Task<long> ScanLedgerAsync(
             LedgerScanCursor cursor,

@@ -59,17 +59,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <param name="adapter">The columnar adapter.</param>
         public void RegisterColumnarAdapter(IColumnarSinkAdapter adapter)
         {
-            if (adapter == null) throw new ArgumentNullException(nameof(adapter));
+            ArgumentNullException.ThrowIfNull(adapter);
             _columnarAdapters[adapter.SinkType] = adapter;
         }
 
         /// <inheritdoc />
         public Task<List<StorageSinkType>> DispatchAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
-            if (entry == null)
-            {
-                throw new ArgumentNullException(nameof(entry));
-            }
+            ArgumentNullException.ThrowIfNull(entry);
 
             entry.FailedSinks.Clear();
             return CompleteDispatchAsync(entry, _storage.AppendEntryAsync(entry, cancellationToken), cancellationToken);
@@ -78,10 +75,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <inheritdoc />
         public IReadOnlyList<Task<List<StorageSinkType>>> DispatchMany(IReadOnlyList<TumLogEntry> entries, CancellationToken cancellationToken = default)
         {
-            if (entries == null)
-            {
-                throw new ArgumentNullException(nameof(entries));
-            }
+            ArgumentNullException.ThrowIfNull(entries);
 
             if (entries.Count == 0)
             {
