@@ -31,8 +31,8 @@ public sealed class MaxMindGeoIpLookupAdapter : IGeoIpLookupPort, IDisposable
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
 
         var cfg = options.Value;
-        _cityReader = TryOpenReader(cfg.DatabasePath, "GeoIP City");
-        _asnReader = TryOpenReader(cfg.AsnDatabasePath, "GeoIP ASN");
+        _cityReader = TryOpenReader(cfg.DatabasePath, "GeoIP City", "City");
+        _asnReader = TryOpenReader(cfg.AsnDatabasePath, "GeoIP ASN", "ASN");
     }
 
     public bool IsAvailable => _cityReader is not null;
@@ -54,17 +54,36 @@ public sealed class MaxMindGeoIpLookupAdapter : IGeoIpLookupPort, IDisposable
             return null;
         }
 
-        if (!_cityReader.TryCity(ip, out var city) || city is null)
+        MaxMind.GeoIP2.Responses.CityResponse? city;
+        try
         {
+            if (!_cityReader.TryCity(ip, out city) || city is null)
+            {
+                return null;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "GeoIP City lookup failed for {IpAddress}; degrading gracefully.", ipAddress);
             return null;
         }
 
         string? asnLabel = null;
-        if (_asnReader is not null && _asnReader.TryAsn(ip, out var asn) && asn is not null && asn.AutonomousSystemNumber.HasValue)
+        if (_asnReader is not null)
         {
-            asnLabel = string.IsNullOrWhiteSpace(asn.AutonomousSystemOrganization)
-                ? $"AS{asn.AutonomousSystemNumber.Value}"
-                : $"AS{asn.AutonomousSystemNumber.Value} {asn.AutonomousSystemOrganization}";
+            try
+            {
+                if (_asnReader.TryAsn(ip, out var asn) && asn is not null && asn.AutonomousSystemNumber.HasValue)
+                {
+                    asnLabel = string.IsNullOrWhiteSpace(asn.AutonomousSystemOrganization)
+                        ? $"AS{asn.AutonomousSystemNumber.Value}"
+                        : $"AS{asn.AutonomousSystemNumber.Value} {asn.AutonomousSystemOrganization}";
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "GeoIP ASN lookup failed for {IpAddress}; continuing without ASN.", ipAddress);
+            }
         }
 
         var province = city.MostSpecificSubdivision?.Name;
@@ -135,7 +154,7 @@ public sealed class MaxMindGeoIpLookupAdapter : IGeoIpLookupPort, IDisposable
         return true;
     }
 
-    private DatabaseReader? TryOpenReader(string? path, string label)
+    private DatabaseReader? TryOpenReader(string? path, string label, string expectedDbTypeToken)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -151,7 +170,16 @@ public sealed class MaxMindGeoIpLookupAdapter : IGeoIpLookupPort, IDisposable
                 return null;
             }
 
-            return new DatabaseReader(resolved);
+            var reader = new DatabaseReader(resolved);
+            var dbType = reader.Metadata.DatabaseType ?? string.Empty;
+            if (!dbType.Contains(expectedDbTypeToken, StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning("{Label} database at {Path} has unexpected type '{DbType}'; expected '{Expected}'. Disabling.", label, resolved, dbType, expectedDbTypeToken);
+                reader.Dispose();
+                return null;
+            }
+
+            return reader;
         }
         catch (Exception ex)
         {

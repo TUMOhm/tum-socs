@@ -167,7 +167,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
     return () => svg.removeEventListener('wheel', onWheel);
-  }, [hasGraph]);
+  }, [hasGraph, showThreatMap]);
 
   /** Screen pixels to SVG units, so a drag moves the graph exactly under the pointer. */
   const unitsPerPixel = () => {

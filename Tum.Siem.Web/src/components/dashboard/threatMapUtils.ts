@@ -93,11 +93,13 @@ export function buildThreatMapOrigins(
 
     const techniques = new Set<string>();
     const targets = new Set<string>();
-    let edgeCount = 0;
+    let attacksEdgeCount = 0;
+    let maxEdgeCount = 0;
 
     for (const edge of data.edges) {
       if (edge.source !== node.id && edge.target !== node.id) continue;
-      edgeCount += edge.count;
+      if (edge.relation === 'Attacks') attacksEdgeCount += edge.count;
+      maxEdgeCount = Math.max(maxEdgeCount, edge.count);
       const other = nodeById.get(edge.source === node.id ? edge.target : edge.source);
       if (!other) continue;
       if (other.type === 'MitreTechnique') techniques.add(other.label || other.id);
@@ -110,7 +112,7 @@ export function buildThreatMapOrigins(
       category: nodeCategory,
       techniques: Array.from(techniques),
       targets: Array.from(targets),
-      eventCount: Math.max(node.value, edgeCount, 1),
+      eventCount: Math.max(node.value, attacksEdgeCount > 0 ? attacksEdgeCount : maxEdgeCount, 1),
     });
   }
 
@@ -118,19 +120,11 @@ export function buildThreatMapOrigins(
   return { located, unlocatedCount, privateIpCount };
 }
 
-export function buildArcSvgPath(
+export function buildSphericalArcPath(
   fromLonLat: [number, number],
   toLonLat: [number, number],
-  interpolate: (a: [number, number], b: [number, number]) => (t: number) => [number, number],
-  project: (lonLat: [number, number]) => [number, number] | null,
-  steps = 20,
+  renderGeoLine: (line: { type: 'LineString'; coordinates: [[number, number], [number, number]] }) => string | null | undefined,
 ): string | null {
-  const interp = interpolate(fromLonLat, toLonLat);
-  const pts: string[] = [];
-  for (let i = 0; i <= steps; i++) {
-    const p = project(interp(i / steps));
-    if (!p || Number.isNaN(p[0]) || Number.isNaN(p[1])) return null;
-    pts.push(`${i === 0 ? 'M' : 'L'}${p[0].toFixed(2)},${p[1].toFixed(2)}`);
-  }
-  return pts.join(' ');
+  const d = renderGeoLine({ type: 'LineString', coordinates: [fromLonLat, toLonLat] });
+  return d && d.length > 0 ? d : null;
 }

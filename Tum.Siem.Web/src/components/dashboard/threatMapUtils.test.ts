@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AttackGraphData } from '../../types/siem.ts';
 import {
-  buildArcSvgPath,
+  buildSphericalArcPath,
   buildThreatMapOrigins,
   classifyNodeAttackCategory,
   PROVINCE_ZOOM_THRESHOLD,
@@ -78,10 +78,10 @@ test('buildThreatMapOrigins separates public geo, private IPs, and filters by ca
   assert.equal(c2.located.length, 0);
 });
 
-test('buildArcSvgPath generates valid SVG path between coordinates', () => {
-  const linearInterp =
-    (a: [number, number], b: [number, number]) =>
-    (t: number): [number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-  const d = buildArcSvgPath([8.68, 50.11], [100.5, 13.75], linearInterp, (p) => [p[0] * 2, p[1] * 2], 10);
+test('buildSphericalArcPath generates valid SVG path from LineString', () => {
+  const d = buildSphericalArcPath([8.68, 50.11], [100.5, 13.75], (line) =>
+    `M${line.coordinates[0][0]},${line.coordinates[0][1]} L${line.coordinates[1][0]},${line.coordinates[1][1]}`,
+  );
   assert.ok(d && d.startsWith('M') && d.includes(' L'));
+  assert.equal(buildSphericalArcPath([8.68, 50.11], [100.5, 13.75], () => ''), null);
 });

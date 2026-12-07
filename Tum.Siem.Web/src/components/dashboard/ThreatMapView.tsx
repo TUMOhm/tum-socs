@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useMemo, useRef, useState } from 'react';
-import { geoGraticule10, geoInterpolate, geoNaturalEarth1, geoPath } from 'd3-geo';
+import { geoGraticule10, geoNaturalEarth1, geoPath } from 'd3-geo';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import type { FeatureCollection, Geometry } from 'geojson';
@@ -13,12 +13,11 @@ import thailandProvincesRaw from '../../assets/thailand-provinces.json';
 import type { AttackGraphData } from '../../types/siem';
 import { type Language } from '../../i18n/translations';
 import {
-  buildArcSvgPath,
+  buildSphericalArcPath,
   buildThreatMapOrigins,
   PROVINCE_ZOOM_THRESHOLD,
   shouldShowProvinceLayer,
   type AttackCategory,
-  type ThreatOriginPoint,
 } from './threatMapUtils';
 
 interface ThreatMapViewProps {
@@ -52,7 +51,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
   const [category, setCategory] = useState<AttackCategory>('all');
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
-  const [selectedOrigin, setSelectedOrigin] = useState<ThreatOriginPoint | null>(null);
+  const [selectedOriginId, setSelectedOriginId] = useState<string | null>(null);
   const dragFrom = useRef<{ x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -86,6 +85,10 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
   }, [pathGen]);
 
   const summary = useMemo(() => buildThreatMapOrigins(data, category), [data, category]);
+  const selectedOrigin = useMemo(
+    () => (selectedOriginId ? summary.located.find((o) => o.node.id === selectedOriginId) ?? null : null),
+    [selectedOriginId, summary.located],
+  );
   const showProvinces = shouldShowProvinceLayer(view.scale);
 
   const orgPoint = useMemo(() => {
@@ -254,7 +257,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
             {summary.located.map((item) => {
               const lon = item.geo.longitude!;
               const lat = item.geo.latitude!;
-              const arcPath = buildArcSvgPath([lon, lat], orgPoint.lonLat, geoInterpolate, projection);
+              const arcPath = buildSphericalArcPath([lon, lat], orgPoint.lonLat, (line) => pathGen(line));
               if (!arcPath) return null;
               const col = sevColor(item.node.riskLevel);
               return (
@@ -287,9 +290,18 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
                 <g
                   key={`pin-${item.node.id}`}
                   data-pin="1"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${item.node.label} (${item.geo.countryName ?? item.geo.countryIso ?? 'Unknown'}) — ${item.eventCount} events`}
                   transform={`translate(${pt[0]} ${pt[1]})`}
-                  className="cursor-pointer"
-                  onClick={() => setSelectedOrigin(item)}
+                  className="cursor-pointer outline-none"
+                  onClick={() => setSelectedOriginId(item.node.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedOriginId(item.node.id);
+                    }
+                  }}
                 >
                   <circle r={r * 1.9} fill={col} fillOpacity={0.18} />
                   <circle
@@ -378,7 +390,7 @@ export const ThreatMapView: React.FC<ThreatMapViewProps> = ({ data, lang = 'th',
               </div>
               <button
                 type="button"
-                onClick={() => setSelectedOrigin(null)}
+                onClick={() => setSelectedOriginId(null)}
                 className="p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 aria-label="Close"
               >
