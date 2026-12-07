@@ -207,7 +207,8 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
                     if (batch.Count > 0)
                     {
                         Interlocked.Add(ref _totalFailed, batch.Count);
-                        batch.Clear();
+                        // The handler may still be running and reading this list, so leave it alone and start a new one.
+                        batch = new List<TumLogEntry>(_options.BatchSize);
                     }
                     break;
                 }
@@ -232,6 +233,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
                 if (batch.Count >= _options.BatchSize)
                 {
                     await DrainBatchAsync(batch, drainCts.Token).ConfigureAwait(false);
+                    batch = new List<TumLogEntry>(_options.BatchSize);
                 }
             }
 
@@ -260,7 +262,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
                 }
                 Interlocked.Add(ref _totalFailed, batch.Count);
             }
-            batch.Clear();
+            // No Clear(): after a drain timeout the handler may still hold this list. The caller starts a new one.
         }
 
         /// <inheritdoc />
