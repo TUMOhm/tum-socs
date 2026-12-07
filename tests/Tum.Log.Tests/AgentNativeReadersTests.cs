@@ -191,18 +191,20 @@ public class AgentNativeReadersTests
     public void AgentOptions_AppliesNativeReaderEnvironmentOverrides()
     {
         var opts = new AgentOptions();
-        Environment.SetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG", "false");
-        Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", "Security, Microsoft-Windows-Sysmon/Operational");
-        Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", "true");
-        Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", "sshd.service;sudo.service");
-
         try
         {
+            Environment.SetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG", "false");
+            Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", "Security, Microsoft-Windows-Sysmon/Operational");
+            Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", "true");
+            Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", "sshd.service;sudo.service");
+            Environment.SetEnvironmentVariable("TUM_CURSOR_STATE_DIR", "  /var/lib/tum-agent/cursors  ");
+
             AgentOptions.ApplyEnvironmentOverrides(opts);
             Assert.False(opts.EnableWindowsEventLog);
             Assert.Equal(2, opts.WindowsEventChannels.Count);
             Assert.True(opts.EnableJournald);
             Assert.Equal(["sshd.service", "sudo.service"], opts.JournaldUnits);
+            Assert.Equal("/var/lib/tum-agent/cursors", opts.CursorStateDirectory);
         }
         finally
         {
@@ -210,6 +212,54 @@ public class AgentNativeReadersTests
             Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", null);
             Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", null);
             Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", null);
+            Environment.SetEnvironmentVariable("TUM_CURSOR_STATE_DIR", null);
         }
+    }
+
+    [Theory]
+    [InlineData("Microsoft-Windows-Sysmon/Operational", "4", "7", "Warning", "SecurityAlert", "SysmonEvent_7_ImageLoaded")]
+    [InlineData("Microsoft-Windows-Sysmon/Operational", "4", "8", "Warning", "SecurityAlert", "SysmonEvent_8_CreateRemoteThread")]
+    [InlineData("Microsoft-Windows-Sysmon/Operational", "4", "10", "Warning", "SecurityAlert", "SysmonEvent_10_ProcessAccess")]
+    [InlineData("Microsoft-Windows-Sysmon/Operational", "4", "13", "Information", "SecurityAlert", "SysmonEvent_13_RegistryEvent")]
+    [InlineData("Microsoft-Windows-Sysmon/Operational", "4", "14", "Information", "SecurityAlert", "SysmonEvent_14_RegistryEvent")]
+    public void ParseEventXml_CoversRemainingSysmonIdsAndTruncation(
+        string channel, string level, string eventId, string expectedSeverity, string expectedCategory, string expectedName)
+    {
+        string bigPayload = new('A', 4500);
+        string xml = $"""
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+              <System>
+                <Provider Name="{channel}" />
+                <EventID>{eventId}</EventID>
+                <Level>{level}</Level>
+                <Channel>{channel}</Channel>
+                <Computer>HOST01</Computer>
+              </System>
+              <EventData>
+                <Data Name="TargetObject">{bigPayload}</Data>
+              </EventData>
+            </Event>
+            """;
+
+        (var dto, long? recordId) = WindowsEventLogReader.ParseEventXml(xml, channel);
+        Assert.Null(recordId);
+        Assert.NotNull(dto);
+        Assert.Equal(expectedSeverity, dto!.Severity);
+        Assert.Equal(expectedCategory, dto.Category);
+        Assert.Equal(expectedName, dto.EventName);
+        Assert.Equal(4096, dto.Message.Length);
+    }
+
+    [Fact]
+    public void ParseJournalJsonLine_HandlesLongMessageAndMissingCursor()
+    {
+        string longMsg = new('B', 4500);
+        string line = $"{{\"_SYSTEMD_UNIT\":\"sshd.service\",\"PRIORITY\":\"1\",\"MESSAGE\":\"{longMsg}\"}}";
+        (var dto, string? cursor) = SystemdJournaldReader.ParseJournalJsonLine(line);
+
+        Assert.Null(cursor);
+        Assert.NotNull(dto);
+        Assert.Equal("Critical", dto!.Severity);
+        Assert.Equal(4096, dto.Message.Length);
     }
 }

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -100,64 +101,70 @@ public sealed partial class WindowsEventLogReader
                     break;
                 }
 
-                int remaining = maxEvents - results.Count;
-                long afterRecordId = _lastRecordIds.TryGetValue(channel, out long id) ? id : 0;
-                string query = afterRecordId > 0
-                    ? $"*[System[EventRecordID>{afterRecordId}]]"
-                    : "*";
-
-                IntPtr hQuery = EvtQuery(IntPtr.Zero, channel, query, EvtQueryChannelPath);
-                if (hQuery == IntPtr.Zero)
-                {
-                    continue;
-                }
-
-                try
-                {
-                    int batchSize = Math.Min(remaining, 64);
-                    var handles = new IntPtr[batchSize];
-                    while (results.Count < maxEvents &&
-                           EvtNext(hQuery, batchSize, handles, 500, 0, out int returned) &&
-                           returned > 0)
-                    {
-                        for (int i = 0; i < returned; i++)
-                        {
-                            IntPtr hEvent = handles[i];
-                            try
-                            {
-                                string? xml = RenderEventXml(hEvent);
-                                if (xml is null)
-                                {
-                                    continue;
-                                }
-
-                                (AgentEventDto? dto, long? recId) = ParseEventXml(xml, channel);
-                                if (recId.HasValue && (!_lastRecordIds.TryGetValue(channel, out long cur) || recId.Value > cur))
-                                {
-                                    _lastRecordIds[channel] = recId.Value;
-                                    SaveCursor(channel, recId.Value);
-                                }
-
-                                if (dto is not null)
-                                {
-                                    results.Add(dto);
-                                }
-                            }
-                            finally
-                            {
-                                EvtClose(hEvent);
-                            }
-                        }
-                    }
-                }
-                finally
-                {
-                    EvtClose(hQuery);
-                }
+                PollChannel(channel, maxEvents, results);
             }
         }
 
         return results;
+    }
+
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
+    private void PollChannel(string channel, int maxEvents, List<AgentEventDto> results)
+    {
+        int remaining = maxEvents - results.Count;
+        long afterRecordId = _lastRecordIds.TryGetValue(channel, out long id) ? id : 0;
+        string query = afterRecordId > 0
+            ? $"*[System[EventRecordID>{afterRecordId}]]"
+            : "*";
+
+        IntPtr hQuery = EvtQuery(IntPtr.Zero, channel, query, EvtQueryChannelPath);
+        if (hQuery == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            int batchSize = Math.Min(remaining, 64);
+            var handles = new IntPtr[batchSize];
+            while (results.Count < maxEvents &&
+                   EvtNext(hQuery, batchSize, handles, 500, 0, out int returned) &&
+                   returned > 0)
+            {
+                for (int i = 0; i < returned; i++)
+                {
+                    IntPtr hEvent = handles[i];
+                    try
+                    {
+                        string? xml = RenderEventXml(hEvent);
+                        if (xml is null)
+                        {
+                            continue;
+                        }
+
+                        (AgentEventDto? dto, long? recId) = ParseEventXml(xml, channel);
+                        if (recId.HasValue && (!_lastRecordIds.TryGetValue(channel, out long cur) || recId.Value > cur))
+                        {
+                            _lastRecordIds[channel] = recId.Value;
+                            SaveCursor(channel, recId.Value);
+                        }
+
+                        if (dto is not null)
+                        {
+                            results.Add(dto);
+                        }
+                    }
+                    finally
+                    {
+                        EvtClose(hEvent);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            EvtClose(hQuery);
+        }
     }
 
     public static (AgentEventDto? Event, long? RecordId) ParseEventXml(string xml, string fallbackChannel)
@@ -291,6 +298,7 @@ public sealed partial class WindowsEventLogReader
         return sb.ToString();
     }
 
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
     private static long? TryReadLatestRecordId(string channel)
     {
         IntPtr hQuery = EvtQuery(IntPtr.Zero, channel, "*", EvtQueryChannelPath | EvtQueryReverseDirection);
@@ -327,6 +335,7 @@ public sealed partial class WindowsEventLogReader
         return null;
     }
 
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
     private static string? RenderEventXml(IntPtr hEvent)
     {
         EvtRender(IntPtr.Zero, hEvent, EvtRenderEventXml, 0, IntPtr.Zero, out int bufferUsed, out _);
