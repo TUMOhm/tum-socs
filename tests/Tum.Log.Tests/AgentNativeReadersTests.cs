@@ -102,21 +102,21 @@ public class AgentNativeReadersTests
     }
 
     [Fact]
-    public void JournaldReader_SeedsItsStartPositionWithoutThePriorityFilter()
+    public void JournaldReader_SeedsItsStartPositionWithoutUnitOrPriorityFilters()
     {
-        var calls = new List<(string? Cursor, string? Priority)>();
-        var reader = new SystemdJournaldReader(priority: "err", runJournalctl: (_, cursor, priority) =>
+        var calls = new List<(string? Cursor, bool Filtered)>();
+        var reader = new SystemdJournaldReader(units: ["sshd.service"], priority: "err", runJournalctl: (_, cursor, filtered) =>
         {
-            calls.Add((cursor, priority));
-            // Only an info-level entry exists yet: under -p err journalctl would return nothing.
-            return priority is null ? ([JournalLine("c5", "routine", priority: "6")], 0) : ([], 0);
+            calls.Add((cursor, filtered));
+            // Only an info-level cron entry exists yet: under -u sshd.service -p err journalctl would return nothing.
+            return filtered ? ([], 0) : ([JournalLine("c5", "routine", unit: "cron.service", priority: "6")], 0);
         });
 
         reader.SeedAtEnd();
         reader.PollNewEvents();
 
         Assert.Equal("c5", reader.CommittedCursor);
-        Assert.Equal([((string?)null, (string?)null), ("c5", "err")], calls);
+        Assert.Equal([((string?)null, false), ("c5", true)], calls);
     }
 
     [Fact]

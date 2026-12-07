@@ -35,7 +35,7 @@ public sealed class SystemdJournaldReader
 
     private readonly IReadOnlyList<string> _units;
     private readonly string? _priority;
-    private readonly Func<int, string?, string?, (List<string> Lines, int ExitCode)>? _runJournalctl;
+    private readonly Func<int, string?, bool, (List<string> Lines, int ExitCode)>? _runJournalctl;
     private readonly string? _cursorDirectory;
     private readonly object _lock = new();
     private string? _lastCursor;
@@ -44,13 +44,13 @@ public sealed class SystemdJournaldReader
     private bool _journalctlMissing;
 
     /// <param name="priority">Optional journalctl <c>-p</c> filter; see <see cref="IsValidPriority"/>.</param>
-    /// <param name="runJournalctl">Test seam replacing the journalctl process: (maxLines, cursor, priority) to (lines, exit code).</param>
+    /// <param name="runJournalctl">Test seam replacing the journalctl process: (maxLines, cursor, filtered by unit/priority) to (lines, exit code).</param>
     /// <exception cref="ArgumentException"><paramref name="priority"/> is not a journalctl priority or range.</exception>
     public SystemdJournaldReader(
         IEnumerable<string>? units = null,
         string? cursorDirectory = null,
         string? priority = null,
-        Func<int, string?, string?, (List<string> Lines, int ExitCode)>? runJournalctl = null)
+        Func<int, string?, bool, (List<string> Lines, int ExitCode)>? runJournalctl = null)
     {
         if (!string.IsNullOrWhiteSpace(priority) && !IsValidPriority(priority))
         {
@@ -92,9 +92,10 @@ public sealed class SystemdJournaldReader
                 return;
             }
 
-            // Seek to the newest entry of any priority: with -p, a journal whose existing entries all fall outside the
-            // filter would leave no start position, and the first poll would read only a tail window of what arrived.
-            (var lines, int exitCode) = RunJournalctl(maxLines: 1, cursor: null, applyPriority: false);
+            // Seek to the newest entry of any unit and priority: with -u/-p, a journal whose existing entries all fall
+            // outside the filters would leave no start position, and the first poll would read only a tail window of
+            // what arrived. Polls from this cursor still apply the filters.
+            (var lines, int exitCode) = RunJournalctl(maxLines: 1, cursor: null, applyFilters: false);
             foreach (string line in lines)
             {
                 (_, string? cursor) = ParseJournalJsonLine(line);
@@ -377,12 +378,11 @@ public sealed class SystemdJournaldReader
     }
 
     [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
-    private (List<string> Lines, int ExitCode) RunJournalctl(int maxLines, string? cursor, bool applyPriority = true)
+    private (List<string> Lines, int ExitCode) RunJournalctl(int maxLines, string? cursor, bool applyFilters = true)
     {
-        string? priority = applyPriority ? _priority : null;
         if (_runJournalctl is not null)
         {
-            return _runJournalctl(maxLines, cursor, priority);
+            return _runJournalctl(maxLines, cursor, applyFilters);
         }
 
         var lines = new List<string>();
@@ -403,7 +403,7 @@ public sealed class SystemdJournaldReader
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            foreach (string arg in BuildJournalctlArgs(maxLines, cursor, _units, priority))
+            foreach (string arg in applyFilters ? BuildJournalctlArgs(maxLines, cursor, _units, _priority) : BuildJournalctlArgs(maxLines, cursor, Array.Empty<string>()))
             {
                 psi.ArgumentList.Add(arg);
             }
