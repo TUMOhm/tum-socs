@@ -310,7 +310,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
             }
             catch
             {
-                connection.Dispose();
+                await connection.DisposeAsync().ConfigureAwait(false);
                 throw;
             }
         }
@@ -331,7 +331,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                     $"Batch size {count} exceeds maximum allowed ({MaxBatchSize}).");
             }
 
-            using var transaction = _connection.BeginTransaction();
+            await using var transaction = await _connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 using var command = _connection.CreateCommand();
@@ -415,14 +415,14 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.DuckDB
                     inserted++;
                 }
 
-                transaction.Commit();
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
                 return inserted;
             }
             catch
             {
                 try
                 {
-                    transaction.Rollback();
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
                 }
                 catch
                 {

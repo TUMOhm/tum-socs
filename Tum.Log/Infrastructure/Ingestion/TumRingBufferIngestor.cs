@@ -88,7 +88,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
             };
 
             _channel = Channel.CreateBounded<TumLogEntry>(channelOptions);
-            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token));
+            _workerTask = Task.Run(() => ProcessBatchesAsync(_cts.Token), _cts.Token);
         }
 
         /// <inheritdoc />
@@ -271,7 +271,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         {
             _cts.Cancel();
             _channel.Writer.TryComplete();
-            try { _workerTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            try { _workerTask.Wait(TimeSpan.FromSeconds(2), CancellationToken.None); } catch { }
             _cts.Dispose();
             GC.SuppressFinalize(this);
         }
@@ -279,7 +279,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            _cts.Cancel();
+            await _cts.CancelAsync().ConfigureAwait(false);
             _channel.Writer.TryComplete();
             try { await _workerTask.ConfigureAwait(false); } catch { }
             _cts.Dispose();

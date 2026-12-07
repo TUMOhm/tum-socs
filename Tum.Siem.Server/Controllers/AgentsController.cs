@@ -83,11 +83,11 @@ public sealed class AgentsController : ControllerBase
     [ProducesResponseType(typeof(AgentSummaryDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public IActionResult Heartbeat(string agentId, [FromBody] AgentHeartbeatRequest? request)
+    public IActionResult Heartbeat(
+        string agentId,
+        [FromBody] AgentHeartbeatRequest? request,
+        [FromHeader(Name = AgentTokenHeaderName)] string? agentToken = null)
     {
-        string? agentToken = Request?.Headers.TryGetValue(AgentTokenHeaderName, out var tokenValues) == true
-            ? tokenValues.FirstOrDefault()
-            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             return Unauthorized(new ProblemDetails
