@@ -217,6 +217,18 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         var queryResult = await controller.QueryTelemetry("*", null, null, 25, 0, CancellationToken.None);
         Assert.IsType<OkObjectResult>(queryResult);
 
+        // Invalid key creation returns 400 BadRequest, and bounded export works
+        Assert.IsType<BadRequestObjectResult>(controller.CreateReadOnlyKey(null));
+        Assert.IsType<BadRequestObjectResult>(controller.CreateReadOnlyKey(new CreateReadOnlyApiKeyRequest
+        {
+            Name = "BadScope",
+            Scopes = new[] { "admin:write" }
+        }));
+
+        var exportBounded = Assert.IsType<FileContentResult>(await controller.ExportTelemetryJson(
+            "*", DateTimeOffset.UtcNow.AddDays(-7), DateTimeOffset.UtcNow, 10, CancellationToken.None));
+        Assert.Equal("application/json; charset=utf-8", exportBounded.ContentType);
+
         Assert.IsType<NoContentResult>(controller.RevokeReadOnlyKey(keyResult.Key.KeyId));
         Assert.IsType<NotFoundResult>(controller.RevokeReadOnlyKey("missing-key"));
     }
@@ -259,8 +271,21 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         }));
         var dto = Assert.IsType<PersonalViewPresetDto>(saved.Value);
         Assert.IsType<OkObjectResult>(controller.ListPersonalPresets());
+        Assert.IsType<BadRequestObjectResult>(controller.SavePersonalPreset(null));
+        Assert.IsType<BadRequestObjectResult>(controller.SavePersonalPreset(new SavePersonalViewPresetRequest { Name = "", ViewType = "invalid" }));
         Assert.IsType<NoContentResult>(controller.DeletePersonalPreset(dto.PresetId));
         Assert.IsType<NotFoundResult>(controller.DeletePersonalPreset("nonexistent"));
+
+        // Null preset service fallback branches
+        var noPresetsController = new DashboardController(new StubAnalytics(), viewPresets: null)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        noPresetsController.HttpContext.User = controller.HttpContext.User;
+        var emptyList = Assert.IsType<OkObjectResult>(noPresetsController.ListPersonalPresets());
+        Assert.Empty(Assert.IsAssignableFrom<IReadOnlyList<PersonalViewPresetDto>>(emptyList.Value));
+        Assert.IsType<BadRequestObjectResult>(noPresetsController.SavePersonalPreset(new SavePersonalViewPresetRequest { Name = "x", ViewType = "explorer" }));
+        Assert.IsType<NotFoundResult>(noPresetsController.DeletePersonalPreset("id-1"));
 
         // Corrupted store file prevents overwrite until recovered
         string corruptDir = Path.Combine(_tempDir, "corrupt-presets");
