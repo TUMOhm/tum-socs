@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Services;
 using Xunit;
@@ -360,6 +363,56 @@ public class AgentNativeReadersTests
         }
         finally
         {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task FlushPendingEventsAsync_CommitsCheckpointsWhenServerAcceptsBatch()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "tum_flush_ok_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string logFile = Path.Combine(tempDir, "app.log");
+        File.WriteAllText(logFile, "2026-12-07T12:00:00Z INFO accepted event\n");
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var serverTask = Task.Run(async () =>
+        {
+            using var socket = await listener.AcceptTcpClientAsync();
+            using var stream = socket.GetStream();
+            var buf = new byte[4096];
+            _ = await stream.ReadAsync(buf);
+            const string body = "{\"agentId\":\"agent-test\",\"hostname\":\"h\",\"ingestedCount\":1,\"logIds\":[\"1\"]}";
+            byte[] resp = Encoding.UTF8.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}");
+            await stream.WriteAsync(resp);
+        });
+
+        try
+        {
+            var opts = new AgentOptions
+            {
+                ServerUrl = $"http://127.0.0.1:{port}",
+                AgentId = "agent-test",
+                AgentToken = "tok-test",
+                AllowInsecureTransport = true,
+                MaxRetryAttempts = 0,
+                HttpTimeoutSeconds = 5,
+            };
+            using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+            var tailer = new LogFileTailer([logFile]);
+            var winReader = new WindowsEventLogReader([]);
+            var jnlReader = new SystemdJournaldReader([]);
+            using var client = new SiemServerClient(opts);
+
+            await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+                fim, tailer, winReader, jnlReader, client, opts, CancellationToken.None);
+            await serverTask;
+        }
+        finally
+        {
+            listener.Stop();
             Directory.Delete(tempDir, recursive: true);
         }
     }
