@@ -771,6 +771,27 @@ public sealed class AdminSettingsTests
             var entries = await storage.GetRecentEntriesAsync(10);
             Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENING_ATTEMPT");
             Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENED");
+
+            // Recover pending shortening completion from persisted JSON
+            string settingsPath = Path.Combine(testDir, "system_settings.json");
+            var obj = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(settingsPath))!.AsObject();
+            obj["pendingShorteningPreviousRetention"] = 180;
+            obj["pendingShorteningTargetRetention"] = 30;
+            obj["pendingShorteningPolicyName"] = "Lab-Recover";
+            await File.WriteAllTextAsync(settingsPath, obj.ToJsonString());
+
+            var recoveredOk = Assert.IsType<OkObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                RetentionPolicyName = "Lab-Recover"
+            }));
+            Assert.IsType<SystemSettingsDto>(recoveredOk.Value);
+
+            var recoveredEntries = await storage.GetRecentEntriesAsync(20);
+            Assert.Contains(recoveredEntries, e => e.PayloadSanitized.Contains("Recovered completion audit", StringComparison.Ordinal));
+
+            // ClickHouseStorageOptions validates OtTelemetryRetentionDays bounds
+            var badCh = new ClickHouseStorageOptions { Endpoint = "https://ch.internal:8443", OtTelemetryRetentionDays = 40000 };
+            Assert.Throws<InvalidOperationException>(() => badCh.Validate());
         }
         finally
         {
