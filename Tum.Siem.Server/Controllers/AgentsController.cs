@@ -57,7 +57,8 @@ public sealed class AgentsController : ControllerBase
 
         try
         {
-            string? baseUrl = Request?.Host.HasValue == true
+            string? baseUrl = Request?.Host.HasValue == true &&
+                              string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
                 ? $"{Request.Scheme}://{Request.Host}"
                 : null;
 
