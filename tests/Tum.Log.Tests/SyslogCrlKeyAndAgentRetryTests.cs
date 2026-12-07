@@ -26,6 +26,10 @@ namespace Tum.Log.Tests;
 
 public sealed class SyslogCrlKeyAndAgentRetryTests
 {
+    private static readonly string[] ExpectedThreeSealed = ["first", "second", "third"];
+    private static readonly string[] ExpectedFirstResumed = ["first"];
+    private static readonly string[] ExpectedTwoSealed = ["second", "third"];
+    private static readonly string[] ExpectedRetriedSealed = ["second", "third", "first"];
     private sealed class Ca : IDisposable
     {
         private readonly RSA _key;
@@ -348,11 +352,11 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
         Assert.Empty(pipeline.Resumed);
 
         Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token"));
-        Assert.Equal(new[] { "first", "second", "third" }, pipeline.Sealed);   // nothing appended twice
-        Assert.Equal(new[] { "first" }, pipeline.Resumed);                     // its processing finished on the retry
+        Assert.Equal(ExpectedThreeSealed, pipeline.Sealed);   // nothing appended twice
+        Assert.Equal(ExpectedFirstResumed, pipeline.Resumed);                     // its processing finished on the retry
 
         Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token"));
-        Assert.Equal(new[] { "first" }, pipeline.Resumed);                     // and only once
+        Assert.Equal(ExpectedFirstResumed, pipeline.Resumed);                     // and only once
     }
 
     [Fact]
@@ -369,7 +373,7 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
 
         Assert.IsType<OkObjectResult>(await firstAttempt);
         Assert.IsType<OkObjectResult>(await retry);
-        Assert.Equal(new[] { "first", "second", "third" }, pipeline.Sealed);
+        Assert.Equal(ExpectedThreeSealed, pipeline.Sealed);
     }
 
     [Fact]
@@ -395,10 +399,10 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
         }
 
         await Assert.ThrowsAsync<System.IO.IOException>(() => Controller().IngestEvents(agentId, request, agentToken: "token"));
-        Assert.Equal(new[] { "second", "third" }, pipeline.Sealed);
+        Assert.Equal(ExpectedTwoSealed, pipeline.Sealed);
 
         var ok = Assert.IsType<OkObjectResult>(await Controller().IngestEvents(agentId, request, agentToken: "token"));
-        Assert.Equal(new[] { "second", "third", "first" }, pipeline.Sealed);   // only the failed one sealed on retry
+        Assert.Equal(ExpectedRetriedSealed, pipeline.Sealed);   // only the failed one sealed on retry
         Assert.Equal(3, Assert.IsType<AgentEventBatchResponse>(ok.Value).IngestedCount);
     }
 }

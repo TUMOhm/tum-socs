@@ -24,6 +24,7 @@ public class IdentityRiskTests
     }
 
     private static readonly SigmaMatchResult[] High = [new SigmaMatchResult { RuleTitle = "OAuth consent", Level = SigmaRuleLevel.High }];
+    private static readonly string[] ExpectedTopIdentities = ["alice", "bob"];
 
     private static SigmaRuleEngine IdentityEngine()
     {
@@ -100,7 +101,7 @@ public class IdentityRiskTests
         Assert.Null(scorer.Observe(E(33), high, 60));  // already alerted this window
         Assert.Null(scorer.Observe(E(34, "bob"), high, 60));
         clock.Now = T0.AddMinutes(34);
-        Assert.Equal(new[] { "alice", "bob" }, scorer.Top().Select(t => t.Identity));
+        Assert.Equal(ExpectedTopIdentities, scorer.Top().Select(t => t.Identity));
 
         // Old contributions roll out of the 24h window; a fresh crossing alerts again.
         clock.Now = T0.AddDays(2);

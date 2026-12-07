@@ -147,7 +147,7 @@ public sealed class SmartSamplingGovernor : ISmartSamplingGovernor
         }
     }
 
-    private bool IsCritical(TumLogEntry entry)
+    private static bool IsCritical(TumLogEntry entry)
     {
         // 1. Any HTTP status code >= 400 (Client or Server Error) must never be sampled
         if (entry.StatusCode.HasValue && entry.StatusCode.Value >= 400)

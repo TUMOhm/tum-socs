@@ -13,6 +13,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -39,8 +40,10 @@ using Tum.Siem.Infrastructure.Ingestion;
 
 namespace Tum.Trust.Security.Tests
 {
-    public class EndpointAgentFimTests
+    public partial class EndpointAgentFimTests
     {
+        [GeneratedRegex("line \\d{3}")]
+        private static partial Regex LineNumberRegex();
         private static string CreateTempDirectory(string prefix)
         {
             string path = Path.Combine(Path.GetTempPath(), $"{prefix}_{Guid.NewGuid():N}");
@@ -523,7 +526,7 @@ namespace Tum.Trust.Security.Tests
                 // Chain order on disk == submission order, and the chain verifies.
                 var lines = Directory.GetFiles(storageDir, "tumlog_*.jsonl").SelectMany(File.ReadLines)
                     .Where(l => l.Contains("line ", StringComparison.Ordinal)).ToList();
-                Assert.Equal(batch.Events.Select(e => e.Message), lines.Select(l => System.Text.RegularExpressions.Regex.Match(l, "line \\d{3}").Value));
+                Assert.Equal(batch.Events.Select(e => e.Message), lines.Select(l => LineNumberRegex().Match(l).Value));
                 Assert.True(await storage.VerifyChainIntegrityAsync());
             }
             finally

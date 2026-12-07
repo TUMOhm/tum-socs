@@ -25,6 +25,25 @@ namespace Tum.Trust.Security.Tests;
 [Collection("CultureSensitive")]
 public sealed class InvariantDateIdentifierTests : IDisposable
 {
+    private static readonly string[] UnsortedLedgerFiles =
+    [
+        "tumlog_20261202.jsonl",
+        "tumlog_notes.jsonl",
+        "/data/tumlog_25691201.jsonl",   // 1 Dec 2026, written before the upgrade
+        "tumlog_20261201.jsonl",          // 1 Dec 2026, written after it the same day
+        "tumlog_25691130.jsonl",
+        "tumlog_20251231.jsonl",
+    ];
+    private static readonly string[] ExpectedSortedLedgerFiles =
+    [
+        "tumlog_20251231.jsonl",
+        "tumlog_25691130.jsonl",
+        "/data/tumlog_25691201.jsonl",
+        "tumlog_20261201.jsonl",
+        "tumlog_20261202.jsonl",
+        "tumlog_notes.jsonl",
+    ];
+    private static readonly string[] ExpectedChainLogIds = ["e1", "e2", "e3", "e4"];
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "ledger-date-" + Guid.NewGuid().ToString("N"));
     private readonly CultureInfo _culture = CultureInfo.CurrentCulture;
 
@@ -53,25 +72,9 @@ public sealed class InvariantDateIdentifierTests : IDisposable
     [Fact]
     public void Files_Sort_By_Day_With_Buddhist_Era_Names_Read_As_Such()
     {
-        var sorted = LedgerFileOrder.Sort(new[]
-        {
-            "tumlog_20261202.jsonl",
-            "tumlog_notes.jsonl",
-            "/data/tumlog_25691201.jsonl",   // 1 Dec 2026, written before the upgrade
-            "tumlog_20261201.jsonl",          // 1 Dec 2026, written after it the same day
-            "tumlog_25691130.jsonl",
-            "tumlog_20251231.jsonl",
-        });
+        var sorted = LedgerFileOrder.Sort(UnsortedLedgerFiles);
 
-        Assert.Equal(new[]
-        {
-            "tumlog_20251231.jsonl",
-            "tumlog_25691130.jsonl",
-            "/data/tumlog_25691201.jsonl",
-            "tumlog_20261201.jsonl",
-            "tumlog_20261202.jsonl",
-            "tumlog_notes.jsonl",
-        }, sorted);
+        Assert.Equal(ExpectedSortedLedgerFiles, sorted);
     }
 
     [Fact]
@@ -95,6 +98,6 @@ public sealed class InvariantDateIdentifierTests : IDisposable
         Assert.True(await new TamperProofLogChain(new TumLogOptions { StorageDirectory = _dir }).VerifyChainIntegrityAsync());
 
         var read = await new LedgerFileReader(_dir).ReadAsync(null, 100);
-        Assert.Equal(new[] { "e1", "e2", "e3", "e4" }, read.Entries.Select(e => e.LogId));
+        Assert.Equal(ExpectedChainLogIds, read.Entries.Select(e => e.LogId));
     }
 }

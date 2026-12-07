@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Tum.Siem.Infrastructure</RootNamespace>
     <AssemblyName>Tum.Siem.Infrastructure</AssemblyName>
     <Authors>Pasit Boonpanase, Patchanon Wongtangton</Authors>

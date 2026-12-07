@@ -4,14 +4,17 @@
 
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
 using Xunit;
 
 namespace Tum.Trust.Security.Tests;
 
 /// <summary>Hunting cannot starve ingestion: payload n-gram index, and the read-only hunter role's limits.</summary>
-public sealed class ClickHouseHunterIsolationTests
+public sealed partial class ClickHouseHunterIsolationTests
 {
+    [GeneratedRegex(@"GRANT ([^;]*?) ON [^;]*? TO tum_hunter_ro;")]
+    private static partial Regex HunterGrantRegex();
     [Fact]
     public void New_And_Existing_Tables_Get_The_Payload_Ngram_Index()
     {
@@ -31,7 +34,7 @@ public sealed class ClickHouseHunterIsolationTests
             Assert.Contains(limit, script, StringComparison.Ordinal);
         }
 
-        var hunterGrants = System.Text.RegularExpressions.Regex.Matches(script, @"GRANT ([^;]*?) ON [^;]*? TO tum_hunter_ro;");
+        var hunterGrants = HunterGrantRegex().Matches(script);
         Assert.NotEmpty(hunterGrants);
         Assert.All(hunterGrants, g => Assert.Equal("SELECT", g.Groups[1].Value.Trim()));   // nothing but SELECT
         Assert.Contains("ALTER QUOTA tum_hunter_ro_quota TO tum_hunter_ro;", script, StringComparison.Ordinal);

@@ -212,6 +212,8 @@ public sealed class OtProtocolLogDecoderTests
         });
     }
 
+    private static readonly string[] ExpectedTelemetryBands = ["Telemetry", "Telemetry"];
+
     [Fact]
     public async Task A_Batch_Keeps_Its_Order_With_Samples_Routed_Out()
     {
@@ -228,7 +230,7 @@ public sealed class OtProtocolLogDecoderTests
             var results = await pipeline.IngestBatchAsync(batch);
 
             Assert.Equal(batch.Select(e => e.LogId), results.Select(r => r.Response!.LogId));
-            Assert.Equal(new[] { "Telemetry", "Telemetry" }, new[] { results[0].Response!.SeverityBand, results[2].Response!.SeverityBand });
+            Assert.Equal(ExpectedTelemetryBands, new[] { results[0].Response!.SeverityBand, results[2].Response!.SeverityBand });
             Assert.NotEmpty(results[1].Response!.TamperProofHash);
             Assert.Equal(2, store.Samples.Count);
         });

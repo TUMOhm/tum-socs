@@ -25,6 +25,16 @@ namespace Tum.Trust.Security.Tests;
 /// <summary>Pre-LLM pseudonymization, https outside the local network, and the PDPA s.28/29 transfer gate.</summary>
 public sealed partial class AiThreatAnalyzerTests
 {
+    private static readonly string[] BruteForceMitreTechniques = ["T1110"];
+    private static readonly string[] ExpectedRestoredIps = ["203.0.113.9", "198.51.100.7"];
+    private static readonly bool[] ExpectedLocalOnlyMarks = [true, false];
+    private static readonly string[] ExpectedHttpClientNames = [AiThreatAnalyzerService.LocalOnlyHttpClientName, AiThreatAnalyzerService.HttpClientName];
+
+    [GeneratedRegex(@"ip_[0-9a-f]{12}")]
+    private static partial Regex IpTokenRegex();
+
+    [GeneratedRegex(@"user_[0-9a-f]{12}")]
+    private static partial Regex UserTokenRegex();
     private static readonly TumLogEntry IdentifiedEvent = new()
     {
         LogId = "evt-pii-001",
@@ -126,14 +136,14 @@ public sealed partial class AiThreatAnalyzerTests
     /// <summary>A model that answers with the first IP token it was shown, as an indicator and a block target.</summary>
     private static StubHttpMessageHandler EchoFirstIpToken() => new((_, body, _) =>
     {
-        string token = Regex.Match(body, @"ip_[0-9a-f]{12}").Value;
+        string token = IpTokenRegex().Match(body).Value;
         string json = JsonSerializer.Serialize(new
         {
             summary = $"Brute force from {token}",
             attackClassification = "Brute Force",
             severityAssessment = "High",
             confidence = "Medium",
-            mitreTechniques = new[] { "T1110" },
+            mitreTechniques = BruteForceMitreTechniques,
             indicatorsOfCompromise = new[] { token },
             recommendedActions = new[] { $"Block {token}" },
             containment = new[] { new { action = "block-indicator", target = token, reason = $"repeated failures from {token}" } },
@@ -168,7 +178,7 @@ public sealed partial class AiThreatAnalyzerTests
 
             Assert.Contains("10:00:00", sent, StringComparison.Ordinal);   // a time is not an address
             var proposal = Assert.Single(result.ContainmentProposals);
-            Assert.Contains(proposal.Target, new[] { "203.0.113.9", "198.51.100.7" });   // the real value, ready to act on
+            Assert.Contains(proposal.Target, ExpectedRestoredIps);   // the real value, ready to act on
             Assert.DoesNotContain("ip_", result.Summary, StringComparison.Ordinal);
             Assert.Contains(proposal.Target, result.IndicatorsOfCompromise);
             Assert.True(result.PseudonymizedIdentifierCount >= 5);
@@ -223,9 +233,9 @@ public sealed partial class AiThreatAnalyzerTests
             await service.UpdateConfigAsync(new UpdateAiProviderConfigRequest { Enabled = true, Provider = "ollama", BaseUrl = "https://llm.example.com", Model = "m", CrossBorderBasis = "PDPA s.29 (test)" });
             await service.AnalyzeAsync(request);
 
-            Assert.Equal(new[] { true, false }, marks);
+            Assert.Equal(ExpectedLocalOnlyMarks, marks);
             // Separate pools: the local-only request never rides a connection a public-eligible request opened.
-            Assert.Equal(new[] { AiThreatAnalyzerService.LocalOnlyHttpClientName, AiThreatAnalyzerService.HttpClientName }, handler.ClientNames);
+            Assert.Equal(ExpectedHttpClientNames, handler.ClientNames);
         }
         finally
         {
@@ -300,7 +310,7 @@ public sealed partial class AiThreatAnalyzerTests
             // The model answers with the user token it was shown; the restored value has a backslash to escape.
             var handler = new StubHttpMessageHandler((_, body, _) =>
             {
-                string token = Regex.Match(body, @"user_[0-9a-f]{12}").Value;
+                string token = UserTokenRegex().Match(body).Value;
                 string json = JsonSerializer.Serialize(new { dslQuery = $"user:{token} AND event:AUTH.FAILED", fromUtc = "2026-12-02T00:00:00Z", toUtc = "2026-12-02T10:00:00Z" });
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {

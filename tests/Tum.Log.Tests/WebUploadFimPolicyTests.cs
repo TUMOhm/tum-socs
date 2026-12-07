@@ -30,6 +30,7 @@ namespace Tum.Trust.Security.Tests
         public void Dispose()
         {
             try { Directory.Delete(_root, true); } catch { }
+            GC.SuppressFinalize(this);
         }
 
         [Fact]

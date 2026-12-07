@@ -20,12 +20,23 @@ namespace Tum.Log.Tests;
 /// payloads must not change: for every registered type, and every type reachable from it, the generated contract must
 /// match the reflection one (property names, order, types, and whether each can be read and written).
 /// </summary>
-public sealed class SourceGeneratedJsonContractTests
+public sealed partial class SourceGeneratedJsonContractTests
 {
-    public static IEnumerable<object[]> Contexts() => new[]
+    private static readonly string[] ProductionProjects =
+    [
+        "Tum.Siem.Domain",
+        "Tum.Siem.Application",
+        "Tum.Siem.Infrastructure",
+        "Tum.Siem.Server"
+    ];
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"JsonSerializer\.(Serialize|Deserialize)|\b(PostAsJsonAsync|PutAsJsonAsync|ReadFromJsonAsync|GetFromJsonAsync)\b")]
+    private static partial System.Text.RegularExpressions.Regex ReflectionJsonCallPattern();
+
+    public static TheoryData<string, string> Contexts() => new()
     {
-        new object[] { typeof(AuthService).Assembly.GetName().Name!, "Tum.Siem.Infrastructure.Serialization.SiemInfrastructureJsonContext" },
-        new object[] { typeof(SettingsController).Assembly.GetName().Name!, "Tum.Siem.Server.Serialization.SiemServerJsonContext" },
+        { typeof(AuthService).Assembly.GetName().Name!, "Tum.Siem.Infrastructure.Serialization.SiemInfrastructureJsonContext" },
+        { typeof(SettingsController).Assembly.GetName().Name!, "Tum.Siem.Server.Serialization.SiemServerJsonContext" },
     };
 
     [Theory]
@@ -142,9 +153,9 @@ public sealed class SourceGeneratedJsonContractTests
     [Fact]
     public void Production_Code_Makes_No_Reflection_Based_Json_Calls()
     {
-        var call = new System.Text.RegularExpressions.Regex(@"JsonSerializer\.(Serialize|Deserialize)|\b(PostAsJsonAsync|PutAsJsonAsync|ReadFromJsonAsync|GetFromJsonAsync)\b");
+        var call = ReflectionJsonCallPattern();
         string root = RepoRoot();
-        var offenders = new[] { "Tum.Siem.Domain", "Tum.Siem.Application", "Tum.Siem.Infrastructure", "Tum.Siem.Server" }
+        var offenders = ProductionProjects
             .SelectMany(project => System.IO.Directory.EnumerateFiles(System.IO.Path.Combine(root, project), "*.cs", System.IO.SearchOption.AllDirectories))
             .Where(f => !f.Contains($"{System.IO.Path.DirectorySeparatorChar}obj{System.IO.Path.DirectorySeparatorChar}", StringComparison.Ordinal)
                         && !System.IO.Path.GetFileName(f).EndsWith("AotJson.cs", StringComparison.Ordinal))

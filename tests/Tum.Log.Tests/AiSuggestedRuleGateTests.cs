@@ -21,6 +21,7 @@ namespace Tum.Trust.Security.Tests
     /// <summary>AI-suggested Sigma rules pass a stricter gate than hand-written ones, and never go live on arrival.</summary>
     public class AiSuggestedRuleGateTests : IDisposable
     {
+        private static readonly JsonSerializerOptions CaseInsensitiveJsonOptions = new() { PropertyNameCaseInsensitive = true };
         private readonly string _dir = Path.Combine(Path.GetTempPath(), "ai_rule_gate_" + Guid.NewGuid().ToString("N"));
         private readonly SigmaRuleEngine _engine = new();
         private readonly SigmaRuleLoaderService _loader;
@@ -72,6 +73,7 @@ namespace Tum.Trust.Security.Tests
 
         public void Dispose()
         {
+            GC.SuppressFinalize(this);
             try { Directory.Delete(_dir, true); } catch { }
         }
 
@@ -231,7 +233,7 @@ detection:
             string rulesDir = ShippedRulesDirectory();
             var corpus = JsonSerializer.Deserialize<List<TumLogEntry>>(
                 File.ReadAllText(Path.Combine(rulesDir, "baseline", "benign_events.json")),
-                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+                CaseInsensitiveJsonOptions)!;
 
             Assert.True(corpus.Count >= SigmaRuleLoaderService.MinBenignCorpusSize, $"corpus has {corpus.Count} events");
             foreach (string family in new[] { "HTTP.", "APP.JAVA", "APP.PHP", "OT.", "M365." })

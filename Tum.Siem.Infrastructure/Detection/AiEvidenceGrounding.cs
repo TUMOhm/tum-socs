@@ -56,7 +56,7 @@ internal static class AiEvidenceGrounding
     }
 
     /// <summary>Marks the citation; a grounded one without a timestamp takes the matched event's (for links into the evidence).</summary>
-    private static AiEvidenceReference Verify(AiEvidenceReference reference, IReadOnlyDictionary<string, GroundingEvidence> byId)
+    private static AiEvidenceReference Verify(AiEvidenceReference reference, Dictionary<string, GroundingEvidence> byId)
     {
         bool grounded = IsGrounded(reference, byId);
         DateTimeOffset? timestamp = reference.TimestampUtc;
@@ -68,7 +68,7 @@ internal static class AiEvidenceGrounding
         return reference with { Grounded = grounded, TimestampUtc = timestamp };
     }
 
-    private static bool IsGrounded(AiEvidenceReference reference, IReadOnlyDictionary<string, GroundingEvidence> byId)
+    private static bool IsGrounded(AiEvidenceReference reference, Dictionary<string, GroundingEvidence> byId)
     {
         if (reference.TimestampInvalid ||
             string.IsNullOrWhiteSpace(reference.LogId) || !byId.TryGetValue(reference.LogId.Trim(), out var evidence))

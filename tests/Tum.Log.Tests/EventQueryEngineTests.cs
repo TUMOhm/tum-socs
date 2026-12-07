@@ -12,6 +12,7 @@ namespace Tum.Trust.Security.Tests
 {
     public class EventQueryEngineTests
     {
+        private static readonly string[] ExpectedMatchedLogIds = ["evt-1"];
         private readonly EventQueryEngine _engine = new();
 
         private readonly List<TumLogEntry> _sampleEntries = new()
@@ -175,7 +176,7 @@ namespace Tum.Trust.Security.Tests
             };
 
             var predicate = engine.CompilePredicate("logid:evt-1");
-            Assert.Equal(new[] { "evt-1" }, entries.Where(predicate).Select(e => e.LogId));
+            Assert.Equal(ExpectedMatchedLogIds, entries.Where(predicate).Select(e => e.LogId));
             Assert.Contains("log_id", engine.TranslateToSqlWhere("logid:evt-1"), StringComparison.Ordinal);
         }
     }

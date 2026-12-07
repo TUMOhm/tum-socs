@@ -33,6 +33,8 @@ namespace Tum.Trust.Security.Tests
 {
     public class SiemOperationsTests
     {
+        private static readonly string[] ExpectedIncidentLogIds = ["log-1001", "log-1002"];
+        private static readonly string[] ExpectedIncidentMitreTechniques = ["T1190"];
         private sealed class FakeTimeProvider : TimeProvider
         {
             private DateTimeOffset _utcNow;
@@ -471,8 +473,8 @@ detection:
                     Description = "Multiple UNION SELECT attempts detected on /api/v1/login",
                     AssignedTo = "soc.analyst1",
                     SourceIp = "185.220.101.5",
-                    RelatedLogIds = new[] { "log-1001", "log-1002" },
-                    MitreTechniques = new[] { "T1190" }
+                    RelatedLogIds = ExpectedIncidentLogIds,
+                    MitreTechniques = ExpectedIncidentMitreTechniques
                 }));
                 var created = Assert.IsType<SecurityIncidentDto>(createResult.Value);
                 Assert.StartsWith("INC-", created.IncidentId);
