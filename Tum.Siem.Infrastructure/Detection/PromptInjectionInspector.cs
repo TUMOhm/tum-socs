@@ -48,21 +48,34 @@ internal static class PromptInjectionInspector
         var hits = new List<string>();
         foreach (var (rule, pattern) in Rules)
         {
-            try
-            {
-                if (pattern.IsMatch(text))
-                {
-                    hits.Add(rule);
-                }
-            }
-            catch (RegexMatchTimeoutException)
+            bool? matched = TryMatch(pattern, text) ?? TryMatch(pattern, text); // retry once: the timeout is wall-clock
+            if (matched is null)
             {
                 hits.Add("unscannable");
                 break;
             }
+
+            if (matched.Value)
+            {
+                hits.Add(rule);
+            }
         }
 
         return hits;
+    }
+
+    // Null when the match timed out. A GC pause or a busy CPU can push an ordinary match past the wall-clock limit, so
+    // the caller retries once; text that really backtracks times out again and is reported as unscannable.
+    private static bool? TryMatch(Regex pattern, string text)
+    {
+        try
+        {
+            return pattern.IsMatch(text);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
     }
 
     /// <summary>The placeholder that replaces a quarantined field in the prompt (the stored record is untouched).</summary>
