@@ -203,12 +203,32 @@ public sealed class AgentsController : ControllerBase
             Response.Headers.Pragma = "no-cache";
         }
 
-        if (!TryResolveHttpsOrigin(out string? serverBaseUrl, out IActionResult? originError))
+        if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) &&
+            (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
+             publicUri.Scheme != Uri.UriSchemeHttps))
         {
-            return originError!;
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid PublicBaseUrl Configuration",
+                Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent onboarding.",
+                Status = StatusCodes.Status400BadRequest
+            });
         }
 
-        string? script = _agentFleet.RedeemInstallScript(token, osPlatform, serverBaseUrl);
+        bool isHttps = Request == null || string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        bool isLoopbackConn = HttpContext?.Connection?.LocalIpAddress == null ||
+                              System.Net.IPAddress.IsLoopback(HttpContext.Connection.LocalIpAddress);
+        if (!isHttps && string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) && !isLoopbackConn)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "HTTPS Origin Required",
+                Detail = "Agent onboarding over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        string? script = _agentFleet.RedeemInstallScript(token, osPlatform);
         if (script == null)
         {
             return Unauthorized(new ProblemDetails
