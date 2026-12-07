@@ -6,7 +6,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { ArrowLeft, ArrowRight, Compass, X, Check } from 'lucide-react';
 import type { ActiveTab } from '../layout/Sidebar';
 import type { UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import { canAccessTab } from '../../utils/permissions';
 
 export const TOUR_STORAGE_KEY = 'tum_siem_tour_completed_v1';
@@ -275,7 +275,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={lang === 'th' ? 'ทัวร์แนะนำการใช้งานระบบ' : 'Interactive guided tour'}
+      aria-label={tr(lang).guidedTourInteractiveGuidedTour}
       className="fixed inset-0 z-[70]"
     >
       {/* Dim backdrop (when no spotlight box, solid scrim; when spotlight exists, huge box-shadow scrim cuts out target) */}
@@ -314,13 +314,13 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
           <div className="flex items-center gap-2 min-w-0">
             <Compass className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <span className="font-tabular text-[11px] font-semibold text-[var(--accent-dispatch)] uppercase tracking-wider">
-              {lang === 'th' ? 'พาทัวร์การใช้งาน' : 'Guided Tour'} · {safeIndex + 1}/{effectiveSteps.length}
+              {tr(lang).guidedTourGuidedTour} · {safeIndex + 1}/{effectiveSteps.length}
             </span>
           </div>
           <button
             type="button"
             onClick={finishTour}
-            aria-label={lang === 'th' ? 'ปิดทัวร์' : 'Close tour'}
+            aria-label={tr(lang).guidedTourCloseTour}
             className="p-1 text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
             <X className="w-4 h-4" />
@@ -368,7 +368,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
             onClick={finishTour}
             className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
           >
-            {lang === 'th' ? 'ข้ามทัวร์' : 'Skip'}
+            {tr(lang).guidedTourSkip}
           </button>
 
           <div className="flex items-center gap-2">
@@ -379,7 +379,7 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
                 className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                <span>{lang === 'th' ? 'ย้อนกลับ' : 'Back'}</span>
+                <span>{tr(lang).guidedTourBack}</span>
               </button>
             )}
 
@@ -393,12 +393,8 @@ export const GuidedTour: React.FC<GuidedTourProps> = ({
             >
               <span>
                 {isLast
-                  ? lang === 'th'
-                    ? 'เริ่มใช้งาน'
-                    : 'Finish'
-                  : lang === 'th'
-                  ? 'ถัดไป'
-                  : 'Next'}
+                  ? tr(lang).guidedTourFinish
+                  : tr(lang).guidedTourNext}
               </span>
               {isLast ? <Check className="w-3.5 h-3.5" /> : <ArrowRight className="w-3.5 h-3.5" />}
             </button>

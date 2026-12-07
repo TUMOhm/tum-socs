@@ -6,7 +6,7 @@ import React, { useState, useEffect } from 'react';
 import { Database, CheckCircle2, AlertTriangle, Play, X } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
 import type { DatasetCatalogResponse, DatasetOperationResult } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { tr, translations, type Language } from '../../i18n/translations';
 
 interface DatasetManagerModalProps {
   isOpen: boolean;
@@ -172,7 +172,7 @@ export const DatasetManagerModal: React.FC<DatasetManagerModalProps> = ({
               className="px-3.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] font-medium text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Database className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-              <span>{loadingId === 'all' ? t.btnLoadingDataset : isTh ? 'โหลดชุดข้อมูลทั้งหมด' : 'Load All Datasets'}</span>
+              <span>{loadingId === 'all' ? t.btnLoadingDataset : tr(isTh).datasetManagerModalLoadAllDatasets}</span>
             </button>
           </div>
         </div>

@@ -19,7 +19,7 @@ import {
   type IncidentSeverity,
 } from '../../api/operationsApi';
 import type { AiThreatAnalysisResult, TumLogEntry } from '../../types/siem';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import {
   MAX_AI_SELECTED_EVENTS,
   buildAnalyzeRequestFromEntries,
@@ -148,9 +148,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
       setAiError(
         err instanceof Error
           ? err.message
-          : isTh
-            ? 'ไม่สามารถวิเคราะห์เหตุการณ์ด้วย AI ได้'
-            : 'Unable to run AI threat analysis',
+          : tr(isTh).explorerActionDrawerUnableToRunAIThreatAnalysis,
       );
     } finally {
       setAiLoading(false);
@@ -175,9 +173,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
       setIncidentError(
         err instanceof Error
           ? err.message
-          : isTh
-            ? 'ไม่สามารถสร้าง Incident ได้'
-            : 'Failed to create incident',
+          : tr(isTh).explorerActionDrawerFailedToCreateIncident,
       );
     } finally {
       setIncidentSubmitting(false);
@@ -204,7 +200,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         tabIndex={-1}
         role="dialog"
         aria-modal="true"
-        aria-label={isTh ? 'การดำเนินการจาก Log ที่เลือก' : 'Selected Event Actions'}
+        aria-label={tr(isTh).explorerActionDrawerSelectedEventActions}
         className="fixed inset-y-0 right-0 z-50 w-full max-w-xl bg-[var(--bg-surface)] border-l border-[var(--border-strong)] shadow-2xl flex flex-col"
       >
         {/* Header with single close button + internal mode tabs */}
@@ -229,7 +225,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <Bot className="w-3.5 h-3.5" />
-                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
+                {tr(isTh).explorerActionDrawerAnalyzeWithAI}
               </button>
               )}
               {canCreateIncident && (
@@ -245,7 +241,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 }`}
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
+                {tr(isTh).explorerActionDrawerOpenIncident}
               </button>
               )}
             </div>
@@ -255,7 +251,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            aria-label={isTh ? 'ปิด Drawer' : 'Close drawer'}
+            aria-label={tr(isTh).explorerActionDrawerCloseDrawer}
             className="p-1.5 rounded-[3px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-well)] cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
@@ -265,14 +261,14 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
         {/* Selected Logs Summary Strip */}
         <div className="px-4 py-2.5 border-b border-[var(--border-hairline)] bg-[var(--bg-well)] max-h-36 overflow-y-auto">
           <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1.5 flex items-center justify-between">
-            <span>{isTh ? 'เหตุการณ์ที่เลือก' : 'Selected Events'}</span>
+            <span>{tr(isTh).explorerActionDrawerSelectedEvents}</span>
             {mode === 'ai' && onOpenFullAi && !exceedsAiLimit && (
               <button
                 type="button"
                 onClick={() => onOpenFullAi(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
-                {isTh ? 'เปิดหน้าเต็ม' : 'Open Full View'}
+                {tr(isTh).explorerActionDrawerOpenFullView}
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
@@ -282,7 +278,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 onClick={() => onOpenFullIncident(selectedEntries)}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-dispatch)] hover:underline cursor-pointer"
               >
-                {isTh ? 'เปิดหน้าเต็ม' : 'Open Full View'}
+                {tr(isTh).explorerActionDrawerOpenFullView}
                 <ExternalLink className="w-3 h-3" />
               </button>
             )}
@@ -310,7 +306,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
             <div className="space-y-3">
               <div>
                 <label htmlFor="explorer-ai-question" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {isTh ? 'คำถามเพิ่มเติมถึง AI (ไม่บังคับ)' : 'Investigation Question (Optional)'}
+                  {tr(isTh).explorerActionDrawerInvestigationQuestionOptional}
                 </label>
                 <textarea
                   id="explorer-ai-question"
@@ -319,9 +315,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   value={customQuestion}
                   onChange={(e) => setCustomQuestion(e.target.value)}
                   placeholder={
-                    isTh
-                      ? 'เช่น ตรวจสอบว่ามีพฤติกรรม Lateral Movement หรือไม่...'
-                      : 'e.g., Check whether these events indicate lateral movement...'
+                    tr(isTh).explorerActionDrawerEGCheckWhetherTheseEvents
                   }
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 />
@@ -344,15 +338,13 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 {aiLoading ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {isTh ? 'กำลังวิเคราะห์ด้วย AI...' : 'Analyzing with AI...'}
+                    {tr(isTh).explorerActionDrawerAnalyzingWithAI}
                   </>
                 ) : (
                   <>
                     <Bot className="w-3.5 h-3.5" />
                     {aiResult
-                      ? isTh
-                        ? 'วิเคราะห์ใหม่อีกครั้ง'
-                        : 'Re-run AI Analysis'
+                      ? tr(isTh).explorerActionDrawerReRunAIAnalysis
                       : isTh
                         ? `วิเคราะห์ ${selectedEntries.length} รายการด้วย AI`
                         : `Analyze ${selectedEntries.length} Event${selectedEntries.length > 1 ? 's' : ''} with AI`}
@@ -408,7 +400,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   {aiResult.recommendedActions.length > 0 && (
                     <div>
                       <div className="text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                        {isTh ? 'คำแนะนำการรับมือ' : 'Recommended Actions'}
+                        {tr(isTh).explorerActionDrawerRecommendedActions}
                       </div>
                       <ul className="list-disc list-inside space-y-1 text-xs text-[var(--ink-secondary)]">
                         {aiResult.recommendedActions.map((act, idx) => (
@@ -427,7 +419,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
                     <div className="font-semibold">
-                      {isTh ? 'สร้าง Incident สำเร็จ' : 'Incident Created'}
+                      {tr(isTh).explorerActionDrawerIncidentCreated}
                     </div>
                     <div className="font-tabular mt-0.5">
                       ID: {createdIncident.incidentId} ({createdIncident.status})
@@ -445,7 +437,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               <div>
                 <label htmlFor="explorer-incident-title" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {isTh ? 'หัวข้อ Incident' : 'Incident Title'}
+                  {tr(isTh).explorerActionDrawerIncidentTitle}
                 </label>
                 <input
                   id="explorer-incident-title"
@@ -460,7 +452,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label htmlFor="explorer-incident-severity" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                    {isTh ? 'ระดับความรุนแรง' : 'Severity'}
+                    {tr(isTh).explorerActionDrawerSeverity}
                   </label>
                   <select
                     id="explorer-incident-severity"
@@ -492,7 +484,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
               <div>
                 <label htmlFor="explorer-incident-description" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                  {isTh ? 'รายละเอียดและหลักฐานจาก Log' : 'Description & Log Evidence'}
+                  {tr(isTh).explorerActionDrawerDescriptionLogEvidence}
                 </label>
                 <textarea
                   id="explorer-incident-description"
@@ -512,7 +504,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
                 {incidentSubmitting ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    {isTh ? 'กำลังสร้าง Incident...' : 'Creating Incident...'}
+                    {tr(isTh).explorerActionDrawerCreatingIncident}
                   </>
                 ) : (
                   <>

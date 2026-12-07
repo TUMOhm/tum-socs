@@ -5,7 +5,7 @@
 import React from 'react';
 import { CheckSquare, Square, RotateCcw } from 'lucide-react';
 import type { PermissionDefinition } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
@@ -123,12 +123,12 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
   };
 
   return (
-    <div role="region" aria-label={isTh ? 'ตารางสิทธิ์แบบละเอียด' : 'Granular Permission Matrix'} className="space-y-3">
+    <div role="region" aria-label={tr(isTh).permissionMatrixEditorGranularPermissionMatrix} className="space-y-3">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-hairline)]">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-[var(--ink-primary)]">
-            {isTh ? 'ตารางสิทธิ์แบบละเอียด (CRUD & Action Matrix)' : 'Granular CRUD & Action Permission Matrix'}
+            {tr(isTh).permissionMatrixEditorGranularCRUDActionPermissionMatrix}
           </span>
           <span className="stamp stamp-info">
             {selectedPermissions.length} / {totalCount}
@@ -137,13 +137,11 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
             <span className={`stamp ${matchesPreset ? 'stamp-verified' : 'stamp-warning'}`}>
               {matchesPreset
                 ? `${role.toUpperCase()} PRESET`
-                : isTh
-                ? 'กำหนดเอง (CUSTOM)'
-                : 'CUSTOM OVERRIDE'}
+                : tr(isTh).permissionMatrixEditorCustomOverride}
             </span>
           ) : (
             <span className="stamp stamp-info">
-              {isTh ? 'นโยบายกลุ่ม (GROUP POLICY)' : 'GROUP POLICY'}
+              {tr(isTh).permissionMatrixEditorGroupPolicy}
             </span>
           )}
         </div>
@@ -165,7 +163,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                 onClick={() => onChange(allCodes.filter((c) => readAllCodes.includes(c as PermissionCode)))}
                 className="px-2 py-1 rounded-[2px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] font-tabular text-[var(--ink-primary)] cursor-pointer"
               >
-                {isTh ? 'สิทธิ์อ่านอย่างเดียว (Read-Only)' : 'Read-Only'}
+                {tr(isTh).permissionMatrixEditorReadOnly}
               </button>
             )}
             <button
@@ -173,14 +171,14 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
               onClick={() => onChange([...allCodes])}
               className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              {isTh ? 'เลือกทั้งหมด' : 'All'}
+              {tr(isTh).permissionMatrixEditorAll}
             </button>
             <button
               type="button"
               onClick={() => onChange([])}
               className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              {isTh ? 'ล้างทั้งหมด' : 'None'}
+              {tr(isTh).permissionMatrixEditorNone}
             </button>
           </div>
         )}
@@ -192,10 +190,10 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
           compact ? 'max-h-[380px] overflow-y-auto' : ''
         }`}
       >
-        <table aria-label={isTh ? 'เมทริกซ์สิทธิ์' : 'Permission matrix'} className="w-full text-left border-collapse text-xs">
+        <table aria-label={tr(isTh).permissionMatrixEditorPermissionMatrix} className="w-full text-left border-collapse text-xs">
           <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-secondary)] sticky top-0 z-10">
             <tr>
-              <th className="py-2.5 px-3 font-semibold">{isTh ? 'โมดูล / ทรัพยากร' : 'Resource / Module'}</th>
+              <th className="py-2.5 px-3 font-semibold">{tr(isTh).permissionMatrixEditorResourceModule}</th>
               {(
                 [
                   { key: 'read', th: 'ดูข้อมูล (Read)', en: 'Read / View' },
@@ -212,7 +210,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                       type="button"
                       onClick={() => toggleColumn(col.key)}
                       aria-label={isTh ? `สลับสิทธิ์ทั้งคอลัมน์ ${col.th}` : `Toggle entire ${col.en} column`}
-                      title={isTh ? 'คลิกเพื่อเลือก/ยกเลิกทั้งคอลัมน์' : 'Click to toggle entire column'}
+                      title={tr(isTh).permissionMatrixEditorClickToToggleEntireColumn}
                       className="inline-flex items-center gap-1 hover:text-[var(--accent-dispatch)] cursor-pointer"
                     >
                       <span>{isTh ? col.th : col.en}</span>
@@ -220,7 +218,7 @@ export const PermissionMatrixEditor: React.FC<PermissionMatrixEditorProps> = ({
                   )}
                 </th>
               ))}
-              <th className="py-2.5 px-2.5 text-center font-semibold">{isTh ? 'ทั้งแถว' : 'Row'}</th>
+              <th className="py-2.5 px-2.5 text-center font-semibold">{tr(isTh).permissionMatrixEditorRow}</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border-hairline)]">

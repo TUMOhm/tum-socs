@@ -16,7 +16,7 @@ import {
   endpointDepthApi,
   type FimModuleSummaryResponse,
 } from '../../api/endpointDepthApi';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 
 interface FimViewProps {
@@ -107,10 +107,10 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
   return (
     <div className="space-y-5">
       {/* KPI Summary Strip */}
-      <section aria-label={isTh ? 'สรุปสถานะ FIM' : 'FIM summary metrics'} className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
+      <section aria-label={tr(isTh).fimFIMSummaryMetrics} className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'โฮสต์ที่ส่ง Baseline' : 'Reporting Agents'}
+            {tr(isTh).fimReportingAgents}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {summary ? summary.totalAgentsReporting : '—'}
@@ -122,19 +122,19 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'ไฟล์ใน SHA-256 Baseline' : 'Indexed Files (SHA-256)'}
+            {tr(isTh).fimIndexedFilesSHA256}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--accent-dispatch)] mt-1">
             {summary ? summary.totalMonitoredFiles : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {isTh ? 'ตรวจสอบความสมบูรณ์ต่อเนื่อง' : 'Real streaming SHA-256'}
+            {tr(isTh).fimRealStreamingSHA256}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'แก้ไขไฟล์ (Modified)' : 'Modified Alerts'}
+            {tr(isTh).fimModifiedAlerts}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--state-warning)] mt-1">
             {summary ? summary.modifiedEventsCount : '—'}
@@ -146,25 +146,25 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'สร้าง / ลบไฟล์' : 'Created / Deleted'}
+            {tr(isTh).fimCreatedDeleted}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {summary ? `${summary.createdEventsCount} / ${summary.deletedEventsCount}` : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {isTh ? 'เหตุการณ์จาก WORM Ledger' : 'WORM chained events'}
+            {tr(isTh).fimWORMChainedEvents}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'แจ้งเตือน eBPF/Sensor' : 'Kernel / Sensor Tamper'}
+            {tr(isTh).fimKernelSensorTamper}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--state-critical)] mt-1">
             {summary ? summary.passiveEbpfAlertsCount : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {isTh ? 'ตรวจจับการแก้ไขอัตโนมัติ' : 'Passive hash mismatches'}
+            {tr(isTh).fimPassiveHashMismatches}
           </span>
         </div>
       </section>
@@ -177,9 +177,9 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
       )}
 
       {/* Sub-navigation & Filter Controls */}
-      <section aria-label={isTh ? 'ตัวควบคุมและตาราง FIM' : 'FIM telemetry and controls'} className="dispatch-surface overflow-hidden">
+      <section aria-label={tr(isTh).fimFIMTelemetryAndControls} className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
-          <div role="tablist" aria-label={isTh ? 'มุมมอง FIM' : 'FIM views'} className="flex flex-wrap items-center gap-1.5">
+          <div role="tablist" aria-label={tr(isTh).fimFIMViews} className="flex flex-wrap items-center gap-1.5">
             <button
               ref={(el) => { fimTabRefs.current.events = el; }}
               id="fim-tab-events"
@@ -235,7 +235,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               }`}
             >
               <FolderTree className="w-3.5 h-3.5" />
-              <span>{isTh ? 'พาธที่เฝ้าระวัง' : 'Monitored Paths'}</span>
+              <span>{tr(isTh).fimMonitoredPaths}</span>
             </button>
           </div>
 
@@ -247,7 +247,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--ink-secondary)] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Server className="w-3.5 h-3.5" />
-                <span>{isTh ? 'จัดการ Agent' : 'Manage Agents'}</span>
+                <span>{tr(isTh).fimManageAgents}</span>
               </button>
             )}
             <button
@@ -257,7 +257,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+              <span>{tr(isTh).fimRefresh}</span>
             </button>
           </div>
         </div>
@@ -270,18 +270,16 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              aria-label={isTh ? 'ค้นหาพาธไฟล์ SHA-256 แฮช หรือโฮสต์เนม' : 'Filter by file path, SHA-256 hash, or agent hostname'}
+              aria-label={tr(isTh).fimFilterByFilePathSHA256}
               placeholder={
-                isTh
-                  ? 'ค้นหาพาธไฟล์ SHA-256 แฮช หรือโฮสต์เนม...'
-                  : 'Filter by file path, SHA-256 hash, or agent hostname...'
+                tr(isTh).fimFilterByFilePathSHA2562
               }
               className="w-full pl-8 pr-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-dispatch)]"
             />
           </div>
 
           {subTab === 'events' && (
-            <div role="group" aria-label={isTh ? 'ตัวกรองประเภทการเปลี่ยนแปลง' : 'Change type filter'} className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
+            <div role="group" aria-label={tr(isTh).fimChangeTypeFilter} className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
               {(['ALL', 'CREATED', 'MODIFIED', 'DELETED', 'RENAMED'] as const).map((f) => (
                 <button
                   key={f}
@@ -304,13 +302,13 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
         {/* Tab 1: FIM Events */}
         {subTab === 'events' && (
           <div id="fim-panel-events" role="tabpanel" aria-labelledby="fim-tab-events" className="overflow-x-auto">
-            <table aria-label={isTh ? 'ตารางเหตุการณ์ FIM' : 'FIM alert events table'} className="w-full text-left border-collapse text-xs">
+            <table aria-label={tr(isTh).fimFIMAlertEventsTable} className="w-full text-left border-collapse text-xs">
               <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                 <tr>
                   <th className="py-2.5 px-3.5">Timestamp (UTC)</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'โฮสต์' : 'Agent'}</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'การเปลี่ยนแปลง' : 'Change'}</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'พาธไฟล์' : 'File Path'}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimAgent}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimChange}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimFilePath}</th>
                   <th className="py-2.5 px-3.5">SHA-256 Diff</th>
                 </tr>
               </thead>
@@ -319,10 +317,8 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
                   <tr>
                     <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
                       {loading
-                        ? isTh ? 'กำลังโหลดข้อมูล FIM...' : 'Loading FIM telemetry...'
-                        : isTh
-                        ? 'ยังไม่มีเหตุการณ์ FIM — เชื่อมต่อ Tum.Siem.Agent เพื่อติดตามการเปลี่ยนแปลงไฟล์แบบเรียลไทม์'
-                        : 'No FIM events recorded yet. Connect Tum.Siem.Agent to stream real-time SHA-256 file integrity changes.'}
+                        ? tr(isTh).fimLoadingFIMTelemetry
+                        : tr(isTh).fimNoFIMEventsRecordedYetConnect}
                     </td>
                   </tr>
                 ) : (
@@ -360,23 +356,21 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
         {/* Tab 2: Baselined Inventory */}
         {subTab === 'inventory' && (
           <div id="fim-panel-inventory" role="tabpanel" aria-labelledby="fim-tab-inventory" className="overflow-x-auto">
-            <table aria-label={isTh ? 'ตารางคลังไฟล์ Baseline' : 'Baselined file inventory table'} className="w-full text-left border-collapse text-xs">
+            <table aria-label={tr(isTh).fimBaselinedFileInventoryTable} className="w-full text-left border-collapse text-xs">
               <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                 <tr>
-                  <th className="py-2.5 px-3.5">{isTh ? 'โฮสต์' : 'Agent Hostname'}</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'พาธไฟล์' : 'File Path'}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimAgentHostname}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimFilePath}</th>
                   <th className="py-2.5 px-3.5">SHA-256</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'ขนาด' : 'Size'}</th>
-                  <th className="py-2.5 px-3.5">{isTh ? 'แก้ไขล่าสุด (UTC)' : 'Modified (UTC)'}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimSize}</th>
+                  <th className="py-2.5 px-3.5">{tr(isTh).fimModifiedUTC}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-hairline)]">
                 {files.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
-                      {isTh
-                        ? 'ยังไม่มี Endpoint Agent อัปโหลดไฟล์ Baseline มายังเซิร์ฟเวอร์'
-                        : 'No FIM baseline snapshots uploaded by any endpoint agent yet.'}
+                      {tr(isTh).fimNoFIMBaselineSnapshotsUploadedBy}
                     </td>
                   </tr>
                 ) : (
@@ -410,7 +404,7 @@ export const FimView: React.FC<FimViewProps> = ({ lang, onOpenAgents }) => {
           <div id="fim-panel-paths" role="tabpanel" aria-labelledby="fim-tab-paths" className="p-4 space-y-2">
             {(summary?.monitoredPaths ?? []).length === 0 ? (
               <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
-                {isTh ? 'ยังไม่มีพาธที่ได้รับรายงานจาก Agent' : 'No active FIM watch paths reported yet.'}
+                {tr(isTh).fimNoActiveFIMWatchPathsReported}
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2">

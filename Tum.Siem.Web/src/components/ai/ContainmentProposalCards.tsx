@@ -6,6 +6,7 @@ import React, { useState } from 'react';
 import { siemApi } from '../../api/siemApi';
 import type { ContainmentProposal } from '../../types/siem';
 
+import { tr } from '../../i18n/translations';
 interface ContainmentProposalCardsProps {
   proposals: ContainmentProposal[];
   /** incidents:write: only then are Approve / Reject offered (the server enforces it too). */
@@ -42,7 +43,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
   return (
     <div className="space-y-2 pt-4 border-t border-[var(--border-hairline)]">
       <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
-        {isTh ? 'ข้อเสนอการยับยั้งจาก AI (ต้องอนุมัติโดยนักวิเคราะห์)' : 'AI containment proposals (analyst approval required)'}
+        {tr(isTh).containmentProposalCardsAIContainmentProposalsAnalystApprovalRequired}
       </h4>
       <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
         {proposals.map((p) => {
@@ -57,7 +58,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
               </div>
               {p.reason && <p className="text-[var(--ink-secondary)]">{p.reason}</p>}
               <p className="text-[var(--ink-muted)]">
-                {isTh ? 'ผลกระทบ: ' : 'Blast radius: '}
+                {tr(isTh).containmentProposalCardsBlastRadius}
                 {p.blastRadius}
               </p>
               {!pending && (
@@ -68,10 +69,10 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
               {pending && canDecide && (
                 <div className="space-y-1.5">
                   <textarea
-                    aria-label={isTh ? 'เหตุผลประกอบการตัดสินใจ' : 'Decision justification'}
+                    aria-label={tr(isTh).containmentProposalCardsDecisionJustification}
                     value={text}
                     onChange={(e) => setJustification((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                    placeholder={isTh ? 'เหตุผล (อย่างน้อย 10 ตัวอักษร)' : 'Justification (at least 10 characters)'}
+                    placeholder={tr(isTh).containmentProposalCardsJustificationAtLeast10Characters}
                     rows={2}
                     className="w-full px-2 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-[var(--ink-primary)]"
                   />
@@ -82,7 +83,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
                       onClick={() => void decide(p, 'approve')}
                       className="px-2.5 py-1 rounded-[3px] bg-[var(--state-critical)] text-white disabled:opacity-40"
                     >
-                      {isTh ? 'อนุมัติและดำเนินการ' : 'Approve & Execute'}
+                      {tr(isTh).containmentProposalCardsApproveExecute}
                     </button>
                     <button
                       type="button"
@@ -90,7 +91,7 @@ export const ContainmentProposalCards: React.FC<ContainmentProposalCardsProps> =
                       onClick={() => void decide(p, 'reject')}
                       className="px-2.5 py-1 rounded-[3px] border border-[var(--border-strong)] text-[var(--ink-primary)] disabled:opacity-40"
                     >
-                      {isTh ? 'ปฏิเสธ' : 'Reject'}
+                      {tr(isTh).containmentProposalCardsReject}
                     </button>
                   </div>
                   {error[p.id] && <p className="text-[var(--state-critical)]">{error[p.id]}</p>}

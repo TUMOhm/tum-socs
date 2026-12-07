@@ -29,7 +29,7 @@ import {
 import { operationsApi, type AgentItem } from '../../api/operationsApi';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { KevUrgentQueuePanel } from './KevUrgentQueuePanel';
@@ -220,7 +220,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-px bg-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'คะแนนความแข็งแกร่ง (SCA)' : 'SCA Baseline Score'}
+            {tr(lang).postureCveSCABaselineScore}
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-semibold font-tabular text-[var(--ink-primary)]">
@@ -241,7 +241,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'ฐานข้อมูล Control Plane' : 'Control-Plane Backend'}
+            {tr(lang).postureCveControlPlaneBackend}
           </div>
           <div className="mt-1.5 flex items-center gap-2">
             <Database className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
@@ -258,7 +258,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'โฮสต์ที่ประเมิน' : 'Evaluated Host'}
+            {tr(lang).postureCveEvaluatedHost}
           </div>
           <div className="mt-1.5 text-sm font-semibold font-tabular text-[var(--ink-primary)] truncate">
             {scaReport?.hostname ?? '—'}
@@ -270,17 +270,15 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
 
         <div className="dispatch-surface p-4">
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {lang === 'th' ? 'ช่องโหว่ที่พบล่าสุด (OSV.dev)' : 'Latest CVE Scan (OSV.dev)'}
+            {tr(lang).postureCveLatestCVEScanOSVDev}
           </div>
           <div className="mt-1.5 text-2xl font-semibold font-tabular text-[var(--ink-primary)]">
             {cveResult ? cveResult.totalVulnerabilitiesFound : '—'}
           </div>
           <div className="mt-1 text-xs text-[var(--ink-secondary)]">
             {cveResult
-              ? `${cveResult.vulnerablePackagesCount}/${cveResult.totalPackagesScanned} ${lang === 'th' ? 'แพ็กเกจมีช่องโหว่' : 'vulnerable packages'}`
-              : lang === 'th'
-                ? 'ยังไม่ได้สแกนในเซสชันนี้'
-                : 'No scan executed yet'}
+              ? `${cveResult.vulnerablePackagesCount}/${cveResult.totalPackagesScanned} ${tr(lang).postureCveVulnerablePackages}`
+              : tr(lang).postureCveNoScanExecutedYet}
           </div>
         </div>
       </div>
@@ -298,7 +296,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             }`}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'ตรวจความแข็งแกร่งระบบ (SCA Baseline)' : 'SCA Baseline Assessment'}</span>
+            <span>{tr(lang).postureCveSCABaselineAssessment}</span>
           </button>
 
           <button
@@ -311,7 +309,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             }`}
           >
             <Bug className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'สแกนช่องโหว่ CVE (OSV.dev Live)' : 'CVE Vulnerability Scanner (OSV.dev)'}</span>
+            <span>{tr(lang).postureCveCVEVulnerabilityScannerOSVDev}</span>
           </button>
 
           <button
@@ -340,7 +338,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingSca ? 'animate-spin' : ''}`} />
-            <span>{lang === 'th' ? 'ประเมินใหม่' : 'Re-evaluate SCA'}</span>
+            <span>{tr(lang).postureCveReEvaluateSCA}</span>
           </button>
         )}
       </div>
@@ -373,7 +371,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             </div>
             {scaReport && (
               <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-                {lang === 'th' ? 'ประเมินล่าสุด:' : 'Evaluated:'}{' '}
+                {tr(lang).postureCveEvaluated}{' '}
                 {formatTimestamp(scaReport.evaluatedAtUtc)}
               </span>
             )}
@@ -420,7 +418,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   {!loadingSca && filteredControls.length === 0 && (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-[var(--ink-muted)]">
-                        {lang === 'th' ? 'ไม่พบรายการที่ตรงกับตัวกรอง' : 'No controls match the selected filter.'}
+                        {tr(lang).postureCveNoControlsMatchTheSelectedFilter}
                       </td>
                     </tr>
                   )}
@@ -441,12 +439,10 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {lang === 'th' ? 'ตรวจสอบช่องโหว่แพ็กเกจแบบสดผ่าน OSV.dev API' : 'Live Package CVE Correlation (OSV.dev)'}
+                  {tr(lang).postureCveLivePackageCVECorrelationOSVDev}
                 </h2>
                 <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                  {lang === 'th'
-                    ? 'ส่งรายการ Ecosystem / Package / Version สูงสุด 100 รายการ เพื่อตรวจสอบกับ api.osv.dev แบบ Fail-Closed'
-                    : 'Submit up to 100 package coordinates to correlate against api.osv.dev (fails closed with HTTP 503 if offline).'}
+                  {tr(lang).postureCveSubmitUpTo100PackageCoordinates}
                 </p>
               </div>
               {canScanPosture && (
@@ -457,16 +453,14 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>{lang === 'th' ? 'เพิ่มแพ็กเกจ' : 'Add Package'}</span>
+                  <span>{tr(lang).postureCveAddPackage}</span>
                 </button>
               )}
             </div>
 
             {!canScanPosture && (
               <div className="px-3.5 py-2.5 rounded-[3px] bg-[var(--state-warning-tint)] border border-[var(--state-warning-border)] text-[var(--state-warning)] text-xs font-tabular">
-                {lang === 'th'
-                  ? 'โหมดอ่านอย่างเดียว (posture:read) — ต้องมีสิทธิ์ posture:scan เพื่อสั่งสแกนช่องโหว่ CVE กับ OSV.dev'
-                  : 'Read-only mode (posture:read) — posture:scan permission is required to execute live OSV.dev CVE scans.'}
+                {tr(lang).postureCveReadOnlyModePostureReadPosture}
               </div>
             )}
 
@@ -532,12 +526,8 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   <Search className="w-3.5 h-3.5" />
                   <span>
                     {scanningCve
-                      ? lang === 'th'
-                        ? 'กำลังตรวจสอบกับ OSV.dev...'
-                        : 'Querying OSV.dev...'
-                      : lang === 'th'
-                        ? 'เริ่มสแกนช่องโหว่ (Scan CVEs)'
-                        : 'Run CVE Scan'}
+                      ? tr(lang).postureCveQueryingOSVDev
+                      : tr(lang).postureCveRunCVEScan}
                   </span>
                 </button>
               )}
@@ -549,7 +539,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                 <div>
                   <div className="font-semibold font-tabular">
                     {cveError.code ? `${cveError.code} — ` : ''}
-                    {lang === 'th' ? 'ไม่สามารถเชื่อมต่อฐานข้อมูลช่องโหว่ OSV.dev ได้ (Fail-Closed)' : 'OSV.dev Scan Failed Closed'}
+                    {tr(lang).postureCveOSVDevScanFailedClosed}
                   </div>
                   <div className="mt-0.5">{cveError.message}</div>
                 </div>
@@ -561,7 +551,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-tabular text-[var(--ink-secondary)]">
                 <span>
-                  {lang === 'th' ? 'แหล่งข้อมูล:' : 'Source:'} <strong className="text-[var(--ink-primary)]">{cveResult.dataSource}</strong>
+                  {tr(lang).postureCveSource} <strong className="text-[var(--ink-primary)]">{cveResult.dataSource}</strong>
                 </span>
                 <span>
                   {formatTimestamp(cveResult.scannedAtUtc)}
@@ -621,7 +611,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                             )}
                           </div>
                           <p className="text-xs text-[var(--ink-secondary)]">
-                            {v.summary || (lang === 'th' ? 'ไม่มีคำอธิบายสรุปจาก OSV' : 'No summary provided by OSV.')}
+                            {v.summary || (tr(lang).postureCveNoSummaryProvidedByOSV)}
                           </p>
                         </div>
                       ))}
@@ -640,14 +630,10 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
           <div className="dispatch-surface p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {lang === 'th'
-                  ? 'สแกนและติดตามช่องโหว่ CVE จากแพ็กเกจจริงบน Endpoint Agents'
-                  : 'Automated Endpoint Agent Fleet Vulnerability Inventory'}
+                {tr(lang).postureCveAutomatedEndpointAgentFleetVulnerabilityInventory}
               </h2>
               <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
-                {lang === 'th'
-                  ? 'สแกนรายการแพ็กเกจ OS จริงที่ Agent ส่งมาเทียบกับฐานข้อมูลช่องโหว่ OSV.dev แบบ Fail-Closed'
-                  : 'Correlates authentic installed packages uploaded by enrolled agents against live OSV.dev feeds.'}
+                {tr(lang).postureCveCorrelatesAuthenticInstalledPackagesUploadedBy}
               </p>
             </div>
             <button
@@ -657,7 +643,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingFleet ? 'animate-spin' : ''}`} />
-              <span>{lang === 'th' ? 'รีเฟรชผลสแกน' : 'Refresh Fleet CVEs'}</span>
+              <span>{tr(lang).postureCveRefreshFleetCves}</span>
             </button>
           </div>
 
@@ -671,7 +657,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
           {/* Agent Scan Triggers */}
           <div className="dispatch-surface overflow-hidden">
             <div className="px-4 py-3 border-b border-[var(--border-hairline)] text-xs font-semibold text-[var(--ink-primary)]">
-              {lang === 'th' ? 'สถานะการสแกนรายเครื่อง (Enrolled Agents)' : 'Enrolled Endpoint CVE Coverage'}
+              {tr(lang).postureCveEnrolledEndpointCVECoverage}
             </div>
             <div role="region" aria-label="Fleet CVE findings table" className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs">
@@ -688,9 +674,7 @@ export const PostureCveView: React.FC<PostureCveViewProps> = ({ lang, status, us
                   {fleetAgents.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-8 text-center text-[var(--ink-muted)]">
-                        {lang === 'th'
-                          ? 'ยังไม่มี Endpoint Agent ที่ลงทะเบียนในระบบ'
-                          : 'No endpoint agents enrolled yet.'}
+                        {tr(lang).postureCveNoEndpointAgentsEnrolledYet}
                       </td>
                     </tr>
                   ) : (

@@ -6,7 +6,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Command, RefreshCw, Search, ArrowRight, X } from 'lucide-react';
 import type { ActiveTab } from './Sidebar';
 import type { UserProfile } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { tr, translations, type Language } from '../../i18n/translations';
 import { canAccessTab } from '../../utils/permissions';
 
 interface CommandItem {
@@ -79,7 +79,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       .map((r) => ({
         id: `nav:${r.id}`,
         label: r.label,
-        sublabel: isTh ? 'เปิดหน้า' : 'Navigate to view',
+        sublabel: tr(isTh).commandPaletteNavigateToView,
         keywords: `${r.label} ${r.keywords}`.toLowerCase(),
         action: () => {
           onSelectTab(r.id);
@@ -90,7 +90,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     navCommands.push({
       id: 'action:scan',
       label: t.btnScan,
-      sublabel: isTh ? 'คำสั่งปฏิบัติการ' : 'Quick action',
+      sublabel: tr(isTh).commandPaletteQuickAction,
       keywords: 'scan verify worm integrity system',
       action: () => {
         onTriggerScan();
@@ -145,13 +145,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isTh ? 'ค้นหาคำสั่งและหน้าจอ (Ctrl+K)' : 'Command Palette'}
+      aria-label={tr(isTh).commandPaletteCommandPalette}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[12vh] px-4 bg-[var(--overlay-scrim)]"
       onKeyDown={handleKeyDown}
     >
       <button
         type="button"
-        aria-label={isTh ? 'ปิด' : 'Close'}
+        aria-label={tr(isTh).commandPaletteClose}
         tabIndex={-1}
         className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
         onClick={handleClose}
@@ -169,7 +169,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder={isTh ? 'พิมพ์ชื่อหน้า, WORM, Sigma, OT, หรือคำสั่ง...' : 'Jump to view, WORM, Sigma, OT, or action...'}
+            placeholder={tr(isTh).commandPaletteJumpToViewWORMSigmaOT}
             className="flex-1 bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
           />
           <button
@@ -185,7 +185,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="max-h-72 overflow-y-auto divide-y divide-[var(--border-hairline)]">
           {filtered.length === 0 ? (
             <div className="px-4 py-6 text-center text-xs text-[var(--ink-muted)]">
-              {isTh ? 'ไม่พบหน้าที่ตรงกับคำค้นหา' : 'No matching views or commands'}
+              {tr(isTh).commandPaletteNoMatchingViewsOrCommands}
             </div>
           ) : (
             filtered.map((item, idx) => {

@@ -6,7 +6,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
 import type { EventQueryResult, TumLogEntry } from '../../types/siem';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import { TIME_RANGES, TIME_RANGE_STORAGE_KEY, fromUtcFor, loadTimeRange, type TimeRangeKey } from './timeRange';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { ExplorerActionDrawer, type ExplorerDrawerMode } from './ExplorerActionDrawer';
@@ -248,15 +248,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
-                isTh
-                  ? 'ค้นหา Log ด้วยไวยากรณ์ query (เช่น Severity=Critical, PiiRedactedCount > 0, หรือ *)'
-                  : 'Search logs with query syntax (e.g., Severity=Critical, PiiRedactedCount > 0, or *)'
+                tr(isTh).logExplorerSearchLogsWithQuerySyntaxE
               }
               className="w-full pl-9 pr-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none placeholder:text-[var(--ink-muted)]"
             />
           </div>
           <select
-            aria-label={lang === 'th' ? 'ช่วงเวลา' : 'Time range'}
+            aria-label={tr(lang).logExplorerTimeRange}
             value={bounds?.fromUtc ? '__citation' : timeRange}
             onChange={(e) => changeTimeRange(e.target.value as TimeRangeKey)}
             className="px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none cursor-pointer"
@@ -281,7 +279,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             disabled={loading}
             className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
           >
-            {loading ? (isTh ? 'กำลังค้นหา...' : 'Searching...') : isTh ? 'สืบค้น Log' : 'Search Logs'}
+            {loading ? (tr(isTh).logExplorerSearching) : tr(isTh).logExplorerSearchLogs}
           </button>
         </form>
 
@@ -343,19 +341,17 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 checked={allVisibleSelected}
                 disabled={visibleIds.length === 0}
                 onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                aria-label={isTh ? 'เลือกทั้งหมด' : 'Select all events'}
+                aria-label={tr(isTh).logExplorerSelectAllEvents}
                 className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
               />
-              <span>{isTh ? 'เลือกทั้งหมด' : 'Select All'}</span>
+              <span>{tr(isTh).logExplorerSelectAll}</span>
             </label>
             <span className="font-tabular text-xs text-[var(--ink-muted)]">
               {selectedEntries.length > 0
                 ? isTh
                   ? `เลือกแล้ว ${selectedEntries.length} รายการ`
                   : `${selectedEntries.length} selected`
-                : isTh
-                  ? 'ยังไม่ได้เลือกเหตุการณ์'
-                  : '0 selected'}
+                : tr(isTh).logExplorer0Selected}
             </span>
             {selectedEntries.length > 0 && (
               <button
@@ -366,7 +362,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 }}
                 className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline cursor-pointer"
               >
-                {isTh ? 'ล้างที่เลือก' : 'Clear'}
+                {tr(isTh).logExplorerClear}
               </button>
             )}
           </div>
@@ -382,7 +378,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <ShieldAlert className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
               <span>
-                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
+                {tr(isTh).logExplorerOpenIncident}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -396,7 +392,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
+                {tr(isTh).logExplorerAnalyzeWithAI}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -408,7 +404,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
         <div className="md:hidden divide-y divide-[var(--border-hairline)]">
           {!result || result.items.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
-              {isTh ? 'ไม่พบข้อมูลเหตุการณ์ที่ตรงกับเงื่อนไขการค้นหา' : 'No log events matched your query.'}
+              {tr(isTh).logExplorerNoLogEventsMatchedYourQuery}
             </div>
           ) : (
             result.items.map((entry) => {
@@ -545,7 +541,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                     checked={allVisibleSelected}
                     disabled={visibleIds.length === 0}
                     onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                    aria-label={isTh ? 'เลือกทั้งหมดในตาราง' : 'Select all rows'}
+                    aria-label={tr(isTh).logExplorerSelectAllRows}
                     className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
                   />
                 </th>
@@ -561,7 +557,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               {!result || result.items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)] font-sans">
-                    {isTh ? 'ไม่พบข้อมูลเหตุการณ์ที่ตรงกับเงื่อนไขการค้นหา' : 'No log events matched your query.'}
+                    {tr(isTh).logExplorerNoLogEventsMatchedYourQuery}
                   </td>
                 </tr>
               ) : (

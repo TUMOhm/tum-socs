@@ -4,7 +4,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { Play, Square, Lock, Zap, X } from 'lucide-react';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 
 interface CyberRangeModalProps {
   isOpen: boolean;
@@ -180,7 +180,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
           <div>
             <div className="flex items-center gap-2.5 flex-wrap">
               <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {lang === 'th' ? 'สนามจำลองระบบไซเบอร์ (Cyber Range)' : 'Multi-Layer Cyber Range'}
+                {tr(lang).cyberRangeModalMultiLayerCyberRange}
               </h3>
               <span className={`stamp ${isOnline ? 'stamp-verified' : 'stamp-critical'}`}>
                 {isOnline ? 'ORCHESTRATOR ONLINE' : 'DISCONNECTED (:5040)'}
@@ -266,8 +266,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
               <Zap className="w-3.5 h-3.5" />
               <span>
                 {loadingAction === 'attack'
-                  ? lang === 'th' ? 'กำลังยิง...' : 'Firing...'
-                  : lang === 'th' ? 'ยิงเวฟโจมตี (APT Wave)' : 'Trigger APT Wave'}
+                  ? tr(lang).cyberRangeModalFiring
+                  : tr(lang).cyberRangeModalTriggerAPTWave}
               </span>
             </button>
 
@@ -280,8 +280,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
               <Lock className="w-3.5 h-3.5 text-[var(--state-verified)]" />
               <span>
                 {loadingAction === 'traffic'
-                  ? lang === 'th' ? 'กำลังส่ง...' : 'Sending...'
-                  : lang === 'th' ? 'จำลองธุรกรรมปกติ (PDPA)' : 'Simulate Business Traffic'}
+                  ? tr(lang).cyberRangeModalSending
+                  : tr(lang).cyberRangeModalSimulateBusinessTraffic}
               </span>
             </button>
 
@@ -298,8 +298,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
               {isContinuous ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
               <span>
                 {isContinuous
-                  ? lang === 'th' ? 'หยุดสตรีมอัตโนมัติ' : 'Stop Continuous Loop'
-                  : lang === 'th' ? 'เริ่มสตรีมอัตโนมัติ (2.5s)' : 'Start Continuous Loop (2.5s)'}
+                  ? tr(lang).cyberRangeModalStopContinuousLoop
+                  : tr(lang).cyberRangeModalStartContinuousLoop25s}
               </span>
             </button>
           </div>
@@ -308,9 +308,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
           <div className="dispatch-well p-3.5 font-tabular text-[11px] space-y-1 max-h-44 overflow-y-auto">
             {logs.length === 0 ? (
               <p className="text-[var(--ink-muted)]">
-                {lang === 'th'
-                  ? 'ยังไม่มีการยิงคำสั่ง กดปุ่มด้านบนเพื่อเริ่มจำลองเหตุการณ์'
-                  : 'No commands executed yet. Use the controls above to run a range scenario.'}
+                {tr(lang).cyberRangeModalNoCommandsExecutedYetUseThe}
               </p>
             ) : (
               logs.map((log, idx) => (
@@ -340,7 +338,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
             onClick={onClose}
             className="w-full sm:w-auto px-3.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] font-medium cursor-pointer border border-[var(--border-strong)]"
           >
-            {lang === 'th' ? 'ปิดหน้าต่าง' : 'Close'}
+            {tr(lang).cyberRangeModalClose}
           </button>
         </div>
       </div>

@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, RefreshCw, RotateCcw } from 'lucide-react';
 import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -91,19 +91,17 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-[var(--ink-secondary)]">
-          {isTh
-            ? 'ค่าฐานเชิงสถิติแบบกำหนดแน่นอน (EWMA และ z-score ต่ออุปกรณ์ ค่าวัด และกะ) ไม่ใช่การเรียนรู้ของเครื่อง: เตือนเมื่อ |z| > 3.5 ติดกัน 3 ครั้งขณะประตูปิด หลังเรียนรู้ครบ 30 ตัวอย่าง'
-            : 'Deterministic statistical baseline (EWMA and z-score per device, metric and shift), not machine learning: alerts when |z| > 3.5 on 3 consecutive samples with the door closed, after 30 learning samples.'}
+          {tr(isTh).otDriftDeterministicStatisticalBaselineEWMAAndZ}
         </p>
         <button
           type="button"
           onClick={() => void load()}
           disabled={loading}
-          aria-label={isTh ? 'รีเฟรชข้อมูล OT' : 'Refresh OT telemetry'}
+          aria-label={tr(isTh).otDriftRefreshOTTelemetry}
           className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+          <span>{tr(isTh).otDriftRefresh}</span>
         </button>
       </div>
 
@@ -114,10 +112,10 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         </div>
       )}
 
-      <section aria-label={isTh ? 'การแจ้งเตือน OT ล่าสุด' : 'Recent OT alerts'} className="dispatch-surface p-4 space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{isTh ? 'การแจ้งเตือน OT ล่าสุด' : 'Recent OT alerts'}</h2>
+      <section aria-label={tr(isTh).otDriftRecentOTAlerts} className="dispatch-surface p-4 space-y-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(isTh).otDriftRecentOTAlerts}</h2>
         {alerts.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{isTh ? 'ยังไม่มีการแจ้งเตือน' : 'No alerts.'}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(isTh).otDriftNoAlerts}</p>
         ) : (
           <ul className="space-y-2">
             {alerts.map((a) => (
@@ -134,22 +132,22 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         )}
       </section>
 
-      <section aria-label={isTh ? 'ค่าฐานต่ออุปกรณ์' : 'Baselines per device'} className="dispatch-surface p-4 space-y-3">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{isTh ? 'ค่าฐานต่ออุปกรณ์' : 'Baselines per device'}</h2>
+      <section aria-label={tr(isTh).otDriftBaselinesPerDevice} className="dispatch-surface p-4 space-y-3">
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">{tr(isTh).otDriftBaselinesPerDevice}</h2>
         {devices.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{isTh ? 'ยังไม่มีข้อมูล OT' : 'No OT telemetry yet.'}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(isTh).otDriftNoOTTelemetryYet}</p>
         ) : (
           <div className="overflow-x-auto">
-            <table aria-label={isTh ? 'ตารางค่าฐานต่ออุปกรณ์' : 'Baselines per device table'} className="w-full text-xs font-tabular">
+            <table aria-label={tr(isTh).otDriftBaselinesPerDeviceTable} className="w-full text-xs font-tabular">
               <thead>
                 <tr className="text-left text-[var(--ink-muted)]">
-                  <th className="py-1 pr-3">{isTh ? 'อุปกรณ์' : 'Device'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'ค่าวัด' : 'Metric'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'กะ' : 'Shift'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'ค่าเฉลี่ย ± SD' : 'Mean ± SD'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'ตัวอย่าง' : 'Samples'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'สถานะ' : 'State'}</th>
-                  {canManage && <th className="py-1" aria-label={isTh ? 'การดำเนินการ' : 'Actions'} />}
+                  <th className="py-1 pr-3">{tr(isTh).otDriftDevice}</th>
+                  <th className="py-1 pr-3">{tr(isTh).otDriftMetric}</th>
+                  <th className="py-1 pr-3">{tr(isTh).otDriftShift}</th>
+                  <th className="py-1 pr-3">{tr(isTh).otDriftMeanSD}</th>
+                  <th className="py-1 pr-3">{tr(isTh).otDriftSamples}</th>
+                  <th className="py-1 pr-3">{tr(isTh).otDriftState}</th>
+                  {canManage && <th className="py-1" aria-label={tr(isTh).otDriftActions} />}
                 </tr>
               </thead>
               <tbody>
@@ -157,11 +155,11 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                   <tr key={`${b.deviceId}-${b.metricName}-${b.shift}`} className="border-t border-[var(--border-hairline)]">
                     <td className="py-1.5 pr-3">{b.deviceId}</td>
                     <td className="py-1.5 pr-3">{b.metricName}</td>
-                    <td className="py-1.5 pr-3">{b.shift === 'on-shift' ? (isTh ? 'ในกะ' : 'on shift') : isTh ? 'นอกกะ' : 'off shift'}</td>
+                    <td className="py-1.5 pr-3">{b.shift === 'on-shift' ? (tr(isTh).otDriftOnShift) : tr(isTh).otDriftOffShift}</td>
                     <td className="py-1.5 pr-3">{b.mean.toFixed(2)} ± {Math.sqrt(b.variance).toFixed(2)}</td>
                     <td className="py-1.5 pr-3">{b.samples.toLocaleString()}</td>
                     <td className="py-1.5 pr-3">
-                      <span className={`stamp ${b.state === 'active' ? 'stamp-verified' : 'stamp-info'}`}>{b.state === 'active' ? (isTh ? 'ใช้งาน' : 'active') : isTh ? 'กำลังเรียนรู้' : 'learning'}</span>
+                      <span className={`stamp ${b.state === 'active' ? 'stamp-verified' : 'stamp-info'}`}>{b.state === 'active' ? (tr(isTh).otDriftActive) : tr(isTh).otDriftLearning}</span>
                     </td>
                     {canManage && (
                       <td className="py-1.5">
@@ -173,7 +171,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
                             className="px-2 py-0.5 rounded-[3px] border border-[var(--border-strong)] text-[11px] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <RotateCcw className="w-3 h-3" />
-                            {isTh ? 'เรียนรู้ใหม่' : 'Relearn'}
+                            {tr(isTh).otDriftRelearn}
                           </button>
                         )}
                       </td>

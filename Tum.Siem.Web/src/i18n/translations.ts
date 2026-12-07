@@ -13,3 +13,6 @@ export type TranslationKey = keyof typeof en;
 export type Dictionary = Record<TranslationKey, string>;
 
 export const translations: Record<Language, Dictionary> = { th, en };
+
+/** The dictionary for a language, or for a component that only knows `isTh`. */
+export const tr = (lang: Language | boolean): Dictionary => translations[lang === true || lang === 'th' ? 'th' : 'en'];
