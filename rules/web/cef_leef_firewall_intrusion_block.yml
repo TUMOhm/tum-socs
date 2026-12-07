@@ -1,0 +1,26 @@
+title: CEF or LEEF Firewall and IPS Intrusion Block
+id: a1b2c3d4-5e6f-4789-abcd-112233445501
+status: stable
+description: Detects high-severity firewall or IPS intrusion block events normalized from CEF or LEEF appliances
+level: high
+tags:
+    - attack.initial_access
+    - attack.t1190
+logsource:
+    category: firewall
+    product: tumlog
+detection:
+    selection_format:
+        PayloadSanitized|contains:
+            - 'cef_product='
+            - 'leef_product='
+    selection_action:
+        PayloadSanitized|contains:
+            - 'act=block'
+            - 'act=deny'
+            - 'act=drop'
+            - 'Intrusion'
+            - 'Exploit'
+    condition: selection_format and selection_action
+falsepositives:
+    - Scheduled vulnerability scanners hitting perimeter IPS rules

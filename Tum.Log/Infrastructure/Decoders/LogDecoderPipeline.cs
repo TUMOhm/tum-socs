@@ -55,6 +55,7 @@ namespace Tum.Log.Infrastructure.Decoders
         public static LogDecoderPipeline CreateDefault() => new(
             [
                 new WindowsEventXmlDecoder(),
+                new KubernetesAuditDecoder(),
                 new OtProtocolLogDecoder(),
                 new OcsfAiTelemetryDecoder(),
                 new NginxAccessLogDecoder(),
@@ -62,7 +63,10 @@ namespace Tum.Log.Infrastructure.Decoders
                 new PhpFpmErrorLogDecoder(),
                 new AuditdExecDecoder(),
                 new OpenSshAuthLogDecoder(),
+                new CefLogDecoder(),
+                new LeefLogDecoder(),
                 new FirewallLogDecoder(),
+                new GenericJsonDecoder(),
                 new SyslogRfcDecoder()
             ]);
 
