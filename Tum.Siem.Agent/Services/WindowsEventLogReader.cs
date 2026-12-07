@@ -15,7 +15,7 @@ namespace Tum.Siem.Agent.Services;
 /// Tracks per-channel <c>EventRecordID</c> cursors and degrades gracefully on non-Windows hosts
 /// or inaccessible channels without fabricating telemetry.
 /// </summary>
-public sealed class WindowsEventLogReader
+public sealed partial class WindowsEventLogReader
 {
     private const uint EvtQueryChannelPath = 0x1;
     private const uint EvtQueryReverseDirection = 0x200;
@@ -291,7 +291,7 @@ public sealed class WindowsEventLogReader
         return sb.ToString();
     }
 
-    private long? TryReadLatestRecordId(string channel)
+    private static long? TryReadLatestRecordId(string channel)
     {
         IntPtr hQuery = EvtQuery(IntPtr.Zero, channel, "*", EvtQueryChannelPath | EvtQueryReverseDirection);
         if (hQuery == IntPtr.Zero)
@@ -393,18 +393,18 @@ public sealed class WindowsEventLogReader
         }
     }
 
-    [DllImport("wevtapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr EvtQuery(IntPtr session, string path, string query, uint flags);
+    [LibraryImport("wevtapi.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial IntPtr EvtQuery(IntPtr session, string path, string query, uint flags);
 
-    [DllImport("wevtapi.dll", SetLastError = true)]
+    [LibraryImport("wevtapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EvtNext(IntPtr resultSet, int eventArraySize, [Out] IntPtr[] eventArray, int timeout, uint flags, out int returned);
+    private static partial bool EvtNext(IntPtr resultSet, int eventArraySize, [Out] IntPtr[] eventArray, int timeout, uint flags, out int returned);
 
-    [DllImport("wevtapi.dll", SetLastError = true)]
+    [LibraryImport("wevtapi.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EvtRender(IntPtr context, IntPtr fragment, int flags, int bufferSize, IntPtr buffer, out int bufferUsed, out int propertyCount);
+    private static partial bool EvtRender(IntPtr context, IntPtr fragment, int flags, int bufferSize, IntPtr buffer, out int bufferUsed, out int propertyCount);
 
-    [DllImport("wevtapi.dll")]
+    [LibraryImport("wevtapi.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool EvtClose(IntPtr handle);
+    private static partial bool EvtClose(IntPtr handle);
 }

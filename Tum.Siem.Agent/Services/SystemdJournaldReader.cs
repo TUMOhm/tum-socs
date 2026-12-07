@@ -181,30 +181,71 @@ public sealed class SystemdJournaldReader
         };
     }
 
+    private static readonly string[] JournalctlCandidatePaths =
+    [
+        "/usr/bin/journalctl",
+        "/bin/journalctl",
+        "/usr/sbin/journalctl",
+    ];
+
+    public static string? ResolveJournalctlPath(Func<string, bool>? fileExists = null)
+    {
+        var check = fileExists ?? File.Exists;
+        foreach (string candidate in JournalctlCandidatePaths)
+        {
+            if (check(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? afterCursor, IReadOnlyList<string> units)
+    {
+        var args = new List<string> { "--output=json", "--no-pager" };
+        if (!string.IsNullOrWhiteSpace(afterCursor))
+        {
+            args.Add($"--after-cursor={afterCursor}");
+        }
+        else
+        {
+            args.Add($"--lines={Math.Max(1, maxLines)}");
+        }
+
+        foreach (string unit in units)
+        {
+            args.Add("-u");
+            args.Add(unit);
+        }
+
+        return args;
+    }
+
     private List<string> RunJournalctl(int maxLines, string? afterCursor)
     {
         var lines = new List<string>();
+        string? executable = ResolveJournalctlPath();
+        if (executable is null)
+        {
+            _journalctlMissing = true;
+            return lines;
+        }
+
         try
         {
             var psi = new ProcessStartInfo
             {
-                FileName = "journalctl",
+                FileName = executable,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardError = false,
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            psi.ArgumentList.Add("--output=json");
-            psi.ArgumentList.Add("--no-pager");
-            psi.ArgumentList.Add($"--lines={maxLines}");
-            if (!string.IsNullOrWhiteSpace(afterCursor))
+            foreach (string arg in BuildJournalctlArgs(maxLines, afterCursor, _units))
             {
-                psi.ArgumentList.Add($"--after-cursor={afterCursor}");
-            }
-            foreach (string unit in _units)
-            {
-                psi.ArgumentList.Add("-u");
-                psi.ArgumentList.Add(unit);
+                psi.ArgumentList.Add(arg);
             }
 
             using var proc = Process.Start(psi);
@@ -213,7 +254,7 @@ public sealed class SystemdJournaldReader
                 return lines;
             }
 
-            while (proc.StandardOutput.ReadLine() is { } line)
+            while (lines.Count < maxLines && proc.StandardOutput.ReadLine() is { } line)
             {
                 if (!string.IsNullOrWhiteSpace(line))
                 {
@@ -221,7 +262,10 @@ public sealed class SystemdJournaldReader
                 }
             }
 
-            proc.WaitForExit(3000);
+            if (!proc.WaitForExit(3000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+            }
         }
         catch (System.ComponentModel.Win32Exception)
         {
