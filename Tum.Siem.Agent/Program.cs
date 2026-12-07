@@ -94,8 +94,7 @@ public static class Program
             options.FimIncludeSubdirectories);
 
         int baselinedFiles = fim.BuildBaseline();
-        var inventoryCollector = new SystemInventoryCollector();
-        AgentInventoryReportPayload inventory = inventoryCollector.Collect(cancellationToken);
+        AgentInventoryReportPayload inventory = SystemInventoryCollector.Collect(cancellationToken);
         telemetry = telemetry with { InstalledPackagesCount = inventory.Packages.Count > 0 ? inventory.Packages.Count : telemetry.InstalledPackagesCount };
 
         AgentFimSnapshotPayload fimSnapshot = new()
@@ -160,7 +159,6 @@ public static class Program
     private static async Task<int> RunDaemonAsync(AgentOptions options, CancellationToken cancellationToken)
     {
         var telemetryCollector = new SystemTelemetryCollector();
-        var inventoryCollector = new SystemInventoryCollector();
         using var fim = new FileIntegrityMonitor(
             options.FimPaths,
             options.MaxFimFileSizeBytes,
@@ -211,7 +209,7 @@ public static class Program
 
                 if (now >= nextInventoryUtc)
                 {
-                    AgentInventoryReportPayload inventory = inventoryCollector.Collect(cancellationToken);
+                    AgentInventoryReportPayload inventory = SystemInventoryCollector.Collect(cancellationToken);
                     _ = await client.SendInventorySnapshotAsync(inventory, cancellationToken).ConfigureAwait(false);
 
                     AgentFimSnapshotPayload fimSnapshot = new()

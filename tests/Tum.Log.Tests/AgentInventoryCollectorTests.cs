@@ -16,8 +16,7 @@ public sealed class AgentInventoryCollectorTests
     [Fact]
     public void SystemInventoryCollector_Should_Collect_Authentic_Process_Port_And_Nic_Data()
     {
-        var collector = new SystemInventoryCollector();
-        AgentInventoryReportPayload report = collector.Collect();
+        AgentInventoryReportPayload report = SystemInventoryCollector.Collect();
 
         Assert.False(string.IsNullOrWhiteSpace(report.Hostname));
         Assert.False(string.IsNullOrWhiteSpace(report.OsDescription));

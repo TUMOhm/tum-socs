@@ -23,7 +23,7 @@ public sealed class SystemInventoryCollector
     private const int MaxProcesses = 150;
     private const int MaxPorts = 300;
 
-    public AgentInventoryReportPayload Collect(CancellationToken cancellationToken = default)
+    public static AgentInventoryReportPayload Collect(CancellationToken cancellationToken = default)
     {
         var warnings = new List<string>();
 
