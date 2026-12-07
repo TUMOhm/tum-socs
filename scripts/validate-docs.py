@@ -47,7 +47,7 @@ REF_DEF_RE = re.compile(r"^ {0,3}\[(?!\^)([^\]]+)\]:\s*(<[^>\r\n]+>|\S+)")
 FULL_OR_COLLAPSED_REF_RE = re.compile(r"\[([^\]]*)\]\[([^\]]*)\]")
 SHORTCUT_REF_RE = re.compile(r"(?<![\\!])\[([^\[\]]+)\](?![\(\[:])")
 SHORTCUT_IMG_REF_RE = re.compile(r"!\[([^\[\]]+)\](?![\(\[:])")
-OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+OPEN_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 CLOSE_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 STRAY_CR_RE = re.compile(r"\r(?!\n)")
 THAI_CHAR_RE = re.compile(r"[\u0E00-\u0E7F]")
@@ -75,7 +75,7 @@ def scan_outside_fences(
         if not in_fence:
             open_match = OPEN_FENCE_RE.match(line)
             if open_match:
-                marker, info = open_match.group(1), open_match.group(2)
+                marker, info = open_match.group(1), line[open_match.end():]
                 if marker[0] == "`" and "`" in info:
                     outside.append((line_no, line))
                     continue

@@ -28,7 +28,7 @@ teardown() {
   rc=$?
   dc down --volumes --remove-orphans >/dev/null 2>&1 || true
   left="$(docker ps -aq --filter label=com.docker.compose.project=tum-purple-lab)$(docker volume ls -q --filter label=com.docker.compose.project=tum-purple-lab)$(docker network ls -q --filter label=com.docker.compose.project=tum-purple-lab)"
-  if [ -n "$left" ]; then
+  if [[ -n "$left" ]]; then
     echo "TEARDOWN FAILED: lab resources remain" >&2
     exit 1
   fi
@@ -45,7 +45,7 @@ dc logs --no-log-prefix nginx ot-honeypot | dc run --rm -T exercise node exercis
 
 # The synthetic events must be in the lab's own (tmpfs) ledger.
 count="$(dc exec -T siem sh -c 'cat /app/tum_logs/*.jsonl' | grep -c -- "\[SYNTHETIC\] exercise=$PURPLE_EXERCISE_ID" || true)"
-if [ "${count:-0}" -lt 1 ]; then
+if [[ "${count:-0}" -lt 1 ]]; then
   echo "Lab ledger holds no records for $PURPLE_EXERCISE_ID" >&2
   exit 1
 fi
