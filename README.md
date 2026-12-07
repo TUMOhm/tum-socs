@@ -10,6 +10,7 @@
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
   <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-454%20Passing-16A34A?style=flat-square" alt="454 Passing Tests" /></a>
   <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
+  <a href="https://discord.gg/btPSWtQnX"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community" /></a>
 </p>
 
 <h2 align="center">Sovereign SIEM telemetry, cryptographic integrity, and detection in one architecture.</h2>
@@ -24,6 +25,8 @@
   <a href="docs/architecture/SYSTEM_ARCHITECTURE.md"><ins>Architecture</ins></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/FEATURES.md"><ins>Capability Matrix</ins></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://discord.gg/btPSWtQnX"><ins>Discord</ins></a>
 </h3>
 
 <p align="center">
@@ -170,6 +173,13 @@ For full Windows/Linux/macOS build options, frontend dev server setup (`Tum.Siem
 | **Security** | [`SECURITY.md`](SECURITY.md) &middot; [`SECURITY_ARCHITECTURE.md`](docs/security/SECURITY_ARCHITECTURE.md) &middot; [`AUTHENTICATION_AUTHORIZATION.md`](docs/security/AUTHENTICATION_AUTHORIZATION.md) &middot; [`RBAC.md`](docs/security/RBAC.md) &middot; [`THREAT_MODEL.md`](docs/security/THREAT_MODEL.md) &middot; [`AUDIT_LOGGING.md`](docs/security/AUDIT_LOGGING.md) |
 | **SIEM Capabilities** | [`LOG_INGESTION.md`](docs/features/LOG_INGESTION.md) &middot; [`LOG_PARSING.md`](docs/features/LOG_PARSING.md) &middot; [`DETECTION_ENGINE.md`](docs/features/DETECTION_ENGINE.md) &middot; [`SIGMA_INTEGRATION.md`](docs/features/SIGMA_INTEGRATION.md) &middot; [`INCIDENT_MANAGEMENT.md`](docs/features/INCIDENT_MANAGEMENT.md) &middot; [`DATA_RETENTION.md`](docs/features/DATA_RETENTION.md) |
 | **AI & Governance** | [`AGENTS.md`](AGENTS.md) &middot; [`GEMINI.md`](GEMINI.md) &middot; [`.github/copilot-instructions.md`](.github/copilot-instructions.md) &middot; [`AI_ARCHITECTURE.md`](docs/ai/AI_ARCHITECTURE.md) &middot; [`AI_SECURITY.md`](docs/ai/AI_SECURITY.md) &middot; [`AI_DEVELOPMENT_WORKFLOW.md`](docs/ai/AI_DEVELOPMENT_WORKFLOW.md) &middot; [`AI_APPROVAL_POLICY.md`](docs/ai/AI_APPROVAL_POLICY.md) |
+
+---
+
+## Community
+
+- **Discord:** Join the [TUM-OpenSIEM Discord Server](https://discord.gg/btPSWtQnX) for setup help, release updates, and architecture discussions.
+- **GitHub Issues:** Report bugs or propose public OSS enhancements in [Issues](https://github.com/TUMOhm/tum-socs/issues).
 
 ---
 
