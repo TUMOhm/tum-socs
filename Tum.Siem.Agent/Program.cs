@@ -262,7 +262,7 @@ public static class Program
         return 0;
     }
 
-    private static async Task FlushPendingEventsAsync(
+    public static async Task FlushPendingEventsAsync(
         FileIntegrityMonitor fim,
         LogFileTailer tailer,
         WindowsEventLogReader? winEvtReader,

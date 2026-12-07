@@ -330,4 +330,26 @@ public class AgentNativeReadersTests
             Directory.Delete(tempDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task FlushPendingEventsAsync_PollsNativeReadersWithoutThrowing()
+    {
+        var opts = new AgentOptions
+        {
+            ServerUrl = "http://127.0.0.1:59999",
+            AgentId = "agent-test",
+            AgentToken = "tok-test",
+            AllowInsecureTransport = true,
+            MaxRetryAttempts = 0,
+            HttpTimeoutSeconds = 1,
+        };
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        var tailer = new LogFileTailer([]);
+        var winReader = new WindowsEventLogReader([]);
+        var jnlReader = new SystemdJournaldReader([]);
+        using var client = new SiemServerClient(opts);
+
+        await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+            fim, tailer, winReader, jnlReader, client, opts, CancellationToken.None);
+    }
 }
