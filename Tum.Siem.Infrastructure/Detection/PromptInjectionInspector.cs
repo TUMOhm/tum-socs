@@ -38,7 +38,10 @@ internal static class PromptInjectionInspector
     ];
 
     /// <summary>The rules the text trips (empty if clean). Text that cannot be scanned in time is treated as suspicious.</summary>
-    public static IReadOnlyList<string> Inspect(string? text)
+    public static IReadOnlyList<string> Inspect(string? text) => Inspect(text, Rules);
+
+    /// <summary>Same as <see cref="Inspect(string?)"/> against the given rules (tests use one that always times out).</summary>
+    internal static IReadOnlyList<string> Inspect(string? text, IReadOnlyList<(string Rule, Regex Pattern)> rules)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -46,7 +49,7 @@ internal static class PromptInjectionInspector
         }
 
         var hits = new List<string>();
-        foreach (var (rule, pattern) in Rules)
+        foreach (var (rule, pattern) in rules)
         {
             bool? matched = TryMatch(pattern, text) ?? TryMatch(pattern, text); // retry once: the timeout is wall-clock
             if (matched is null)
