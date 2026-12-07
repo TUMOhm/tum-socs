@@ -721,4 +721,63 @@ public sealed class AdminSettingsTests
                 .GetCustomAttributes<AuthorizeAttribute>(),
             a => a.Policy == SiemPermissions.SettingsManage);
     }
+
+    [Fact]
+    public async Task SettingsController_AuditsRetentionShortening_AndValidatesMergedPolicyWithoutRetentionField()
+    {
+        string testDir = Path.Combine(Path.GetTempPath(), $"tum-settings-audit-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(testDir);
+        try
+        {
+            var logOptions = new TumLogOptions { StorageDirectory = testDir, WormRetentionDays = 180 };
+            var siemOptions = new SiemServerOptions { StorageDirectory = testDir, WormRetentionDays = 180, MaxWormRetentionDays = 3650 };
+            var storage = new Tum.Trust.Security.Infrastructure.Logging.TamperProofLogChain(logOptions);
+            var controller = new SettingsController(
+                logOptions,
+                Microsoft.Extensions.Options.Options.Create(siemOptions),
+                NullLogger<SettingsController>.Instance,
+                ledgerStorage: storage);
+
+            // Omitting WormRetentionDays still validates current retention (180) against EnforcePolicyFloor / MaxWormRetentionDays
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                EnforcePolicyFloor = true,
+                AdvisoryMinRetentionDays = 365
+            }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                MaxWormRetentionDays = 90
+            }));
+
+            // Shortening without confirmation is rejected
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30
+            }));
+
+            // Shortening with confirmation records ATTEMPT and SHORTENED audit entries
+            var ok = Assert.IsType<OkObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                AdvisoryMinRetentionDays = 90,
+                EnforcePolicyFloor = false,
+                RetentionPolicyName = "Lab-30d",
+                ConfirmRetentionShortening = true
+            }));
+            var dto = Assert.IsType<SystemSettingsDto>(ok.Value);
+            Assert.Equal(30, dto.WormRetentionDays);
+            Assert.NotNull(dto.DiskUsagePercent);
+
+            var entries = await storage.GetRecentEntriesAsync(10);
+            Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENING_ATTEMPT");
+            Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENED");
+        }
+        finally
+        {
+            if (Directory.Exists(testDir))
+            {
+                try { Directory.Delete(testDir, true); } catch { }
+            }
+        }
+    }
 }
