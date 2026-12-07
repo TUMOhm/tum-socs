@@ -10,6 +10,7 @@
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
   <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-454%20Passing-16A34A?style=flat-square" alt="454 Passing Tests" /></a>
   <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
+  <a href="https://siem.tumohm.workers.dev"><img src="https://img.shields.io/badge/Website-siem.tumohm.workers.dev-0F766E?style=flat-square" alt="Website" /></a>
   <a href="https://discord.gg/btPSWtQnX"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community" /></a>
 </p>
 
@@ -20,6 +21,8 @@
 </p>
 
 <h3 align="center">
+  <a href="https://siem.tumohm.workers.dev"><ins>Website</ins></a>
+  &nbsp;&middot;&nbsp;
   <a href="#quick-start"><ins>Quick Start</ins></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/architecture/SYSTEM_ARCHITECTURE.md"><ins>Architecture</ins></a>
@@ -178,6 +181,7 @@ For full Windows/Linux/macOS build options, frontend dev server setup (`Tum.Siem
 
 ## Community
 
+- **Website & Docs:** Visit [siem.tumohm.workers.dev](https://siem.tumohm.workers.dev) for product overview, screenshots, and deployment guides.
 - **Discord:** Join the [TUM-OpenSIEM Discord Server](https://discord.gg/btPSWtQnX) for setup help, release updates, and architecture discussions.
 - **GitHub Issues:** Report bugs or propose public OSS enhancements in [Issues](https://github.com/TUMOhm/tum-socs/issues).
 
