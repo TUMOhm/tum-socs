@@ -293,4 +293,39 @@ public class AgentNativeReadersTests
         Assert.Equal("Critical", dto!.Severity);
         Assert.Equal(4096, dto.Message.Length);
     }
+
+    [Fact]
+    public void CursorFiles_HandleCorruptOrWhitespaceValuesAndLoadJsonNullLists()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "tum_cursor_edge_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string cfgFile = Path.Combine(tempDir, "agent.json");
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, $"winevt_{WindowsEventLogReader.ChannelKey("Security")}.cursor"), "not-a-number");
+            var winReader = new WindowsEventLogReader(["Security"], tempDir);
+            Assert.Null(winReader.GetCommittedRecordId("Security"));
+
+            File.WriteAllText(Path.Combine(tempDir, "journald.cursor"), "   ");
+            var jnlReader = new SystemdJournaldReader(null, tempDir);
+            Assert.Null(jnlReader.CommittedCursor);
+
+            File.WriteAllText(cfgFile, """{"WindowsEventChannels":null,"JournaldUnits":null}""");
+            var loaded = AgentOptions.Load(cfgFile);
+            Assert.NotNull(loaded.WindowsEventChannels);
+            Assert.NotNull(loaded.JournaldUnits);
+
+            var clampedArgs = SystemdJournaldReader.BuildJournalctlArgs(0, null, ["a.service", "b.service"]);
+            Assert.Contains("--lines=1", clampedArgs);
+
+            var emptyBytes = SystemdJournaldReader.ParseJournalJsonLine(
+                "{\"__CURSOR\":\"c3\",\"_COMM\":\"kernel\",\"__REALTIME_TIMESTAMP\":\"bad\",\"PRIORITY\":\"2\",\"MESSAGE\":[]}");
+            Assert.Equal("c3", emptyBytes.Cursor);
+            Assert.Equal("Critical", emptyBytes.Event!.Severity);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
 }
