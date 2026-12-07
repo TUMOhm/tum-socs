@@ -51,9 +51,13 @@ public sealed class EndpointDepthController : ControllerBase
 
     [AllowAnonymous]
     [HttpPost("/api/agents/{agentId}/inventory")]
-    public async Task<IActionResult> IngestInventory(string agentId, [FromBody] AgentInventoryReportRequest? request, CancellationToken cancellationToken = default)
+    public async Task<IActionResult> IngestInventory(
+        string agentId,
+        [FromBody] AgentInventoryReportRequest? request,
+        [FromHeader(Name = AgentsController.AgentTokenHeaderName)] string? agentToken = null,
+        CancellationToken cancellationToken = default)
     {
-        var agent = AuthenticateAgent(agentId, out IActionResult? errorResult);
+        var agent = AuthenticateAgent(agentId, agentToken, out IActionResult? errorResult);
         if (errorResult != null || agent == null)
         {
             return errorResult!;
@@ -138,9 +142,12 @@ public sealed class EndpointDepthController : ControllerBase
 
     [AllowAnonymous]
     [HttpPost("/api/agents/{agentId}/fim-snapshot")]
-    public IActionResult IngestFimSnapshot(string agentId, [FromBody] AgentFimSnapshotRequest? request)
+    public IActionResult IngestFimSnapshot(
+        string agentId,
+        [FromBody] AgentFimSnapshotRequest? request,
+        [FromHeader(Name = AgentsController.AgentTokenHeaderName)] string? agentToken = null)
     {
-        var agent = AuthenticateAgent(agentId, out IActionResult? errorResult);
+        var agent = AuthenticateAgent(agentId, agentToken, out IActionResult? errorResult);
         if (errorResult != null || agent == null)
         {
             return errorResult!;
@@ -306,11 +313,8 @@ public sealed class EndpointDepthController : ControllerBase
         return Ok(_depthService.BuildDeployWizard(os, resolvedServer, group));
     }
 
-    private AgentSummaryDto? AuthenticateAgent(string agentId, out IActionResult? errorResult)
+    private AgentSummaryDto? AuthenticateAgent(string agentId, string? agentToken, out IActionResult? errorResult)
     {
-        string? agentToken = Request?.Headers.TryGetValue(AgentsController.AgentTokenHeaderName, out var tokenValues) == true
-            ? tokenValues.FirstOrDefault()
-            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             errorResult = Unauthorized(new ProblemDetails

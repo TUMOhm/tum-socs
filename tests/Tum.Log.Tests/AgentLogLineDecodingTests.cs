@@ -56,7 +56,7 @@ public sealed class AgentLogLineDecodingTests
         {
             Events = lines.Select((l, i) => new AgentSubmittedEventDto { EventId = $"e{i}", EventName = "AGENT.LOG_LINE", Message = l, SourcePath = "/var/log/nginx/access.log" }).ToArray()
         };
-        Assert.IsType<OkObjectResult>(await controller.IngestEvents("agt-" + Guid.NewGuid().ToString("N"), request));
+        Assert.IsType<OkObjectResult>(await controller.IngestEvents("agt-" + Guid.NewGuid().ToString("N"), request, agentToken: "token"));
         return capture.Entries;
     }
 

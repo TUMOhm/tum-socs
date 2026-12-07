@@ -84,6 +84,6 @@ public sealed class GlobalExceptionMiddleware
             WriteIndented = true
         });
 
-        await context.Response.WriteAsync(json);
+        await context.Response.WriteAsync(json, context.RequestAborted);
     }
 }

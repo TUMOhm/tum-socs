@@ -359,8 +359,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     e.MerkleRoot = merkleRoot;
                     lastHash = e.TamperProofHash;
 
-                    JsonSerializer.Serialize(buffer, e, TumLogJsonSerializerContext.Default.TumLogEntry);
-                    buffer.Write(NewLineBytes);
+                    await JsonSerializer.SerializeAsync(buffer, e, TumLogJsonSerializerContext.Default.TumLogEntry).ConfigureAwait(false);
+                    await buffer.WriteAsync(NewLineBytes).ConfigureAwait(false);
 
                     // Built before persisting: anything that can throw must fail the whole batch, not strand callers.
                     receipts.Add(new TamperProofReceipt

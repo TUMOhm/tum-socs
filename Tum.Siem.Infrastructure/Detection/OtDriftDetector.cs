@@ -196,7 +196,7 @@ public sealed class OtDriftDetector : IOtDriftMonitor, IOtDriftObserver
 
         var door = _doors.TryGetValue(zone, out var d) ? d : (Open: false, LastOpenedUtc: DateTimeOffset.MinValue);
         // A constant baseline (variance 0) has no spread: any different value is out of range, the same value is not.
-        double z = b.Variance > 0 ? (x - b.Mean) / Math.Sqrt(b.Variance) : x == b.Mean ? 0 : Math.Sign(x - b.Mean) * double.PositiveInfinity;
+        double z = b.Variance > 0 ? (x - b.Mean) / Math.Sqrt(b.Variance) : Math.Abs(x - b.Mean) <= 1e-12 ? 0 : Math.Sign(x - b.Mean) * double.PositiveInfinity;
         bool beyond = b.Samples >= MinSamples && Math.Abs(z) > ZThreshold;
 
         if (beyond && door.Open)

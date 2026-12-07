@@ -887,7 +887,7 @@ public sealed class ComplianceFrameworksService : IComplianceFrameworksService
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        readCts.Cancel();
+        await readCts.CancelAsync().ConfigureAwait(false);
         _ = readTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         return Array.Empty<TumLogEntry>();
     }

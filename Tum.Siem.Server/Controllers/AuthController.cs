@@ -74,11 +74,8 @@ public sealed class AuthController : ControllerBase
     [HttpGet("me")]
     [ProducesResponseType(typeof(UserProfileDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
-    public IActionResult GetCurrentUser()
+    public IActionResult GetCurrentUser([FromHeader(Name = "Authorization")] string? authHeader = null)
     {
-        string? authHeader = Request?.Headers.TryGetValue("Authorization", out var authValues) == true
-            ? (string?)authValues
-            : null;
         var profile = _authService.ValidateToken(authHeader);
 
         if (profile == null && User?.Identity?.IsAuthenticated == true)

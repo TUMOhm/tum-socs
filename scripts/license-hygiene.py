@@ -31,7 +31,7 @@ BANNED_TEXT = [
     (re.compile(r"\bwazuh,?\s+inc\b", re.I), "Wazuh, Inc. attribution"),
     (re.compile(r"SPDX-License-Identifier:\s*GPL-2\.0(-only)?(?![-+\w.])", re.I), "GPL-2.0-only SPDX header"),
     # [\s*#/]+ lets the phrase wrap across comment lines (" * ", "# ", "// ").
-    (re.compile(r"GNU General Public[\s*#/]+License[\s*#/]*(\(version 2\)|,?[\s*#/]*version 2)(?![\s*#/,]*(or|\.\d))", re.I), "GPLv2-only license header"),
+    (re.compile(r"GNU General Public[\s*#/]+License[\s*#/]*(?:\(version 2\)|,[\s*#/]*version 2|version 2)(?![\s*#/,]*(?:or|\.\d))", re.I), "GPLv2-only license header"),
 ]
 # Grouped rules (<group><rule id=...>) and decoders, which Wazuh also writes standalone.
 WAZUH_XML = re.compile(r"<group\s+name=\"[^\"]*\"\s*>.*?<rule\s+id=|<decoder\s+name=", re.I | re.S)

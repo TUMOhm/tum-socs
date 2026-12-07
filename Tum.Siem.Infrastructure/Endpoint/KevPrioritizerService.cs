@@ -89,7 +89,7 @@ public sealed class KevPrioritizerService : IKevPrioritizerService
                     return Failed($"KEV feed is larger than {MaxFeedBytes} bytes.");
                 }
 
-                buffer.Write(chunk, 0, read);
+                await buffer.WriteAsync(chunk.AsMemory(0, read), bodyCts.Token).ConfigureAwait(false);
             }
 
             // Drop a UTF-8 BOM like ReadAsStringAsync did: JsonDocument rejects a leading U+FEFF.

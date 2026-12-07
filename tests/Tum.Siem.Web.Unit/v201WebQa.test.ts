@@ -19,6 +19,7 @@ import {
 import { fetchJson } from '../../Tum.Siem.Web/src/api/endpointDepthApi.ts';
 import { siemApi } from '../../Tum.Siem.Web/src/api/siemApi.ts';
 import { navigateToTab, parseTabFromPath } from '../../Tum.Siem.Web/src/utils/router.ts';
+import { adjustHexBrightness } from '../../Tum.Siem.Web/src/theme/theme.ts';
 import {
   formatGraphEdgeCounts,
   resolveEffectiveSelectedId,
@@ -480,6 +481,11 @@ describe('v2.0.1 Web QA unit suite', () => {
         expires_in: 3600,
       });
       assert.equal(localStorage.getItem(USER_STORAGE_KEY), null);
+    });
+
+    it('parses hex colors cleanly in adjustHexBrightness', () => {
+      assert.equal(adjustHexBrightness('#102030', 16), '#203040');
+      assert.equal(adjustHexBrightness('invalid', 16), 'invalid');
     });
   });
 });

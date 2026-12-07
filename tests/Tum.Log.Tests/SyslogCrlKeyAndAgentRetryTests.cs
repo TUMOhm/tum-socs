@@ -207,7 +207,7 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
             }
         };
 
-        Assert.IsType<BadRequestObjectResult>(await ControllerFor(pipeline).IngestEvents("agt-" + Guid.NewGuid().ToString("N"), request));
+        Assert.IsType<BadRequestObjectResult>(await ControllerFor(pipeline).IngestEvents("agt-" + Guid.NewGuid().ToString("N"), request, agentToken: "token"));
         Assert.Empty(pipeline.Sealed);
     }
 
@@ -344,14 +344,14 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
         var pipeline = new SealThenFailPipeline();
         string agentId = "agt-" + Guid.NewGuid().ToString("N");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents()));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token"));
         Assert.Empty(pipeline.Resumed);
 
-        Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents()));
+        Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token"));
         Assert.Equal(new[] { "first", "second", "third" }, pipeline.Sealed);   // nothing appended twice
         Assert.Equal(new[] { "first" }, pipeline.Resumed);                     // its processing finished on the retry
 
-        Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents()));
+        Assert.IsType<OkObjectResult>(await ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token"));
         Assert.Equal(new[] { "first" }, pipeline.Resumed);                     // and only once
     }
 
@@ -361,9 +361,9 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
         var pipeline = new SealThenFailPipeline { Hold = true };
         string agentId = "agt-" + Guid.NewGuid().ToString("N");
 
-        var firstAttempt = ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents());
+        var firstAttempt = ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token");
         await pipeline.Entered.Task;
-        var retry = ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents());
+        var retry = ControllerFor(pipeline).IngestEvents(agentId, ThreeEvents(), agentToken: "token");
         await Task.Delay(100);
         pipeline.Release.SetResult();
 
@@ -394,10 +394,10 @@ public sealed class SyslogCrlKeyAndAgentRetryTests
             return new AgentIngestController(new OneAgentFleet(), pipeline) { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 
-        await Assert.ThrowsAsync<System.IO.IOException>(() => Controller().IngestEvents(agentId, request));
+        await Assert.ThrowsAsync<System.IO.IOException>(() => Controller().IngestEvents(agentId, request, agentToken: "token"));
         Assert.Equal(new[] { "second", "third" }, pipeline.Sealed);
 
-        var ok = Assert.IsType<OkObjectResult>(await Controller().IngestEvents(agentId, request));
+        var ok = Assert.IsType<OkObjectResult>(await Controller().IngestEvents(agentId, request, agentToken: "token"));
         Assert.Equal(new[] { "second", "third", "first" }, pipeline.Sealed);   // only the failed one sealed on retry
         Assert.Equal(3, Assert.IsType<AgentEventBatchResponse>(ok.Value).IngestedCount);
     }

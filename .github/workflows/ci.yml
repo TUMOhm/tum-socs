@@ -33,7 +33,7 @@ jobs:
         run: dotnet build Tum.Socs.sln -c Release --no-restore
 
       - name: Execute Automated Unit & Regression Tests
-        run: dotnet test Tum.Socs.sln -c Release --no-build --verbosity normal --blame-hang-timeout 90s
+        run: dotnet test Tum.Socs.sln -c Release --no-build --verbosity normal --blame-hang-timeout 240s
 
       - name: Pack Tum.Log NuGet Package
         run: dotnet pack Tum.Log/Tum.Log.csproj -c Release --no-build -o artifacts/nuget
@@ -92,7 +92,7 @@ jobs:
         image: postgres:16-alpine
         env:
           POSTGRES_USER: tum_it
-          POSTGRES_PASSWORD: tum_it_ci_only
+          POSTGRES_PASSWORD: ${{ format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
           POSTGRES_DB: tum_it
         ports:
           - 5432:5432
@@ -118,8 +118,10 @@ jobs:
 
       - name: Run PostgreSQL integration tests
         env:
-          TUM_TEST_POSTGRES_CONN: Host=localhost;Port=5432;Username=tum_it;Password=tum_it_ci_only;Database=tum_it
-        run: dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=PostgresIntegration" --verbosity normal
+          PG_PW: ${{ format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
+        run: |
+          export TUM_TEST_POSTGRES_CONN="Host=localhost;Port=5432;Username=tum_it;Password=${PG_PW};Database=tum_it"
+          dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=PostgresIntegration" --verbosity normal
 
   docker-compose-smoke:
     name: Docker Compose Smoke (full stack)
@@ -240,14 +242,15 @@ jobs:
       - name: Run Playwright Smoke Suite Against Live Server
         env:
           ASPNETCORE_ENVIRONMENT: Production
-          E2E_ADMIN_PASSWORD: PlaywrightAdmin!2026
-          E2E_ANALYST_PASSWORD: PlaywrightAnalyst!2026
           TUM_AUTH_SECRET: playwright-ci-ephemeral-signing-key-32bytes
           PLAYWRIGHT_BASE_URL: http://localhost:5200
           PLAYWRIGHT_SKIP_WEBSERVER: "1"
         run: |
           set -euo pipefail
           STORAGE_DIR="$(mktemp -d)"
+          E2E_ADMIN_PASSWORD="CiAdmin!1$(openssl rand -hex 12)"
+          E2E_ANALYST_PASSWORD="CiAnalyst!1$(openssl rand -hex 12)"
+          export E2E_ADMIN_PASSWORD E2E_ANALYST_PASSWORD
           export TUM_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
           export TUM_ANALYST_PASSWORD="$E2E_ANALYST_PASSWORD"
           export Siem__StorageDirectory="$STORAGE_DIR"

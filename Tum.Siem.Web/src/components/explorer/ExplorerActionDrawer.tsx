@@ -477,7 +477,7 @@ export const ExplorerActionDrawer: React.FC<ExplorerActionDrawerProps> = ({
 
                 <div>
                   <label htmlFor="explorer-incident-source-ip" className="block text-[11px] font-medium text-[var(--ink-muted)] mb-1">
-                    {isTh ? 'Source IP' : 'Source IP'}
+                    Source IP
                   </label>
                   <input
                     id="explorer-incident-source-ip"

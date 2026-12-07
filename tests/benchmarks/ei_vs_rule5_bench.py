@@ -27,6 +27,7 @@ import datetime as dt
 import hashlib
 import http.client
 import json
+import math
 import os
 import pathlib
 import platform
@@ -72,7 +73,7 @@ def summarize(values: list[float]) -> dict:
 
 
 def selftest() -> None:
-    assert percentile([1, 2, 3, 4], 50) == 2.5
+    assert math.isclose(percentile([1, 2, 3, 4], 50), 2.5)
     assert percentile([5], 99) == 5
     assert percentile(list(range(101)), 90) == 90
     data = [float(i) for i in range(1, 1001)]
@@ -148,7 +149,7 @@ def ingest_phase(base: str, token: str, seconds: int, eps: int, label: str, rows
     i = 0
     next_at = time.monotonic()
     while time.monotonic() < end:
-        body = json.dumps({"eventName": "BENCH.EVENT", "clientIp": "10.99.0.1", "payloadSanitized": f"bench {label} {i}"}).encode()
+        body = json.dumps({"eventName": "BENCH.EVENT", "clientIp": "192.0.2.1", "payloadSanitized": f"bench {label} {i}"}).encode()
         req = urllib.request.Request(base + "/api/logs/ingest", data=body, method="POST",
                                      headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
         t0 = time.perf_counter()
@@ -267,7 +268,7 @@ def run_hunt(args: argparse.Namespace) -> tuple[list[str], list[dict]]:
     queries = {
         "payload-substring": f"SELECT count() FROM {args.database}.{args.table} FINAL WHERE like(lowerUTF8(payload_sanitized), '%union select%')",
         "auth-failures-by-user": f"SELECT user_id, count() FROM {args.database}.{args.table} FINAL WHERE event_name = 'AUTH.FAILED' GROUP BY user_id ORDER BY 2 DESC LIMIT 50",
-        "ip-24h": f"SELECT count() FROM {args.database}.{args.table} FINAL WHERE client_ip = '10.99.0.1' AND timestamp > now() - INTERVAL 1 DAY",
+        "ip-24h": f"SELECT count() FROM {args.database}.{args.table} FINAL WHERE client_ip = '192.0.2.1' AND timestamp > now() - INTERVAL 1 DAY",
     }
     rows, lines = [], ["## ClickHouse hunt latency (tum_hunter_ro)", ""]
     for name, sql in queries.items():
@@ -311,7 +312,7 @@ def run_detection(args: argparse.Namespace) -> tuple[list[str], list[dict]]:
     for verdict in re.findall(r"^\s+(Passed|Failed) [\w.]*\.GoldenCorpusReplayTests\.Golden_Corpus_Attacks_Match_Their_Rules_And_Benign_Traffic_Raises_Nothing\b", out, re.MULTILINE):
         replay[verdict] += 1
     replay_ok = replay["Passed"] > 0 and replay["Failed"] == 0
-    bypass = re.findall(r"([\w-]+): (\d+)/(\d+) bypassed \(([\d.]+)% bypass", out)
+    bypass = re.findall(r"^\s*([\w-]+): (\d+)/(\d+) bypassed \((\d+(?:\.\d+)?)% bypass", out, re.MULTILINE)
     lines = ["## Detection quality (golden corpus + adversarial mutations)", ""]
     for c in classes:
         lines.append(f"- {c}: {counts[c]['Passed']} passed, {counts[c]['Failed']} failed" + (" (**not run**)" if sum(counts[c].values()) == 0 else ""))

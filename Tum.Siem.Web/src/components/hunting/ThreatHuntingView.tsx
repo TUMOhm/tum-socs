@@ -335,7 +335,11 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
               />
             </div>
 
-            <div className="overflow-x-auto" tabIndex={0}>
+            <div
+              role="region"
+              aria-label="Hunting alerts table"
+              className="overflow-x-auto"
+            >
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>
@@ -406,7 +410,11 @@ export const ThreatHuntingView: React.FC<ThreatHuntingViewProps> = ({ lang, user
                 : 'Permission agents:read is required to inspect endpoint process & malware findings.'}
             </div>
           ) : (
-            <div className="overflow-x-auto" tabIndex={0}>
+            <div
+              role="region"
+              aria-label="Endpoint malware findings table"
+              className="overflow-x-auto"
+            >
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
                   <tr>

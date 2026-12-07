@@ -271,7 +271,7 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         {
             _cts.Cancel();
             _channel.Writer.TryComplete();
-            try { _workerTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
+            try { _workerTask.Wait(TimeSpan.FromSeconds(2), CancellationToken.None); } catch { }
             _cts.Dispose();
             GC.SuppressFinalize(this);
         }
@@ -279,8 +279,8 @@ namespace Tum.Trust.Security.Infrastructure.Ingestion
         /// <inheritdoc />
         public async ValueTask DisposeAsync()
         {
-            _cts.Cancel();
             _channel.Writer.TryComplete();
+            await Task.Run(_cts.Cancel, CancellationToken.None).ConfigureAwait(false);
             try { await _workerTask.ConfigureAwait(false); } catch { }
             _cts.Dispose();
             GC.SuppressFinalize(this);

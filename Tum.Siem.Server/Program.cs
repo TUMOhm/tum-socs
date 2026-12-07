@@ -45,7 +45,7 @@ var app = builder.Build();
 // Configure HTTP Middleware Pipeline & Endpoint Routing
 app.UseSiemPipeline();
 
-app.Run();
+await app.RunAsync();
 return 0;
 
 public partial class Program { }

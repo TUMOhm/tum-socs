@@ -119,12 +119,10 @@ public sealed class AgentIngestController : ControllerBase
     public async Task<IActionResult> IngestEvents(
         string agentId,
         [FromBody] AgentEventBatchRequest? request,
+        [FromHeader(Name = AgentsController.AgentTokenHeaderName)] string? agentToken = null,
         CancellationToken cancellationToken = default)
     {
         // Fail-closed authentication first via X-Agent-Token constant-time verification.
-        string? agentToken = Request?.Headers.TryGetValue(AgentsController.AgentTokenHeaderName, out var tokenValues) == true
-            ? tokenValues.FirstOrDefault()
-            : null;
         if (string.IsNullOrWhiteSpace(agentToken))
         {
             return Unauthorized(new ProblemDetails

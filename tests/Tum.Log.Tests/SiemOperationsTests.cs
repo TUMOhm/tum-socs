@@ -377,7 +377,7 @@ detection:
 
                 // 3. Heartbeat with invalid X-Agent-Token -> 401 Unauthorized (fail-closed)
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = "deadbeef-wrong-token";
-                Assert.IsType<UnauthorizedObjectResult>(controller.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest()));
+                Assert.IsType<UnauthorizedObjectResult>(controller.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest(), "deadbeef-wrong-token"));
 
                 // 4. Heartbeat with valid X-Agent-Token -> 200 OK & status transitions pending -> active
                 controller.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrollResp.EnrollmentToken;
@@ -389,7 +389,7 @@ detection:
                     MemoryUsagePercent = 58.1,
                     DiskUsagePercent = 41.0,
                     InstalledPackagesCount = 512
-                }));
+                }, enrollResp.EnrollmentToken));
                 var updatedAgent = Assert.IsType<AgentSummaryDto>(hbOk.Value);
                 Assert.Equal("active", updatedAgent.Status);
                 Assert.Equal("10.20.30.40", updatedAgent.IpAddress);
@@ -426,7 +426,7 @@ detection:
                 Assert.IsType<NotFoundObjectResult>(reloadedController.DeleteAgent(enrollResp.Agent.AgentId));
 
                 reloadedController.HttpContext.Request.Headers[AgentsController.AgentTokenHeaderName] = enrollResp.EnrollmentToken;
-                Assert.IsType<UnauthorizedObjectResult>(reloadedController.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest()));
+                Assert.IsType<UnauthorizedObjectResult>(reloadedController.Heartbeat(enrollResp.Agent.AgentId, new AgentHeartbeatRequest(), enrollResp.EnrollmentToken));
             }
             finally
             {
