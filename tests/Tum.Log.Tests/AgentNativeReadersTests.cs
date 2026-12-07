@@ -36,7 +36,8 @@ public class AgentNativeReadersTests
 
         Assert.Equal(4242, recordId);
         Assert.NotNull(dto);
-        Assert.Equal("win_Microsoft_Windows_Sysmon_Operational_4242", dto!.EventId);
+        Assert.Equal($"win_{WindowsEventLogReader.ChannelKey("Microsoft-Windows-Sysmon/Operational")}_4242", dto!.EventId);
+        Assert.True(dto.EventId.Length <= 128);
         Assert.Equal("SysmonEvent_1_ProcessCreate", dto.EventName);
         Assert.Equal("Warning", dto.Severity);
         Assert.Equal("SecurityAlert", dto.Category);
@@ -86,20 +87,29 @@ public class AgentNativeReadersTests
     }
 
     [Fact]
-    public void WindowsEventLogReader_DeduplicatesChannelsAndPersistsCursor()
+    public void WindowsEventLogReader_DeduplicatesChannelsAndPersistsCursorRoundTrip()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), "tum_winevt_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         try
         {
-            File.WriteAllText(Path.Combine(tempDir, "winevt_Security.cursor"), "123");
+            Assert.NotEqual(
+                WindowsEventLogReader.ChannelKey("Microsoft-Windows-Sysmon/Operational"),
+                WindowsEventLogReader.ChannelKey("Microsoft-Windows-Sysmon_Operational"));
+
             var reader = new WindowsEventLogReader([" Security ", "security", "", "System"], tempDir);
             Assert.Equal(2, reader.ConfiguredChannels.Count);
-            Assert.Empty(reader.PollNewEvents(0));
+            Assert.Null(reader.GetCommittedRecordId("Security"));
+            reader.CommitCheckpoints();
+
+            File.WriteAllText(Path.Combine(tempDir, $"winevt_{WindowsEventLogReader.ChannelKey("Security")}.cursor"), "9876");
+            var reloaded = new WindowsEventLogReader(["Security", "System"], tempDir);
+            Assert.Equal(9876, reloaded.GetCommittedRecordId("Security"));
+            Assert.Empty(reloaded.PollNewEvents(0));
             if (!OperatingSystem.IsWindows())
             {
-                reader.SeedAtEnd();
-                Assert.Empty(reader.PollNewEvents(10));
+                reloaded.SeedAtEnd();
+                Assert.Empty(reloaded.PollNewEvents(10));
             }
         }
         finally
@@ -117,12 +127,12 @@ public class AgentNativeReadersTests
 
         var initialArgs = SystemdJournaldReader.BuildJournalctlArgs(50, null, ["sshd.service"]);
         Assert.Contains("--lines=50", initialArgs);
-        Assert.DoesNotContain(initialArgs, a => a.StartsWith("--after-cursor=", StringComparison.Ordinal));
+        Assert.DoesNotContain(initialArgs, a => a.StartsWith("--cursor=", StringComparison.Ordinal));
         Assert.Contains("-u", initialArgs);
         Assert.Contains("sshd.service", initialArgs);
 
         var cursorArgs = SystemdJournaldReader.BuildJournalctlArgs(50, "s=abc;i=1f", []);
-        Assert.Contains("--after-cursor=s=abc;i=1f", cursorArgs);
+        Assert.Contains("--cursor=s=abc;i=1f", cursorArgs);
         Assert.DoesNotContain(cursorArgs, a => a.StartsWith("--lines=", StringComparison.Ordinal));
     }
 
@@ -142,24 +152,40 @@ public class AgentNativeReadersTests
     }
 
     [Fact]
-    public void ParseJournalJsonLine_HandlesInvalidOrEmptyInputGracefully()
+    public void ParseJournalJsonLine_HandlesNonStringMessageAndCheckpointRoundTrip()
     {
         Assert.Null(SystemdJournaldReader.ParseJournalJsonLine("").Event);
         Assert.Null(SystemdJournaldReader.ParseJournalJsonLine("{not-json").Event);
         Assert.Null(SystemdJournaldReader.ParseJournalJsonLine("[]").Event);
-        Assert.Null(SystemdJournaldReader.ParseJournalJsonLine("{\"__CURSOR\":\"c2\"}").Event);
+
+        (var byteMsgDto, string? byteCursor) = SystemdJournaldReader.ParseJournalJsonLine(
+            "{\"__CURSOR\":\"c_bytes\",\"_SYSTEMD_UNIT\":\"sshd.service\",\"PRIORITY\":\"4\",\"MESSAGE\":[72,105]}");
+        Assert.Equal("c_bytes", byteCursor);
+        Assert.NotNull(byteMsgDto);
+        Assert.Equal("Hi", byteMsgDto!.Message);
+
+        (var nullMsgDto, string? nullCursor) = SystemdJournaldReader.ParseJournalJsonLine(
+            "{\"__CURSOR\":\"c2\",\"_SYSTEMD_UNIT\":\"app.service\",\"MESSAGE\":null}");
+        Assert.Equal("c2", nullCursor);
+        Assert.NotNull(nullMsgDto);
+        Assert.Contains("app.service", nullMsgDto!.Message);
 
         string tempDir = Path.Combine(Path.GetTempPath(), "tum_jnl_test_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         try
         {
-            File.WriteAllText(Path.Combine(tempDir, "journald.cursor"), "c99");
             var reader = new SystemdJournaldReader(["sshd.service"], tempDir);
-            Assert.Empty(reader.PollNewEvents(0));
+            Assert.Null(reader.CommittedCursor);
+            reader.CommitCheckpoints();
+
+            File.WriteAllText(Path.Combine(tempDir, "journald.cursor"), "c99");
+            var reloaded = new SystemdJournaldReader(["sshd.service"], tempDir);
+            Assert.Equal("c99", reloaded.CommittedCursor);
+            Assert.Empty(reloaded.PollNewEvents(0));
             if (!OperatingSystem.IsLinux())
             {
-                reader.SeedAtEnd();
-                Assert.Empty(reader.PollNewEvents(10));
+                reloaded.SeedAtEnd();
+                Assert.Empty(reloaded.PollNewEvents(10));
             }
         }
         finally
@@ -191,28 +217,33 @@ public class AgentNativeReadersTests
     public void AgentOptions_AppliesNativeReaderEnvironmentOverrides()
     {
         var opts = new AgentOptions();
+        string? origWinEvt = Environment.GetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG");
+        string? origWinCh = Environment.GetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS");
+        string? origJnl = Environment.GetEnvironmentVariable("TUM_ENABLE_JOURNALD");
+        string? origUnits = Environment.GetEnvironmentVariable("TUM_JOURNALD_UNITS");
+        string? origCursor = Environment.GetEnvironmentVariable("TUM_CURSOR_STATE_DIR");
         try
         {
             Environment.SetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG", "false");
             Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", "Security, Microsoft-Windows-Sysmon/Operational");
-            Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", "true");
-            Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", "sshd.service;sudo.service");
+            Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", "false");
+            Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", "sshd.service;Sshd.service");
             Environment.SetEnvironmentVariable("TUM_CURSOR_STATE_DIR", "  /var/lib/tum-agent/cursors  ");
 
             AgentOptions.ApplyEnvironmentOverrides(opts);
             Assert.False(opts.EnableWindowsEventLog);
             Assert.Equal(2, opts.WindowsEventChannels.Count);
-            Assert.True(opts.EnableJournald);
-            Assert.Equal(["sshd.service", "sudo.service"], opts.JournaldUnits);
+            Assert.False(opts.EnableJournald);
+            Assert.Equal(["sshd.service", "Sshd.service"], opts.JournaldUnits);
             Assert.Equal("/var/lib/tum-agent/cursors", opts.CursorStateDirectory);
         }
         finally
         {
-            Environment.SetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG", null);
-            Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", null);
-            Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", null);
-            Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", null);
-            Environment.SetEnvironmentVariable("TUM_CURSOR_STATE_DIR", null);
+            Environment.SetEnvironmentVariable("TUM_ENABLE_WINDOWS_EVENTLOG", origWinEvt);
+            Environment.SetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS", origWinCh);
+            Environment.SetEnvironmentVariable("TUM_ENABLE_JOURNALD", origJnl);
+            Environment.SetEnvironmentVariable("TUM_JOURNALD_UNITS", origUnits);
+            Environment.SetEnvironmentVariable("TUM_CURSOR_STATE_DIR", origCursor);
         }
     }
 

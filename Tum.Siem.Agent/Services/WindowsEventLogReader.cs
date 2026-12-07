@@ -5,6 +5,7 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
 using Tum.Siem.Agent.Models;
@@ -13,8 +14,8 @@ namespace Tum.Siem.Agent.Services;
 
 /// <summary>
 /// Native Windows Event Log &amp; Sysmon reader using <c>wevtapi.dll</c> (Native-AOT safe).
-/// Tracks per-channel <c>EventRecordID</c> cursors and degrades gracefully on non-Windows hosts
-/// or inaccessible channels without fabricating telemetry.
+/// Tracks per-channel <c>EventRecordID</c> cursors with atomic checkpoint persistence, fair channel
+/// rotation, cleared-log recovery, and graceful degradation on non-Windows hosts.
 /// </summary>
 public sealed partial class WindowsEventLogReader
 {
@@ -26,7 +27,9 @@ public sealed partial class WindowsEventLogReader
     private readonly IReadOnlyList<string> _channels;
     private readonly string? _cursorDirectory;
     private readonly Dictionary<string, long> _lastRecordIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _pendingRecordIds = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
+    private int _nextChannelIndex;
 
     public WindowsEventLogReader(IEnumerable<string> channels, string? cursorDirectory = null)
     {
@@ -49,6 +52,24 @@ public sealed partial class WindowsEventLogReader
     }
 
     public IReadOnlyList<string> ConfiguredChannels => _channels;
+
+    public long? GetCommittedRecordId(string channel)
+    {
+        lock (_lock)
+        {
+            return _lastRecordIds.TryGetValue(channel, out long id) ? id : null;
+        }
+    }
+
+    /// <summary>
+    /// Computes a fixed-length collision-resistant digest for a channel name so checkpoint filenames
+    /// and deterministic <c>EventId</c> values stay bounded and never collide on punctuation.
+    /// </summary>
+    public static string ChannelKey(string channel)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes((channel ?? string.Empty).Trim().ToLowerInvariant()));
+        return Convert.ToHexString(hash)[..16];
+    }
 
     /// <summary>
     /// Seeds initial cursors at the latest record ID for channels without a persisted cursor,
@@ -81,8 +102,8 @@ public sealed partial class WindowsEventLogReader
     }
 
     /// <summary>
-    /// Polls new Windows Event Log / Sysmon records across all configured channels.
-    /// Returns empty on non-Windows hosts.
+    /// Polls new Windows Event Log / Sysmon records fairly across all configured channels.
+    /// Call <see cref="CommitCheckpoints"/> after the SIEM accepts the batch.
     /// </summary>
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxEvents = 200)
     {
@@ -94,25 +115,56 @@ public sealed partial class WindowsEventLogReader
         var results = new List<AgentEventDto>();
         lock (_lock)
         {
-            foreach (string channel in _channels)
+            int count = _channels.Count;
+            int start = _nextChannelIndex % count;
+            for (int offset = 0; offset < count && results.Count < maxEvents; offset++)
             {
-                if (results.Count >= maxEvents)
-                {
-                    break;
-                }
-
-                PollChannel(channel, maxEvents, results);
+                int idx = (start + offset) % count;
+                int channelsLeft = count - offset;
+                int budget = Math.Max(1, (maxEvents - results.Count) / channelsLeft);
+                PollChannel(_channels[idx], results.Count + budget, results);
             }
+
+            _nextChannelIndex = (start + 1) % count;
         }
 
         return results;
     }
 
-    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
-    private void PollChannel(string channel, int maxEvents, List<AgentEventDto> results)
+    /// <summary>
+    /// Persists pending channel checkpoints after the SIEM server confirms batch ingestion.
+    /// </summary>
+    public void CommitCheckpoints()
     {
-        int remaining = maxEvents - results.Count;
-        long afterRecordId = _lastRecordIds.TryGetValue(channel, out long id) ? id : 0;
+        lock (_lock)
+        {
+            foreach ((string channel, long recId) in _pendingRecordIds)
+            {
+                _lastRecordIds[channel] = recId;
+                SaveCursor(channel, recId);
+            }
+
+            _pendingRecordIds.Clear();
+        }
+    }
+
+    [ExcludeFromCodeCoverage(Justification = "Windows wevtapi.dll P/Invoke cannot execute on Linux CI runners.")]
+    private void PollChannel(string channel, int maxTotalResults, List<AgentEventDto> results)
+    {
+        long afterRecordId = _pendingRecordIds.TryGetValue(channel, out long pendingId)
+            ? pendingId
+            : (_lastRecordIds.TryGetValue(channel, out long savedId) ? savedId : 0);
+
+        // Handle cleared/recreated channel where EventRecordID resets below stored checkpoint.
+        if (afterRecordId > 0)
+        {
+            long? latest = TryReadLatestRecordId(channel);
+            if (latest.HasValue && latest.Value < afterRecordId)
+            {
+                afterRecordId = 0;
+            }
+        }
+
         string query = afterRecordId > 0
             ? $"*[System[EventRecordID>{afterRecordId}]]"
             : "*";
@@ -125,9 +177,10 @@ public sealed partial class WindowsEventLogReader
 
         try
         {
-            int batchSize = Math.Min(remaining, 64);
+            int remaining = maxTotalResults - results.Count;
+            int batchSize = Math.Clamp(remaining, 1, 64);
             var handles = new IntPtr[batchSize];
-            while (results.Count < maxEvents &&
+            while (results.Count < maxTotalResults &&
                    EvtNext(hQuery, batchSize, handles, 500, 0, out int returned) &&
                    returned > 0)
             {
@@ -143,10 +196,9 @@ public sealed partial class WindowsEventLogReader
                         }
 
                         (AgentEventDto? dto, long? recId) = ParseEventXml(xml, channel);
-                        if (recId.HasValue && (!_lastRecordIds.TryGetValue(channel, out long cur) || recId.Value > cur))
+                        if (recId.HasValue && (!_pendingRecordIds.TryGetValue(channel, out long cur) || recId.Value > cur))
                         {
-                            _lastRecordIds[channel] = recId.Value;
-                            SaveCursor(channel, recId.Value);
+                            _pendingRecordIds[channel] = recId.Value;
                         }
 
                         if (dto is not null)
@@ -235,7 +287,7 @@ public sealed partial class WindowsEventLogReader
                 : $"[{channel}] EventID={eventIdText} Provider={provider} Host={computer}";
 
             string deterministicId = recordId.HasValue
-                ? $"win_{SanitizeChannelToken(channel)}_{recordId.Value}"
+                ? $"win_{ChannelKey(channel)}_{recordId.Value}"
                 : Guid.NewGuid().ToString("N");
 
             var dto = new AgentEventDto
@@ -368,7 +420,7 @@ public sealed partial class WindowsEventLogReader
 
         try
         {
-            string file = Path.Combine(_cursorDirectory, $"winevt_{SanitizeChannelToken(channel)}.cursor");
+            string file = Path.Combine(_cursorDirectory, $"winevt_{ChannelKey(channel)}.cursor");
             if (!File.Exists(file))
             {
                 return null;
@@ -393,8 +445,10 @@ public sealed partial class WindowsEventLogReader
         try
         {
             Directory.CreateDirectory(_cursorDirectory);
-            string file = Path.Combine(_cursorDirectory, $"winevt_{SanitizeChannelToken(channel)}.cursor");
-            File.WriteAllText(file, recordId.ToString(CultureInfo.InvariantCulture));
+            string file = Path.Combine(_cursorDirectory, $"winevt_{ChannelKey(channel)}.cursor");
+            string tmp = $"{file}.tmp";
+            File.WriteAllText(tmp, recordId.ToString(CultureInfo.InvariantCulture));
+            File.Move(tmp, file, overwrite: true);
         }
         catch
         {

@@ -3,7 +3,10 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Tum.Siem.Agent.Models;
 
@@ -11,15 +14,25 @@ namespace Tum.Siem.Agent.Services;
 
 /// <summary>
 /// Native Linux <c>systemd-journald</c> reader using structured <c>journalctl --output=json</c>
-/// with persistent <c>__CURSOR</c> tracking and strict <c>ArgumentList</c> invocation (zero shell).
-/// Degrades gracefully on non-Linux hosts or when <c>journalctl</c> is unavailable.
+/// with atomic <c>__CURSOR</c> checkpointing, deadline-bounded reads, and strict <c>ArgumentList</c> invocation.
 /// </summary>
 public sealed class SystemdJournaldReader
 {
+    private const int JournalctlDeadlineMs = 3000;
+
+    private static readonly string[] JournalctlCandidatePaths =
+    [
+        "/usr/bin/journalctl",
+        "/bin/journalctl",
+        "/usr/sbin/journalctl",
+    ];
+
     private readonly IReadOnlyList<string> _units;
     private readonly string? _cursorDirectory;
     private readonly object _lock = new();
     private string? _lastCursor;
+    private string? _pendingCursor;
+    private bool _seededEmpty;
     private bool _journalctlMissing;
 
     public SystemdJournaldReader(IEnumerable<string>? units = null, string? cursorDirectory = null)
@@ -31,24 +44,31 @@ public sealed class SystemdJournaldReader
         _lastCursor = LoadCursor();
     }
 
+    public string? CommittedCursor
+    {
+        get { lock (_lock) { return _lastCursor; } }
+    }
+
     /// <summary>
-    /// Seeds the initial cursor at the latest journal entry when no persisted cursor exists.
+    /// Seeds the initial cursor at the latest journal entry (or marks startup boundary if empty)
+    /// when no persisted cursor exists.
     /// </summary>
+    [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
     public void SeedAtEnd()
     {
-        if (!OperatingSystem.IsLinux() || _journalctlMissing || !string.IsNullOrWhiteSpace(_lastCursor))
+        if (!OperatingSystem.IsLinux() || _journalctlMissing || !string.IsNullOrWhiteSpace(_lastCursor) || _seededEmpty)
         {
             return;
         }
 
         lock (_lock)
         {
-            if (!string.IsNullOrWhiteSpace(_lastCursor))
+            if (!string.IsNullOrWhiteSpace(_lastCursor) || _seededEmpty)
             {
                 return;
             }
 
-            var lines = RunJournalctl(maxLines: 1, afterCursor: null);
+            (var lines, int exitCode) = RunJournalctl(maxLines: 1, cursor: null);
             foreach (string line in lines)
             {
                 (_, string? cursor) = ParseJournalJsonLine(line);
@@ -56,16 +76,22 @@ public sealed class SystemdJournaldReader
                 {
                     _lastCursor = cursor;
                     SaveCursor(cursor);
-                    break;
+                    return;
                 }
+            }
+
+            if (exitCode == 0)
+            {
+                _seededEmpty = true;
             }
         }
     }
 
     /// <summary>
     /// Polls new structured journald events since the last <c>__CURSOR</c>.
-    /// Returns empty on non-Linux hosts or when <c>journalctl</c> is unavailable.
+    /// Call <see cref="CommitCheckpoints"/> after the SIEM accepts the batch.
     /// </summary>
+    [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxEvents = 200)
     {
         if (!OperatingSystem.IsLinux() || _journalctlMissing || maxEvents <= 0)
@@ -76,17 +102,34 @@ public sealed class SystemdJournaldReader
         var results = new List<AgentEventDto>();
         lock (_lock)
         {
-            var lines = RunJournalctl(maxLines: maxEvents, afterCursor: _lastCursor);
+            string? startCursor = _pendingCursor ?? _lastCursor;
+            (var lines, int exitCode) = RunJournalctl(maxLines: maxEvents + 1, cursor: startCursor);
+
+            // Recover from a stale/rejected cursor by resetting to tail instead of staying stuck.
+            if (exitCode != 0 && !string.IsNullOrWhiteSpace(startCursor))
+            {
+                _lastCursor = null;
+                _pendingCursor = null;
+                (lines, _) = RunJournalctl(maxLines: maxEvents, cursor: null);
+                startCursor = null;
+            }
+
+            bool skippedInclusive = false;
             foreach (string line in lines)
             {
                 (AgentEventDto? dto, string? cursor) = ParseJournalJsonLine(line);
-                if (!string.IsNullOrWhiteSpace(cursor))
+                if (!skippedInclusive && !string.IsNullOrWhiteSpace(startCursor) && string.Equals(cursor, startCursor, StringComparison.Ordinal))
                 {
-                    _lastCursor = cursor;
-                    SaveCursor(cursor);
+                    skippedInclusive = true;
+                    continue;
                 }
 
-                if (dto is not null)
+                if (!string.IsNullOrWhiteSpace(cursor))
+                {
+                    _pendingCursor = cursor;
+                }
+
+                if (dto is not null && results.Count < maxEvents)
                 {
                     results.Add(dto);
                 }
@@ -94,6 +137,57 @@ public sealed class SystemdJournaldReader
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Persists the pending journald cursor after the SIEM server confirms batch ingestion.
+    /// </summary>
+    public void CommitCheckpoints()
+    {
+        lock (_lock)
+        {
+            if (!string.IsNullOrWhiteSpace(_pendingCursor))
+            {
+                _lastCursor = _pendingCursor;
+                SaveCursor(_pendingCursor);
+                _pendingCursor = null;
+            }
+        }
+    }
+
+    public static string? ResolveJournalctlPath(Func<string, bool>? fileExists = null)
+    {
+        var check = fileExists ?? File.Exists;
+        foreach (string candidate in JournalctlCandidatePaths)
+        {
+            if (check(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? cursor, IReadOnlyList<string> units)
+    {
+        var args = new List<string> { "--output=json", "--no-pager" };
+        if (!string.IsNullOrWhiteSpace(cursor))
+        {
+            args.Add($"--cursor={cursor}");
+        }
+        else
+        {
+            args.Add($"--lines={Math.Max(1, maxLines)}");
+        }
+
+        foreach (string unit in units)
+        {
+            args.Add("-u");
+            args.Add(unit);
+        }
+
+        return args;
     }
 
     public static (AgentEventDto? Event, string? Cursor) ParseJournalJsonLine(string jsonLine)
@@ -113,16 +207,21 @@ public sealed class SystemdJournaldReader
             }
 
             string? cursor = ReadStringProp(root, "__CURSOR");
-            string? message = ReadStringProp(root, "MESSAGE");
-            if (string.IsNullOrWhiteSpace(message))
-            {
-                return (null, cursor);
-            }
-
             string unit = ReadStringProp(root, "_SYSTEMD_UNIT")
                 ?? ReadStringProp(root, "SYSLOG_IDENTIFIER")
                 ?? ReadStringProp(root, "_COMM")
                 ?? "journald";
+
+            string? message = ReadMessageProp(root);
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                if (string.IsNullOrWhiteSpace(cursor))
+                {
+                    return (null, null);
+                }
+
+                message = $"[{unit}] (journald entry with non-inline or empty MESSAGE)";
+            }
 
             string priority = ReadStringProp(root, "PRIORITY") ?? "6";
             DateTimeOffset timestampUtc = DateTimeOffset.UtcNow;
@@ -138,7 +237,7 @@ public sealed class SystemdJournaldReader
             var dto = new AgentEventDto
             {
                 EventId = !string.IsNullOrWhiteSpace(cursor)
-                    ? $"jnl_{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(cursor)))[..24]}"
+                    ? $"jnl_{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(cursor)))[..24]}"
                     : Guid.NewGuid().ToString("N"),
                 EventName = $"Journald_{sanitizedUnit}",
                 Severity = MapSyslogPriorityToSeverity(priority),
@@ -156,6 +255,35 @@ public sealed class SystemdJournaldReader
         {
             return (null, null);
         }
+    }
+
+    private static string? ReadMessageProp(JsonElement root)
+    {
+        if (!root.TryGetProperty("MESSAGE", out var prop))
+        {
+            return null;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String)
+        {
+            return prop.GetString();
+        }
+
+        if (prop.ValueKind == JsonValueKind.Array)
+        {
+            var bytes = new List<byte>();
+            foreach (var elem in prop.EnumerateArray())
+            {
+                if (elem.ValueKind == JsonValueKind.Number && elem.TryGetByte(out byte b))
+                {
+                    bytes.Add(b);
+                }
+            }
+
+            return bytes.Count > 0 ? Encoding.UTF8.GetString(bytes.ToArray()) : null;
+        }
+
+        return null;
     }
 
     private static string MapSyslogPriorityToSeverity(string priority) => priority switch
@@ -181,56 +309,15 @@ public sealed class SystemdJournaldReader
         };
     }
 
-    private static readonly string[] JournalctlCandidatePaths =
-    [
-        "/usr/bin/journalctl",
-        "/bin/journalctl",
-        "/usr/sbin/journalctl",
-    ];
-
-    public static string? ResolveJournalctlPath(Func<string, bool>? fileExists = null)
-    {
-        var check = fileExists ?? File.Exists;
-        foreach (string candidate in JournalctlCandidatePaths)
-        {
-            if (check(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return null;
-    }
-
-    public static IReadOnlyList<string> BuildJournalctlArgs(int maxLines, string? afterCursor, IReadOnlyList<string> units)
-    {
-        var args = new List<string> { "--output=json", "--no-pager" };
-        if (!string.IsNullOrWhiteSpace(afterCursor))
-        {
-            args.Add($"--after-cursor={afterCursor}");
-        }
-        else
-        {
-            args.Add($"--lines={Math.Max(1, maxLines)}");
-        }
-
-        foreach (string unit in units)
-        {
-            args.Add("-u");
-            args.Add(unit);
-        }
-
-        return args;
-    }
-
-    private List<string> RunJournalctl(int maxLines, string? afterCursor)
+    [ExcludeFromCodeCoverage(Justification = "Invokes Linux journalctl binary.")]
+    private (List<string> Lines, int ExitCode) RunJournalctl(int maxLines, string? cursor)
     {
         var lines = new List<string>();
         string? executable = ResolveJournalctlPath();
         if (executable is null)
         {
             _journalctlMissing = true;
-            return lines;
+            return (lines, -1);
         }
 
         try
@@ -243,7 +330,7 @@ public sealed class SystemdJournaldReader
                 UseShellExecute = false,
                 CreateNoWindow = true,
             };
-            foreach (string arg in BuildJournalctlArgs(maxLines, afterCursor, _units))
+            foreach (string arg in BuildJournalctlArgs(maxLines, cursor, _units))
             {
                 psi.ArgumentList.Add(arg);
             }
@@ -251,32 +338,47 @@ public sealed class SystemdJournaldReader
             using var proc = Process.Start(psi);
             if (proc is null)
             {
-                return lines;
+                return (lines, -1);
             }
 
-            while (lines.Count < maxLines && proc.StandardOutput.ReadLine() is { } line)
+            var sw = Stopwatch.StartNew();
+            using var killer = new Timer(_ =>
             {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            }, null, JournalctlDeadlineMs, Timeout.Infinite);
+
+            while (lines.Count < maxLines && sw.ElapsedMilliseconds < JournalctlDeadlineMs)
+            {
+                string? line = proc.StandardOutput.ReadLine();
+                if (line is null)
+                {
+                    break;
+                }
+
                 if (!string.IsNullOrWhiteSpace(line))
                 {
                     lines.Add(line);
                 }
             }
 
-            if (!proc.WaitForExit(3000))
+            if (lines.Count >= maxLines || sw.ElapsedMilliseconds >= JournalctlDeadlineMs)
             {
-                try { proc.Kill(entireProcessTree: true); } catch { }
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+                return (lines, 0);
             }
+
+            proc.WaitForExit(500);
+            return (lines, proc.HasExited ? proc.ExitCode : 0);
         }
         catch (System.ComponentModel.Win32Exception)
         {
             _journalctlMissing = true;
+            return (lines, -1);
         }
         catch
         {
-            // Non-fatal journald poll error
+            return (lines, -1);
         }
-
-        return lines;
     }
 
     private string? LoadCursor()
@@ -313,7 +415,9 @@ public sealed class SystemdJournaldReader
         {
             Directory.CreateDirectory(_cursorDirectory);
             string file = Path.Combine(_cursorDirectory, "journald.cursor");
-            File.WriteAllText(file, cursor);
+            string tmp = $"{file}.tmp";
+            File.WriteAllText(tmp, cursor);
+            File.Move(tmp, file, overwrite: true);
         }
         catch
         {

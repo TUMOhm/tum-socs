@@ -163,7 +163,7 @@ public sealed class AgentOptions
         string? winChannels = Environment.GetEnvironmentVariable("TUM_WINDOWS_EVENT_CHANNELS");
         if (!string.IsNullOrWhiteSpace(winChannels))
         {
-            options.WindowsEventChannels = SplitCommaOrSemicolonList(winChannels);
+            options.WindowsEventChannels = SplitCommaOrSemicolonList(winChannels, StringComparer.OrdinalIgnoreCase);
         }
 
         string? enableJournald = Environment.GetEnvironmentVariable("TUM_ENABLE_JOURNALD");
@@ -175,7 +175,7 @@ public sealed class AgentOptions
         string? journaldUnits = Environment.GetEnvironmentVariable("TUM_JOURNALD_UNITS");
         if (!string.IsNullOrWhiteSpace(journaldUnits))
         {
-            options.JournaldUnits = SplitCommaOrSemicolonList(journaldUnits);
+            options.JournaldUnits = SplitCommaOrSemicolonList(journaldUnits, StringComparer.Ordinal);
         }
 
         string? cursorDir = Environment.GetEnvironmentVariable("TUM_CURSOR_STATE_DIR");
@@ -185,7 +185,7 @@ public sealed class AgentOptions
         }
     }
 
-    private static List<string> SplitCommaOrSemicolonList(string raw)
+    private static List<string> SplitCommaOrSemicolonList(string raw, StringComparer comparer)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
@@ -195,7 +195,7 @@ public sealed class AgentOptions
         return raw
             .Split(PathSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(v => !string.IsNullOrWhiteSpace(v))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(comparer)
             .ToList();
     }
 
@@ -274,6 +274,8 @@ public sealed class AgentOptions
         options.FimPaths ??= new List<string>();
         options.LogFiles ??= new List<string>();
         options.FimWebRoots ??= new List<string>();
+        options.WindowsEventChannels ??= new List<string>();
+        options.JournaldUnits ??= new List<string>();
         ApplyWebUploadPolicy(options);
     }
 

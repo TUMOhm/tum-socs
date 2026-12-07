@@ -297,7 +297,12 @@ public static class Program
 
         if (pending.Count > 0)
         {
-            await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            bool sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            if (sentOk)
+            {
+                winEvtReader?.CommitCheckpoints();
+                journaldReader?.CommitCheckpoints();
+            }
         }
     }
 
