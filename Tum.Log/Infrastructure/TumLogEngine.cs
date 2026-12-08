@@ -185,11 +185,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // 3. Auto Inbound PII Sanitization (Payload, RequestPath query/segments, and UserId)
             bool inboundPiiFound = false;
+            // Threat inspection must see secret values the key-value mask hides from storage (an attack can sit inside
+            // token=...). It gets the PII-sanitized payload from before that mask, as before the mask existed.
+            string? payloadForInspection = entry.PayloadSanitized;
             if (_options.EnableAutoPiiMasking)
             {
                 if (!string.IsNullOrEmpty(entry.PayloadSanitized))
                 {
                     var (sanitized, detections) = _piiSanitizer.SanitizeText(entry.PayloadSanitized);
+                    payloadForInspection = sanitized;
                     if (_options.MaskSecretsAndPasswords)
                     {
                         sanitized = RedactSensitiveKvInPayload(sanitized, out int kvRedacted);
@@ -298,7 +302,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     reqPath,
                     entry.HttpMethod,
                     reqQuery,
-                    entry.PayloadSanitized,
+                    payloadForInspection,
                     entry.ClientIp);
 
                 if (threats.Count > 0)
@@ -414,7 +418,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
-            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]*)[^\s\t;|]+",
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=)[^\s\t;|]+",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
             TimeSpan.FromMilliseconds(200));
 
