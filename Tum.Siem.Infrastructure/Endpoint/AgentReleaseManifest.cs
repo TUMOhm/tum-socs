@@ -21,6 +21,10 @@ public sealed class AgentReleaseManifest
     public static readonly IReadOnlyList<string> SupportedRids = ["linux-x64", "win-x64"];
     private static readonly Regex Sha256Hex = new("^[0-9a-f]{64}$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
 
+    // The URL is pasted into shell and PowerShell source, so only plain ASCII URL characters are allowed: no quotes of any
+    // kind (PowerShell also treats typographic quotes as string delimiters), no spaces, '$', '`', or backslash.
+    private static readonly Regex SafeHttpsUrl = new(@"^https://[A-Za-z0-9._~:/?#@!&()*+,;=%-]+$", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
     public string Version { get; }
     public IReadOnlyDictionary<string, AgentReleaseArtifact> Artifacts { get; }
 
@@ -42,6 +46,12 @@ public sealed class AgentReleaseManifest
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                error = "the manifest must be a JSON object";
+                return null;
+            }
+
             string version = root.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()!.Trim() : "";
             if (version.Length == 0)
             {
@@ -65,11 +75,17 @@ public sealed class AgentReleaseManifest
                 }
 
                 var a = prop.Value;
+                if (a.ValueKind != JsonValueKind.Object)
+                {
+                    error = $"artifact '{prop.Name}' must be a JSON object";
+                    return null;
+                }
+
                 string url = a.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString()! : "";
                 string sha = a.TryGetProperty("sha256", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString()!.ToLowerInvariant() : "";
                 long size = a.TryGetProperty("size", out var z) && z.ValueKind == JsonValueKind.Number && z.TryGetInt64(out long n) ? n : 0;
 
-                if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || url.IndexOfAny(['\'', '"', '`', '$', ' ', '\\']) >= 0)
+                if (!SafeHttpsUrl.IsMatch(url) || !Uri.TryCreate(url, UriKind.Absolute, out _))
                 {
                     error = $"artifact '{prop.Name}' needs an https URL without quotes, spaces or shell characters";
                     return null;

@@ -49,6 +49,11 @@ public sealed class AgentReleaseManifestTests : IDisposable
     [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/y\",\"sha256\":\"abc\",\"size\":1}}}", "64-hex")]
     [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/y\",\"sha256\":\"" + LinuxSha + "\",\"size\":0}}}", "positive size")]
     [InlineData("not json", "invalid JSON")]
+    [InlineData("[]", "must be a JSON object")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":null}}", "must be a JSON object")]
+    // PowerShell also treats typographic quotes (U+2018/U+2019) as string delimiters: they must not get through.
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"win-x64\":{\"url\":\"https://x/y’;calc;‘\",\"sha256\":\"" + LinuxSha + "\",\"size\":1}}}", "https URL")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/$(id)\",\"sha256\":\"" + LinuxSha + "\",\"size\":1}}}", "https URL")]
     public void InvalidManifest_IsRejectedWithAReason(string json, string reason)
     {
         Assert.Null(AgentReleaseManifest.Parse(json, out string? error));
