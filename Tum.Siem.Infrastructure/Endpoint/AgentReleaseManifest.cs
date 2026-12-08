@@ -159,8 +159,10 @@ public sealed class AgentReleaseManifest
 
             return manifest;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // Any read failure (I/O, HTTP, timeout, an odd declared charset...) means "no manifest", never a failed
+            // redemption: the bootstrap token is already spent by then.
             logger.LogWarning(ex, "Agent release manifest could not be read; installers keep their manual binary settings.");
             return null;
         }
@@ -169,6 +171,8 @@ public sealed class AgentReleaseManifest
     private static string FetchHttps(string url)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        return http.GetStringAsync(url).GetAwaiter().GetResult();
+        // Bytes, then UTF-8: the manifest is JSON (UTF-8 by definition), so the server's declared charset is not trusted.
+        byte[] body = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
+        return System.Text.Encoding.UTF8.GetString(body);
     }
 }

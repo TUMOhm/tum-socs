@@ -70,6 +70,9 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Null(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestUrl = "http://insecure/manifest.json" }, NullLogger.Instance, _ => ValidManifest()));
         Assert.NotNull(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestUrl = "https://h/manifest.json" }, NullLogger.Instance, _ => ValidManifest()));
         Assert.Null(AgentReleaseManifest.Load(new AgentReleaseOptions(), NullLogger.Instance));
+        // Any read failure (e.g. an unrecognised declared charset) means "no manifest", not a failed redemption.
+        Assert.Null(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestUrl = "https://h/manifest.json" }, NullLogger.Instance,
+            _ => throw new InvalidOperationException("The character set provided in ContentType is invalid.")));
     }
 
     private (string Linux, string Windows) RedeemBoth(Func<AgentReleaseManifest?>? manifest)

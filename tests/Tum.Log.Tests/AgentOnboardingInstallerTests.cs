@@ -88,7 +88,8 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.DoesNotContain("\r\n", bashScript);
         Assert.Contains("chmod 0600", bashScript);
         Assert.Contains("sha256sum -c", bashScript);
-        Assert.Contains("systemctl enable --now tum-siem-agent", bashScript);
+        Assert.Contains("systemctl enable tum-siem-agent", bashScript);
+        Assert.Contains("systemctl restart tum-siem-agent", bashScript); // a running service must pick up a new binary
         Assert.Contains("--once", bashScript);
         Assert.Contains(linuxEnroll.Agent.AgentId, bashScript);
         Assert.Contains(linuxEnroll.EnrollmentToken, bashScript);

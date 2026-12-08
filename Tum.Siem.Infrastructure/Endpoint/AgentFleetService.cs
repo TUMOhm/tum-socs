@@ -758,7 +758,9 @@ public sealed class AgentFleetService : IAgentFleetService
             WantedBy=multi-user.target
             EOF
               systemctl daemon-reload
-              systemctl enable --now tum-siem-agent
+              systemctl enable tum-siem-agent
+              # restart, not "enable --now": an already-running service must pick up a replaced binary and config.
+              systemctl restart tum-siem-agent
             fi
 
             if [[ -x "${BIN_PATH}" ]]; then
