@@ -41,6 +41,44 @@ public sealed class TumLogEngineKvMaskingTests
     }
 
     [Fact]
+    public async Task ReplacementEvidence_MustComeFromTheSameRule_NotJustTheSameThreatType()
+    {
+        // The script-tag match is inside the secret; the stored copy only shows a different XSS rule (event handler).
+        TumLogEntry entry = await LogPayloadAsync("token=<script>alert(1)</script> note=onerror=x");
+
+        var scriptTag = Assert.Single(entry.SecurityThreats, t => t.MatchedPattern.Contains("script tag", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("REDACTED", scriptTag.SuspiciousSnippet);
+    }
+
+    private sealed class FailsOnMaskedRescanDetector : Tum.Trust.Security.Core.Interfaces.Logging.ITumThreatDetector
+    {
+        private readonly TumThreatDetector _inner = new();
+        public List<SecurityThreatAlert> InspectPayload(string payload, string sourceIp = "127.0.0.1") => _inner.InspectPayload(payload, sourceIp);
+        public List<SecurityThreatAlert> InspectRequest(string? path, string? method, string? queryString, string? body, string sourceIp = "127.0.0.1") =>
+            body?.Contains("[REDACTED]", StringComparison.Ordinal) == true
+                ? throw new InvalidOperationException("custom detector failed")
+                : _inner.InspectRequest(path, method, queryString, body, sourceIp);
+    }
+
+    [Fact]
+    public async Task FailingEvidenceRescan_DoesNotLoseTheEntryOrTheAlert()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tumlog_kv_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var engine = new TumLogEngine(threatDetector: new FailsOnMaskedRescanDetector(), options: new TumLogOptions { StorageDirectory = dir });
+            TumLogEntry entry = await engine.LogEventAsync("Kv.Test", LogCategory.AuditTrail, "token=<script>alert(1)</script>", clientIp: "203.0.113.7");
+
+            var xss = Assert.Single(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+            Assert.Contains("REDACTED", xss.SuspiciousSnippet);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task MatchInsideASecret_GivesWayToASafeExampleOfTheSameRule()
     {
         TumLogEntry entry = await LogPayloadAsync("token=<script>alert('secret')</script> note=<script>alert('public')</script>");

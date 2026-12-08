@@ -322,10 +322,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         {
                             // The first match sat inside a secret. If the stored copy still shows this rule elsewhere,
                             // keep that safe example; otherwise say why the evidence is withheld.
-                            storedBodyAlerts ??= string.IsNullOrEmpty(entry.PayloadSanitized)
-                                ? new List<SecurityThreatAlert>()
-                                : _threatDetector.InspectRequest(null, entry.HttpMethod, null, entry.PayloadSanitized, entry.ClientIp);
-                            snippet = storedBodyAlerts.FirstOrDefault(s => s.ThreatType == alert.ThreatType && !OverlapsAny(s.SuspiciousSnippet, maskedValues))?.SuspiciousSnippet
+                            storedBodyAlerts ??= InspectStoredBodyForEvidence(entry);
+                            // Same rule (pattern), not just the same threat type: evidence must match the alert it backs.
+                            snippet = storedBodyAlerts.FirstOrDefault(s =>
+                                    s.ThreatType == alert.ThreatType &&
+                                    string.Equals(s.MatchedPattern, alert.MatchedPattern, StringComparison.Ordinal) &&
+                                    !OverlapsAny(s.SuspiciousSnippet, maskedValues))?.SuspiciousSnippet
                                 ?? "[REDACTED: matched inside a masked secret value]";
                         }
 
@@ -472,6 +474,27 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             });
             count = hits;
             return result;
+        }
+
+        // Evidence-only rescan of the stored (masked) body. The alert is already recorded, so a failing detector here must
+        // not cost the whole entry: no replacement evidence is the safe fallback.
+        private List<SecurityThreatAlert> InspectStoredBodyForEvidence(TumLogEntry entry)
+        {
+            if (string.IsNullOrEmpty(entry.PayloadSanitized))
+            {
+                return new List<SecurityThreatAlert>();
+            }
+
+            try
+            {
+                return _threatDetector.InspectRequest(null, entry.HttpMethod, null, entry.PayloadSanitized, entry.ClientIp)
+                       ?? new List<SecurityThreatAlert>();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Evidence rescan of the masked payload failed; keeping the redaction notice.");
+                return new List<SecurityThreatAlert>();
+            }
         }
 
         // The secret values the key-value mask removed (none if the stored payload is the inspected one), with their
