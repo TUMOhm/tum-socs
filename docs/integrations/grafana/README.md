@@ -6,12 +6,12 @@ TUM-OpenSIEM exposes a scoped, read-only JSON telemetry API that Grafana can que
 
 | Panel / Purpose | Endpoint | Required Scope |
 | --- | --- | --- |
-| Summary stats & events-over-time | `GET /api/telemetry/summary` | `radar:read` |
+| Summary snapshot & alert counters | `GET /api/telemetry/summary` | `radar:read` |
 | Recent events table | `GET /api/telemetry/query?q=...&fromUtc=...&toUtc=...&limit=100` | `logs:read` |
 
 ## 1. Create a Read-Only API Key
 
-Create a key with only `logs:read` and `radar:read` scopes (requires `settings:manage`):
+Create a key with only `logs:read` and `radar:read` scopes (requires `settings:manage`). On multi-tenant deployments where strict tenant isolation is required, grant only `logs:read` (see [Tenant Scoping](#tenant-scoping) below):
 
 ```bash
 curl -sS -X POST "https://<siem-host>/api/telemetry/keys" \
@@ -35,7 +35,8 @@ Copy the returned `plaintextKey` (`tum_ro_...`). It is shown only once.
    - **Header name:** `X-Api-Key`
    - **Header value:** `<your tum_ro_... key>`
    (Alternatively, you can pass `Authorization: Bearer <your tum_ro_... key>` as a secure header.)
-5. Save & test the data source.
+5. Under **Security / Allowed hosts**, add your SIEM HTTPS origin (for example `https://siem.example.internal`). Setting **Base URL** does not populate **Allowed hosts**, and Infinity rejects queries with secure headers when **Allowed hosts** is empty.
+6. Save & test the data source.
 
 ## 3. Import the Dashboard
 
@@ -46,4 +47,5 @@ Copy the returned `plaintextKey` (`tum_ro_...`). It is shown only once.
 
 ## Tenant Scoping
 
-Every read-only API key (`tum_ro_...`) is bound to the `tenantId` of the user who created it. All responses from `/api/telemetry/summary` and `/api/telemetry/query` are automatically scoped to that tenant — a key from one tenant cannot query another tenant's logs or summary metrics.
+- **`/api/telemetry/query`:** Scoped to the `tenantId` of the user who created the read-only API key (`tum_ro_...`). A key from one tenant cannot query another tenant's log events.
+- **`/api/telemetry/summary` (Limitation):** Returns a current server-wide snapshot from the singleton `ThreatAnalyticsEngine` without per-tenant filtering. On a shared multi-tenant server (`Siem:Tenancy:Enabled=true`), a `radar:read` key can observe aggregate counters from other tenants. Do **not** rely on `/api/telemetry/summary` for tenant-isolated Grafana data sources; omit `radar:read` and remove the summary panels if strict multi-tenant isolation is required.

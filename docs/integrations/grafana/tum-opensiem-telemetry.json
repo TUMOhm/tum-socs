@@ -337,55 +337,62 @@
       "fieldConfig": {
         "defaults": {
           "color": {
-            "mode": "palette-classic"
+            "mode": "thresholds"
           },
-          "custom": {
-            "drawStyle": "line",
-            "fillOpacity": 15,
-            "lineWidth": 2,
-            "showPoints": "auto"
-          },
-          "unit": "ops"
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "gridPos": {
-        "h": 7,
+        "h": 5,
         "w": 24,
         "x": 0,
         "y": 4
       },
       "id": 5,
       "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom"
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "single"
-        }
+        "textMode": "auto"
       },
       "targets": [
         {
           "columns": [
-            {
-              "selector": "lastUpdatedUtc",
-              "text": "time",
-              "type": "timestamp"
-            },
             {
               "selector": "currentEventsPerSecond",
               "text": "Events / sec",
               "type": "number"
             },
             {
-              "selector": "criticalAlertsCount",
-              "text": "Critical Alerts",
+              "selector": "mediumAlertsCount",
+              "text": "Medium Alerts",
               "type": "number"
             },
             {
-              "selector": "highAlertsCount",
-              "text": "High Alerts",
+              "selector": "lowAlertsCount",
+              "text": "Low Alerts",
+              "type": "number"
+            },
+            {
+              "selector": "totalPiiRedacted",
+              "text": "PII Redacted",
               "type": "number"
             }
           ],
@@ -393,7 +400,7 @@
             "type": "yesoreyeram-infinity-datasource",
             "uid": "${DS_TUM_OPENSIEM_INFINITY}"
           },
-          "format": "timeseries",
+          "format": "table",
           "parser": "backend",
           "refId": "A",
           "root_selector": "",
@@ -405,8 +412,8 @@
           }
         }
       ],
-      "title": "Events Over Time (Telemetry Summary)",
-      "type": "timeseries"
+      "title": "Current Telemetry Snapshot",
+      "type": "stat"
     },
     {
       "datasource": {

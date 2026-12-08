@@ -85,17 +85,30 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [presetName, setPresetName] = useState('');
   const [showPresetForm, setShowPresetForm] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingPreset, setDeletingPreset] = useState(false);
   const [presetError, setPresetError] = useState<string | null>(null);
+  const presetsMutatedRef = useRef(false);
+  const savingPresetRef = useRef(false);
+  const deletingPresetRef = useRef(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
   const fullscreenBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragFrom = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     void telemetryApi
       .listPresets()
-      .then((list) => setPresets(filterAttackGraphPresets(list)))
+      .then((list) => {
+        if (cancelled || presetsMutatedRef.current) return;
+        setPresets(filterAttackGraphPresets(list));
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -176,6 +189,7 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
 
   const handleApplyPreset = (presetId: string) => {
     setSelectedPresetId(presetId);
+    setConfirmDeleteId(null);
     setPresetError(null);
     const preset = presets.find((p) => p.presetId === presetId);
     if (!preset) return;
@@ -191,30 +205,45 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
 
   const handleSavePreset = async () => {
     const trimmed = presetName.trim();
-    if (!trimmed) return;
+    if (!trimmed || savingPresetRef.current) return;
+    savingPresetRef.current = true;
+    setSavingPreset(true);
     setPresetError(null);
     try {
+      const existingByName = presets.find((p) => p.name.trim().toLowerCase() === trimmed.toLowerCase());
       const saved = await telemetryApi.savePreset(
-        stateToSavePresetRequest(trimmed, { mode, showThreatMap, hiddenTypes, minRisk, search }),
+        stateToSavePresetRequest(trimmed, { mode, showThreatMap, hiddenTypes, minRisk, search }, existingByName?.presetId),
       );
+      presetsMutatedRef.current = true;
       setPresets((prev) => [saved, ...prev.filter((p) => p.presetId !== saved.presetId)]);
       setSelectedPresetId(saved.presetId);
+      setConfirmDeleteId(null);
       setPresetName('');
       setShowPresetForm(false);
     } catch (err) {
       setPresetError(err instanceof Error ? err.message : tr(lang).attackGraphPresetSaveError);
+    } finally {
+      savingPresetRef.current = false;
+      setSavingPreset(false);
     }
   };
 
   const handleDeletePreset = async () => {
-    if (!selectedPresetId) return;
+    if (!selectedPresetId || deletingPresetRef.current) return;
+    deletingPresetRef.current = true;
+    setDeletingPreset(true);
     setPresetError(null);
     try {
       await telemetryApi.deletePreset(selectedPresetId);
+      presetsMutatedRef.current = true;
       setPresets((prev) => prev.filter((p) => p.presetId !== selectedPresetId));
       setSelectedPresetId('');
+      setConfirmDeleteId(null);
     } catch (err) {
       setPresetError(err instanceof Error ? err.message : tr(lang).attackGraphPresetDeleteError);
+    } finally {
+      deletingPresetRef.current = false;
+      setDeletingPreset(false);
     }
   };
 
@@ -317,15 +346,40 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
             <span>{tr(lang).attackGraphSaveView}</span>
           </button>
           {selectedPresetId && (
-            <button
-              type="button"
-              onClick={() => void handleDeletePreset()}
-              aria-label={tr(lang).attackGraphDeletePresetTitle}
-              title={tr(lang).attackGraphDeletePresetTitle}
-              className="p-1 rounded-[3px] bg-[var(--bg-well)] hover:bg-[var(--state-critical-tint)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--state-critical)] cursor-pointer"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+            confirmDeleteId === selectedPresetId ? (
+              <div className="inline-flex items-center gap-1 text-[11px]">
+                <span className="text-[var(--ink-secondary)]">{tr(lang).attackGraphPresetConfirmDelete}</span>
+                <button
+                  type="button"
+                  disabled={deletingPreset}
+                  onClick={() => void handleDeletePreset()}
+                  className="px-2 py-0.5 rounded-[3px] bg-[var(--state-critical)] text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {tr(lang).attackGraphPresetDelete}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingPreset}
+                  onClick={() => setConfirmDeleteId(null)}
+                  className="px-1.5 py-0.5 rounded-[3px] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                >
+                  {tr(lang).attackGraphPresetCancel}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setPresetError(null);
+                  setConfirmDeleteId(selectedPresetId);
+                }}
+                aria-label={tr(lang).attackGraphDeletePresetTitle}
+                title={tr(lang).attackGraphDeletePresetTitle}
+                className="p-1 rounded-[3px] bg-[var(--bg-well)] hover:bg-[var(--state-critical-tint)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--state-critical)] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )
           )}
           {onRefresh && (
             <button
@@ -363,10 +417,10 @@ export const AttackGraphView: React.FC<AttackGraphViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleSavePreset()}
-                disabled={!presetName.trim()}
+                disabled={savingPreset || !presetName.trim()}
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                {tr(lang).attackGraphPresetSave}
+                {savingPreset ? tr(lang).attackGraphPresetSaving : tr(lang).attackGraphPresetSave}
               </button>
               <button
                 type="button"

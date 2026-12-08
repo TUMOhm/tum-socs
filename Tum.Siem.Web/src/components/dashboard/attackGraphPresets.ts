@@ -19,6 +19,13 @@ export function filterAttackGraphPresets(presets: PersonalViewPreset[]): Persona
   return presets.filter((p) => p.viewType === 'attack-graph');
 }
 
+/**
+ * Maps AttackGraphView state onto the shared PersonalViewPreset schema:
+ * - `graphMode` stores 'kill-chain' | 'radial' | 'threat-map'
+ * - `query` stores the node search filter (or '*' when empty)
+ * - `timeRange` stores `minRisk` ('Low' | 'Medium' | 'High' | 'Critical') because AttackGraph has no time range picker
+ * - `columns` stores hidden node types as `'hide:<nodeType>'` entries
+ */
 export function stateToSavePresetRequest(
   name: string,
   state: AttackGraphViewState,
