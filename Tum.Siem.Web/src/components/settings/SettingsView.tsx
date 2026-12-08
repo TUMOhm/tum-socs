@@ -2036,11 +2036,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                  <label htmlFor="retention-policy-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
                     Retention Policy Name &amp; Advisory Floor (Days)
                   </label>
                   <div className="grid grid-cols-2 gap-2">
                     <input
+                      id="retention-policy-name"
                       type="text"
                       value={retentionPolicyName}
                       onChange={(e) => setRetentionPolicyName(e.target.value)}
@@ -2052,6 +2053,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       min={0}
                       value={advisoryMinRetentionDays}
                       onChange={(e) => setAdvisoryMinRetentionDays(Number(e.target.value))}
+                      aria-label="Advisory minimum retention days"
                       title="Advisory minimum days (0 disables warning)"
                       className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
                     />

@@ -49,7 +49,7 @@ public sealed record UpdateCompliancePolicyRequest
     public string? RetentionPolicyName { get; init; }
     public int? AdvisoryMinRetentionDays { get; init; }
     public bool? EnforcePolicyFloor { get; init; }
-    public bool ConfirmRetentionShortening { get; init; }
+    public bool? ConfirmRetentionShortening { get; init; }
     /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
     public int? ConfirmedFromRetentionDays { get; init; }
     public int? ConfirmedToRetentionDays { get; init; }
@@ -197,7 +197,7 @@ public sealed class ComplianceController : ControllerBase
             }
 
             int previousRetention = _options.WormRetentionDays;
-            if (request.WormRetentionDays < previousRetention && !request.ConfirmRetentionShortening)
+            if (request.WormRetentionDays < previousRetention && request.ConfirmRetentionShortening != true)
             {
                 return BadRequest(new ProblemDetails
                 {

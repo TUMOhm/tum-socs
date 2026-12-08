@@ -742,6 +742,8 @@ public sealed class AdminSettingsTests
             a => a.Policy == SiemPermissions.SettingsManage);
     }
 
+    private static readonly string[] ExpectedTenantTables = ["ot_telemetry_metrics_t_acme", "ot_telemetry_metrics_t_beta"];
+
     [Fact]
     public async Task SettingsController_AuditsRetentionShortening_AndValidatesMergedPolicyWithoutRetentionField()
     {
@@ -830,7 +832,7 @@ public sealed class AdminSettingsTests
                 },
                 mockHttp);
             var tables = await chAdapter.ListTablesAsync("tum_logs", "ot_telemetry_metrics_t_");
-            Assert.Equal(new[] { "ot_telemetry_metrics_t_acme", "ot_telemetry_metrics_t_beta" }, tables);
+            Assert.Equal(ExpectedTenantTables, tables);
         }
         finally
         {

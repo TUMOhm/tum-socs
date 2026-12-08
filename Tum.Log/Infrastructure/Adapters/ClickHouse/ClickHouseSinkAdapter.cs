@@ -363,6 +363,8 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             response.EnsureSuccessStatusCode();
         }
 
+        private static readonly char[] LineSeparators = ['\r', '\n'];
+
         /// <summary>Lists table names in <paramref name="database"/> starting with <paramref name="prefix"/>.</summary>
         public async Task<IReadOnlyList<string>> ListTablesAsync(string database, string prefix, CancellationToken cancellationToken = default)
         {
@@ -374,7 +376,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             var response = await _httpClient.PostAsync($"{_options.EndpointUri.TrimEnd('/')}/", content, cancellationToken).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            return body.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return body.Split(LineSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
         /// <inheritdoc />
