@@ -5,9 +5,11 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Configuration;
 
 namespace Tum.Siem.Server.Controllers;
 
@@ -26,6 +28,11 @@ public sealed record CompliancePolicyResponse
     public bool EnableAutoPiiMasking { get; init; }
     public bool EnableMerkleChaining { get; init; }
     public int WormRetentionDays { get; init; }
+    public string RetentionPolicyName { get; init; } = "Global Default";
+    public int AdvisoryMinRetentionDays { get; init; } = 90;
+    public bool EnforcePolicyFloor { get; init; }
+    public string? RetentionWarning { get; init; }
+    public string LedgerCalendarBasis { get; init; } = "Gregorian UTC (tumlog_yyyyMMdd.jsonl)";
     public string NtpServerHost { get; init; } = string.Empty;
     public bool ChainIntegrityVerified { get; init; }
     public int StoredEventsSampled { get; init; }
@@ -39,6 +46,13 @@ public sealed record UpdateCompliancePolicyRequest
 {
     public bool EnableAutoPiiMasking { get; init; } = true;
     public int WormRetentionDays { get; init; } = 90;
+    public string? RetentionPolicyName { get; init; }
+    public int? AdvisoryMinRetentionDays { get; init; }
+    public bool? EnforcePolicyFloor { get; init; }
+    public bool? ConfirmRetentionShortening { get; init; }
+    /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
+    public int? ConfirmedFromRetentionDays { get; init; }
+    public int? ConfirmedToRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public bool MaskThaiNationalId { get; init; } = true;
     public bool MaskCreditCard { get; init; } = true;
@@ -101,17 +115,20 @@ public sealed class ComplianceController : ControllerBase
 {
     private static readonly object PolicyLock = new();
     private readonly TumLogOptions _options;
+    private readonly SiemServerOptions _siemOptions;
     private readonly ITumPiiSanitizer _piiSanitizer;
     private readonly ITamperProofLogStorage _storage;
 
     public ComplianceController(
         TumLogOptions options,
         ITumPiiSanitizer piiSanitizer,
-        ITamperProofLogStorage storage)
+        ITamperProofLogStorage storage,
+        IOptions<SiemServerOptions>? siemOptions = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _piiSanitizer = piiSanitizer ?? throw new ArgumentNullException(nameof(piiSanitizer));
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
+        _siemOptions = siemOptions?.Value ?? new SiemServerOptions();
     }
 
     [Authorize(Policy = SiemPermissions.ComplianceRead)]
@@ -127,6 +144,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPut("policy")]
     [ProducesResponseType(typeof(CompliancePolicyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdatePolicy(
         [FromBody] UpdateCompliancePolicyRequest? request,
         CancellationToken cancellationToken)
@@ -141,33 +159,148 @@ public sealed class ComplianceController : ControllerBase
             });
         }
 
-        if (request.WormRetentionDays < 90 || request.WormRetentionDays > 3650)
+        await RetentionPolicyGate.Gate.WaitAsync(cancellationToken);
+        try
         {
-            return BadRequest(new ProblemDetails
-            {
-                Title = "Invalid WORM Retention Policy",
-                Detail = "Thai Computer Crime Act Sec. 26 mandates a minimum retention period of 90 days (allowed range: 90-3650 days).",
-                Status = StatusCodes.Status400BadRequest
-            });
-        }
+            int maxDays = Math.Clamp(_siemOptions.MaxWormRetentionDays, 1, 36500);
+            int advisoryMin = request.AdvisoryMinRetentionDays ?? Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+            bool enforceFloor = request.EnforcePolicyFloor ?? _siemOptions.EnforcePolicyFloor;
 
-        lock (PolicyLock)
-        {
-            _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
-            _options.WormRetentionDays = request.WormRetentionDays;
-            if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
+            if (advisoryMin < 0)
             {
-                _options.NtpServerHost = request.NtpServerHost.Trim();
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid Advisory Minimum Retention",
+                    Detail = "AdvisoryMinRetentionDays must be >= 0.",
+                    Status = StatusCodes.Status400BadRequest
+                });
             }
-            _options.MaskThaiNationalId = request.MaskThaiNationalId;
-            _options.MaskCreditCard = request.MaskCreditCard;
-            _options.MaskPhoneNumber = request.MaskPhoneNumber;
-            _options.MaskEmailAddress = request.MaskEmailAddress;
-            _options.MaskPassportNumber = request.MaskPassportNumber;
-            _options.MaskBearerToken = request.MaskBearerToken;
-            _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
 
-            PersistPolicySnapshotUnderLock();
+            if (request.WormRetentionDays < 1 || request.WormRetentionDays > maxDays)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid WORM Retention Policy",
+                    Detail = $"WormRetentionDays must be between 1 and {maxDays} days.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            if (enforceFloor && advisoryMin > 0 && request.WormRetentionDays < advisoryMin)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Policy Floor Enforced",
+                    Detail = $"EnforcePolicyFloor is enabled: WormRetentionDays ({request.WormRetentionDays}) cannot be below AdvisoryMinRetentionDays ({advisoryMin}).",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            int previousRetention = _options.WormRetentionDays;
+            if (request.WormRetentionDays < previousRetention && request.ConfirmRetentionShortening != true)
+            {
+                return BadRequest(new ProblemDetails
+                {
+                    Title = "Retention Shortening Confirmation Required",
+                    Detail = $"Lowering WormRetentionDays from {previousRetention} to {request.WormRetentionDays} days requires ConfirmRetentionShortening=true. Existing WORM files are preserved until Gregorian UTC calendar expiration.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            // Bound consent is checked whatever the direction now is: a confirmed 90->30 must not become a silent
+            // 20->30 increase if another update lowered retention in between.
+            if (RetentionPolicyGate.StaleShorteningConsent(previousRetention, request.WormRetentionDays, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Retention Shortening Confirmation Is Stale",
+                    Detail = staleConsent,
+                    Status = StatusCodes.Status409Conflict
+                });
+            }
+
+            string policyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
+                ? request.RetentionPolicyName.Trim()
+                : _siemOptions.RetentionPolicyName;
+
+            if (request.WormRetentionDays < previousRetention)
+            {
+                await _storage.AppendEntryAsync(new TumLogEntry
+                {
+                    EventName = "WORM.RETENTION.SHORTENED",
+                    StandardAction = "WORM.RETENTION.SHORTENED",
+                    Category = LogCategory.AuditTrail,
+                    Severity = "Warning",
+                    UserId = User?.Identity?.Name ?? "admin",
+                    PayloadSanitized = $"WORM retention shortened from {previousRetention} to {request.WormRetentionDays} days under policy '{policyName}'.",
+                    TimestampUtc = DateTimeOffset.UtcNow
+                }, cancellationToken);
+            }
+
+            int? movedTo = null;
+            lock (PolicyLock)
+            {
+                // The audit append above awaited: if retention moved meanwhile, the checks (and any bound consent)
+                // were made against a value that is no longer current, so refuse instead of applying.
+                if (_options.WormRetentionDays != previousRetention)
+                {
+                    movedTo = _options.WormRetentionDays;
+                }
+                else
+                {
+                    _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
+                    _options.WormRetentionDays = request.WormRetentionDays;
+                    _siemOptions.WormRetentionDays = request.WormRetentionDays;
+                    _siemOptions.RetentionPolicyName = policyName;
+                    _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
+                    _siemOptions.EnforcePolicyFloor = enforceFloor;
+                    if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
+                    {
+                        _options.NtpServerHost = request.NtpServerHost.Trim();
+                        _siemOptions.NtpServerHost = _options.NtpServerHost;
+                    }
+                    _options.MaskThaiNationalId = request.MaskThaiNationalId;
+                    _options.MaskCreditCard = request.MaskCreditCard;
+                    _options.MaskPhoneNumber = request.MaskPhoneNumber;
+                    _options.MaskEmailAddress = request.MaskEmailAddress;
+                    _options.MaskPassportNumber = request.MaskPassportNumber;
+                    _options.MaskBearerToken = request.MaskBearerToken;
+                    _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
+
+                    PersistPolicySnapshotUnderLock();
+                }
+            }
+
+            if (movedTo is { } moved)
+            {
+                // The shortening audit is already sealed: record that it was not applied, so the ledger and exports
+                // never attest to a change that did not happen.
+                if (request.WormRetentionDays < previousRetention)
+                {
+                    await _storage.AppendEntryAsync(new TumLogEntry
+                    {
+                        EventName = "WORM.RETENTION.SHORTENING_NOT_APPLIED",
+                        StandardAction = "WORM.RETENTION.SHORTENING_NOT_APPLIED",
+                        Category = LogCategory.AuditTrail,
+                        Severity = "Warning",
+                        UserId = User?.Identity?.Name ?? "admin",
+                        PayloadSanitized = $"The WORM retention shortening from {previousRetention} to {request.WormRetentionDays} days recorded just before was NOT applied: retention changed to {moved} days in the meantime.",
+                        TimestampUtc = DateTimeOffset.UtcNow
+                    }, CancellationToken.None); // the "shortened" record is already sealed: its outcome must be too, even if the client left
+
+                }
+
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Retention Policy Changed",
+                    Detail = $"WormRetentionDays changed from {previousRetention} to {moved} days while this update was being applied. Reload and try again.",
+                    Status = StatusCodes.Status409Conflict
+                });
+            }
+        }
+        finally
+        {
+            RetentionPolicyGate.Gate.Release();
         }
 
         var updated = await BuildPolicyResponseAsync(cancellationToken);
@@ -291,11 +424,21 @@ public sealed class ComplianceController : ControllerBase
             ? "ปิดการตัดกำบังข้อมูลส่วนบุคคลอัตโนมัติ (Auto-PII Masking) อยู่ — ข้อมูล PII ใน Log ใหม่จะไม่ถูกปิดบัง"
             : "นโยบายตัดกำบังข้อมูลส่วนบุคคล PDPA และสายโซ่แฮช SHA-256 WORM ทำงานสมบูรณ์";
 
+        int advisoryMin = Math.Max(0, _siemOptions.AdvisoryMinRetentionDays);
+        string? retentionWarning = advisoryMin > 0 && _options.WormRetentionDays < advisoryMin
+            ? $"Warning: WORM retention ({_options.WormRetentionDays}d) is below advisory minimum ({advisoryMin}d) for policy '{_siemOptions.RetentionPolicyName}'."
+            : null;
+
         return new CompliancePolicyResponse
         {
             EnableAutoPiiMasking = _options.EnableAutoPiiMasking,
             EnableMerkleChaining = _options.EnableMerkleChaining,
             WormRetentionDays = _options.WormRetentionDays,
+            RetentionPolicyName = _siemOptions.RetentionPolicyName,
+            AdvisoryMinRetentionDays = advisoryMin,
+            EnforcePolicyFloor = _siemOptions.EnforcePolicyFloor,
+            RetentionWarning = retentionWarning,
+            LedgerCalendarBasis = "Gregorian UTC (tumlog_yyyyMMdd.jsonl)",
             NtpServerHost = _options.NtpServerHost,
             ChainIntegrityVerified = intact,
             StoredEventsSampled = entries.Count,
@@ -382,6 +525,10 @@ public sealed class ComplianceController : ControllerBase
             {
                 ["EnableAutoPiiMasking"] = _options.EnableAutoPiiMasking,
                 ["WormRetentionDays"] = _options.WormRetentionDays,
+                ["RetentionPolicyName"] = _siemOptions.RetentionPolicyName,
+                ["AdvisoryMinRetentionDays"] = _siemOptions.AdvisoryMinRetentionDays,
+                ["EnforcePolicyFloor"] = _siemOptions.EnforcePolicyFloor,
+                ["MaxWormRetentionDays"] = _siemOptions.MaxWormRetentionDays,
                 ["NtpServerHost"] = _options.NtpServerHost,
                 ["MaskThaiNationalId"] = _options.MaskThaiNationalId,
                 ["MaskCreditCard"] = _options.MaskCreditCard,

@@ -542,16 +542,71 @@ public sealed class AdminSettingsTests
             Assert.Equal(70.0, initialDto.AlertRiskThreshold);
             Assert.Equal("AuditOnly", initialDto.DefenseMode);
 
-            // Reject retention < 90 (Thai CCA Sec 26 floor)
+            // Reject retention < 1 (technical lower bound)
             Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {
-                WormRetentionDays = 89
+                WormRetentionDays = 0,
+                ConfirmRetentionShortening = true
             }));
 
             // Reject retention > 3650
             Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {
                 WormRetentionDays = 3651
+            }));
+
+            // Safeguard 1: Lowering retention without confirmation must fail closed
+            Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30
+            }));
+
+            // A confirmation given for another decrease (the target was edited after ticking the box) is refused.
+            Assert.IsType<ConflictObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 90,
+                ConfirmedToRetentionDays = 60
+            }));
+
+            // A confirmed 120->100 decrease must not silently apply as an increase from the current 90.
+            Assert.IsType<ConflictObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 100,
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 120,
+                ConfirmedToRetentionDays = 100
+            }));
+
+            // Warn-Only (default EnforcePolicyFloor=false): Lowering with a matching confirmation succeeds (200 OK) with warning
+            var warnOnlyOk = Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                RetentionPolicyName = "Short Lab Policy",
+                AdvisoryMinRetentionDays = 90,
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 90,
+                ConfirmedToRetentionDays = 30
+            }));
+            var warnOnlyDto = Assert.IsType<SystemSettingsDto>(warnOnlyOk.Value);
+            Assert.Equal(30, warnOnlyDto.WormRetentionDays);
+            Assert.NotNull(warnOnlyDto.RetentionWarning);
+            Assert.Equal("Gregorian UTC (tumlog_yyyyMMdd.jsonl)", warnOnlyDto.LedgerCalendarBasis);
+
+            // Safeguard 4: Opt-in EnforcePolicyFloor=true rejects < AdvisoryMinRetentionDays
+            Assert.IsType<BadRequestObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                AdvisoryMinRetentionDays = 90,
+                EnforcePolicyFloor = true
+            }));
+
+            // Restore to 90 for subsequent assertions
+            Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 90,
+                EnforcePolicyFloor = false
             }));
 
             // Reject alertRiskThreshold outside 10..100
@@ -685,5 +740,115 @@ public sealed class AdminSettingsTests
             typeof(SettingsController).GetMethod(nameof(SettingsController.UpdateSystemSettings))!
                 .GetCustomAttributes<AuthorizeAttribute>(),
             a => a.Policy == SiemPermissions.SettingsManage);
+    }
+
+    private static readonly string[] ExpectedTenantTables = ["ot_telemetry_metrics_t_acme", "ot_telemetry_metrics_t_beta"];
+
+    [Fact]
+    public async Task SettingsController_AuditsRetentionShortening_AndValidatesMergedPolicyWithoutRetentionField()
+    {
+        string testDir = Path.Combine(Path.GetTempPath(), $"tum-settings-audit-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(testDir);
+        try
+        {
+            var logOptions = new TumLogOptions { StorageDirectory = testDir, WormRetentionDays = 180 };
+            var siemOptions = new SiemServerOptions { StorageDirectory = testDir, WormRetentionDays = 180, MaxWormRetentionDays = 3650 };
+            var storage = new Tum.Trust.Security.Infrastructure.Logging.TamperProofLogChain(logOptions);
+            var controller = new SettingsController(
+                logOptions,
+                Microsoft.Extensions.Options.Options.Create(siemOptions),
+                NullLogger<SettingsController>.Instance,
+                ledgerStorage: storage);
+
+            // Omitting WormRetentionDays still validates current retention (180) against EnforcePolicyFloor / MaxWormRetentionDays
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                EnforcePolicyFloor = true,
+                AdvisoryMinRetentionDays = 365
+            }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                MaxWormRetentionDays = 90
+            }));
+
+            // Shortening without confirmation is rejected
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30
+            }));
+
+            // Shortening with confirmation records ATTEMPT and SHORTENED audit entries
+            var ok = Assert.IsType<OkObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                AdvisoryMinRetentionDays = 90,
+                EnforcePolicyFloor = false,
+                RetentionPolicyName = "Lab-30d",
+                ConfirmRetentionShortening = true
+            }));
+            var dto = Assert.IsType<SystemSettingsDto>(ok.Value);
+            Assert.Equal(30, dto.WormRetentionDays);
+            Assert.NotNull(dto.DiskUsagePercent);
+
+            var entries = await storage.GetRecentEntriesAsync(10);
+            Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENING_ATTEMPT");
+            Assert.Contains(entries, e => e.EventName == "WORM.RETENTION.SHORTENED");
+
+            // Recover pending shortening completion from persisted JSON
+            string settingsPath = Path.Combine(testDir, "system_settings.json");
+            var obj = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(settingsPath))!.AsObject();
+            obj["pendingShorteningPreviousRetention"] = 180;
+            obj["pendingShorteningTargetRetention"] = 30;
+            obj["pendingShorteningPolicyName"] = "Lab-Recover";
+            await File.WriteAllTextAsync(settingsPath, obj.ToJsonString());
+
+            var recoveredOk = Assert.IsType<OkObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                RetentionPolicyName = "Lab-Recover"
+            }));
+            Assert.IsType<SystemSettingsDto>(recoveredOk.Value);
+
+            var recoveredEntries = await storage.GetRecentEntriesAsync(20);
+            Assert.Contains(recoveredEntries, e => e.PayloadSanitized.Contains("Recovered completion audit", StringComparison.Ordinal));
+
+            // Boundary BadRequest checks on SettingsController
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { AdvisoryMinRetentionDays = -1 }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { MaxWormRetentionDays = 0 }));
+            Assert.IsType<BadRequestObjectResult>(controller.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 0 }));
+
+            // ClickHouseStorageOptions validates OtTelemetryRetentionDays bounds
+            var badCh = new ClickHouseStorageOptions { Endpoint = "https://ch.internal:8443", OtTelemetryRetentionDays = 40000 };
+            Assert.Throws<InvalidOperationException>(() => badCh.Validate());
+
+            // ClickHouseSinkAdapter.ListTablesAsync parses TabSeparatedRaw table names
+            using var mockHttp = new System.Net.Http.HttpClient(new StubChHandler("ot_telemetry_metrics_t_acme\not_telemetry_metrics_t_beta\n"));
+            var chAdapter = new Tum.Trust.Security.Infrastructure.Adapters.ClickHouse.ClickHouseSinkAdapter(
+                new Tum.Trust.Security.Infrastructure.Adapters.ClickHouse.ClickHouseSinkOptions
+                {
+                    EndpointUri = "https://ch.internal:8443",
+                    Database = "tum_logs",
+                    TableName = "security_logs",
+                    IsEnabled = true
+                },
+                mockHttp);
+            var tables = await chAdapter.ListTablesAsync("tum_logs", "ot_telemetry_metrics_t_");
+            Assert.Equal(ExpectedTenantTables, tables);
+        }
+        finally
+        {
+            if (Directory.Exists(testDir))
+            {
+                try { Directory.Delete(testDir, true); } catch { }
+            }
+        }
+    }
+
+    private sealed class StubChHandler(string body) : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(body)
+            });
     }
 }

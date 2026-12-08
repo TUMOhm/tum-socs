@@ -295,6 +295,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [environment, setEnvironment] = useState<string>('Production');
   const [alertRiskThreshold, setAlertRiskThreshold] = useState<number>(70);
   const [wormRetentionDays, setWormRetentionDays] = useState<number>(90);
+  const [retentionPolicyName, setRetentionPolicyName] = useState<string>('Global Default');
+  const [advisoryMinRetentionDays, setAdvisoryMinRetentionDays] = useState<number>(90);
+  const [maxWormRetentionDays, setMaxWormRetentionDays] = useState<number>(3650);
+  const [enforcePolicyFloor, setEnforcePolicyFloor] = useState<boolean>(false);
+  const [confirmRetentionShortening, setConfirmRetentionShortening] = useState<boolean>(false);
   const [ntpServerHost, setNtpServerHost] = useState<string>('time.nist.gov');
   const [defenseMode, setDefenseMode] = useState<DefenseMode>('AuditOnly');
   const [displayCalendar, setDisplayCalendar] = useState<DisplayCalendar>('Gregorian');
@@ -307,6 +312,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setEnvironment(cfg.environment || 'Production');
     setAlertRiskThreshold(typeof cfg.alertRiskThreshold === 'number' ? cfg.alertRiskThreshold : 70);
     setWormRetentionDays(typeof cfg.wormRetentionDays === 'number' ? cfg.wormRetentionDays : 90);
+    setRetentionPolicyName(cfg.retentionPolicyName || 'Global Default');
+    setAdvisoryMinRetentionDays(typeof cfg.advisoryMinRetentionDays === 'number' ? cfg.advisoryMinRetentionDays : 90);
+    setMaxWormRetentionDays(typeof cfg.maxWormRetentionDays === 'number' ? cfg.maxWormRetentionDays : 3650);
+    setEnforcePolicyFloor(Boolean(cfg.enforcePolicyFloor));
+    setConfirmRetentionShortening(false);
     setNtpServerHost(cfg.ntpServerHost || 'time.nist.gov');
     setDefenseMode(cfg.defenseMode || 'AuditOnly');
     const cal = (SUPPORTED_DISPLAY_CALENDARS.find((c) => c.id === cfg.displayCalendar)?.id ?? 'Gregorian') as DisplayCalendar;
@@ -633,10 +643,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // ============================================================================
   const handleSaveSystemSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (wormRetentionDays < 90) {
+    const prevDays = settings?.wormRetentionDays ?? 90;
+    if (wormRetentionDays < 1 || wormRetentionDays > maxWormRetentionDays) {
       setSettingsNotice({
         type: 'error',
-        text: tr(lang).settingsWORMRetentionMustBeAtLeast,
+        text: `WormRetentionDays must be between 1 and ${maxWormRetentionDays} days.`,
+      });
+      return;
+    }
+    if (enforcePolicyFloor && advisoryMinRetentionDays > 0 && wormRetentionDays < advisoryMinRetentionDays) {
+      setSettingsNotice({
+        type: 'error',
+        text: `EnforcePolicyFloor is enabled: WormRetentionDays cannot be below ${advisoryMinRetentionDays} days.`,
+      });
+      return;
+    }
+    if (wormRetentionDays < prevDays && !confirmRetentionShortening) {
+      setSettingsNotice({
+        type: 'error',
+        text: `Lowering WORM retention (${prevDays}d -> ${wormRetentionDays}d) requires checking the Shortening Confirmation box.`,
       });
       return;
     }
@@ -654,7 +679,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         applicationName: appName.trim() || 'TUM-OpenSIEM',
         environment: environment.trim() || 'Production',
         alertRiskThreshold: Math.min(100, Math.max(10, Number(alertRiskThreshold) || 70)),
-        wormRetentionDays: Math.max(90, Number(wormRetentionDays) || 90),
+        wormRetentionDays: Math.max(1, Number(wormRetentionDays) || 90),
+        retentionPolicyName: retentionPolicyName.trim() || 'Global Default',
+        advisoryMinRetentionDays: Math.max(0, Number(advisoryMinRetentionDays) || 0),
+        maxWormRetentionDays: Math.max(1, Number(maxWormRetentionDays) || 3650),
+        enforcePolicyFloor,
+        confirmRetentionShortening: wormRetentionDays < prevDays ? confirmRetentionShortening : false,
+        ...(wormRetentionDays < prevDays && confirmRetentionShortening
+          ? { confirmedFromRetentionDays: prevDays, confirmedToRetentionDays: Math.max(1, Number(wormRetentionDays) || 90) }
+          : {}),
         ntpServerHost: ntpServerHost.trim() || 'time.nist.gov',
         defenseMode,
         displayCalendar,
@@ -1969,18 +2002,84 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {tr(lang).settingsWORMRetentionDaysMin90}
+                    WORM Ledger Retention (Days) · Policy: {retentionPolicyName}
                   </label>
                   <input
                     type="number"
-                    min={90}
+                    min={1}
+                    max={maxWormRetentionDays}
                     value={wormRetentionDays}
-                    onChange={(e) => setWormRetentionDays(Number(e.target.value))}
+                    onChange={(e) => {
+                      setWormRetentionDays(Number(e.target.value));
+                      setConfirmRetentionShortening(false); // a confirmation covers only the decrease it was shown for
+                    }}
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                   />
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
-                    {tr(lang).settingsThaiCCASec26Mandates90}
+                    Mode: {enforcePolicyFloor ? 'Floor Enforced' : 'Warn-Only'} · Advisory min: {advisoryMinRetentionDays}d · Hot Search: {settings?.hotSearchRetentionDays ?? 90}d · OT: {settings?.otTelemetryRetentionDays ?? 90}d
                   </span>
+                  {advisoryMinRetentionDays > 0 && wormRetentionDays < advisoryMinRetentionDays && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">
+                      {`Warning: ${wormRetentionDays}d is below advisory minimum (${advisoryMinRetentionDays}d) for policy '${retentionPolicyName}'.`}
+                    </span>
+                  )}
+                  {wormRetentionDays < (settings?.wormRetentionDays ?? 90) && (
+                    <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--state-warning)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmRetentionShortening}
+                        onChange={(e) => setConfirmRetentionShortening(e.target.checked)}
+                        className="accent-[var(--accent-dispatch)]"
+                      />
+                      <span>Confirm shortening WORM retention ({settings?.wormRetentionDays ?? 90}d → {wormRetentionDays}d; audited in WORM, existing files preserved)</span>
+                    </label>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="retention-policy-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    Retention Policy Name &amp; Advisory Floor (Days)
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      id="retention-policy-name"
+                      type="text"
+                      value={retentionPolicyName}
+                      onChange={(e) => setRetentionPolicyName(e.target.value)}
+                      placeholder="Global Default"
+                      className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={advisoryMinRetentionDays}
+                      onChange={(e) => setAdvisoryMinRetentionDays(Number(e.target.value))}
+                      aria-label="Advisory minimum retention days"
+                      title="Advisory minimum days (0 disables warning)"
+                      className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mt-1 text-[10px] text-[var(--ink-muted)]">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enforcePolicyFloor}
+                        onChange={(e) => setEnforcePolicyFloor(e.target.checked)}
+                        className="accent-[var(--accent-dispatch)]"
+                      />
+                      <span>EnforcePolicyFloor (opt-in strict block)</span>
+                    </label>
+                    <span>
+                      {settings?.diskUsagePercent != null ? `Disk: ${settings.diskUsagePercent}%` : 'Disk: —'}
+                      {settings?.estimatedDaysRemaining != null ? ` (~${settings.estimatedDaysRemaining}d left)` : ''}
+                    </span>
+                  </div>
+                  {settings?.diskWatermarkAlert && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">{settings.diskWatermarkAlert}</span>
+                  )}
+                  {settings?.clockSkewWarning && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">{settings.clockSkewWarning}</span>
+                  )}
                 </div>
 
                 <div>

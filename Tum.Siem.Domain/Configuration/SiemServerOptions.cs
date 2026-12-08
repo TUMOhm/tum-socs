@@ -24,6 +24,10 @@ public sealed class SiemServerOptions
     /// </summary>
     public bool EnableDemoTools { get; set; }
     public int WormRetentionDays { get; set; } = 90;
+    public string RetentionPolicyName { get; set; } = "Global Default";
+    public int AdvisoryMinRetentionDays { get; set; } = 90;
+    public int MaxWormRetentionDays { get; set; } = 3650;
+    public bool EnforcePolicyFloor { get; set; } = false;
     public string StorageDirectory { get; set; } = "tum_logs";
     public int RecentEntryCacheSize { get; set; } = 10_000;
     public string RulesDirectory { get; set; } = "rules";

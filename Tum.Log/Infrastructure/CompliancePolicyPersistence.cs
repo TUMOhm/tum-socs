@@ -51,7 +51,7 @@ public static class CompliancePolicyPersistence
                 if (root.TryGetProperty(nameof(TumLogOptions.WormRetentionDays), out var retention) &&
                     retention.ValueKind == JsonValueKind.Number &&
                     retention.TryGetInt32(out int days) &&
-                    days is >= 90 and <= 3650)
+                    days is >= 1 and <= 36500)
                 {
                     options.WormRetentionDays = days;
                 }
@@ -116,5 +116,76 @@ public static class CompliancePolicyPersistence
 
         value = false;
         return false;
+    }
+
+    public static bool TryReadGovernancePolicy(
+        string? storageDirectory,
+        out string? retentionPolicyName,
+        out int? advisoryMinRetentionDays,
+        out bool? enforcePolicyFloor,
+        out int? maxWormRetentionDays)
+    {
+        retentionPolicyName = null;
+        advisoryMinRetentionDays = null;
+        enforcePolicyFloor = null;
+        maxWormRetentionDays = null;
+
+        if (string.IsNullOrWhiteSpace(storageDirectory))
+        {
+            return false;
+        }
+
+        string path = Path.Combine(storageDirectory, PolicyFileName);
+        lock (PolicyLock)
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                if (root.TryGetProperty("RetentionPolicyName", out var nameEl) &&
+                    nameEl.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(nameEl.GetString()))
+                {
+                    retentionPolicyName = nameEl.GetString()!.Trim();
+                }
+
+                if (root.TryGetProperty("AdvisoryMinRetentionDays", out var advEl) &&
+                    advEl.ValueKind == JsonValueKind.Number &&
+                    advEl.TryGetInt32(out int adv) &&
+                    adv >= 0)
+                {
+                    advisoryMinRetentionDays = adv;
+                }
+
+                if (TryGetBoolean(root, "EnforcePolicyFloor", out bool floor))
+                {
+                    enforcePolicyFloor = floor;
+                }
+
+                if (root.TryGetProperty("MaxWormRetentionDays", out var maxEl) &&
+                    maxEl.ValueKind == JsonValueKind.Number &&
+                    maxEl.TryGetInt32(out int maxDays) &&
+                    maxDays is >= 1 and <= 36500)
+                {
+                    maxWormRetentionDays = maxDays;
+                }
+
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 }

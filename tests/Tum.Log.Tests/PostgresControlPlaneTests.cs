@@ -840,7 +840,7 @@ public sealed partial class PostgresControlPlaneTests
 
             // Default LocalJsonStorage mode writes system_settings.json
             var localSettings = new SettingsController(tumOpts2, siemOpts2, NullLogger<SettingsController>.Instance, controlPlaneStore: null);
-            Assert.IsType<OkObjectResult>(localSettings.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 120 }));
+            Assert.IsType<OkObjectResult>(localSettings.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 120, ConfirmRetentionShortening = true }));
             Assert.True(File.Exists(Path.Combine(tempDir, "system_settings.json")));
         }
         finally

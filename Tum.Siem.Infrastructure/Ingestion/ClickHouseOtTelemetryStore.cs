@@ -9,9 +9,11 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Ingestion;
+using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
@@ -51,6 +53,7 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
 
     private readonly ClickHouseSinkAdapter _clickHouse;
     private readonly ILogger<ClickHouseOtTelemetryStore> _logger;
+    private readonly int _retentionDays;
     private readonly Channel<TumLogEntry> _buffer = Channel.CreateBounded<TumLogEntry>(
         new BoundedChannelOptions(Capacity) { FullMode = BoundedChannelFullMode.Wait, SingleReader = true });
     private long _dropped;
@@ -69,12 +72,20 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
     /// <summary>Samples one tenant may have waiting for its table; older ones are dropped and counted beyond this.</summary>
     public const int MaxWaitingPerTenantTable = 10_000;
 
-    public ClickHouseOtTelemetryStore(ClickHouseSinkAdapter clickHouse, ILogger<ClickHouseOtTelemetryStore> logger, ITenantContext? tenants = null)
+    public ClickHouseOtTelemetryStore(
+        ClickHouseSinkAdapter clickHouse,
+        ILogger<ClickHouseOtTelemetryStore> logger,
+        ITenantContext? tenants = null,
+        IOptions<ClickHouseStorageOptions>? clickHouseOptions = null)
     {
         _tenants = tenants;
         _clickHouse = clickHouse ?? throw new ArgumentNullException(nameof(clickHouse));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        int configured = clickHouseOptions?.Value?.OtTelemetryRetentionDays ?? 90;
+        _retentionDays = configured > 0 ? configured : 90;
     }
+
+    public TimeSpan EffectiveRetention => TimeSpan.FromDays(_retentionDays);
 
     /// <inheritdoc />
     public bool IsEnabled => _clickHouse.IsEnabled;
@@ -87,7 +98,7 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
     {
         // A timestamp the table cannot hold (past the TTL, or far in the future) would make its whole batch fail.
         DateTimeOffset now = DateTimeOffset.UtcNow;
-        if (sample.TimestampUtc < now - Retention || sample.TimestampUtc > now + FutureSkew)
+        if (sample.TimestampUtc < now - EffectiveRetention || sample.TimestampUtc > now + FutureSkew)
         {
             Interlocked.Increment(ref _dropped);
             return false;
@@ -113,7 +124,10 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
     }
 
     /// <summary>The table DDL for <paramref name="database"/>.</summary>
-    public static string SchemaSql(string database, string table = TableName) => $"""
+    public static string SchemaSql(string database, string table = TableName, int retentionDays = 90)
+    {
+        int safeDays = retentionDays > 0 ? retentionDays : 90;
+        return $"""
         CREATE TABLE IF NOT EXISTS {database}.{table} (
             timestamp DateTime64(3, 'UTC') CODEC(Delta, ZSTD),
             facility_zone LowCardinality(String),
@@ -129,9 +143,10 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
         ) ENGINE = MergeTree
         PARTITION BY toDate(timestamp)
         ORDER BY (device_id, metric_name, timestamp)
-        TTL toDateTime(timestamp) + INTERVAL 90 DAY
+        TTL toDateTime(timestamp) + INTERVAL {safeDays} DAY
         SETTINGS non_replicated_deduplication_window = 1000
         """;
+    }
 
     /// <summary>One JSONEachRow line per sample; an unreadable value is written as null, never 0.</summary>
     public static string FormatRows(IEnumerable<TumLogEntry> samples)
@@ -232,11 +247,25 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
 
         try
         {
-            await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database), cancellationToken).ConfigureAwait(false);
+            await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, TableName, _retentionDays), cancellationToken).ConfigureAwait(false);
+            // Align existing tables' TTL with configured retention (including reductions; when AutoCreateSchema is false,
+            // operators remain responsible for provisioning the matching TTL).
+            await _clickHouse.ExecuteAsync(
+                $"ALTER TABLE {_clickHouse.Database}.{TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
+                cancellationToken).ConfigureAwait(false);
+
+            IReadOnlyList<string> tenantTables = await _clickHouse.ListTablesAsync(_clickHouse.Database, $"{TableName}_t_", cancellationToken).ConfigureAwait(false);
+            foreach (string tenantTable in tenantTables)
+            {
+                await _clickHouse.ExecuteAsync(
+                    $"ALTER TABLE {_clickHouse.Database}.{tenantTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
+                    cancellationToken).ConfigureAwait(false);
+                _tenantTablesReady.Add(tenantTable);
+            }
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Could not create {Table}; samples stay buffered and the DDL is retried", TableName);
+            _logger.LogWarning(ex, "Could not create or align TTL on {Table}; samples stay buffered and the DDL is retried", TableName);
             return false;
         }
 
@@ -380,7 +409,10 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
             return;
         }
 
-        await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, table), cancellationToken).ConfigureAwait(false);
+        await _clickHouse.ExecuteAsync(SchemaSql(_clickHouse.Database, table, _retentionDays), cancellationToken).ConfigureAwait(false);
+        await _clickHouse.ExecuteAsync(
+            $"ALTER TABLE {_clickHouse.Database}.{table} MODIFY TTL toDateTime(timestamp) + INTERVAL {_retentionDays} DAY",
+            cancellationToken).ConfigureAwait(false);
         _tenantTablesReady.Add(table);
     }
 }
