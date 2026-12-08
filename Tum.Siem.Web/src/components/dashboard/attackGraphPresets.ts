@@ -47,7 +47,7 @@ export function stateToSavePresetRequest(
     columns: [...state.hiddenTypes]
       .map((t) => t.trim())
       .filter((t) => t.length > 0 && t.length <= 35)
-      .sort()
+      .sort((a, b) => a.localeCompare(b))
       .slice(0, 16)
       .map((t) => `${HIDDEN_TYPE_PREFIX}${t}`),
     graphMode,
