@@ -79,8 +79,9 @@ export const ReadOnlyApiKeysPanel: React.FC = () => {
 
       <form onSubmit={(e) => void handleCreate(e)} className="flex flex-wrap items-end gap-2 text-xs">
         <div>
-          <label className="block text-[11px] text-[var(--ink-muted)] mb-1">Key Name</label>
+          <label htmlFor="ro-key-name" className="block text-[11px] text-[var(--ink-muted)] mb-1">Key Name</label>
           <input
+            id="ro-key-name"
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -89,8 +90,9 @@ export const ReadOnlyApiKeysPanel: React.FC = () => {
           />
         </div>
         <div>
-          <label className="block text-[11px] text-[var(--ink-muted)] mb-1">Expires (Days)</label>
+          <label htmlFor="ro-key-expires" className="block text-[11px] text-[var(--ink-muted)] mb-1">Expires (Days)</label>
           <input
+            id="ro-key-expires"
             type="number"
             min={1}
             max={3650}

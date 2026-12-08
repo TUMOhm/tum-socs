@@ -203,6 +203,11 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         public Task<ComplianceAuditSummary> GenerateComplianceAuditAsync(CancellationToken cancellationToken = default) => Task.FromResult(new ComplianceAuditSummary());
     }
 
+    private static readonly string[] MixedCaseReadScopes = ["LOGS:READ", "Radar:Read"];
+    private static readonly string[] CanonicalReadScopes = ["logs:read", "radar:read"];
+    private static readonly string[] InvalidWriteScope = ["admin:write"];
+    private static readonly string[] LogsReadScope = ["logs:read"];
+
     [Fact]
     public async Task TelemetryQueryController_KeyCrud_AndSummary_AndCanonicalScopes_Work()
     {
@@ -221,11 +226,11 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         var created = Assert.IsType<CreatedResult>(controller.CreateReadOnlyKey(new CreateReadOnlyApiKeyRequest
         {
             Name = "External BI",
-            Scopes = new[] { "LOGS:READ", "Radar:Read" },
+            Scopes = MixedCaseReadScopes,
             ExpiresInDays = 30
         }));
         var keyResult = Assert.IsType<CreateReadOnlyApiKeyResponse>(created.Value);
-        Assert.Equal(new[] { "logs:read", "radar:read" }, keyResult.Key.Scopes);
+        Assert.Equal(CanonicalReadScopes, keyResult.Key.Scopes);
 
         var listResult = Assert.IsType<OkObjectResult>(controller.ListReadOnlyKeys());
         var keys = Assert.IsAssignableFrom<IReadOnlyList<ReadOnlyApiKeyDto>>(listResult.Value);
@@ -242,7 +247,7 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         Assert.IsType<BadRequestObjectResult>(controller.CreateReadOnlyKey(new CreateReadOnlyApiKeyRequest
         {
             Name = "BadScope",
-            Scopes = new[] { "admin:write" }
+            Scopes = InvalidWriteScope
         }));
 
         var exportBounded = Assert.IsType<FileContentResult>(await controller.ExportTelemetryJson(
@@ -324,8 +329,8 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
     public async Task BearerTokenAuthenticationHandler_ValidatesApiKeys_AndEnforcesSingleTenant()
     {
         var apiKeys = new ReadOnlyApiKeyService(Options.Create(new SiemServerOptions { StorageDirectory = _tempDir }));
-        var defaultKey = apiKeys.CreateKey(new CreateReadOnlyApiKeyRequest { Name = "Grafana", Scopes = new[] { "logs:read" }, ExpiresInDays = 30 }, "admin", TenantIds.Default);
-        var tenantKey = apiKeys.CreateKey(new CreateReadOnlyApiKeyRequest { Name = "TenantB", Scopes = new[] { "logs:read" }, ExpiresInDays = 30 }, "admin", "tenant-b");
+        var defaultKey = apiKeys.CreateKey(new CreateReadOnlyApiKeyRequest { Name = "Grafana", Scopes = LogsReadScope, ExpiresInDays = 30 }, "admin", TenantIds.Default);
+        var tenantKey = apiKeys.CreateKey(new CreateReadOnlyApiKeyRequest { Name = "TenantB", Scopes = LogsReadScope, ExpiresInDays = 30 }, "admin", "tenant-b");
 
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Siem:Tenancy:Enabled"] = "false" })
@@ -352,7 +357,7 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
 
         // Authorization: Bearer tum_ro_* with non-default tenant fails when tenancy is disabled
         var ctx2 = new DefaultHttpContext();
-        ctx2.Request.Headers["Authorization"] = $"Bearer {tenantKey.PlaintextKey}";
+        ctx2.Request.Headers.Authorization = $"Bearer {tenantKey.PlaintextKey}";
         var h2 = CreateHandler();
         await h2.InitializeAsync(new AuthenticationScheme("Bearer", null, typeof(BearerTokenAuthenticationHandler)), ctx2);
         var res2 = await h2.AuthenticateAsync();

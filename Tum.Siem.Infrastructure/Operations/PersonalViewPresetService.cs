@@ -27,11 +27,11 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
     private const string FileName = "personal_view_presets.json";
     private const int MaxPresetsPerUser = 25;
 
-    private static readonly IReadOnlySet<string> AllowedViewTypes =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "explorer", "attack-graph" };
+    private static readonly HashSet<string> AllowedViewTypes =
+        new(StringComparer.OrdinalIgnoreCase) { "explorer", "attack-graph" };
 
-    private static readonly IReadOnlySet<string> AllowedGraphModes =
-        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "kill-chain", "radial", "threat-map" };
+    private static readonly HashSet<string> AllowedGraphModes =
+        new(StringComparer.OrdinalIgnoreCase) { "kill-chain", "radial", "threat-map" };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
