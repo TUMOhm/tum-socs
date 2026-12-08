@@ -229,7 +229,9 @@ public sealed class AgentFleetService : IAgentFleetService
             HeartbeatEndpoint = heartbeatPath,
             CurlCommand = curlCommand,
             PowerShellCommand = powerShellCommand,
-            LinuxInstallCommand = $"curl -fsSL --proto '=https' --tlsv1.2 \"{linuxInstallUrl}\" | sudo bash",
+            // --preserve-env: sudo drops the caller's environment, so an operator's exported binary override would
+            // otherwise never reach the installer (and a release-manifest default would silently win).
+            LinuxInstallCommand = $"curl -fsSL --proto '=https' --tlsv1.2 \"{linuxInstallUrl}\" | sudo --preserve-env=TUM_AGENT_BINARY_URL,TUM_AGENT_SHA256 bash",
             WindowsInstallCommand = $"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm \"{windowsInstallUrl}\" | iex",
             BootstrapExpiresAtUtc = bootstrapExpiresAt
         };
@@ -722,6 +724,7 @@ public sealed class AgentFleetService : IAgentFleetService
             BIN_PATH='/usr/local/bin/Tum.Siem.Agent'
             SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
 
+            BINARY_REPLACED=0
             {{manifestDefault}}if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
               if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
                 echo "ERROR: TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set." >&2
@@ -732,6 +735,7 @@ public sealed class AgentFleetService : IAgentFleetService
               echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
               install -m 0755 "${TMP_BIN}" "${BIN_PATH}"
               rm -f "${TMP_BIN}"
+              BINARY_REPLACED=1
             fi
 
             install -d -m 0750 "${CONFIG_DIR}"
@@ -758,9 +762,14 @@ public sealed class AgentFleetService : IAgentFleetService
             WantedBy=multi-user.target
             EOF
               systemctl daemon-reload
-              systemctl enable tum-siem-agent
-              # restart, not "enable --now": an already-running service must pick up a replaced binary and config.
-              systemctl restart tum-siem-agent
+              if [[ "${BINARY_REPLACED}" == 1 ]]; then
+                # A new binary was installed: restart so an already-running service picks it up.
+                systemctl enable tum-siem-agent
+                systemctl restart tum-siem-agent
+              else
+                # No download: leave a running agent alone, as before.
+                systemctl enable --now tum-siem-agent
+              fi
             fi
 
             if [[ -x "${BIN_PATH}" ]]; then

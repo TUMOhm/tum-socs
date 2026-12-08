@@ -173,6 +173,6 @@ public sealed class AgentReleaseManifest
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
         // Bytes, then UTF-8: the manifest is JSON (UTF-8 by definition), so the server's declared charset is not trusted.
         byte[] body = http.GetByteArrayAsync(url).GetAwaiter().GetResult();
-        return System.Text.Encoding.UTF8.GetString(body);
+        return System.Text.Encoding.UTF8.GetString(body).TrimStart('﻿'); // JsonDocument rejects a leading BOM
     }
 }

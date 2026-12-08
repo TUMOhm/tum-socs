@@ -54,7 +54,8 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
             "https://siem.example.org");
 
         Assert.StartsWith("curl -fsSL --proto '=https' --tlsv1.2 \"https://siem.example.org/api/agents/install.sh?token=", res.LinuxInstallCommand);
-        Assert.EndsWith("| sudo bash", res.LinuxInstallCommand);
+        // The operator's exported binary override must survive sudo.
+        Assert.EndsWith("| sudo --preserve-env=TUM_AGENT_BINARY_URL,TUM_AGENT_SHA256 bash", res.LinuxInstallCommand);
         Assert.Contains("irm \"https://siem.example.org/api/agents/install.ps1?token=", res.WindowsInstallCommand);
         Assert.EndsWith("| iex", res.WindowsInstallCommand);
         Assert.Equal(clock.GetUtcNow().AddMinutes(15), res.BootstrapExpiresAtUtc);
@@ -88,8 +89,10 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.DoesNotContain("\r\n", bashScript);
         Assert.Contains("chmod 0600", bashScript);
         Assert.Contains("sha256sum -c", bashScript);
-        Assert.Contains("systemctl enable tum-siem-agent", bashScript);
-        Assert.Contains("systemctl restart tum-siem-agent", bashScript); // a running service must pick up a new binary
+        // Restart only after a binary was actually replaced; otherwise leave a running agent alone ("enable --now").
+        Assert.Contains("BINARY_REPLACED=1", bashScript);
+        Assert.Contains("systemctl restart tum-siem-agent", bashScript);
+        Assert.Contains("systemctl enable --now tum-siem-agent", bashScript);
         Assert.Contains("--once", bashScript);
         Assert.Contains(linuxEnroll.Agent.AgentId, bashScript);
         Assert.Contains(linuxEnroll.EnrollmentToken, bashScript);
