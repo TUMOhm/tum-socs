@@ -51,6 +51,12 @@ public sealed class AgentOptions
     ];
     public bool EnableJournald { get; set; } = true;
     public List<string> JournaldUnits { get; set; } = new();
+
+    /// <summary>
+    /// journalctl <c>-p</c> filter: a level (0-7 or emerg, alert, crit, err, warning, notice, info, debug) or a
+    /// range such as <c>err..warning</c>. Unset means every priority.
+    /// </summary>
+    public string? JournaldPriority { get; set; }
     public string? CursorStateDirectory { get; set; }
     public int HttpTimeoutSeconds { get; set; } = DefaultHttpTimeoutSeconds;
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
@@ -176,6 +182,12 @@ public sealed class AgentOptions
         if (!string.IsNullOrWhiteSpace(journaldUnits))
         {
             options.JournaldUnits = SplitCommaOrSemicolonList(journaldUnits, StringComparer.Ordinal);
+        }
+
+        string? journaldPriority = Environment.GetEnvironmentVariable("TUM_JOURNALD_PRIORITY");
+        if (!string.IsNullOrWhiteSpace(journaldPriority))
+        {
+            options.JournaldPriority = journaldPriority.Trim();
         }
 
         string? cursorDir = Environment.GetEnvironmentVariable("TUM_CURSOR_STATE_DIR");

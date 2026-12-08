@@ -67,7 +67,7 @@ internal static class AiEgressRedactor
         }
         catch (RegexMatchTimeoutException)
         {
-            // The timeout is wall-clock, so a GC pause or a busy CPU can push an ordinary field past it (TS-214).
+            // The timeout is wall-clock, so a GC pause or a busy CPU can push an ordinary field past it.
             // Retry once, as TumPiiSanitizer does; input that really backtracks times out again and is withheld.
             try
             {

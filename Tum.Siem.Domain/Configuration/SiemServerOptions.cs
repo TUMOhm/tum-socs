@@ -60,4 +60,7 @@ public sealed class SiemServerOptions
 
     /// <summary>Maximum number of log entries accepted per <c>POST /api/logs/ingest/batch</c> request (1..5000, default 500).</summary>
     public int MaxIngestBatchSize { get; set; } = 500;
+
+    /// <summary>Optional external HTTPS origin (e.g. when behind a TLS-terminating reverse proxy) used for agent enrollment URLs.</summary>
+    public string? PublicBaseUrl { get; set; }
 }

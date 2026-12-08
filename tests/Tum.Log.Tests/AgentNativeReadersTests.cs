@@ -13,6 +13,177 @@ namespace Tum.Log.Tests;
 
 public class AgentNativeReadersTests
 {
+    private static string JournalLine(string cursor, string message, string unit = "sshd.service", string priority = "4") =>
+        $$"""{"__CURSOR":"{{cursor}}","__REALTIME_TIMESTAMP":"1796644800000000","_SYSTEMD_UNIT":"{{unit}}","PRIORITY":"{{priority}}","MESSAGE":"{{message}}"}""";
+
+    [Theory]
+    [InlineData("warning", true)]
+    [InlineData("3", true)]
+    [InlineData("err..warning", true)]
+    [InlineData("0..4", true)]
+    [InlineData("WARNING", true)]
+    [InlineData("8", false)]
+    [InlineData("warn", false)]
+    [InlineData("err..", false)]
+    [InlineData("err; rm -rf /", false)]
+    [InlineData("", false)]
+    public void JournaldPriority_AcceptsOnlyJournalctlLevelsAndRanges(string priority, bool valid)
+    {
+        Assert.Equal(valid, SystemdJournaldReader.IsValidPriority(priority));
+
+        var args = SystemdJournaldReader.BuildJournalctlArgs(10, null, ["sshd.service"], priority);
+        if (valid)
+        {
+            int p = args.ToList().IndexOf("-p");
+            Assert.True(p >= 0, "valid priority must be passed to journalctl");
+            Assert.Equal(priority.ToLowerInvariant(), args[p + 1]);
+        }
+        else
+        {
+            Assert.DoesNotContain("-p", args);
+        }
+    }
+
+    [Fact]
+    public void JournaldReader_RejectsAnInvalidPriorityAtStartup()
+    {
+        Assert.Throws<ArgumentException>(() => new SystemdJournaldReader(priority: "verbose"));
+    }
+
+    [Fact]
+    public void AgentOptions_ReadsJournaldPriorityFromEnvironment()
+    {
+        string? orig = Environment.GetEnvironmentVariable("TUM_JOURNALD_PRIORITY");
+        try
+        {
+            Environment.SetEnvironmentVariable("TUM_JOURNALD_PRIORITY", " err..warning ");
+            var opts = AgentOptions.Load(null);
+            Assert.Equal("err..warning", opts.JournaldPriority);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TUM_JOURNALD_PRIORITY", orig);
+        }
+    }
+
+    [Fact]
+    public void JournaldReader_RecoversFromAStaleCursorAfterRestart()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "jnl_stale_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // First run: read two entries and commit, which persists the cursor to disk.
+            var first = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, _, _) =>
+                ([JournalLine("c1", "one"), JournalLine("c2", "two")], 0));
+            Assert.Equal(2, first.PollNewEvents().Count);
+            first.CommitCheckpoints();
+
+            // Restart: the reader loads c2 from disk, journalctl rejects it (journal rotated), and the reader falls
+            // back to the tail instead of returning nothing forever.
+            var calls = new List<string?>();
+            var restarted = new SystemdJournaldReader(cursorDirectory: dir, runJournalctl: (_, cursor, _) =>
+            {
+                calls.Add(cursor);
+                return cursor is null ? ([JournalLine("c9", "after rotation")], 0) : ([], 1);
+            });
+            Assert.Equal("c2", restarted.CommittedCursor);
+
+            var events = restarted.PollNewEvents();
+
+            Assert.Equal(["c2", null], calls);
+            Assert.Single(events);
+            Assert.Contains("after rotation", events[0].Message);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void JournaldReader_SeedsItsStartPositionWithoutUnitOrPriorityFilters()
+    {
+        var calls = new List<(string? Cursor, bool Filtered)>();
+        var reader = new SystemdJournaldReader(units: ["sshd.service"], priority: "err", runJournalctl: (_, cursor, filtered) =>
+        {
+            calls.Add((cursor, filtered));
+            // Only an info-level cron entry exists yet: under -u sshd.service -p err journalctl would return nothing.
+            return filtered ? ([], 0) : ([JournalLine("c5", "routine", unit: "cron.service", priority: "6")], 0);
+        });
+
+        reader.SeedAtEnd();
+        reader.PollNewEvents();
+
+        Assert.Equal("c5", reader.CommittedCursor);
+        Assert.Equal([((string?)null, false), ("c5", true)], calls);
+    }
+
+    [Fact]
+    public void JournaldReader_RereadsABatchTheServerDidNotAccept()
+    {
+        var calls = new List<string?>();
+        var reader = new SystemdJournaldReader(runJournalctl: (_, cursor, _) =>
+        {
+            calls.Add(cursor);
+            return cursor switch
+            {
+                null => ([JournalLine("c1", "one"), JournalLine("c2", "two")], 0),
+                "c2" => ([JournalLine("c2", "two"), JournalLine("c3", "three")], 0),
+                _ => ([], 0),
+            };
+        });
+
+        Assert.Equal(2, reader.PollNewEvents().Count);
+        reader.ResetPendingCheckpoints(); // send failed: the next poll must start from the last committed cursor
+        Assert.Equal(2, reader.PollNewEvents().Count);
+        reader.CommitCheckpoints();
+        var next = reader.PollNewEvents(); // starts at c2, which journalctl repeats inclusively and the reader skips
+
+        Assert.Equal([null, null, "c2"], calls);
+        Assert.Single(next);
+        Assert.Contains("three", next[0].Message);
+    }
+
+    [Fact]
+    public void NativeReaderEvents_PassThroughTheDecoderPipelineAndPiiSanitizer()
+    {
+        const string sysmonXml = """
+            <Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+              <System>
+                <Provider Name="Microsoft-Windows-Sysmon" />
+                <EventID>3</EventID>
+                <Level>4</Level>
+                <TimeCreated SystemTime="2026-12-07T12:00:00.0000000Z" />
+                <EventRecordID>77</EventRecordID>
+                <Channel>Microsoft-Windows-Sysmon/Operational</Channel>
+                <Computer>WIN-DC01</Computer>
+              </System>
+              <EventData>
+                <Data Name="User">alice.wong@contoso.example</Data>
+                <Data Name="DestinationIp">203.0.113.9</Data>
+              </EventData>
+            </Event>
+            """;
+        (var winEvent, _) = WindowsEventLogReader.ParseEventXml(sysmonXml, "Microsoft-Windows-Sysmon/Operational");
+        (var jnlEvent, _) = SystemdJournaldReader.ParseJournalJsonLine(
+            JournalLine("c1", "Accepted publickey for bob from 198.51.100.7 contact bob.lee@contoso.example"));
+
+        var pipeline = Tum.Log.Infrastructure.Decoders.LogDecoderPipeline.CreateDefault();
+        var sanitizer = new Tum.Trust.Security.Infrastructure.Logging.TumPiiSanitizer();
+        foreach (var dto in new[] { winEvent!, jnlEvent! })
+        {
+            var entry = pipeline.DecodeToEntry(dto.Message, dto.SourcePath);
+            Assert.NotNull(entry);
+
+            // The sanitizer keeps the email domain and masks the mailbox name (a***g@contoso.example).
+            string masked = sanitizer.SanitizeText(dto.Message).SanitizedText;
+            Assert.DoesNotContain("alice.wong@", masked, StringComparison.Ordinal);
+            Assert.DoesNotContain("bob.lee@", masked, StringComparison.Ordinal);
+            Assert.Contains("***", masked, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public void ParseEventXml_ParsesSysmonProcessCreateWithDeterministicEventId()
     {

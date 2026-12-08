@@ -190,6 +190,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (!string.IsNullOrEmpty(entry.PayloadSanitized))
                 {
                     var (sanitized, detections) = _piiSanitizer.SanitizeText(entry.PayloadSanitized);
+                    if (_options.MaskSecretsAndPasswords)
+                    {
+                        sanitized = RedactSensitiveKvInPayload(sanitized, out int kvRedacted);
+                        if (kvRedacted > 0)
+                        {
+                            entry.PiiRedactedCount += kvRedacted;
+                            inboundPiiFound = true;
+                        }
+                    }
+
                     entry.PayloadSanitized = sanitized;
                     entry.PiiRedactedCount += detections.Count;
                     entry.RedactedDetails.AddRange(detections);
@@ -235,6 +245,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     List<(string Key, string Value)>? sanitizedUpdates = null;
                     foreach (var kvp in entry.Attributes)
                     {
+                        if (_options.MaskSecretsAndPasswords && IsSensitiveAttributeKey(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
+                        {
+                            sanitizedUpdates ??= new List<(string Key, string Value)>();
+                            sanitizedUpdates.Add((kvp.Key, "[REDACTED]"));
+                            entry.PiiRedactedCount++;
+                            inboundPiiFound = true;
+                            continue;
+                        }
+
                         var (sanitizedValue, attributeDetections) = _piiSanitizer.SanitizeText(kvp.Value);
                         if (attributeDetections.Count > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
                         {
@@ -392,6 +411,37 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
             return filtered.AsReadOnly();
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]*)[^\s\t;|]+",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
+            TimeSpan.FromMilliseconds(200));
+
+        private static string RedactSensitiveKvInPayload(string text, out int count)
+        {
+            int hits = 0;
+            string result = SensitivePayloadKvRegex.Replace(text, _ =>
+            {
+                hits++;
+                return "[REDACTED]";
+            });
+            count = hits;
+            return result;
+        }
+
+        private static bool IsSensitiveAttributeKey(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return false;
+            }
+
+            int lastDot = key.LastIndexOf('.');
+            string leaf = (lastDot >= 0 ? key.Substring(lastDot + 1) : key).Trim().ToLowerInvariant();
+            return leaf is "password" or "passwd" or "secret" or "apikey" or "api_key"
+                or "token" or "access_token" or "refresh_token" or "private_key"
+                or "privatekey" or "client_secret" or "authorization";
         }
     }
 }
