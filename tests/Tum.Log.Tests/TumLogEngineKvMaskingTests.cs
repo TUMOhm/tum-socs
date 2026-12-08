@@ -70,6 +70,35 @@ public sealed class TumLogEngineKvMaskingTests
         Assert.Contains("next=1", entry.PayloadSanitized);
     }
 
+    [Theory]
+    [InlineData("user=alice token= YWJjZGVmZ2g== next=1")]
+    [InlineData("user=alice token= YWJjZGVmZ2g= next=1")]
+    public async Task PaddedValueAfterASpace_IsStillMasked(string payload)
+    {
+        TumLogEntry entry = await LogPayloadAsync(payload);
+
+        Assert.DoesNotContain("YWJjZGVmZ2g", entry.PayloadSanitized);
+        Assert.Contains("next=1", entry.PayloadSanitized);
+    }
+
+    [Fact]
+    public async Task DecodedEvidenceFromAnUnmaskedField_IsKept_WhenAnUnrelatedSecretIsMasked()
+    {
+        TumLogEntry entry = await LogPayloadAsync("note=%3Cscript%3Ealert('x')%3C%2Fscript%3E token=abcxyz");
+
+        var xss = Assert.Single(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+        Assert.DoesNotContain("REDACTED", xss.SuspiciousSnippet);
+    }
+
+    [Fact]
+    public async Task DecodedEvidenceFromAMaskedSecret_IsRedacted()
+    {
+        TumLogEntry entry = await LogPayloadAsync("user=alice token=%3Cscript%3Ealert('x')%3C%2Fscript%3E");
+
+        Assert.Contains(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+        Assert.All(entry.SecurityThreats, t => Assert.DoesNotContain("script", t.SuspiciousSnippet));
+    }
+
     [Fact]
     public async Task PathAlert_KeepsItsSnippet_EvenWhenTheSameTextIsInsideAMaskedSecret()
     {
