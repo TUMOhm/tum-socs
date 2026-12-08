@@ -286,7 +286,8 @@ public sealed class ComplianceController : ControllerBase
                         UserId = User?.Identity?.Name ?? "admin",
                         PayloadSanitized = $"The WORM retention shortening from {previousRetention} to {request.WormRetentionDays} days recorded just before was NOT applied: retention changed to {moved} days in the meantime.",
                         TimestampUtc = DateTimeOffset.UtcNow
-                    }, cancellationToken);
+                    }, CancellationToken.None); // the "shortened" record is already sealed: its outcome must be too, even if the client left
+
                 }
 
                 return Conflict(new ProblemDetails
