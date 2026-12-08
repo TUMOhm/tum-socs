@@ -125,6 +125,26 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
     }
 
     [Fact]
+    public void PersonalViewPresetService_FailedSave_LeavesNoUncommittedPresetInMemory()
+    {
+        var opts = Options.Create(new SiemServerOptions { StorageDirectory = _tempDir });
+        var svc = new PersonalViewPresetService(opts);
+        PersonalViewPresetDto saved = svc.SavePreset("alice", TenantIds.Default, new SavePersonalViewPresetRequest { Name = "Original", Query = "a" });
+
+        // Turn the store file into a directory so the atomic rename fails on every OS.
+        string storePath = Path.Combine(_tempDir, "personal_view_presets.json");
+        File.Delete(storePath);
+        Directory.CreateDirectory(storePath);
+
+        Assert.ThrowsAny<Exception>(() => svc.SavePreset("alice", TenantIds.Default, new SavePersonalViewPresetRequest { Name = "New", Query = "b" }));
+        Assert.ThrowsAny<Exception>(() => svc.SavePreset("alice", TenantIds.Default, new SavePersonalViewPresetRequest { PresetId = saved.PresetId, Name = "Edited", Query = "c" }));
+
+        var only = Assert.Single(svc.ListPresets("alice", TenantIds.Default));
+        Assert.Equal("Original", only.Name);
+        Assert.Equal("a", only.Query);
+    }
+
+    [Fact]
     public async Task TelemetryQueryController_QueryAndExportJson_ReturnExpectedPayloads()
     {
         var apiKeys = new ReadOnlyApiKeyService(Options.Create(new SiemServerOptions { StorageDirectory = _tempDir }));
@@ -230,6 +250,7 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         Assert.Equal("application/json; charset=utf-8", exportBounded.ContentType);
 
         Assert.IsType<NoContentResult>(controller.RevokeReadOnlyKey(keyResult.Key.KeyId));
+        Assert.IsType<NoContentResult>(controller.RevokeReadOnlyKey(keyResult.Key.KeyId)); // retry after a lost response
         Assert.IsType<NotFoundResult>(controller.RevokeReadOnlyKey("missing-key"));
     }
 
@@ -326,6 +347,8 @@ public sealed class ReadOnlyTelemetryAndPresetsTests : IDisposable
         var res1 = await h1.AuthenticateAsync();
         Assert.True(res1.Succeeded);
         Assert.Equal("api_key", res1.Principal!.FindFirst(BearerAuthenticationDefaults.AuthSourceClaimType)?.Value);
+        // Audit records the identity name, so it must identify the exact key, not just its (non-unique) name.
+        Assert.Equal($"Grafana [apikey:{defaultKey.Key.KeyId} tenant:{TenantIds.Default}]", res1.Principal.Identity!.Name);
 
         // Authorization: Bearer tum_ro_* with non-default tenant fails when tenancy is disabled
         var ctx2 = new DefaultHttpContext();

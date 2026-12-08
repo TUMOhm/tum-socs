@@ -151,9 +151,15 @@ public sealed class ReadOnlyApiKeyService : IReadOnlyApiKeyService
                 string.Equals(r.KeyId, keyId.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 (normalizedTenant == null || string.Equals(TenantIds.Normalize(r.TenantId), normalizedTenant, StringComparison.OrdinalIgnoreCase)));
 
-            if (match == null || match.Revoked)
+            if (match == null)
             {
                 return false;
+            }
+
+            if (match.Revoked)
+            {
+                // Idempotent: a retry after a revoke whose response was lost must not report "not found".
+                return true;
             }
 
             bool previousRevoked = match.Revoked;

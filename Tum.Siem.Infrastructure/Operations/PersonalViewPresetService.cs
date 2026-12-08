@@ -128,6 +128,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
                     string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase))
                 : null;
 
+            bool addedNew = existing == null;
             if (existing == null)
             {
                 int userCount = _records.Count(r =>
@@ -147,6 +148,10 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
                 _records.Add(existing);
             }
 
+            // Keep the previous values so a failed save leaves memory matching the file (as DeletePreset does).
+            var (oldName, oldViewType, oldQuery, oldTimeRange, oldColumns, oldGraphMode, oldUpdatedAt) =
+                (existing.Name, existing.ViewType, existing.Query, existing.TimeRange, existing.Columns, existing.GraphMode, existing.UpdatedAtUtc);
+
             existing.Name = name;
             existing.ViewType = viewType;
             existing.Query = string.IsNullOrWhiteSpace(request.Query) ? "*" : request.Query.Trim();
@@ -155,7 +160,25 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
             existing.GraphMode = graphMode;
             existing.UpdatedAtUtc = now;
 
-            SaveAtomicNoLock();
+            try
+            {
+                SaveAtomicNoLock();
+            }
+            catch
+            {
+                if (addedNew)
+                {
+                    _records.Remove(existing);
+                }
+                else
+                {
+                    (existing.Name, existing.ViewType, existing.Query, existing.TimeRange, existing.Columns, existing.GraphMode, existing.UpdatedAtUtc) =
+                        (oldName, oldViewType, oldQuery, oldTimeRange, oldColumns, oldGraphMode, oldUpdatedAt);
+                }
+
+                throw;
+            }
+
             return ToDto(existing);
         }
     }
