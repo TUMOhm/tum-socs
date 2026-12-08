@@ -315,6 +315,24 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         }
                     }
 
+                    // Inspection saw secret values the stored payload masks: never let a snippet carry one into the ledger.
+                    if (!string.Equals(payloadForInspection, entry.PayloadSanitized, StringComparison.Ordinal) &&
+                        !string.IsNullOrEmpty(payloadForInspection))
+                    {
+                        foreach (var threat in threats)
+                        {
+                            string probe = threat.SuspiciousSnippet.EndsWith("...", StringComparison.Ordinal)
+                                ? threat.SuspiciousSnippet[..^3]
+                                : threat.SuspiciousSnippet;
+                            if (probe.Length > 0 &&
+                                payloadForInspection.Contains(probe, StringComparison.Ordinal) &&
+                                entry.PayloadSanitized?.Contains(probe, StringComparison.Ordinal) != true)
+                            {
+                                threat.SuspiciousSnippet = "[REDACTED: matched inside a masked secret value]";
+                            }
+                        }
+                    }
+
                     threatFound = true;
                     entry.SecurityThreats.AddRange(threats);
                     entry.Category = LogCategory.SecurityThreat;
@@ -418,7 +436,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
-            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=)[^\s\t;|]+",
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]*)(?![\w.\-]+=)[^\s\t;|]+",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
             TimeSpan.FromMilliseconds(200));
 

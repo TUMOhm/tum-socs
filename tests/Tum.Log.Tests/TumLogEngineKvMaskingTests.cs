@@ -39,5 +39,25 @@ public sealed class TumLogEngineKvMaskingTests
 
         Assert.DoesNotContain("<script>", entry.PayloadSanitized);   // stored copy is masked
         Assert.Contains(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+        // The alert is stored too: its evidence snippet must not carry the masked secret value.
+        Assert.All(entry.SecurityThreats, t => Assert.DoesNotContain("<script>", t.SuspiciousSnippet));
+    }
+
+    [Fact]
+    public async Task SecretValueAfterASpace_IsStillMasked()
+    {
+        TumLogEntry entry = await LogPayloadAsync("user=alice password= hunter2two next=1");
+
+        Assert.DoesNotContain("hunter2two", entry.PayloadSanitized);
+        Assert.Contains("next=1", entry.PayloadSanitized);
+    }
+
+    [Fact]
+    public async Task ThreatInThePathOrAnUnmaskedField_KeepsItsSnippet()
+    {
+        TumLogEntry entry = await LogPayloadAsync("user=alice note=<script>alert('x')</script> token=abc123");
+
+        var xss = Assert.Single(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+        Assert.Contains("<script>", xss.SuspiciousSnippet);
     }
 }
