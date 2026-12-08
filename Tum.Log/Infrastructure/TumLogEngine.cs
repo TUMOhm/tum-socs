@@ -300,10 +300,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 // The engine builds its own list and copies alerts: the detector's results are not ours to mutate.
                 List<SecurityThreatAlert> threats;
-                List<string> maskedValues = string.IsNullOrEmpty(payloadForInspection)
-                    ? new List<string>()
-                    : MaskedKvValues(payloadForInspection, entry.PayloadSanitized);
-                if (maskedValues.Count == 0)
+                bool bodyWasMasked = !string.IsNullOrEmpty(payloadForInspection) &&
+                                     !string.Equals(payloadForInspection, entry.PayloadSanitized, StringComparison.Ordinal);
+                if (!bodyWasMasked)
                 {
                     // Nothing was masked: one call with the whole request, as custom detectors may correlate the parts.
                     threats = new List<SecurityThreatAlert>(
@@ -311,25 +310,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
                 else
                 {
-                    // Path/query and body are inspected separately so only body evidence is checked against the mask.
+                    // Detection uses the pre-mask body, so an attack inside a secret value still raises an alert. Its
+                    // evidence, though, comes only from the stored (masked) body: whatever the detector decodes or
+                    // truncates, a snippet taken from text that no longer holds the secret cannot leak it. If the
+                    // stored body no longer shows that rule, the alert says why its evidence is withheld.
                     threats = new List<SecurityThreatAlert>(
                         _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp));
-                    List<SecurityThreatAlert>? storedBodyAlerts = null; // lazily: safe evidence from the masked copy
+                    List<SecurityThreatAlert> storedBodyAlerts = InspectStoredBodyForEvidence(entry);
                     foreach (var alert in _threatDetector.InspectRequest(null, entry.HttpMethod, null, payloadForInspection, entry.ClientIp))
                     {
-                        string snippet = alert.SuspiciousSnippet;
-                        if (OverlapsAny(snippet, maskedValues))
-                        {
-                            // The first match sat inside a secret. If the stored copy still shows this rule elsewhere,
-                            // keep that safe example; otherwise say why the evidence is withheld.
-                            storedBodyAlerts ??= InspectStoredBodyForEvidence(entry);
-                            // Same rule (pattern), not just the same threat type: evidence must match the alert it backs.
-                            snippet = storedBodyAlerts.FirstOrDefault(s =>
-                                    s.ThreatType == alert.ThreatType &&
-                                    string.Equals(s.MatchedPattern, alert.MatchedPattern, StringComparison.Ordinal) &&
-                                    !OverlapsAny(s.SuspiciousSnippet, maskedValues))?.SuspiciousSnippet
-                                ?? "[REDACTED: matched inside a masked secret value]";
-                        }
+                        string snippet = storedBodyAlerts.FirstOrDefault(s =>
+                                s.ThreatType == alert.ThreatType &&
+                                string.Equals(s.MatchedPattern, alert.MatchedPattern, StringComparison.Ordinal))?.SuspiciousSnippet
+                            ?? "[REDACTED: matched inside a masked secret value]";
 
                         threats.Add(new SecurityThreatAlert
                         {
@@ -495,57 +488,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _logger.LogWarning(ex, "Evidence rescan of the masked payload failed; keeping the redaction notice.");
                 return new List<SecurityThreatAlert>();
             }
-        }
-
-        // The secret values the key-value mask removed (none if the stored payload is the inspected one), with their
-        // URL-decoded forms, since the detector also matches decoded text.
-        private static List<string> MaskedKvValues(string inspected, string? stored)
-        {
-            var values = new List<string>();
-            if (string.Equals(inspected, stored, StringComparison.Ordinal))
-            {
-                return values;
-            }
-
-            try
-            {
-                foreach (System.Text.RegularExpressions.Match m in SensitivePayloadKvRegex.Matches(inspected))
-                {
-                    values.Add(m.Value);
-                    string decoded = Uri.UnescapeDataString(m.Value.Replace('+', ' '));
-                    if (!string.Equals(decoded, m.Value, StringComparison.Ordinal))
-                    {
-                        values.Add(decoded);
-                    }
-                }
-            }
-            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
-            {
-                values.Add(inspected); // cannot tell which part was masked: treat all body evidence as masked
-            }
-
-            return values;
-        }
-
-        // A snippet (possibly truncated with "...") that lies inside a masked value, or contains one, is masked evidence.
-        private static bool OverlapsAny(string snippet, List<string> maskedValues)
-        {
-            string probe = snippet.EndsWith("...", StringComparison.Ordinal) ? snippet[..^3] : snippet;
-            if (probe.Length == 0)
-            {
-                return false;
-            }
-
-            foreach (string value in maskedValues)
-            {
-                if (value.Contains(probe, StringComparison.Ordinal) ||
-                    (value.Length >= 4 && probe.Contains(value, StringComparison.Ordinal)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private static bool IsSensitiveAttributeKey(string key)

@@ -169,6 +169,16 @@ public sealed class TumLogEngineKvMaskingTests
     }
 
     [Fact]
+    public async Task DoublyEncodedSecret_NeverReachesTheEvidence()
+    {
+        // The detector decodes twice; the secret must not surface through that normalization either.
+        TumLogEntry entry = await LogPayloadAsync("user=alice token=%253Cscript%253Ealert('topsecret')%253C%252Fscript%253E");
+
+        Assert.DoesNotContain("topsecret", entry.PayloadSanitized);
+        Assert.All(entry.SecurityThreats, t => Assert.DoesNotContain("topsecret", t.SuspiciousSnippet));
+    }
+
+    [Fact]
     public async Task DecodedEvidenceFromAMaskedSecret_IsRedacted()
     {
         TumLogEntry entry = await LogPayloadAsync("user=alice token=%3Cscript%3Ealert('x')%3C%2Fscript%3E");
