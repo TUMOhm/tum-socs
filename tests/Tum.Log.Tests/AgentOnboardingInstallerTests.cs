@@ -92,6 +92,9 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("--once", bashScript);
         Assert.Contains(linuxEnroll.Agent.AgentId, bashScript);
         Assert.Contains(linuxEnroll.EnrollmentToken, bashScript);
+        // A failed install must not post a heartbeat (that would show the agent as Active); it only probes /health.
+        Assert.DoesNotContain("-X POST", bashScript);
+        Assert.Contains("${SERVER_URL}/health", bashScript);
 
         // Single-use: second redemption must fail closed
         Assert.Null(svc.RedeemInstallScript(linuxToken, "linux", "https://siem.example.org"));
@@ -121,6 +124,8 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("--once", psScript);
         Assert.Contains(winEnroll.Agent.AgentId, psScript);
         Assert.Contains(winEnroll.EnrollmentToken, psScript);
+        Assert.DoesNotContain("-Method Post", psScript);
+        Assert.Contains("$ServerUrl/health", psScript);
 
         Assert.Null(svc.RedeemInstallScript(winToken, "windows", "https://siem.example.org"));
 
