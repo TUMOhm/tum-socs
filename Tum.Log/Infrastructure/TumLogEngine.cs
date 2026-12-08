@@ -185,11 +185,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // 3. Auto Inbound PII Sanitization (Payload, RequestPath query/segments, and UserId)
             bool inboundPiiFound = false;
+            // Threat inspection must see secret values the key-value mask hides from storage (an attack can sit inside
+            // token=...). It gets the PII-sanitized payload from before that mask, as before the mask existed.
+            string? payloadForInspection = entry.PayloadSanitized;
             if (_options.EnableAutoPiiMasking)
             {
                 if (!string.IsNullOrEmpty(entry.PayloadSanitized))
                 {
                     var (sanitized, detections) = _piiSanitizer.SanitizeText(entry.PayloadSanitized);
+                    payloadForInspection = sanitized;
                     if (_options.MaskSecretsAndPasswords)
                     {
                         sanitized = RedactSensitiveKvInPayload(sanitized, out int kvRedacted);
@@ -294,12 +298,51 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
-                var threats = _threatDetector.InspectRequest(
-                    reqPath,
-                    entry.HttpMethod,
-                    reqQuery,
-                    entry.PayloadSanitized,
-                    entry.ClientIp);
+                // The engine builds its own list and copies alerts: the detector's results are not ours to mutate.
+                List<SecurityThreatAlert> threats;
+                List<string> maskedValues = string.IsNullOrEmpty(payloadForInspection)
+                    ? new List<string>()
+                    : MaskedKvValues(payloadForInspection, entry.PayloadSanitized);
+                if (maskedValues.Count == 0)
+                {
+                    // Nothing was masked: one call with the whole request, as custom detectors may correlate the parts.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, payloadForInspection, entry.ClientIp));
+                }
+                else
+                {
+                    // Path/query and body are inspected separately so only body evidence is checked against the mask.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp));
+                    List<SecurityThreatAlert>? storedBodyAlerts = null; // lazily: safe evidence from the masked copy
+                    foreach (var alert in _threatDetector.InspectRequest(null, entry.HttpMethod, null, payloadForInspection, entry.ClientIp))
+                    {
+                        string snippet = alert.SuspiciousSnippet;
+                        if (OverlapsAny(snippet, maskedValues))
+                        {
+                            // The first match sat inside a secret. If the stored copy still shows this rule elsewhere,
+                            // keep that safe example; otherwise say why the evidence is withheld.
+                            storedBodyAlerts ??= InspectStoredBodyForEvidence(entry);
+                            // Same rule (pattern), not just the same threat type: evidence must match the alert it backs.
+                            snippet = storedBodyAlerts.FirstOrDefault(s =>
+                                    s.ThreatType == alert.ThreatType &&
+                                    string.Equals(s.MatchedPattern, alert.MatchedPattern, StringComparison.Ordinal) &&
+                                    !OverlapsAny(s.SuspiciousSnippet, maskedValues))?.SuspiciousSnippet
+                                ?? "[REDACTED: matched inside a masked secret value]";
+                        }
+
+                        threats.Add(new SecurityThreatAlert
+                        {
+                            ThreatType = alert.ThreatType,
+                            Severity = alert.Severity,
+                            MatchedPattern = alert.MatchedPattern,
+                            SuspiciousSnippet = snippet,
+                            MitigationAction = alert.MitigationAction,
+                            SourceIp = alert.SourceIp,
+                            TimestampUtc = alert.TimestampUtc
+                        });
+                    }
+                }
 
                 if (threats.Count > 0)
                 {
@@ -414,7 +457,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
-            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]*)[^\s\t;|]+",
+            // Value right after "=" (it may itself contain "=", e.g. base64), or after spaces unless the next token is
+            // another key=value field (a name, "=", then a value character; "YWJjZA==" or "YWJjZA= " is padding, not a field).
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=)[^\s\t;|]+" +
+            @"|(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]+)(?![\w.\-]+=[^\s=])[^\s\t;|]+",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
             TimeSpan.FromMilliseconds(200));
 
@@ -428,6 +474,78 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             });
             count = hits;
             return result;
+        }
+
+        // Evidence-only rescan of the stored (masked) body. The alert is already recorded, so a failing detector here must
+        // not cost the whole entry: no replacement evidence is the safe fallback.
+        private List<SecurityThreatAlert> InspectStoredBodyForEvidence(TumLogEntry entry)
+        {
+            if (string.IsNullOrEmpty(entry.PayloadSanitized))
+            {
+                return new List<SecurityThreatAlert>();
+            }
+
+            try
+            {
+                return _threatDetector.InspectRequest(null, entry.HttpMethod, null, entry.PayloadSanitized, entry.ClientIp)
+                       ?? new List<SecurityThreatAlert>();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Evidence rescan of the masked payload failed; keeping the redaction notice.");
+                return new List<SecurityThreatAlert>();
+            }
+        }
+
+        // The secret values the key-value mask removed (none if the stored payload is the inspected one), with their
+        // URL-decoded forms, since the detector also matches decoded text.
+        private static List<string> MaskedKvValues(string inspected, string? stored)
+        {
+            var values = new List<string>();
+            if (string.Equals(inspected, stored, StringComparison.Ordinal))
+            {
+                return values;
+            }
+
+            try
+            {
+                foreach (System.Text.RegularExpressions.Match m in SensitivePayloadKvRegex.Matches(inspected))
+                {
+                    values.Add(m.Value);
+                    string decoded = Uri.UnescapeDataString(m.Value.Replace('+', ' '));
+                    if (!string.Equals(decoded, m.Value, StringComparison.Ordinal))
+                    {
+                        values.Add(decoded);
+                    }
+                }
+            }
+            catch (System.Text.RegularExpressions.RegexMatchTimeoutException)
+            {
+                values.Add(inspected); // cannot tell which part was masked: treat all body evidence as masked
+            }
+
+            return values;
+        }
+
+        // A snippet (possibly truncated with "...") that lies inside a masked value, or contains one, is masked evidence.
+        private static bool OverlapsAny(string snippet, List<string> maskedValues)
+        {
+            string probe = snippet.EndsWith("...", StringComparison.Ordinal) ? snippet[..^3] : snippet;
+            if (probe.Length == 0)
+            {
+                return false;
+            }
+
+            foreach (string value in maskedValues)
+            {
+                if (value.Contains(probe, StringComparison.Ordinal) ||
+                    (value.Length >= 4 && probe.Contains(value, StringComparison.Ordinal)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsSensitiveAttributeKey(string key)
