@@ -102,7 +102,9 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
             var roClaims = new List<Claim>
             {
                 new(ClaimTypes.NameIdentifier, $"apikey:{apiPrincipal.KeyId}"),
-                new(ClaimTypes.Name, apiPrincipal.Name),
+                // The operator-chosen name is not unique: add the key id and tenant so audit records and actor logs
+                // point at the exact credential to revoke.
+                new(ClaimTypes.Name, $"{apiPrincipal.Name} [apikey:{apiPrincipal.KeyId} tenant:{apiPrincipal.TenantId}]"),
                 new(ClaimTypes.Role, "ReadOnlyApiKey"),
                 new(BearerAuthenticationDefaults.AuthSourceClaimType, "api_key"),
                 new(BearerAuthenticationDefaults.TenantClaimType, apiPrincipal.TenantId)
