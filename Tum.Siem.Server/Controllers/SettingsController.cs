@@ -369,8 +369,8 @@ public sealed class SettingsController : ControllerBase
                     });
                 }
 
-                if (resolvedRetention < previousRetention &&
-                    RetentionPolicyGate.StaleShorteningConsent(previousRetention, resolvedRetention, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
+                // Bound consent is checked whatever the direction now is (see ComplianceController).
+                if (RetentionPolicyGate.StaleShorteningConsent(previousRetention, resolvedRetention, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
                 {
                     return Conflict(new ProblemDetails
                     {

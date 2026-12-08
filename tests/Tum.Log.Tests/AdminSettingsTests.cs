@@ -570,6 +570,15 @@ public sealed class AdminSettingsTests
                 ConfirmedToRetentionDays = 60
             }));
 
+            // A confirmed 120->100 decrease must not silently apply as an increase from the current 90.
+            Assert.IsType<ConflictObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 100,
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 120,
+                ConfirmedToRetentionDays = 100
+            }));
+
             // Warn-Only (default EnforcePolicyFloor=false): Lowering with a matching confirmation succeeds (200 OK) with warning
             var warnOnlyOk = Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {

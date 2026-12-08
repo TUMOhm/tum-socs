@@ -60,6 +60,11 @@ namespace Tum.Trust.Security.Tests
 
                 Assert.IsType<ConflictObjectResult>(result);
                 Assert.Equal(60, options.WormRetentionDays); // the concurrent value is kept, not overwritten with 30
+
+                // The sealed "shortened" audit is followed by an explicit "not applied" outcome.
+                var recent = await storage.GetRecentEntriesAsync(10);
+                Assert.Contains(recent, e => e.EventName == "WORM.RETENTION.SHORTENED");
+                Assert.Contains(recent, e => e.EventName == "WORM.RETENTION.SHORTENING_NOT_APPLIED");
             }
             finally
             {
