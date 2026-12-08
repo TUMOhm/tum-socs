@@ -45,7 +45,7 @@ public sealed class NtpTimeSyncService : BackgroundService, ITimeSyncStatus
     {
         var parsed = string.IsNullOrWhiteSpace(server)
             ? Array.Empty<string>()
-            : server.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            : server.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (parsed.Length == 0)
         {
             throw new ArgumentException("NTP server is required.", nameof(server));
