@@ -7,8 +7,11 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Dashboard;
+using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Server.Authentication;
 using Tum.Siem.Server.DTOs;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Dashboard;
@@ -24,15 +27,18 @@ public sealed class DashboardController : ControllerBase
     private readonly IThreatAnalyticsEngine _analytics;
     private readonly IGeoIpLookupPort? _geoIp;
     private readonly GeoIpOptions _geoOptions;
+    private readonly IPersonalViewPresetService? _viewPresets;
 
     public DashboardController(
         IThreatAnalyticsEngine analytics,
         IGeoIpLookupPort? geoIp = null,
-        IOptions<GeoIpOptions>? geoOptions = null)
+        IOptions<GeoIpOptions>? geoOptions = null,
+        IPersonalViewPresetService? viewPresets = null)
     {
         _analytics = analytics ?? throw new ArgumentNullException(nameof(analytics));
         _geoIp = geoIp;
         _geoOptions = geoOptions?.Value ?? new GeoIpOptions();
+        _viewPresets = viewPresets;
     }
 
     /// <summary>
@@ -109,4 +115,87 @@ public sealed class DashboardController : ControllerBase
         var report = await _analytics.GenerateComplianceAuditAsync();
         return Ok(report);
     }
+
+    [Authorize]
+    [HttpGet("presets")]
+    [ProducesResponseType(typeof(IReadOnlyList<PersonalViewPresetDto>), StatusCodes.Status200OK)]
+    public IActionResult ListPersonalPresets()
+    {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
+        if (_viewPresets == null)
+        {
+            return Ok(Array.Empty<PersonalViewPresetDto>());
+        }
+
+        string user = User?.Identity?.Name ?? "anonymous";
+        string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
+        return Ok(_viewPresets.ListPresets(user, tenant));
+    }
+
+    [Authorize]
+    [HttpPost("presets")]
+    [ProducesResponseType(typeof(PersonalViewPresetDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public IActionResult SavePersonalPreset([FromBody] SavePersonalViewPresetRequest? request)
+    {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
+        if (_viewPresets == null || request == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid View Preset Request",
+                Detail = "Request body is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        try
+        {
+            string user = User?.Identity?.Name ?? "anonymous";
+            string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
+            return Ok(_viewPresets.SavePreset(user, tenant, request));
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid View Preset",
+                Detail = ex.Message,
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+    }
+
+    [Authorize]
+    [HttpDelete("presets/{presetId}")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public IActionResult DeletePersonalPreset(string presetId)
+    {
+        if (IsReadOnlyApiKeyCaller())
+        {
+            return Forbid();
+        }
+
+        if (_viewPresets == null)
+        {
+            return NotFound();
+        }
+
+        string user = User?.Identity?.Name ?? "anonymous";
+        string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
+        return _viewPresets.DeletePreset(user, tenant, presetId) ? NoContent() : NotFound();
+    }
+
+    private bool IsReadOnlyApiKeyCaller() =>
+        User?.HasClaim(BearerAuthenticationDefaults.AuthSourceClaimType, "api_key") == true ||
+        User?.IsInRole("ReadOnlyApiKey") == true;
 }

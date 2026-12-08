@@ -26,6 +26,7 @@ import {
   Palette,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
+import { ReadOnlyApiKeysPanel } from './ReadOnlyApiKeysPanel';
 import {
   operationsApi,
   ApiError,
@@ -2109,6 +2110,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </form>
           </section>
+
+          <ReadOnlyApiKeysPanel />
         </div>
       )}
 
