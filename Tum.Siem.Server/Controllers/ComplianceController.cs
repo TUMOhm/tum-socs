@@ -238,6 +238,18 @@ public sealed class ComplianceController : ControllerBase
 
             lock (PolicyLock)
             {
+                // The audit append above awaited: if retention moved meanwhile, the checks (and any bound consent)
+                // were made against a value that is no longer current, so refuse instead of applying.
+                if (_options.WormRetentionDays != previousRetention)
+                {
+                    return Conflict(new ProblemDetails
+                    {
+                        Title = "Retention Policy Changed",
+                        Detail = $"WormRetentionDays changed from {previousRetention} to {_options.WormRetentionDays} days while this update was being applied. Reload and try again.",
+                        Status = StatusCodes.Status409Conflict
+                    });
+                }
+
                 _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
                 _options.WormRetentionDays = request.WormRetentionDays;
                 _siemOptions.WormRetentionDays = request.WormRetentionDays;
