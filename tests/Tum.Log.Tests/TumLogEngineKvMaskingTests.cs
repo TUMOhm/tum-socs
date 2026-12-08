@@ -60,4 +60,39 @@ public sealed class TumLogEngineKvMaskingTests
         var xss = Assert.Single(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
         Assert.Contains("<script>", xss.SuspiciousSnippet);
     }
+
+    [Fact]
+    public async Task ValueContainingEquals_IsStillMasked()
+    {
+        TumLogEntry entry = await LogPayloadAsync("user=alice token=YWJjZGVmZ2g= next=1");
+
+        Assert.DoesNotContain("YWJjZGVmZ2g", entry.PayloadSanitized);
+        Assert.Contains("next=1", entry.PayloadSanitized);
+    }
+
+    [Fact]
+    public async Task PathAlert_KeepsItsSnippet_EvenWhenTheSameTextIsInsideAMaskedSecret()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tumlog_kv_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var engine = new TumLogEngine(options: new TumLogOptions { StorageDirectory = dir });
+            TumLogEntry entry = await engine.LogAsync(new TumLogEntry
+            {
+                EventName = "Kv.Test",
+                Category = LogCategory.AuditTrail,
+                RequestPath = "/download/../../etc/passwd",
+                PayloadSanitized = "token=../../etc/passwd",
+                ClientIp = "203.0.113.7"
+            });
+
+            var traversal = entry.SecurityThreats.Where(t => t.ThreatType == ThreatType.PathTraversal).ToList();
+            Assert.Contains(traversal, t => t.SuspiciousSnippet.Contains("..", StringComparison.Ordinal)); // path evidence kept
+            Assert.DoesNotContain("etc/passwd", entry.PayloadSanitized);                               // body secret masked
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }

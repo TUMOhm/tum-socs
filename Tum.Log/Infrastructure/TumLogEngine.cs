@@ -298,12 +298,28 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
-                var threats = _threatDetector.InspectRequest(
-                    reqPath,
-                    entry.HttpMethod,
-                    reqQuery,
-                    payloadForInspection,
-                    entry.ClientIp);
+                // Path/query and body are inspected separately so only body evidence is checked against the mask below.
+                var threats = _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp);
+                var bodyThreats = string.IsNullOrEmpty(payloadForInspection)
+                    ? new List<SecurityThreatAlert>()
+                    : _threatDetector.InspectRequest(null, entry.HttpMethod, null, payloadForInspection, entry.ClientIp);
+
+                // Inspection saw secret values the stored payload masks: never let a body snippet carry one into the ledger.
+                if (bodyThreats.Count > 0 && !string.Equals(payloadForInspection, entry.PayloadSanitized, StringComparison.Ordinal))
+                {
+                    foreach (var threat in bodyThreats)
+                    {
+                        string probe = threat.SuspiciousSnippet.EndsWith("...", StringComparison.Ordinal)
+                            ? threat.SuspiciousSnippet[..^3]
+                            : threat.SuspiciousSnippet;
+                        if (probe.Length > 0 && entry.PayloadSanitized?.Contains(probe, StringComparison.Ordinal) != true)
+                        {
+                            threat.SuspiciousSnippet = "[REDACTED: matched inside a masked secret value]";
+                        }
+                    }
+                }
+
+                threats.AddRange(bodyThreats);
 
                 if (threats.Count > 0)
                 {
@@ -312,24 +328,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         foreach (var threat in threats)
                         {
                             threat.MitigationAction = "Blocked403";
-                        }
-                    }
-
-                    // Inspection saw secret values the stored payload masks: never let a snippet carry one into the ledger.
-                    if (!string.Equals(payloadForInspection, entry.PayloadSanitized, StringComparison.Ordinal) &&
-                        !string.IsNullOrEmpty(payloadForInspection))
-                    {
-                        foreach (var threat in threats)
-                        {
-                            string probe = threat.SuspiciousSnippet.EndsWith("...", StringComparison.Ordinal)
-                                ? threat.SuspiciousSnippet[..^3]
-                                : threat.SuspiciousSnippet;
-                            if (probe.Length > 0 &&
-                                payloadForInspection.Contains(probe, StringComparison.Ordinal) &&
-                                entry.PayloadSanitized?.Contains(probe, StringComparison.Ordinal) != true)
-                            {
-                                threat.SuspiciousSnippet = "[REDACTED: matched inside a masked secret value]";
-                            }
                         }
                     }
 
@@ -436,7 +434,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
-            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]*)(?![\w.\-]+=)[^\s\t;|]+",
+            // Value right after "=" (it may itself contain "=", e.g. base64), or after spaces unless the next token is another key=.
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=)[^\s\t;|]+" +
+            @"|(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]+)(?![\w.\-]+=)[^\s\t;|]+",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
             TimeSpan.FromMilliseconds(200));
 
