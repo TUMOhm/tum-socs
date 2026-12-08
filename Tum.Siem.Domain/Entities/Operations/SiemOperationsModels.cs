@@ -114,6 +114,9 @@ public sealed record EnrollAgentResponse
     public string HeartbeatEndpoint { get; set; } = string.Empty;
     public string CurlCommand { get; set; } = string.Empty;
     public string PowerShellCommand { get; set; } = string.Empty;
+    public string LinuxInstallCommand { get; set; } = string.Empty;
+    public string WindowsInstallCommand { get; set; } = string.Empty;
+    public DateTimeOffset? BootstrapExpiresAtUtc { get; init; }
 }
 
 public sealed record DeleteAgentResponse
