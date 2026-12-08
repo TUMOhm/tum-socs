@@ -298,25 +298,43 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
-                // Path/query and body are inspected separately so only body evidence is checked against the mask below.
                 // The engine builds its own list and copies alerts: the detector's results are not ours to mutate.
-                var threats = new List<SecurityThreatAlert>(
-                    _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp));
-                if (!string.IsNullOrEmpty(payloadForInspection))
+                List<SecurityThreatAlert> threats;
+                List<string> maskedValues = string.IsNullOrEmpty(payloadForInspection)
+                    ? new List<string>()
+                    : MaskedKvValues(payloadForInspection, entry.PayloadSanitized);
+                if (maskedValues.Count == 0)
                 {
-                    // Values the key-value mask removed from the stored payload (raw and URL-decoded, as the detector
-                    // also matches decoded text). A body snippet overlapping one of them must not reach the ledger.
-                    List<string> maskedValues = MaskedKvValues(payloadForInspection, entry.PayloadSanitized);
+                    // Nothing was masked: one call with the whole request, as custom detectors may correlate the parts.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, payloadForInspection, entry.ClientIp));
+                }
+                else
+                {
+                    // Path/query and body are inspected separately so only body evidence is checked against the mask.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp));
+                    List<SecurityThreatAlert>? storedBodyAlerts = null; // lazily: safe evidence from the masked copy
                     foreach (var alert in _threatDetector.InspectRequest(null, entry.HttpMethod, null, payloadForInspection, entry.ClientIp))
                     {
+                        string snippet = alert.SuspiciousSnippet;
+                        if (OverlapsAny(snippet, maskedValues))
+                        {
+                            // The first match sat inside a secret. If the stored copy still shows this rule elsewhere,
+                            // keep that safe example; otherwise say why the evidence is withheld.
+                            storedBodyAlerts ??= string.IsNullOrEmpty(entry.PayloadSanitized)
+                                ? new List<SecurityThreatAlert>()
+                                : _threatDetector.InspectRequest(null, entry.HttpMethod, null, entry.PayloadSanitized, entry.ClientIp);
+                            snippet = storedBodyAlerts.FirstOrDefault(s => s.ThreatType == alert.ThreatType && !OverlapsAny(s.SuspiciousSnippet, maskedValues))?.SuspiciousSnippet
+                                ?? "[REDACTED: matched inside a masked secret value]";
+                        }
+
                         threats.Add(new SecurityThreatAlert
                         {
                             ThreatType = alert.ThreatType,
                             Severity = alert.Severity,
                             MatchedPattern = alert.MatchedPattern,
-                            SuspiciousSnippet = OverlapsAny(alert.SuspiciousSnippet, maskedValues)
-                                ? "[REDACTED: matched inside a masked secret value]"
-                                : alert.SuspiciousSnippet,
+                            SuspiciousSnippet = snippet,
                             MitigationAction = alert.MitigationAction,
                             SourceIp = alert.SourceIp,
                             TimestampUtc = alert.TimestampUtc

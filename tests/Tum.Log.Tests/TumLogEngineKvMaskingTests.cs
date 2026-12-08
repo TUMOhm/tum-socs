@@ -10,6 +10,46 @@ namespace Tum.Log.Tests;
 
 public sealed class TumLogEngineKvMaskingTests
 {
+    private sealed class CountingDetector : Tum.Trust.Security.Core.Interfaces.Logging.ITumThreatDetector
+    {
+        private readonly TumThreatDetector _inner = new();
+        public int RequestCalls { get; private set; }
+        public List<SecurityThreatAlert> InspectPayload(string payload, string sourceIp = "127.0.0.1") => _inner.InspectPayload(payload, sourceIp);
+        public List<SecurityThreatAlert> InspectRequest(string? path, string? method, string? queryString, string? body, string sourceIp = "127.0.0.1")
+        {
+            RequestCalls++;
+            return _inner.InspectRequest(path, method, queryString, body, sourceIp);
+        }
+    }
+
+    [Fact]
+    public async Task NothingMasked_DetectorGetsTheWholeRequestInOneCall()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tumlog_kv_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var detector = new CountingDetector();
+            var engine = new TumLogEngine(threatDetector: detector, options: new TumLogOptions { StorageDirectory = dir });
+            await engine.LogEventAsync("Kv.Test", LogCategory.AuditTrail, "user=alice note=<script>alert('x')</script>", clientIp: "203.0.113.7");
+
+            Assert.Equal(1, detector.RequestCalls);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task MatchInsideASecret_GivesWayToASafeExampleOfTheSameRule()
+    {
+        TumLogEntry entry = await LogPayloadAsync("token=<script>alert('secret')</script> note=<script>alert('public')</script>");
+
+        var xss = Assert.Single(entry.SecurityThreats, t => t.ThreatType == ThreatType.CrossSiteScripting);
+        Assert.Contains("public", xss.SuspiciousSnippet);
+        Assert.DoesNotContain("secret", xss.SuspiciousSnippet);
+    }
+
     private static async Task<TumLogEntry> LogPayloadAsync(string payload)
     {
         string dir = Path.Combine(Path.GetTempPath(), "tumlog_kv_" + Guid.NewGuid().ToString("N"));
