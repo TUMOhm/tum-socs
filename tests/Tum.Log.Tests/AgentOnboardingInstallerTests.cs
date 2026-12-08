@@ -54,8 +54,7 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
             "https://siem.example.org");
 
         Assert.StartsWith("curl -fsSL --proto '=https' --tlsv1.2 \"https://siem.example.org/api/agents/install.sh?token=", res.LinuxInstallCommand);
-        // The operator's exported binary override must survive sudo.
-        Assert.EndsWith("| sudo --preserve-env=TUM_AGENT_BINARY_URL,TUM_AGENT_SHA256 bash", res.LinuxInstallCommand);
+        Assert.EndsWith("| sudo bash", res.LinuxInstallCommand); // plain sudo works under every sudoers policy
         Assert.Contains("irm \"https://siem.example.org/api/agents/install.ps1?token=", res.WindowsInstallCommand);
         Assert.EndsWith("| iex", res.WindowsInstallCommand);
         Assert.Equal(clock.GetUtcNow().AddMinutes(15), res.BootstrapExpiresAtUtc);

@@ -229,9 +229,9 @@ public sealed class AgentFleetService : IAgentFleetService
             HeartbeatEndpoint = heartbeatPath,
             CurlCommand = curlCommand,
             PowerShellCommand = powerShellCommand,
-            // --preserve-env: sudo drops the caller's environment, so an operator's exported binary override would
-            // otherwise never reach the installer (and a release-manifest default would silently win).
-            LinuxInstallCommand = $"curl -fsSL --proto '=https' --tlsv1.2 \"{linuxInstallUrl}\" | sudo --preserve-env=TUM_AGENT_BINARY_URL,TUM_AGENT_SHA256 bash",
+            // Plain "sudo bash" works under every sudoers policy (--preserve-env can be refused). sudo drops exported
+            // variables, so to override the binary pass them after sudo: ... | sudo TUM_AGENT_BINARY_URL=... TUM_AGENT_SHA256=... bash
+            LinuxInstallCommand = $"curl -fsSL --proto '=https' --tlsv1.2 \"{linuxInstallUrl}\" | sudo bash",
             WindowsInstallCommand = $"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm \"{windowsInstallUrl}\" | iex",
             BootstrapExpiresAtUtc = bootstrapExpiresAt
         };
