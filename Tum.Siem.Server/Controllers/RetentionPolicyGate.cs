@@ -13,4 +13,20 @@ namespace Tum.Siem.Server.Controllers;
 internal static class RetentionPolicyGate
 {
     public static readonly SemaphoreSlim Gate = new(1, 1);
+
+    /// <summary>
+    /// A confirmation names the decrease it was given for. Null when it matches (or names none, for older clients);
+    /// otherwise the reason it no longer applies: the target was edited, or the policy changed since the form loaded.
+    /// </summary>
+    public static string? StaleShorteningConsent(int previousDays, int newDays, int? confirmedFrom, int? confirmedTo)
+    {
+        if (confirmedFrom is null && confirmedTo is null)
+        {
+            return null;
+        }
+
+        return confirmedFrom == previousDays && confirmedTo == newDays
+            ? null
+            : $"The shortening confirmation was given for {confirmedFrom?.ToString() ?? "?"} -> {confirmedTo?.ToString() ?? "?"} days, but this update lowers {previousDays} -> {newDays} days. Reload and confirm again.";
+    }
 }

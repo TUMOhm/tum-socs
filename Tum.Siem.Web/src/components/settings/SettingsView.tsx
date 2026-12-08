@@ -684,6 +684,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         maxWormRetentionDays: Math.max(1, Number(maxWormRetentionDays) || 3650),
         enforcePolicyFloor,
         confirmRetentionShortening: wormRetentionDays < prevDays ? confirmRetentionShortening : false,
+        ...(wormRetentionDays < prevDays && confirmRetentionShortening
+          ? { confirmedFromRetentionDays: prevDays, confirmedToRetentionDays: Math.max(1, Number(wormRetentionDays) || 90) }
+          : {}),
         ntpServerHost: ntpServerHost.trim() || 'time.nist.gov',
         defenseMode,
         displayCalendar,
@@ -2005,7 +2008,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     min={1}
                     max={maxWormRetentionDays}
                     value={wormRetentionDays}
-                    onChange={(e) => setWormRetentionDays(Number(e.target.value))}
+                    onChange={(e) => {
+                      setWormRetentionDays(Number(e.target.value));
+                      setConfirmRetentionShortening(false); // a confirmation covers only the decrease it was shown for
+                    }}
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                   />
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">

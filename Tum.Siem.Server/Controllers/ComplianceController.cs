@@ -50,6 +50,9 @@ public sealed record UpdateCompliancePolicyRequest
     public int? AdvisoryMinRetentionDays { get; init; }
     public bool? EnforcePolicyFloor { get; init; }
     public bool ConfirmRetentionShortening { get; init; }
+    /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
+    public int? ConfirmedFromRetentionDays { get; init; }
+    public int? ConfirmedToRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public bool MaskThaiNationalId { get; init; } = true;
     public bool MaskCreditCard { get; init; } = true;
@@ -141,6 +144,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPut("policy")]
     [ProducesResponseType(typeof(CompliancePolicyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdatePolicy(
         [FromBody] UpdateCompliancePolicyRequest? request,
         CancellationToken cancellationToken)
@@ -203,6 +207,18 @@ public sealed class ComplianceController : ControllerBase
                 });
             }
 
+            // Bound consent is checked whatever the direction now is: a confirmed 90->30 must not become a silent
+            // 20->30 increase if another update lowered retention in between.
+            if (RetentionPolicyGate.StaleShorteningConsent(previousRetention, request.WormRetentionDays, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Retention Shortening Confirmation Is Stale",
+                    Detail = staleConsent,
+                    Status = StatusCodes.Status409Conflict
+                });
+            }
+
             string policyName = !string.IsNullOrWhiteSpace(request.RetentionPolicyName)
                 ? request.RetentionPolicyName.Trim()
                 : _siemOptions.RetentionPolicyName;
@@ -221,28 +237,65 @@ public sealed class ComplianceController : ControllerBase
                 }, cancellationToken);
             }
 
+            int? movedTo = null;
             lock (PolicyLock)
             {
-                _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
-                _options.WormRetentionDays = request.WormRetentionDays;
-                _siemOptions.WormRetentionDays = request.WormRetentionDays;
-                _siemOptions.RetentionPolicyName = policyName;
-                _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
-                _siemOptions.EnforcePolicyFloor = enforceFloor;
-                if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
+                // The audit append above awaited: if retention moved meanwhile, the checks (and any bound consent)
+                // were made against a value that is no longer current, so refuse instead of applying.
+                if (_options.WormRetentionDays != previousRetention)
                 {
-                    _options.NtpServerHost = request.NtpServerHost.Trim();
-                    _siemOptions.NtpServerHost = _options.NtpServerHost;
+                    movedTo = _options.WormRetentionDays;
                 }
-                _options.MaskThaiNationalId = request.MaskThaiNationalId;
-                _options.MaskCreditCard = request.MaskCreditCard;
-                _options.MaskPhoneNumber = request.MaskPhoneNumber;
-                _options.MaskEmailAddress = request.MaskEmailAddress;
-                _options.MaskPassportNumber = request.MaskPassportNumber;
-                _options.MaskBearerToken = request.MaskBearerToken;
-                _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
+                else
+                {
+                    _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
+                    _options.WormRetentionDays = request.WormRetentionDays;
+                    _siemOptions.WormRetentionDays = request.WormRetentionDays;
+                    _siemOptions.RetentionPolicyName = policyName;
+                    _siemOptions.AdvisoryMinRetentionDays = advisoryMin;
+                    _siemOptions.EnforcePolicyFloor = enforceFloor;
+                    if (!string.IsNullOrWhiteSpace(request.NtpServerHost))
+                    {
+                        _options.NtpServerHost = request.NtpServerHost.Trim();
+                        _siemOptions.NtpServerHost = _options.NtpServerHost;
+                    }
+                    _options.MaskThaiNationalId = request.MaskThaiNationalId;
+                    _options.MaskCreditCard = request.MaskCreditCard;
+                    _options.MaskPhoneNumber = request.MaskPhoneNumber;
+                    _options.MaskEmailAddress = request.MaskEmailAddress;
+                    _options.MaskPassportNumber = request.MaskPassportNumber;
+                    _options.MaskBearerToken = request.MaskBearerToken;
+                    _options.MaskSecretsAndPasswords = request.MaskSecretsAndPasswords;
 
-                PersistPolicySnapshotUnderLock();
+                    PersistPolicySnapshotUnderLock();
+                }
+            }
+
+            if (movedTo is { } moved)
+            {
+                // The shortening audit is already sealed: record that it was not applied, so the ledger and exports
+                // never attest to a change that did not happen.
+                if (request.WormRetentionDays < previousRetention)
+                {
+                    await _storage.AppendEntryAsync(new TumLogEntry
+                    {
+                        EventName = "WORM.RETENTION.SHORTENING_NOT_APPLIED",
+                        StandardAction = "WORM.RETENTION.SHORTENING_NOT_APPLIED",
+                        Category = LogCategory.AuditTrail,
+                        Severity = "Warning",
+                        UserId = User?.Identity?.Name ?? "admin",
+                        PayloadSanitized = $"The WORM retention shortening from {previousRetention} to {request.WormRetentionDays} days recorded just before was NOT applied: retention changed to {moved} days in the meantime.",
+                        TimestampUtc = DateTimeOffset.UtcNow
+                    }, CancellationToken.None); // the "shortened" record is already sealed: its outcome must be too, even if the client left
+
+                }
+
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Retention Policy Changed",
+                    Detail = $"WormRetentionDays changed from {previousRetention} to {moved} days while this update was being applied. Reload and try again.",
+                    Status = StatusCodes.Status409Conflict
+                });
             }
         }
         finally

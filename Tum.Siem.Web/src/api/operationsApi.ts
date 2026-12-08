@@ -202,6 +202,8 @@ export interface SystemSettingsConfig {
   maxWormRetentionDays?: number;
   enforcePolicyFloor?: boolean;
   confirmRetentionShortening?: boolean;
+  confirmedFromRetentionDays?: number;
+  confirmedToRetentionDays?: number;
   hotSearchRetentionDays?: number;
   otTelemetryRetentionDays?: number;
   retentionWarning?: string | null;
