@@ -72,7 +72,7 @@ public sealed class ComplianceFrameworksService : IComplianceFrameworksService
     /// </summary>
     public static bool IsAiTag(string tag)
         => !tag.StartsWith("tum.provenance.", StringComparison.OrdinalIgnoreCase) &&
-           tag.Split(['.', '-', '_', ':', '/'], StringSplitOptions.RemoveEmptyEntries)
+           tag.Split(new[] { '.', '-', '_', ':', '/' }, StringSplitOptions.RemoveEmptyEntries)
               .Any(segment => segment.Equals("ai", StringComparison.OrdinalIgnoreCase) || segment.Equals("llm", StringComparison.OrdinalIgnoreCase));
 
     private static readonly Regex AiTitleToken = new(@"(?<![A-Za-z])(?:AI|LLM)(?![A-Za-z])", RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
