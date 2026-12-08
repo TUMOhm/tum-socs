@@ -752,11 +752,12 @@ public sealed class AgentFleetService : IAgentFleetService
               "${BIN_PATH}" --config "${CONFIG_PATH}" --once
               echo "TUM-OpenSIEM agent '${AGENT_ID}' installed, registered, and verified."
             else
-              curl -fsS --proto '=https' --tlsv1.2 -X POST "${SERVER_URL}/api/agents/${AGENT_ID}/heartbeat" \
-                -H 'Content-Type: application/json' \
-                -H "X-Agent-Token: ${AGENT_TOKEN}" \
-                -d '{"osVersion":"Linux"}' >/dev/null
-              echo "DIAGNOSTIC OK: Config written to ${CONFIG_PATH} and heartbeat reached server for '${AGENT_ID}'."
+              # Read-only reachability check: a real heartbeat here would mark a half-installed agent Active.
+              if curl -fsS --proto '=https' --tlsv1.2 "${SERVER_URL}/health" >/dev/null; then
+                echo "DIAGNOSTIC: Config written to ${CONFIG_PATH}; server ${SERVER_URL} is reachable."
+              else
+                echo "DIAGNOSTIC: Config written to ${CONFIG_PATH}; server ${SERVER_URL} did not answer /health." >&2
+              fi
               echo "ERROR: Agent binary not found at ${BIN_PATH}; systemd service was NOT installed." >&2
               echo "Recovery: Place Tum.Siem.Agent at ${BIN_PATH} and create/enable tum-siem-agent.service using ${CONFIG_PATH}, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)." >&2
               exit 1
@@ -854,10 +855,13 @@ public sealed class AgentFleetService : IAgentFleetService
                 if ($LASTEXITCODE -ne 0) { throw "schtasks /Run failed with exit code $LASTEXITCODE" }
                 Write-Output "TUM-OpenSIEM agent '$AgentId' (group: $AgentGroup) installed, scheduled, and verified."
             } else {
-                $Headers = @{ 'X-Agent-Token' = $AgentToken }
-                $Body = @{ osVersion = [System.Environment]::OSVersion.VersionString } | ConvertTo-Json
-                Invoke-RestMethod -Method Post -Uri "$ServerUrl/api/agents/$AgentId/heartbeat" -Headers $Headers -ContentType 'application/json' -Body $Body | Out-Null
-                Write-Output "DIAGNOSTIC OK: Config written to $ConfigPath and heartbeat reached server for '$AgentId'."
+                # Read-only reachability check: a real heartbeat here would mark a half-installed agent Active.
+                try {
+                    Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$ServerUrl/health" | Out-Null
+                    Write-Output "DIAGNOSTIC: Config written to $ConfigPath; server $ServerUrl is reachable."
+                } catch {
+                    Write-Warning "DIAGNOSTIC: Config written to $ConfigPath; server $ServerUrl did not answer /health."
+                }
                 throw "Agent binary not found at $BinPath; background task was NOT registered. Place Tum.Siem.Agent.exe at $BinPath and register the task using $ConfigPath, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)."
             }
             """;
