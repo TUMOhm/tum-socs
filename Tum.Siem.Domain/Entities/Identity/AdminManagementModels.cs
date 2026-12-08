@@ -316,6 +316,9 @@ public sealed record UpdateSystemSettingsRequest
     public int? MaxWormRetentionDays { get; init; }
     public bool? EnforcePolicyFloor { get; init; }
     public bool ConfirmRetentionShortening { get; init; }
+    /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
+    public int? ConfirmedFromRetentionDays { get; init; }
+    public int? ConfirmedToRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public string? DefenseMode { get; init; }
     public string? DisplayCalendar { get; init; }

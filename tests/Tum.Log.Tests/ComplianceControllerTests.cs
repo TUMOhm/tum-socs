@@ -59,6 +59,16 @@ namespace Tum.Trust.Security.Tests
                     WormRetentionDays = 30
                 }, CancellationToken.None));
 
+                // 3a'. A confirmation given for a different decrease is refused (stale consent)
+                Assert.IsType<ConflictObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
+                {
+                    EnableAutoPiiMasking = true,
+                    WormRetentionDays = 30,
+                    ConfirmRetentionShortening = true,
+                    ConfirmedFromRetentionDays = 90,
+                    ConfirmedToRetentionDays = 45
+                }, CancellationToken.None));
+
                 // 3b. Warn-Only: allows 30d with ConfirmRetentionShortening=true and emits RetentionWarning
                 var warnOk = Assert.IsType<OkObjectResult>(await controller.UpdatePolicy(new UpdateCompliancePolicyRequest
                 {

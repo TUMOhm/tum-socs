@@ -50,6 +50,9 @@ public sealed record UpdateCompliancePolicyRequest
     public int? AdvisoryMinRetentionDays { get; init; }
     public bool? EnforcePolicyFloor { get; init; }
     public bool ConfirmRetentionShortening { get; init; }
+    /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
+    public int? ConfirmedFromRetentionDays { get; init; }
+    public int? ConfirmedToRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public bool MaskThaiNationalId { get; init; } = true;
     public bool MaskCreditCard { get; init; } = true;
@@ -141,6 +144,7 @@ public sealed class ComplianceController : ControllerBase
     [HttpPut("policy")]
     [ProducesResponseType(typeof(CompliancePolicyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdatePolicy(
         [FromBody] UpdateCompliancePolicyRequest? request,
         CancellationToken cancellationToken)
@@ -200,6 +204,17 @@ public sealed class ComplianceController : ControllerBase
                     Title = "Retention Shortening Confirmation Required",
                     Detail = $"Lowering WormRetentionDays from {previousRetention} to {request.WormRetentionDays} days requires ConfirmRetentionShortening=true. Existing WORM files are preserved until Gregorian UTC calendar expiration.",
                     Status = StatusCodes.Status400BadRequest
+                });
+            }
+
+            if (request.WormRetentionDays < previousRetention &&
+                RetentionPolicyGate.StaleShorteningConsent(previousRetention, request.WormRetentionDays, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Retention Shortening Confirmation Is Stale",
+                    Detail = staleConsent,
+                    Status = StatusCodes.Status409Conflict
                 });
             }
 

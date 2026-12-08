@@ -561,13 +561,24 @@ public sealed class AdminSettingsTests
                 WormRetentionDays = 30
             }));
 
-            // Warn-Only (default EnforcePolicyFloor=false): Lowering with confirmation succeeds (200 OK) with warning
+            // A confirmation given for another decrease (the target was edited after ticking the box) is refused.
+            Assert.IsType<ConflictObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
+            {
+                WormRetentionDays = 30,
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 90,
+                ConfirmedToRetentionDays = 60
+            }));
+
+            // Warn-Only (default EnforcePolicyFloor=false): Lowering with a matching confirmation succeeds (200 OK) with warning
             var warnOnlyOk = Assert.IsType<OkObjectResult>(controller1.UpdateSystemSettings(new UpdateSystemSettingsRequest
             {
                 WormRetentionDays = 30,
                 RetentionPolicyName = "Short Lab Policy",
                 AdvisoryMinRetentionDays = 90,
-                ConfirmRetentionShortening = true
+                ConfirmRetentionShortening = true,
+                ConfirmedFromRetentionDays = 90,
+                ConfirmedToRetentionDays = 30
             }));
             var warnOnlyDto = Assert.IsType<SystemSettingsDto>(warnOnlyOk.Value);
             Assert.Equal(30, warnOnlyDto.WormRetentionDays);

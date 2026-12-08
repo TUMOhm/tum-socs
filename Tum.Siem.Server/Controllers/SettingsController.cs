@@ -137,6 +137,7 @@ public sealed class SettingsController : ControllerBase
     [HttpPut("system")]
     [ProducesResponseType(typeof(SystemSettingsDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status503ServiceUnavailable)]
     public IActionResult UpdateSystemSettings([FromBody] UpdateSystemSettingsRequest? request)
     {
@@ -365,6 +366,17 @@ public sealed class SettingsController : ControllerBase
                         Title = "Retention Shortening Confirmation Required",
                         Detail = $"Lowering WormRetentionDays from {previousRetention} to {resolvedRetention} days requires explicit confirmation (ConfirmRetentionShortening=true). Existing WORM ledger files are never purged immediately upon saving.",
                         Status = StatusCodes.Status400BadRequest
+                    });
+                }
+
+                if (resolvedRetention < previousRetention &&
+                    RetentionPolicyGate.StaleShorteningConsent(previousRetention, resolvedRetention, request.ConfirmedFromRetentionDays, request.ConfirmedToRetentionDays) is { } staleConsent)
+                {
+                    return Conflict(new ProblemDetails
+                    {
+                        Title = "Retention Shortening Confirmation Is Stale",
+                        Detail = staleConsent,
+                        Status = StatusCodes.Status409Conflict
                     });
                 }
 
