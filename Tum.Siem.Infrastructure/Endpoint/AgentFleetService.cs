@@ -77,6 +77,7 @@ public sealed class AgentFleetService : IAgentFleetService
     private readonly TimeProvider _timeProvider;
     private readonly IControlPlaneStore? _controlPlaneStore;
     private readonly ITenantContext? _tenants;
+    private readonly Lazy<AgentReleaseManifest?> _releaseManifest;
     private readonly object _lock = new();
     private readonly List<PersistedAgentRecord> _agents = new();
     private readonly Dictionary<string, BootstrapScriptEntry> _bootstrapTokens = new(StringComparer.Ordinal);
@@ -87,9 +88,12 @@ public sealed class AgentFleetService : IAgentFleetService
         ILogger<AgentFleetService> logger,
         TimeProvider? timeProvider = null,
         IControlPlaneStore? controlPlaneStore = null,
-        ITenantContext? tenants = null)
+        ITenantContext? tenants = null,
+        Func<AgentReleaseManifest?>? releaseManifest = null)
     {
         _tenants = tenants;
+        // Loaded on first redemption, once: a missing or invalid manifest leaves installers as they were.
+        _releaseManifest = new Lazy<AgentReleaseManifest?>(releaseManifest ?? (() => null), LazyThreadSafetyMode.ExecutionAndPublication);
         var opts = options?.Value ?? new SiemServerOptions();
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -568,9 +572,10 @@ public sealed class AgentFleetService : IAgentFleetService
         _logger.LogInformation("Redeemed single-use onboarding bootstrap script for agent '{AgentId}' (os: {Os}).",
             LogText.Sanitize(entry.AgentId), LogText.Sanitize(osPlatform));
 
+        AgentReleaseArtifact? artifact = _releaseManifest.Value?.ForOs(osPlatform);
         return string.Equals(osPlatform, "windows", StringComparison.OrdinalIgnoreCase)
-            ? RenderWindowsInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup)
-            : RenderLinuxInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup);
+            ? RenderWindowsInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact)
+            : RenderLinuxInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact);
     }
 
     private void PruneExpiredBootstrapTokensNoLock(DateTimeOffset now)
@@ -680,8 +685,16 @@ public sealed class AgentFleetService : IAgentFleetService
         return sb.Length > 0 ? sb.ToString() : "default";
     }
 
-    private static string RenderLinuxInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup)
+    private static string RenderLinuxInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup, AgentReleaseArtifact? artifact = null)
     {
+        // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
+        string manifestDefault = artifact == null ? "" : $$"""
+            if [[ -z "${TUM_AGENT_BINARY_URL:-}" ]]; then
+              TUM_AGENT_BINARY_URL='{{EscapeSingleQuotedShell(artifact.Url)}}'
+              TUM_AGENT_SHA256='{{artifact.Sha256}}'
+            fi
+
+            """;
         string safeUrl = EscapeSingleQuotedShell(serverUrl);
         string safeId = EscapeSingleQuotedShell(agentId);
         string safeToken = EscapeSingleQuotedShell(agentToken);
@@ -709,7 +722,7 @@ public sealed class AgentFleetService : IAgentFleetService
             BIN_PATH='/usr/local/bin/Tum.Siem.Agent'
             SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
 
-            if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
+            {{manifestDefault}}if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
               if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
                 echo "ERROR: TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set." >&2
                 exit 1
@@ -765,8 +778,16 @@ public sealed class AgentFleetService : IAgentFleetService
             """.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
-    private static string RenderWindowsInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup)
+    private static string RenderWindowsInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup, AgentReleaseArtifact? artifact = null)
     {
+        // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
+        string manifestDefault = artifact == null ? "" : $$"""
+            if (-not $env:TUM_AGENT_BINARY_URL) {
+                $env:TUM_AGENT_BINARY_URL = '{{EscapeSingleQuotedPowerShell(artifact.Url)}}'
+                $env:TUM_AGENT_SHA256 = '{{artifact.Sha256}}'
+            }
+
+            """;
         string safeUrl = EscapeSingleQuotedPowerShell(serverUrl);
         string safeId = EscapeSingleQuotedPowerShell(agentId);
         string safeToken = EscapeSingleQuotedPowerShell(agentToken);
@@ -794,7 +815,7 @@ public sealed class AgentFleetService : IAgentFleetService
             $BinDir = 'C:\Program Files\TumSiemAgent'
             $BinPath = Join-Path $BinDir 'Tum.Siem.Agent.exe'
 
-            if ($env:TUM_AGENT_BINARY_URL) {
+            {{manifestDefault}}if ($env:TUM_AGENT_BINARY_URL) {
                 if (-not $env:TUM_AGENT_SHA256) {
                     throw "TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set."
                 }

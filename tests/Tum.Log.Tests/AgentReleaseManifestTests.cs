@@ -1,0 +1,108 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Endpoint;
+using Xunit;
+
+namespace Tum.Log.Tests;
+
+public sealed class AgentReleaseManifestTests : IDisposable
+{
+    private const string LinuxSha = "1111111111111111111111111111111111111111111111111111111111111111";
+    private const string WinSha = "2222222222222222222222222222222222222222222222222222222222222222";
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "agent_manifest_" + Guid.NewGuid().ToString("N"));
+
+    public AgentReleaseManifestTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch { }
+    }
+
+    private static string ValidManifest(string linuxUrl = "https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-linux-x64") =>
+        "{\"version\":\"2.1.0\",\"artifacts\":{" +
+        "\"linux-x64\":{\"url\":\"" + linuxUrl + "\",\"sha256\":\"" + LinuxSha + "\",\"size\":123}," +
+        "\"win-x64\":{\"url\":\"https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-win-x64.exe\",\"sha256\":\"" + WinSha + "\",\"size\":456}}}";
+
+    [Fact]
+    public void ValidManifest_ParsesBothRuntimes()
+    {
+        var m = AgentReleaseManifest.Parse(ValidManifest(), out string? error);
+
+        Assert.Null(error);
+        Assert.Equal("2.1.0", m!.Version);
+        Assert.Equal(LinuxSha, m.ForOs("linux")!.Sha256);
+        Assert.Equal(WinSha, m.ForOs("windows")!.Sha256);
+    }
+
+    [Theory]
+    [InlineData("{\"artifacts\":{}}", "missing version")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-arm64\":{\"url\":\"https://x/y\",\"sha256\":\"" + LinuxSha + "\",\"size\":1}}}", "unsupported runtime")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"http://x/y\",\"sha256\":\"" + LinuxSha + "\",\"size\":1}}}", "https URL")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/y';rm -rf /;'\",\"sha256\":\"" + LinuxSha + "\",\"size\":1}}}", "https URL")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/y\",\"sha256\":\"abc\",\"size\":1}}}", "64-hex")]
+    [InlineData("{\"version\":\"1\",\"artifacts\":{\"linux-x64\":{\"url\":\"https://x/y\",\"sha256\":\"" + LinuxSha + "\",\"size\":0}}}", "positive size")]
+    [InlineData("not json", "invalid JSON")]
+    public void InvalidManifest_IsRejectedWithAReason(string json, string reason)
+    {
+        Assert.Null(AgentReleaseManifest.Parse(json, out string? error));
+        Assert.Contains(reason, error);
+    }
+
+    [Fact]
+    public void Load_ReadsTheFile_AndRejectsPlainHttpUrls()
+    {
+        string path = Path.Combine(_dir, "agent-manifest.json");
+        File.WriteAllText(path, ValidManifest());
+
+        Assert.NotNull(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestPath = path }, NullLogger.Instance));
+        Assert.Null(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestUrl = "http://insecure/manifest.json" }, NullLogger.Instance, _ => ValidManifest()));
+        Assert.NotNull(AgentReleaseManifest.Load(new AgentReleaseOptions { ReleaseManifestUrl = "https://h/manifest.json" }, NullLogger.Instance, _ => ValidManifest()));
+        Assert.Null(AgentReleaseManifest.Load(new AgentReleaseOptions(), NullLogger.Instance));
+    }
+
+    private (string Linux, string Windows) RedeemBoth(Func<AgentReleaseManifest?>? manifest)
+    {
+        var svc = new AgentFleetService(Options.Create(new SiemServerOptions { StorageDirectory = _dir }),
+            NullLogger<AgentFleetService>.Instance, TimeProvider.System, releaseManifest: manifest);
+        string Script(string os)
+        {
+            var enroll = svc.EnrollAgent(new EnrollAgentRequest { Hostname = os + "-01", OsPlatform = os }, "https://siem.example.org");
+            string command = os == "windows" ? enroll.WindowsInstallCommand : enroll.LinuxInstallCommand;
+            string token = Regex.Match(command, "token=([a-f0-9]+)").Groups[1].Value;
+            return svc.RedeemInstallScript(token, os, "https://siem.example.org")!;
+        }
+
+        return (Script("linux"), Script("windows"));
+    }
+
+    [Fact]
+    public void WithAManifest_InstallersDefaultToItsBinary_ButOperatorValuesStillWin()
+    {
+        var (linux, windows) = RedeemBoth(() => AgentReleaseManifest.Parse(ValidManifest(), out _));
+
+        Assert.Contains("if [[ -z \"${TUM_AGENT_BINARY_URL:-}\" ]]; then", linux);
+        Assert.Contains("TUM_AGENT_BINARY_URL='https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-linux-x64'", linux);
+        Assert.Contains($"TUM_AGENT_SHA256='{LinuxSha}'", linux);
+        Assert.Contains("sha256sum -c", linux); // the downloaded binary is still verified
+
+        Assert.Contains("if (-not $env:TUM_AGENT_BINARY_URL) {", windows);
+        Assert.Contains($"$env:TUM_AGENT_SHA256 = '{WinSha}'", windows);
+        Assert.Contains("Get-FileHash -Path $TmpBin -Algorithm SHA256", windows);
+    }
+
+    [Fact]
+    public void WithoutAManifest_InstallersAreUnchanged()
+    {
+        var (linux, windows) = RedeemBoth(null);
+
+        Assert.DoesNotContain("TUM_AGENT_BINARY_URL='", linux);
+        Assert.DoesNotContain("$env:TUM_AGENT_BINARY_URL = '", windows);
+    }
+}
