@@ -229,7 +229,11 @@ public static class DependencyInjection
         {
             services.AddSingleton<ILogQueryStore, InMemoryRecentLogQueryStore>();
         }
-        services.AddSingleton<IThreatAnalyticsEngine, ThreatAnalyticsEngine>();
+        // Per-tenant dashboard counters, top IPs, MITRE breakdown and attack graph: one engine per tenant, routed by the
+        // ambient tenant (ingest scope or the caller's claim), so a summary never aggregates another tenant's events.
+        services.AddSingleton<IThreatAnalyticsEngine>(sp => Tenanted<IThreatAnalyticsEngine>(sp,
+            ActivatorUtilities.CreateInstance<ThreatAnalyticsEngine>(sp),
+            _ => ActivatorUtilities.CreateInstance<ThreatAnalyticsEngine>(sp)));
 
         // 3. Durable PostgreSQL Control-Plane Store (registered ONLY when ConnectionStrings:AppDatabase is configured)
         string? appDatabaseConnectionString = configuration.GetConnectionString(ControlPlanePersistenceOptions.ConnectionStringName);
