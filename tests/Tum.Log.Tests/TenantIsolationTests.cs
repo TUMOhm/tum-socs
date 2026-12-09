@@ -169,6 +169,35 @@ public sealed class TenantIsolationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Dashboard_Summary_And_Attack_Graph_Never_Show_Another_Tenants_Threats()
+    {
+        await StartAsync(tenancyEnabled: true);
+        var analytics = _app!.Services.GetRequiredService<IThreatAnalyticsEngine>();
+        var acmeThreat = new TumLogEntry
+        {
+            EventName = "ACME.ATTACK",
+            Category = LogCategory.SecurityThreat,
+            ClientIp = "198.51.100.77",
+            RequestPath = "/acme/secret-admin",
+            PayloadSanitized = "x"
+        };
+        using (Tum.Siem.Domain.Entities.Identity.TenantScope.Use("acme"))
+        {
+            analytics.RecordEvent(acmeThreat);
+            Assert.True(analytics.GetDashboardSummary().TopAttackerIps.ContainsKey("198.51.100.77")); // acme sees its own
+        }
+
+        using (Tum.Siem.Domain.Entities.Identity.TenantScope.Use("globex"))
+        {
+            var summary = analytics.GetDashboardSummary();
+            Assert.Equal(0, summary.TotalEventsIngested);
+            Assert.DoesNotContain("198.51.100.77", summary.TopAttackerIps.Keys);
+            Assert.DoesNotContain("/acme/secret-admin", summary.TopAttackedEndpoints.Keys);
+            Assert.DoesNotContain(analytics.GetAttackGraph().Nodes, n => n.Label.Contains("198.51.100.77", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task With_Tenancy_Off_A_Tenant_Scope_Still_Writes_To_The_Default_Ledger()
     {
         await StartAsync(tenancyEnabled: false);
