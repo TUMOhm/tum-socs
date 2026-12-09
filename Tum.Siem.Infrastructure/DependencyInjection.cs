@@ -67,6 +67,12 @@ public static class DependencyInjection
         var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
             ?? new ClickHouseStorageOptions();
         clickHouseOptions.Validate();
+        var persistedWorm = new TumLogOptions { StorageDirectory = storageDirectory, WormRetentionDays = -1 };
+        Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(persistedWorm);
+        if (persistedWorm.WormRetentionDays >= 0)
+        {
+            clickHouseOptions.RetentionDays = persistedWorm.WormRetentionDays > 0 ? Math.Max(90, persistedWorm.WormRetentionDays) : 0;
+        }
         if (clickHouseOptions.IsConfigured)
         {
             string trimmedEndpoint = clickHouseOptions.Endpoint!.Trim();
@@ -214,7 +220,8 @@ public static class DependencyInjection
         services.AddSingleton<IClickHouseRetentionSyncPort>(sp => new Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService(
             sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
             sp.GetService<ClickHouseSinkAdapter>(),
-            sp.GetService<ILogger<Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService>>()));
+            sp.GetService<ILogger<Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService>>(),
+            sp.GetService<Tum.Siem.Infrastructure.Tenancy.TenantClickHouse>()));
         if (clickHouseOptions.IsConfigured)
         {
             // Each tenant queries its own ClickHouse table (full history); the default tenant the configured one.

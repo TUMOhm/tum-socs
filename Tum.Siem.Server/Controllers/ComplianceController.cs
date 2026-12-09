@@ -303,15 +303,24 @@ public sealed class ComplianceController : ControllerBase
                     Status = StatusCodes.Status409Conflict
                 });
             }
+
+            if ((retentionChanged || (_clickHouseRetentionSync?.HasPendingSync ?? false)) && _clickHouseRetentionSync != null)
+            {
+                var syncResult = await _clickHouseRetentionSync.ApplyRetentionDaysAsync(request.WormRetentionDays, cancellationToken);
+                if (!syncResult.Applied && !syncResult.Skipped)
+                {
+                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                    {
+                        Title = "ClickHouse Retention Sync Failed",
+                        Detail = syncResult.ErrorMessage ?? "Compliance policy saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
+                        Status = StatusCodes.Status503ServiceUnavailable
+                    });
+                }
+            }
         }
         finally
         {
             RetentionPolicyGate.Gate.Release();
-        }
-
-        if (retentionChanged && _clickHouseRetentionSync != null)
-        {
-            await _clickHouseRetentionSync.ApplyRetentionDaysAsync(request.WormRetentionDays, cancellationToken);
         }
 
         var updated = await BuildPolicyResponseAsync(cancellationToken);

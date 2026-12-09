@@ -13,5 +13,7 @@ namespace Tum.Siem.Application.Ports.Persistence;
 /// </summary>
 public interface IClickHouseRetentionSyncPort
 {
+    bool HasPendingSync { get; }
+
     Task<ClickHouseRetentionSyncResult> ApplyRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default);
 }

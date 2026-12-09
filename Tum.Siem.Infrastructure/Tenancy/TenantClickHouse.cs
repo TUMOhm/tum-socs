@@ -49,6 +49,20 @@ public sealed class TenantClickHouse
             AllowInsecureTransport = _options.AllowInsecureTransport,
             CustomHttpMessageHandler = _options.CustomHttpMessageHandler
         }, logger: _loggers.CreateLogger<ClickHouseSinkAdapter>()))).Value;
+
+    public async Task UpdateRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default)
+    {
+        int effectiveDays = retentionDays > 0 ? Math.Max(90, retentionDays) : 0;
+        _options.RetentionDays = effectiveDays;
+
+        foreach (Lazy<ClickHouseSinkAdapter> lazy in _adapters.Values)
+        {
+            if (lazy.IsValueCreated)
+            {
+                await lazy.Value.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
 }
 
 /// <summary>

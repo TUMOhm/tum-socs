@@ -529,9 +529,18 @@ public sealed class SettingsController : ControllerBase
                     }
                 }
 
-                if (resolvedRetention != previousRetention && _clickHouseRetentionSync != null)
+                if ((resolvedRetention != previousRetention || (_clickHouseRetentionSync?.HasPendingSync ?? false)) && _clickHouseRetentionSync != null)
                 {
-                    _clickHouseRetentionSync.ApplyRetentionDaysAsync(resolvedRetention).GetAwaiter().GetResult();
+                    var syncResult = _clickHouseRetentionSync.ApplyRetentionDaysAsync(resolvedRetention).GetAwaiter().GetResult();
+                    if (!syncResult.Applied && !syncResult.Skipped)
+                    {
+                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                        {
+                            Title = "ClickHouse Retention Sync Failed",
+                            Detail = syncResult.ErrorMessage ?? "System settings saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
+                            Status = StatusCodes.Status503ServiceUnavailable
+                        });
+                    }
                 }
 
                 _logger.LogInformation(

@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Infrastructure.Tenancy;
 using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
 
 namespace Tum.Siem.Infrastructure.Persistence;
@@ -22,15 +23,21 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
 {
     private readonly ClickHouseStorageOptions _storageOptions;
     private readonly ClickHouseSinkAdapter? _sinkAdapter;
+    private readonly TenantClickHouse? _tenantClickHouse;
     private readonly ILogger<ClickHouseRetentionSyncService> _logger;
+    private volatile bool _hasPendingSync;
+
+    public bool HasPendingSync => _hasPendingSync;
 
     public ClickHouseRetentionSyncService(
         IOptions<ClickHouseStorageOptions> storageOptions,
         ClickHouseSinkAdapter? sinkAdapter = null,
-        ILogger<ClickHouseRetentionSyncService>? logger = null)
+        ILogger<ClickHouseRetentionSyncService>? logger = null,
+        TenantClickHouse? tenantClickHouse = null)
     {
         _storageOptions = storageOptions?.Value ?? throw new ArgumentNullException(nameof(storageOptions));
         _sinkAdapter = sinkAdapter;
+        _tenantClickHouse = tenantClickHouse;
         _logger = logger ?? NullLogger<ClickHouseRetentionSyncService>.Instance;
     }
 
@@ -46,6 +53,7 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
 
         if (!_storageOptions.IsConfigured || _sinkAdapter == null)
         {
+            _hasPendingSync = false;
             return new ClickHouseRetentionSyncResult(
                 Applied: false,
                 Skipped: true,
@@ -55,6 +63,11 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
         try
         {
             await _sinkAdapter.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
+            if (_tenantClickHouse != null)
+            {
+                await _tenantClickHouse.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
+            }
+            _hasPendingSync = false;
             return new ClickHouseRetentionSyncResult(
                 Applied: true,
                 Skipped: false,
@@ -62,6 +75,7 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _hasPendingSync = true;
             _logger.LogWarning(
                 ex,
                 "Failed to apply ClickHouse MODIFY TTL for retentionDays={RetentionDays} (effective={EffectiveDays}).",

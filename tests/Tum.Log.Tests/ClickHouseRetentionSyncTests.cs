@@ -65,10 +65,23 @@ public sealed class ClickHouseRetentionSyncTests : IDisposable
     private sealed class SpyRetentionSyncPort : IClickHouseRetentionSyncPort
     {
         public List<int> AppliedDays { get; } = new();
+        public bool ShouldFail { get; set; }
+        public bool HasPendingSync { get; set; }
 
         public Task<ClickHouseRetentionSyncResult> ApplyRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default)
         {
             AppliedDays.Add(retentionDays);
+            if (ShouldFail)
+            {
+                HasPendingSync = true;
+                return Task.FromResult(new ClickHouseRetentionSyncResult(
+                    Applied: false,
+                    Skipped: false,
+                    EffectiveRetentionDays: retentionDays > 0 ? Math.Max(90, retentionDays) : 0,
+                    ErrorMessage: "ClickHouse unavailable"));
+            }
+
+            HasPendingSync = false;
             return Task.FromResult(new ClickHouseRetentionSyncResult(
                 Applied: true,
                 Skipped: false,
@@ -166,5 +179,87 @@ public sealed class ClickHouseRetentionSyncTests : IDisposable
         Assert.IsType<OkObjectResult>(res);
         Assert.Single(spy.AppliedDays);
         Assert.Equal(365, spy.AppliedDays[0]);
+    }
+
+    [Fact]
+    public async Task ClickHouseRetentionSyncService_SetsPendingOnFailure_SyncsTenants_AndClearsOnRetry()
+    {
+        var handler = new RecordingHttpMessageHandler { StatusToReturn = HttpStatusCode.InternalServerError, ResponseBody = "boom" };
+        using var http = new HttpClient(handler);
+        var sinkOpts = new ClickHouseSinkOptions
+        {
+            EndpointUri = "http://localhost:8123",
+            Database = "tum_siem",
+            TableName = "tum_security_logs",
+            RetentionDays = 90,
+            CustomHttpMessageHandler = handler
+        };
+        var defaultAdapter = new ClickHouseSinkAdapter(sinkOpts, http);
+        var tenantCh = new Tum.Siem.Infrastructure.Tenancy.TenantClickHouse(sinkOpts, Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
+        var tenantAdapter = tenantCh.For("acme");
+        Assert.NotNull(tenantAdapter);
+
+        var chStorageOpts = Options.Create(new ClickHouseStorageOptions { Endpoint = "http://localhost:8123", RetentionDays = 90 });
+        var svc = new ClickHouseRetentionSyncService(chStorageOpts, defaultAdapter, null, tenantCh);
+
+        var failed = await svc.ApplyRetentionDaysAsync(365);
+        Assert.False(failed.Applied);
+        Assert.False(failed.Skipped);
+        Assert.True(svc.HasPendingSync);
+
+        handler.StatusToReturn = HttpStatusCode.OK;
+        handler.ResponseBody = string.Empty;
+        handler.Bodies.Clear();
+
+        var ok = await svc.ApplyRetentionDaysAsync(365);
+        Assert.True(ok.Applied);
+        Assert.False(svc.HasPendingSync);
+        Assert.Equal(2, handler.Bodies.Count);
+        Assert.Contains(handler.Bodies, b => b.Contains("tum_security_logs MODIFY TTL"));
+        Assert.Contains(handler.Bodies, b => b.Contains("tum_security_logs_t_acme MODIFY TTL"));
+    }
+
+    [Fact]
+    public async Task Controllers_Return503OnSyncFailure_AndRetryWhenRetentionUnchanged()
+    {
+        var logOptions = new TumLogOptions { StorageDirectory = _tempDir, WormRetentionDays = 90 };
+        var siemOptions = Options.Create(new SiemServerOptions { StorageDirectory = _tempDir, WormRetentionDays = 90, MaxWormRetentionDays = 3650 });
+        var chOptions = Options.Create(new ClickHouseStorageOptions { RetentionDays = 90 });
+        var ledger = new TamperProofLogChain(logOptions);
+        var spy = new SpyRetentionSyncPort { ShouldFail = true };
+
+        var compliance = new ComplianceController(logOptions, new TumPiiSanitizer(), ledger, siemOptions, spy);
+        var failCompliance = await compliance.UpdatePolicy(new UpdateCompliancePolicyRequest
+        {
+            WormRetentionDays = 180,
+            AdvisoryMinRetentionDays = 90,
+            EnableAutoPiiMasking = true
+        }, CancellationToken.None) as ObjectResult;
+        Assert.NotNull(failCompliance);
+        Assert.Equal(503, failCompliance!.StatusCode);
+        Assert.True(spy.HasPendingSync);
+
+        spy.ShouldFail = false;
+        var okCompliance = await compliance.UpdatePolicy(new UpdateCompliancePolicyRequest
+        {
+            WormRetentionDays = 180,
+            AdvisoryMinRetentionDays = 90,
+            EnableAutoPiiMasking = true
+        }, CancellationToken.None);
+        Assert.IsType<OkObjectResult>(okCompliance);
+        Assert.False(spy.HasPendingSync);
+        Assert.Equal(new[] { 180, 180 }, spy.AppliedDays);
+
+        var settings = new SettingsController(logOptions, siemOptions, null, null, ledger, chOptions, null, spy);
+        spy.ShouldFail = true;
+        var failSettings = settings.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 365 }) as ObjectResult;
+        Assert.NotNull(failSettings);
+        Assert.Equal(503, failSettings!.StatusCode);
+        Assert.True(spy.HasPendingSync);
+
+        spy.ShouldFail = false;
+        var okSettings = settings.UpdateSystemSettings(new UpdateSystemSettingsRequest { WormRetentionDays = 365 });
+        Assert.IsType<OkObjectResult>(okSettings);
+        Assert.False(spy.HasPendingSync);
     }
 }
