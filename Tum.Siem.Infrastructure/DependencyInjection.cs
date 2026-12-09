@@ -12,6 +12,7 @@ using Tum.Log;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Siem.Application.Ports.Audit;
+using Tum.Siem.Application.Ports.Dashboard;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Application.Ports.Identity;
@@ -21,6 +22,7 @@ using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Application.Ports.System;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Audit;
+using Tum.Siem.Infrastructure.Dashboard;
 using Tum.Siem.Infrastructure.Detection;
 using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
@@ -60,7 +62,9 @@ public static class DependencyInjection
 
         // 0.5 ClickHouse columnar log store (registered ONLY when Siem:Storage:ClickHouse:Endpoint is configured).
         // Registered before AddTumLog so its TryAdd registration of ClickHouseSinkAdapter picks up these options.
-        var clickHouseOptions = configuration.GetSection(ClickHouseStorageOptions.SectionName).Get<ClickHouseStorageOptions>()
+        var clickHouseSection = configuration.GetSection(ClickHouseStorageOptions.SectionName);
+        services.Configure<ClickHouseStorageOptions>(clickHouseSection);
+        var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
             ?? new ClickHouseStorageOptions();
         clickHouseOptions.Validate();
         if (clickHouseOptions.IsConfigured)
@@ -173,6 +177,18 @@ public static class DependencyInjection
             Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(opts);
         });
 
+        services.PostConfigure<SiemServerOptions>(opts =>
+        {
+            if (Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.TryReadGovernancePolicy(
+                storageDirectory, out string? policyName, out int? advisoryMin, out bool? enforceFloor, out int? maxRetention))
+            {
+                if (!string.IsNullOrWhiteSpace(policyName)) opts.RetentionPolicyName = policyName;
+                if (advisoryMin.HasValue) opts.AdvisoryMinRetentionDays = advisoryMin.Value;
+                if (enforceFloor.HasValue) opts.EnforcePolicyFloor = enforceFloor.Value;
+                if (maxRetention.HasValue) opts.MaxWormRetentionDays = maxRetention.Value;
+            }
+        });
+
         // Tenant routers only when multi-tenancy is on: with it off every service is registered exactly as before.
         bool tenancyEnabled = bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyFlag) && tenancyFlag;
         T Tenanted<T>(IServiceProvider sp, T platformInstance, Func<string, T> tenantFactory) where T : class
@@ -213,7 +229,11 @@ public static class DependencyInjection
         {
             services.AddSingleton<ILogQueryStore, InMemoryRecentLogQueryStore>();
         }
-        services.AddSingleton<IThreatAnalyticsEngine, ThreatAnalyticsEngine>();
+        // Per-tenant dashboard counters, top IPs, MITRE breakdown and attack graph: one engine per tenant, routed by the
+        // ambient tenant (ingest scope or the caller's claim), so a summary never aggregates another tenant's events.
+        services.AddSingleton<IThreatAnalyticsEngine>(sp => Tenanted<IThreatAnalyticsEngine>(sp,
+            ActivatorUtilities.CreateInstance<ThreatAnalyticsEngine>(sp),
+            _ => ActivatorUtilities.CreateInstance<ThreatAnalyticsEngine>(sp)));
 
         // 3. Durable PostgreSQL Control-Plane Store (registered ONLY when ConnectionStrings:AppDatabase is configured)
         string? appDatabaseConnectionString = configuration.GetConnectionString(ControlPlanePersistenceOptions.ConnectionStringName);
@@ -341,12 +361,23 @@ public static class DependencyInjection
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
                 TenantStore(sp, tenant))));
-        services.AddSingleton<IAgentFleetService>(sp => new AgentFleetService(
-            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            sp.GetRequiredService<ILogger<AgentFleetService>>(),
-            sp.GetService<TimeProvider>(),
-            sp.GetService<IControlPlaneStore>(),
-            sp.GetService<ITenantContext>()));
+        // Shared release manifest provider: caches a successful load forever and retries failed loads at most once per 60s.
+        services.AddSingleton(sp => new AgentReleaseManifestProvider(
+            () => AgentReleaseManifest.Load(
+                sp.GetService<IOptions<AgentReleaseOptions>>()?.Value,
+                sp.GetRequiredService<ILogger<AgentReleaseManifest>>()),
+            sp.GetService<TimeProvider>()));
+        services.AddSingleton<IAgentFleetService>(sp =>
+        {
+            var manifest = sp.GetRequiredService<AgentReleaseManifestProvider>();
+            return new AgentFleetService(
+                sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+                sp.GetRequiredService<ILogger<AgentFleetService>>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<IControlPlaneStore>(),
+                sp.GetService<ITenantContext>(),
+                manifest.Get);
+        });
         services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
             new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
@@ -406,14 +437,19 @@ public static class DependencyInjection
             sp.GetService<ITumPiiSanitizer>(),
             sp.GetService<TimeProvider>()));
         // Agent inventory, FIM snapshots, groups and CVE scans per tenant (files under tenants/{id}/).
-        EndpointDepthService DepthStore(IServiceProvider sp, IOptions<SiemServerOptions> options) => new(
-            options,
-            sp.GetRequiredService<IAgentFleetService>(),
-            sp.GetRequiredService<IPostureAndCveService>(),
-            sp.GetRequiredService<ITamperProofLogStorage>(),
-            sp.GetRequiredService<ILogger<EndpointDepthService>>(),
-            sp.GetService<IEbpfFileTracingService>(),
-            sp.GetService<TimeProvider>());
+        EndpointDepthService DepthStore(IServiceProvider sp, IOptions<SiemServerOptions> options)
+        {
+            var manifest = sp.GetRequiredService<AgentReleaseManifestProvider>();
+            return new(
+                options,
+                sp.GetRequiredService<IAgentFleetService>(),
+                sp.GetRequiredService<IPostureAndCveService>(),
+                sp.GetRequiredService<ITamperProofLogStorage>(),
+                sp.GetRequiredService<ILogger<EndpointDepthService>>(),
+                sp.GetService<IEbpfFileTracingService>(),
+                sp.GetService<TimeProvider>(),
+                manifest.Get);
+        }
         services.AddSingleton<IEndpointDepthService>(sp => Tenanted<IEndpointDepthService>(sp,
             DepthStore(sp, sp.GetRequiredService<IOptions<SiemServerOptions>>()),
             tenant => DepthStore(sp, Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }))));
@@ -442,6 +478,14 @@ public static class DependencyInjection
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
             sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
             sp.GetService<ITumPiiSanitizer>(),
+            sp.GetService<TimeProvider>()));
+        services.AddSingleton<IReadOnlyApiKeyService>(sp => new ReadOnlyApiKeyService(
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<ILogger<ReadOnlyApiKeyService>>(),
+            sp.GetService<TimeProvider>()));
+        services.AddSingleton<IPersonalViewPresetService>(sp => new PersonalViewPresetService(
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<ILogger<PersonalViewPresetService>>(),
             sp.GetService<TimeProvider>()));
         services.AddSingleton<ProcessLineageTracker>();
         services.AddSingleton<IdentityRiskScorer>();
@@ -505,6 +549,9 @@ public static class DependencyInjection
         }
 
         // Open-Core extension port defaults (downstream hosts may override via DI before or after).
+        services.Configure<GeoIpOptions>(configuration.GetSection(GeoIpOptions.SectionName));
+        services.Configure<AgentReleaseOptions>(configuration.GetSection(AgentReleaseOptions.SectionName));
+        services.TryAddSingleton<IGeoIpLookupPort, MaxMindGeoIpLookupAdapter>();
         services.TryAddSingleton<ISystemCapabilitiesProvider, OssSystemCapabilitiesProvider>();
         services.TryAddSingleton<IRetentionFreezePolicy, AllowAllRetentionFreezePolicy>();
         services.TryAddSingleton<IStoragePolicyProvider, OssStoragePolicyProvider>();

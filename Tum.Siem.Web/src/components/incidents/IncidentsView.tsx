@@ -31,7 +31,7 @@ import {
 } from '../../api/operationsApi';
 import type { TumLogEntry } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { buildIncidentDraftFromEntries } from '../explorer/explorerState';
 
@@ -105,18 +105,18 @@ function getStatusStamp(status: string): string {
   return '';
 }
 
-function formatStatusLabel(status: string, isTh: boolean): string {
+function formatStatusLabel(status: string, lang: Language): string {
   switch (status.toLowerCase()) {
     case 'open':
-      return isTh ? 'เปิดเคส (Open)' : 'Open';
+      return tr(lang).incidentsOpen;
     case 'investigating':
-      return isTh ? 'กำลังสืบสวน (Investigating)' : 'Investigating';
+      return tr(lang).incidentsInvestigating;
     case 'contained':
-      return isTh ? 'ควบคุมวงจำกัด (Contained)' : 'Contained';
+      return tr(lang).incidentsContained;
     case 'resolved':
-      return isTh ? 'ปิดเคสแล้ว (Resolved)' : 'Resolved';
+      return tr(lang).incidentsResolved;
     case 'false_positive':
-      return isTh ? 'แจ้งเตือนลวง (False Positive)' : 'False Positive';
+      return tr(lang).incidentsFalsePositive;
     default:
       return status;
   }
@@ -160,7 +160,6 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onClearPrefillEvent,
   onAnalyzeEvent,
 }) => {
-  const isTh = lang === 'th';
   const canWrite = hasPermission(user, PERMISSIONS.INCIDENTS_WRITE);
   const canDelete = hasPermission(user, PERMISSIONS.INCIDENTS_DELETE);
   const defaultAssignee = user?.username ?? '';
@@ -348,9 +347,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       onClearPrefillEvent();
       setNotice({
         type: 'success',
-        text: isTh
-          ? `สร้างเคสเหตุการณ์ "${created.title}" เรียบร้อยแล้ว`
-          : `Incident case "${created.title}" created.`,
+        text: fmt(tr(lang).incidentsIncidentCaseCreated, { title: created.title }),
       });
       await loadIncidents(statusFilter);
       if (created.incidentId) {
@@ -381,9 +378,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setDraftNote((prev) => ({ ...prev, [inc.incidentId]: '' }));
       setNotice({
         type: 'success',
-        text: isTh
-          ? `อัปเดตเคส ${inc.incidentId} เรียบร้อยแล้ว`
-          : `Incident ${inc.incidentId} updated.`,
+        text: fmt(tr(lang).incidentsIncidentUpdated, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -409,7 +404,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       if (expandedId === inc.incidentId) setExpandedId(null);
       setNotice({
         type: 'success',
-        text: isTh ? `ลบเคส ${inc.incidentId} เรียบร้อยแล้ว` : `Incident ${inc.incidentId} deleted.`,
+        text: fmt(tr(lang).incidentsIncidentDeleted, { incidentId: inc.incidentId }),
       });
       await loadIncidents(statusFilter);
     } catch (err) {
@@ -417,9 +412,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'error',
         text:
           err instanceof ApiError && err.status === 403
-            ? isTh
-              ? 'ต้องใช้สิทธิ์ผู้ดูแลระบบ (Administrator) เพื่อลบเคสเหตุการณ์'
-              : 'Administrator privileges required to delete incidents.'
+            ? tr(lang).incidentsAdministratorPrivilegesRequiredToDeleteIncidents
             : err instanceof Error
             ? err.message
             : 'Unable to delete incident',
@@ -478,48 +471,48 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       {/* 4-column Status Summary Strip */}
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
-          <span className="text-xs text-[var(--ink-secondary)]">{isTh ? 'เปิดเคส (Open)' : 'Open'}</span>
+          <span className="text-xs text-[var(--ink-secondary)]">{tr(lang).incidentsOpen}</span>
           <div className="text-2xl font-semibold text-[var(--state-critical)] font-tabular mt-1">
             {summaryCounts.open}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'รอการคัดแยกและตรวจสอบ' : 'Awaiting Triage'}
+            {tr(lang).incidentsAwaitingTriage}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'กำลังสืบสวน (Investigating)' : 'Investigating'}
+            {tr(lang).incidentsInvestigating}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-warning)] font-tabular mt-1">
             {summaryCounts.investigating}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'อยู่ระหว่างวิเคราะห์หลักฐาน' : 'Active Forensics'}
+            {tr(lang).incidentsActiveForensics}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'ควบคุมวงจำกัด (Contained)' : 'Contained'}
+            {tr(lang).incidentsContained}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-info)] font-tabular mt-1">
             {summaryCounts.contained}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'ยับยั้งผลกระทบแล้ว' : 'Threat Isolated'}
+            {tr(lang).incidentsThreatIsolated}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'ปิดเคสแล้ว (Resolved)' : 'Resolved'}
+            {tr(lang).incidentsResolved}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
             {summaryCounts.resolved}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'ดำเนินการแก้ไขเสร็จสิ้น' : 'Remediation Closed'}
+            {tr(lang).incidentsRemediationClosed}
           </span>
         </div>
       </section>
@@ -562,7 +555,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
               }`}
             >
-              {st === 'all' ? (isTh ? 'ทั้งหมด' : 'All') : st.replace('_', ' ')}
+              {st === 'all' ? (tr(lang).incidentsAll) : st.replace('_', ' ')}
             </button>
           ))}
         </div>
@@ -575,7 +568,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+            <span>{tr(lang).incidentsRefresh}</span>
           </button>
 
           {canWrite && (
@@ -585,7 +578,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {showCreateForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>{showCreateForm ? (isTh ? 'ปิดฟอร์ม' : 'Close Form') : isTh ? 'สร้างเคสใหม่' : 'New Incident'}</span>
+              <span>{showCreateForm ? (tr(lang).incidentsCloseForm) : tr(lang).incidentsNewIncident}</span>
             </button>
           )}
         </div>
@@ -598,7 +591,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="flex items-center gap-2">
               <Briefcase className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh ? 'เปิดเคสเหตุการณ์ความมั่นคงใหม่ (Create Security Incident)' : 'Create Security Incident Case'}
+                {tr(lang).incidentsCreateSecurityIncidentCase}
               </h2>
             </div>
             {prefillEvent && (
@@ -609,7 +602,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   onClick={onClearPrefillEvent}
                   className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
-                  {isTh ? 'ล้างการผูก Log' : 'Clear link'}
+                  {tr(lang).incidentsClearLink}
                 </button>
               </div>
             )}
@@ -619,21 +612,21 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
               <div className="md:col-span-6">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'หัวข้อเคส (Title)' : 'Incident Title'} *
+                  {tr(lang).incidentsIncidentTitle} *
                 </label>
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={isTh ? 'เช่น ตรวจพบ SQL Injection จากภายนอก' : 'e.g. Suspected SQL Injection attempt'}
+                  placeholder={tr(lang).incidentsEGSuspectedSQLInjectionAttempt}
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 />
               </div>
 
               <div className="md:col-span-3">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ระดับความรุนแรง (Severity)' : 'Severity'}
+                  {tr(lang).incidentsSeverity}
                 </label>
                 <select
                   value={severity}
@@ -649,7 +642,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
               <div className="md:col-span-3">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ผู้รับผิดชอบ (Assignee)' : 'Assignee'}
+                  {tr(lang).incidentsAssignee}
                 </label>
                 <input
                   type="text"
@@ -664,7 +657,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ไอพีต้นทาง (Source IP)' : 'Source IP'}
+                  {tr(lang).incidentsSourceIP}
                 </label>
                 <input
                   type="text"
@@ -676,7 +669,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'เทคนิค MITRE ATT&CK (คั่นด้วยลูกน้ำ)' : 'MITRE Techniques (comma-separated)'}
+                  {tr(lang).incidentsMitreTechniquesCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -688,7 +681,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'Log IDs ที่เกี่ยวข้อง (คั่นด้วยลูกน้ำ)' : 'Related Log IDs (comma-separated)'}
+                  {tr(lang).incidentsRelatedLogIdsCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -702,13 +695,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
             <div>
               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'รายละเอียดและหลักฐานเบื้องต้น' : 'Description & Initial Evidence'}
+                {tr(lang).incidentsDescriptionInitialEvidence}
               </label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder={isTh ? 'บันทึกรายละเอียดเหตุการณ์และบริบทที่พบ...' : 'Record observed evidence and triage context...'}
+                placeholder={tr(lang).incidentsRecordObservedEvidenceAndTriageContext}
                 className="w-full p-3 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none leading-relaxed"
               />
             </div>
@@ -719,7 +712,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 onClick={() => setShowCreateForm(false)}
                 className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
               >
-                {isTh ? 'ยกเลิก' : 'Cancel'}
+                {tr(lang).incidentsCancel}
               </button>
               <button
                 type="submit"
@@ -727,12 +720,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
                 {creating
-                  ? isTh
-                    ? 'กำลังสร้างเคส...'
-                    : 'Creating Case...'
-                  : isTh
-                  ? 'บันทึกเปิดเคสเหตุการณ์'
-                  : 'Create Incident Case'}
+                  ? tr(lang).incidentsCreatingCase
+                  : tr(lang).incidentsCreateIncidentCase}
               </button>
             </div>
           </form>
@@ -743,9 +732,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       <section className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            {isTh
-              ? `คิวจัดการเหตุการณ์ความมั่นคง (${incidents.length})`
-              : `Security Incident Triage Queue (${incidents.length})`}
+            {fmt(tr(lang).incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
           </h2>
         </div>
 
@@ -753,12 +740,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           {incidents.length === 0 ? (
             <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
               {loading
-                ? isTh
-                  ? 'กำลังโหลดรายการเคส...'
-                  : 'Loading incident cases...'
-                : isTh
-                ? 'ยังไม่มีเคสเหตุการณ์ในสถานะนี้ กด "สร้างเคสใหม่" หรือเปิดเคสจาก Live Feed / Log Explorer'
-                : 'No incident cases in this filter. Click "New Incident" or escalate directly from Live Feed / Log Explorer.'}
+                ? tr(lang).incidentsLoadingIncidentCases
+                : tr(lang).incidentsNoIncidentCasesInThisFilter}
             </div>
           ) : (
             incidents.map((inc) => {
@@ -792,9 +775,9 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           <span>{inc.incidentId}</span>
                           {inc.sourceIp && <span className="text-[var(--ink-secondary)]">IP: {inc.sourceIp}</span>}
                           <span>
-                            {isTh ? 'ผู้รับผิดชอบ:' : 'Assignee:'}{' '}
+                            {tr(lang).incidentsAssignee2}{' '}
                             <strong className="text-[var(--ink-primary)] font-medium">
-                              {inc.assignee || (isTh ? 'ยังไม่มอบหมาย' : 'Unassigned')}
+                              {inc.assignee || (tr(lang).incidentsUnassigned)}
                             </strong>
                           </span>
                           <span>
@@ -824,7 +807,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       {inc.description && (
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            {isTh ? 'รายละเอียดหลักฐาน (Description)' : 'Incident Details'}
+                            {tr(lang).incidentsIncidentDetails}
                           </span>
                           <pre className="p-3 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-words">
                             {inc.description}
@@ -872,7 +855,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       {/* Notes / Timeline */}
                       <div className="space-y-2">
                         <span className="text-[11px] text-[var(--ink-muted)] block">
-                          {isTh ? `บันทึกการสืบสวน & ไทม์ไลน์ (${inc.notes.length})` : `Triage Notes & Timeline (${inc.notes.length})`}
+                          {fmt(tr(lang).incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
                         </span>
                         {inc.notes.length > 0 && (
                           <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)]">
@@ -902,7 +885,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                               <div>
                                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {isTh ? 'อัปเดตสถานะเคส (Status)' : 'Update Status'}
+                                  {tr(lang).incidentsUpdateStatus}
                                 </label>
                                 <select
                                   value={currentStatusDraft}
@@ -916,7 +899,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 >
                                   {STATUS_OPTIONS.map((opt) => (
                                     <option key={opt} value={opt}>
-                                      {formatStatusLabel(opt, isTh)}
+                                      {formatStatusLabel(opt, lang)}
                                     </option>
                                   ))}
                                 </select>
@@ -924,7 +907,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                               <div>
                                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {isTh ? 'ผู้รับผิดชอบ (Assignee)' : 'Assignee'}
+                                  {tr(lang).incidentsAssignee}
                                 </label>
                                 <input
                                   type="text"
@@ -944,7 +927,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                             <div>
                               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1 inline-flex items-center gap-1">
                                 <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                                <span>{isTh ? 'เพิ่มบันทึกการสืบสวน (Append Note)' : 'Append Triage Note'}</span>
+                                <span>{tr(lang).incidentsAppendTriageNote}</span>
                               </label>
                               <textarea
                                 rows={2}
@@ -953,9 +936,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   setDraftNote((prev) => ({ ...prev, [inc.incidentId]: e.target.value }))
                                 }
                                 placeholder={
-                                  isTh
-                                    ? 'บันทึกผลการตรวจสอบ, การบล็อก IP หรือมาตรการแก้ไข...'
-                                    : 'Add investigation findings, containment steps, or resolution note...'
+                                  tr(lang).incidentsAddInvestigationFindingsContainmentStepsOr
                                 }
                                 className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                               />
@@ -963,9 +944,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           </>
                         ) : (
                           <div className="text-[11px] font-tabular text-[var(--ink-muted)]">
-                            {isTh
-                              ? 'สิทธิ์อ่านอย่างเดียว (incidents:read) — ต้องมีสิทธิ์ incidents:write เพื่อแก้ไขสถานะหรือเพิ่มบันทึก'
-                              : 'Read-only access (incidents:read) — incidents:write permission required to modify triage state.'}
+                            {tr(lang).incidentsReadOnlyAccessIncidentsReadIncidents}
                           </div>
                         )}
 
@@ -978,7 +957,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
                               >
                                 <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                                <span>{isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}</span>
+                                <span>{tr(lang).incidentsAnalyzeWithAI}</span>
                               </button>
                             )}
 
@@ -993,12 +972,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                 <FileText className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
                                 <span>
                                   {form === 'pdpa'
-                                    ? isTh
-                                      ? 'ร่างแจ้ง สคส. (PDPA)'
-                                      : 'PDPC notice draft'
-                                    : isTh
-                                    ? 'ร่างแจ้ง สกมช. (CSA)'
-                                    : 'NCSA notice draft'}
+                                    ? tr(lang).incidentsPDPCNoticeDraft
+                                    : tr(lang).incidentsNCSANoticeDraft}
                                 </span>
                               </button>
                             ))}
@@ -1011,7 +986,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                     onClick={() => setConfirmDeleteId(null)}
                                     className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
                                   >
-                                    {isTh ? 'ยกเลิก' : 'Cancel'}
+                                    {tr(lang).incidentsCancel}
                                   </button>
                                 )}
                                 <button
@@ -1027,12 +1002,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   <Trash2 className="w-3.5 h-3.5" />
                                   <span>
                                     {isConfirmDelete
-                                      ? isTh
-                                        ? 'ยืนยันลบเคส'
-                                        : 'Confirm Delete'
-                                      : isTh
-                                      ? 'ลบเคส'
-                                      : 'Delete'}
+                                      ? tr(lang).incidentsConfirmDelete
+                                      : tr(lang).incidentsDelete}
                                   </span>
                                 </button>
                               </>
@@ -1049,12 +1020,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                               <Save className="w-3.5 h-3.5" />
                               <span>
                                 {savingId === inc.incidentId
-                                  ? isTh
-                                    ? 'กำลังบันทึก...'
-                                    : 'Saving...'
-                                  : isTh
-                                  ? 'บันทึกการอัปเดตเคส'
-                                  : 'Save Triage Update'}
+                                  ? tr(lang).incidentsSaving
+                                  : tr(lang).incidentsSaveTriageUpdate}
                               </span>
                             </button>
                           )}
@@ -1064,9 +1031,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] text-[var(--ink-secondary)]">
-                                {isTh
-                                  ? 'ร่างสำหรับคัดลอกไปกรอกในแบบฟอร์มของหน่วยงาน ระบบไม่ได้ส่งให้'
-                                  : 'Draft to copy into the authority’s own form. The SIEM does not send it.'}
+                                {tr(lang).incidentsDraftToCopyIntoTheAuthority}
                               </span>
                               <div className="flex items-center gap-2">
                                 <button
@@ -1075,12 +1040,12 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer"
                                 >
                                   <Copy className="w-3.5 h-3.5" />
-                                  <span>{isTh ? 'คัดลอก' : 'Copy'}</span>
+                                  <span>{tr(lang).incidentsCopy}</span>
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setNotificationDraft(null)}
-                                  aria-label={isTh ? 'ปิดร่าง' : 'Close draft'}
+                                  aria-label={tr(lang).incidentsCloseDraft}
                                   className="p-1 rounded-[3px] text-[var(--ink-secondary)] cursor-pointer"
                                 >
                                   <X className="w-3.5 h-3.5" />
@@ -1091,7 +1056,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                               readOnly
                               rows={14}
                               value={notificationDraft.text}
-                              aria-label={isTh ? 'ร่างหนังสือแจ้งเหตุ' : 'Notification draft'}
+                              aria-label={tr(lang).incidentsNotificationDraft}
                               className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                             />
                           </div>

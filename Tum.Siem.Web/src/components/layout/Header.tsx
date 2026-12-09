@@ -150,11 +150,11 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             type="button"
             onClick={onOpenCommandPalette}
-            aria-label={lang === 'th' ? 'ค้นหาคำสั่ง (Ctrl+K)' : 'Command Palette (Ctrl+K)'}
+            aria-label={t.headerCommandPalette}
             className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[3px] text-xs bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
           >
             <Search className="w-3.5 h-3.5 shrink-0" />
-            <span className="hidden lg:inline">{lang === 'th' ? 'ค้นหา...' : 'Jump...'}</span>
+            <span className="hidden lg:inline">{t.headerJump}</span>
             <kbd className="px-1 py-0.5 text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-hairline)] rounded-[2px]">
               Ctrl+K
             </kbd>
@@ -171,11 +171,11 @@ export const Header: React.FC<HeaderProps> = ({
             onClick={() => setToolsOpen((prev) => !prev)}
             aria-expanded={toolsOpen}
             aria-haspopup="menu"
-            aria-label={lang === 'th' ? 'เครื่องมือปฏิบัติการ' : 'Operations'}
+            aria-label={t.headerOperations}
             className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-primary)] transition-colors duration-150 cursor-pointer"
           >
             <Wrench className="w-3.5 h-3.5 text-[var(--ink-secondary)] shrink-0" />
-            <span className="hidden md:inline">{lang === 'th' ? 'เครื่องมือปฏิบัติการ' : 'Operations'}</span>
+            <span className="hidden md:inline">{t.headerOperations}</span>
             <ChevronDown className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
           </button>
 
@@ -253,7 +253,7 @@ export const Header: React.FC<HeaderProps> = ({
                 className="w-full px-3.5 py-2 text-left text-xs text-[var(--ink-primary)] hover:bg-[var(--bg-elevated)] flex items-center gap-2.5 cursor-pointer"
               >
                 <Compass className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                <span>{lang === 'th' ? 'พาทัวร์แนะนำการใช้งาน' : 'Start Guided Tour'}</span>
+                <span>{t.headerGuidedTour}</span>
               </button>
             </div>
           )}
@@ -263,8 +263,8 @@ export const Header: React.FC<HeaderProps> = ({
         <button
           type="button"
           onClick={onStartTour}
-          title={lang === 'th' ? 'พาทัวร์แนะนำการใช้งาน' : 'Start Guided Tour'}
-          aria-label={lang === 'th' ? 'พาทัวร์แนะนำการใช้งาน' : 'Start Guided Tour'}
+          title={t.headerGuidedTour}
+          aria-label={t.headerGuidedTour}
           className="hidden sm:inline-flex p-1.5 rounded-[3px] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] transition-colors duration-150 cursor-pointer"
         >
           <Compass className="w-4 h-4" />

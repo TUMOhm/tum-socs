@@ -24,6 +24,10 @@ public sealed class SiemServerOptions
     /// </summary>
     public bool EnableDemoTools { get; set; }
     public int WormRetentionDays { get; set; } = 90;
+    public string RetentionPolicyName { get; set; } = "Global Default";
+    public int AdvisoryMinRetentionDays { get; set; } = 90;
+    public int MaxWormRetentionDays { get; set; } = 3650;
+    public bool EnforcePolicyFloor { get; set; } = false;
     public string StorageDirectory { get; set; } = "tum_logs";
     public int RecentEntryCacheSize { get; set; } = 10_000;
     public string RulesDirectory { get; set; } = "rules";
@@ -56,4 +60,7 @@ public sealed class SiemServerOptions
 
     /// <summary>Maximum number of log entries accepted per <c>POST /api/logs/ingest/batch</c> request (1..5000, default 500).</summary>
     public int MaxIngestBatchSize { get; set; } = 500;
+
+    /// <summary>Optional external HTTPS origin (e.g. when behind a TLS-terminating reverse proxy) used for agent enrollment URLs.</summary>
+    public string? PublicBaseUrl { get; set; }
 }

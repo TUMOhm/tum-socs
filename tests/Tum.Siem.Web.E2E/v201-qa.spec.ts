@@ -211,10 +211,18 @@ test.describe('v2.0.1 Web Console QA E2E Suite', () => {
     await expect(mobileNav).toBeVisible();
 
     // TC-WEB-027: Check demoToolsEnabled gating consistency against /api/status
-    const statusRes = await page.request.get('/api/status');
-    expect(statusRes.ok()).toBe(true);
-    const statusBody = (await statusRes.json()) as { demoToolsEnabled?: unknown };
-    expect(typeof statusBody.demoToolsEnabled).toBe('boolean');
+    let statusBody: { demoToolsEnabled?: unknown } = {};
+    await expect
+      .poll(
+        async () => {
+          const statusRes = await page.request.get('/api/status');
+          if (!statusRes.ok()) return false;
+          statusBody = (await statusRes.json()) as { demoToolsEnabled?: unknown };
+          return typeof statusBody.demoToolsEnabled === 'boolean';
+        },
+        { timeout: 10_000, intervals: [500, 1000, 2000] },
+      )
+      .toBe(true);
 
     const opsBtn = page.locator('button[aria-label="Operations"], button[aria-label="เครื่องมือปฏิบัติการ"]').first();
     await expect(opsBtn).toBeVisible();

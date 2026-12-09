@@ -31,10 +31,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const t = translations[lang];
 
   const allItems = [
-    { id: 'radar' as ActiveTab, label: lang === 'th' ? 'เรดาร์' : 'Radar', icon: Shield },
-    { id: 'explorer' as ActiveTab, label: lang === 'th' ? 'ค้นหา' : 'Search', icon: Search },
-    { id: 'graph' as ActiveTab, label: lang === 'th' ? 'กราฟ' : 'Graph', icon: Network },
-    { id: 'compliance' as ActiveTab, label: lang === 'th' ? 'ม.26' : 'Audit', icon: Scale },
+    { id: 'radar' as ActiveTab, label: t.mobileNavRadar, icon: Shield },
+    { id: 'explorer' as ActiveTab, label: t.mobileNavSearch, icon: Search },
+    { id: 'graph' as ActiveTab, label: t.mobileNavGraph, icon: Network },
+    { id: 'compliance' as ActiveTab, label: t.mobileNavAudit, icon: Scale },
   ];
 
   const items = allItems.filter((item) => canAccessTab(user, item.id));
@@ -75,7 +75,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   return (
     <nav
-      aria-label={lang === 'th' ? 'เมนูนำทางมือถือ' : 'Mobile navigation'}
+      aria-label={t.mobileNavLabel}
       className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-[var(--bg-rail)] border-t border-[var(--border-hairline)] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around"
     >
       {leftItems.map(renderLink)}

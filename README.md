@@ -10,6 +10,7 @@
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
   <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-454%20Passing-16A34A?style=flat-square" alt="454 Passing Tests" /></a>
   <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
+  <a href="https://discord.gg/btPSWtQnX"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community" /></a>
 </p>
 
 <h2 align="center">Sovereign SIEM telemetry, cryptographic integrity, and detection in one architecture.</h2>
@@ -24,6 +25,8 @@
   <a href="docs/architecture/SYSTEM_ARCHITECTURE.md"><ins>Architecture</ins></a>
   &nbsp;&middot;&nbsp;
   <a href="docs/FEATURES.md"><ins>Capability Matrix</ins></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://discord.gg/btPSWtQnX"><ins>Discord</ins></a>
 </h3>
 
 <p align="center">
@@ -72,7 +75,7 @@ Bounded `Channel<T>` ring-buffer ingestion pairs with a non-blocking UDP/TCP Sys
 
 ### Sigma Rules, Risk Scoring & MITRE Hunting
 
-Run real-time rule matching across 22 baseline Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 15-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
+Run real-time rule matching across 38 built-in Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 15-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
 
 [Detection Engine](docs/features/DETECTION_ENGINE.md) &middot; [Sigma Integration](docs/features/SIGMA_INTEGRATION.md) &middot; [Incidents](docs/features/INCIDENT_MANAGEMENT.md)
 
@@ -114,9 +117,9 @@ TUM-OpenSIEM strictly distinguishes verified runtime behavior from opt-in or in-
 | Component / Area | Status | Verified Reality & Engineering Scope |
 | :--- | :--- | :--- |
 | **4-Layer Clean Architecture & SDK** | `IMPLEMENTED` | Strict `Server -> Infrastructure -> Application -> Domain` layering verified by `CleanArchitectureTests`, standalone `Tum.Log` SDK, `Tum.Siem.Agent`, and `Tum.Siem.Web` (React 19, grouped 5-domain console, `Ctrl+K` palette, clustered feed, investigation drawer, and WCAG-checked custom accent/density themes). |
-| **WORM Ledger, Syslog & Decoders** | `IMPLEMENTED` | Append-only SHA-256 Merkle chain, PII boundary redaction, UDP/TCP Syslog listener, 5 structured parsers, and offline `ledger scrub-raw-pii` CLI. *(Third-party legal certification not yet performed.)* |
-| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 22 baseline Sigma rules (with correlation) + sandbox, 15-tactic MITRE hunting, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 35 granular RBAC permissions in single-instance scope. |
-| **ClickHouse Storage & Pushdown** | `PARTIAL` | Parameterized `ReplacingMergeTree FINAL` query pushdown & background replicator unit/integration-tested; sustained multi-hour live ClickHouse disk soak remains uncertified. |
+| **WORM Ledger, Syslog & Decoders** | `IMPLEMENTED` | Append-only SHA-256 Merkle chain, PII boundary redaction, UDP/TCP/TLS Syslog listener, 14 structured log decoders (incl. CEF, LEEF, Generic JSON, Kubernetes Audit, Windows Event XML), native EventLog/journald agent readers, one-liner agent installer with signed manifest, and offline `ledger scrub-raw-pii` CLI. *(Third-party legal certification not yet performed.)* |
+| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 38 built-in Sigma rules (with correlation) + sandbox, 15-tactic MITRE hunting, Global Threat Map + Grafana Infinity dashboard, scoped read-only telemetry API & view presets, global warn-only WORM retention safeguards, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 40 granular RBAC permissions in single-instance scope. |
+| **ClickHouse Storage & Pushdown** | `PARTIAL` | Parameterized `ReplacingMergeTree FINAL` query pushdown & background replicator; `v2.0.1` completed a 24 h `300 EPS` `udp-syslog` soak (`docs/audits/2026-12-08-v201-24h-soak.md`), while peak multi-format saturation (>300 EPS) and a fresh `develop` 24 h soak remain uncertified. |
 | **DuckDB, Native AOT & BYOM AI** | `PARTIAL` | the DuckDB analytical projection is opt-in (`Siem:Storage:DuckDb:DatabasePath`, replicated from the WORM ledger like ClickHouse; not yet a query store); `PublishAot` is not enabled on `Tum.Siem.Server`; BYOM AI triage works locally or via cloud APIs without automated fine-tuning loops. |
 | **Kernel eBPF Monitors** | `IN_PROGRESS` | `EbpfPacketSniffer` and `EbpfFileHookMonitor` operate as user-space prototype monitors rather than attached OS kernel probes. |
 | **Multi-Tenant `TenantId` Isolation** | `PARTIAL` | Store per tenant behind `Siem:Tenancy:Enabled` (off by default): accounts, WORM ledger, agents and their inventory/FIM data, incidents, alert channels, detection state, AI provider settings, OT drift baselines and ClickHouse tables (logs and OT samples) are kept per tenant. Known limits and the Level 2 review required before untrusted tenants are in [`RBAC.md`](docs/security/RBAC.md). |
@@ -170,6 +173,13 @@ For full Windows/Linux/macOS build options, frontend dev server setup (`Tum.Siem
 | **Security** | [`SECURITY.md`](SECURITY.md) &middot; [`SECURITY_ARCHITECTURE.md`](docs/security/SECURITY_ARCHITECTURE.md) &middot; [`AUTHENTICATION_AUTHORIZATION.md`](docs/security/AUTHENTICATION_AUTHORIZATION.md) &middot; [`RBAC.md`](docs/security/RBAC.md) &middot; [`THREAT_MODEL.md`](docs/security/THREAT_MODEL.md) &middot; [`AUDIT_LOGGING.md`](docs/security/AUDIT_LOGGING.md) |
 | **SIEM Capabilities** | [`LOG_INGESTION.md`](docs/features/LOG_INGESTION.md) &middot; [`LOG_PARSING.md`](docs/features/LOG_PARSING.md) &middot; [`DETECTION_ENGINE.md`](docs/features/DETECTION_ENGINE.md) &middot; [`SIGMA_INTEGRATION.md`](docs/features/SIGMA_INTEGRATION.md) &middot; [`INCIDENT_MANAGEMENT.md`](docs/features/INCIDENT_MANAGEMENT.md) &middot; [`DATA_RETENTION.md`](docs/features/DATA_RETENTION.md) |
 | **AI & Governance** | [`AGENTS.md`](AGENTS.md) &middot; [`GEMINI.md`](GEMINI.md) &middot; [`.github/copilot-instructions.md`](.github/copilot-instructions.md) &middot; [`AI_ARCHITECTURE.md`](docs/ai/AI_ARCHITECTURE.md) &middot; [`AI_SECURITY.md`](docs/ai/AI_SECURITY.md) &middot; [`AI_DEVELOPMENT_WORKFLOW.md`](docs/ai/AI_DEVELOPMENT_WORKFLOW.md) &middot; [`AI_APPROVAL_POLICY.md`](docs/ai/AI_APPROVAL_POLICY.md) |
+
+---
+
+## Community
+
+- **Discord:** Join the [TUM-OpenSIEM Discord Server](https://discord.gg/btPSWtQnX) for setup help, release updates, and architecture discussions.
+- **GitHub Issues:** Report bugs or propose public OSS enhancements in [Issues](https://github.com/TUMOhm/tum-socs/issues).
 
 ---
 

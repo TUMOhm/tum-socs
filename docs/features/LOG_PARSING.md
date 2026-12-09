@@ -11,13 +11,17 @@ Raw logs arriving via HTTP batch endpoints (`DecodersController`) or Syslog (`Sy
 | Decoder | Format Coverage | Cascading Behavior | Status |
 | :--- | :--- | :--- | :--- |
 | `WindowsEventXmlDecoder` | Windows Event Log XML | Normalizes EventID, channel, provider, host; 4688 adds `Image`, `ParentImage`, `ProcessId`, `ParentProcessId` (4688's `ProcessId` is the creator, so it becomes `ParentProcessId`) | `IMPLEMENTED` |
+| `KubernetesAuditDecoder` | Kubernetes API Server audit events (`audit.k8s.io/v1`) | Normalizes `verb`, `resource`, `subresource`, `namespace`, `user`, `sourceIPs`, HTTP status; classifies `pods/exec`, `secrets`, and `clusterrolebindings` | `IMPLEMENTED` |
 | `OcsfAiTelemetryDecoder` | OCSF JSON from LLM gateways / AI agents (direct or in syslog) | Normalizes to `AI.TOOL_CALL` / `AI.EGRESS` / `AI.PROMPT` with a `key=value` summary (tool, `authorized`, `bytes_out`, `egress_volume`) that the ATT&CK v20 AI rules (T1698, T1700) match | `IMPLEMENTED` |
 | `NginxAccessLogDecoder` | Nginx / Apache combined access logs | Extracts IP, method, path, HTTP status, user-agent; `BytesReceived` when a custom `log_format` appends `request_length=$request_length` (the combined format has no request size) | `IMPLEMENTED` |
 | `JavaSpringLogDecoder` | Spring Boot default log lines (Boot 2 and 3.2+ layouts; Boot 2 has no offset, so its time is left to ingestion time) | Level, pid, thread, logger; an ERROR naming a `...Exception`/`...Error` class becomes `APP.EXCEPTION` with `exception_class` | `IMPLEMENTED` |
 | `PhpFpmErrorLogDecoder` | PHP-FPM master log and PHP `error_log` (only a UTC/GMT time is used; local or named zones fall back to ingestion time) | `PHP.ERROR` / `PHP.WARNING` with `php_level`, `script_path`, `script_line`, FPM pool and child pid | `IMPLEMENTED` |
 | `AuditdExecDecoder` | Linux auditd `SYSCALL` / `EXECVE` records (raw or via syslog; ENRICHED names accepted) | execve/execveat per arch becomes `PROCESS.CREATE` with `Image`, `ProcessId`, `ParentProcessId`, uid (or the resolved name), `login_user` when a session exists, `audit_serial`; `EXECVE` hex arguments are decoded into `CommandLine` | `IMPLEMENTED` |
 | `OpenSshAuthLogDecoder` | `sshd` & `sudo` auth syslog messages | Normalizes failed/accepted auth & source IP | `IMPLEMENTED` |
+| `CefLogDecoder` | ArcSight Common Event Format (`CEF:0`) | Unescapes header/extension values, maps severity `0–10`, extracts `src`/`dst`/`spt`/`dpt`/`act`/`suser` | `IMPLEMENTED` |
+| `LeefLogDecoder` | IBM QRadar LEEF (`1.0` & `2.0` custom delimiters) | Extracts `src`/`dst`/`srcPort`/`dstPort`/`action`/`usrName`/`sev` | `IMPLEMENTED` |
 | `FirewallLogDecoder` | UFW, iptables, pf kernel drop/allow logs | Extracts src/dst IP, ports, protocol, action | `IMPLEMENTED` |
+| `GenericJsonDecoder` | Structured JSON object logs | Fallback after specialized JSON decoders; flattens up to 48 keys (`MaxDepth=3`) into `ExtractedFields` | `IMPLEMENTED` |
 | `SyslogRfcDecoder` | RFC 5424 & RFC 3164 headers | Parses facility/severity/host and cascades inner message to specialized decoders above | `IMPLEMENTED` |
 
 ### Structured attributes (`TumLogEntry.Attributes`)

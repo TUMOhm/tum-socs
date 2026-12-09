@@ -34,7 +34,7 @@ import type {
 } from '../../types/siem';
 import { siemApi } from '../../api/siemApi';
 import type { UserProfile } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { tr, translations, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -225,9 +225,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
   const handleDownloadZip = async () => {
     if (!config.clickHousePassword.trim()) {
       setActionError(
-        lang === 'th'
-          ? 'กรุณาระบุรหัสผ่าน ClickHouse ก่อนดาวน์โหลดชุดติดตั้ง'
-          : 'Please enter a ClickHouse password before downloading the deployment bundle.'
+        tr(lang).deploymentPleaseEnterAClickhousePasswordBefore
       );
       return;
     }
@@ -565,7 +563,7 @@ export const DeploymentView: React.FC<DeploymentViewProps> = ({ lang, user = nul
                 }`}
               >
                 <div className="absolute top-0 right-0 bg-[var(--state-warning)] text-[var(--bg-ground)] font-bold text-[9px] px-2 py-0.5 rounded-bl">
-                  {lang === 'th' ? 'OCSC / ก.พ. READY' : 'OCSC / CIVIL SERVICE READY'}
+                  {tr(lang).deploymentOCSCCivilServiceReady}
                 </div>
                 <div className="flex items-center justify-between mb-2">
                   <Boxes className={`w-5 h-5 ${config.tier === 3 ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-secondary)]'}`} />

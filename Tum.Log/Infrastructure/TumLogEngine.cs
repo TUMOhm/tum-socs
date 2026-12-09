@@ -185,11 +185,25 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // 3. Auto Inbound PII Sanitization (Payload, RequestPath query/segments, and UserId)
             bool inboundPiiFound = false;
+            // Threat inspection must see secret values the key-value mask hides from storage (an attack can sit inside
+            // token=...). It gets the PII-sanitized payload from before that mask, as before the mask existed.
+            string? payloadForInspection = entry.PayloadSanitized;
             if (_options.EnableAutoPiiMasking)
             {
                 if (!string.IsNullOrEmpty(entry.PayloadSanitized))
                 {
                     var (sanitized, detections) = _piiSanitizer.SanitizeText(entry.PayloadSanitized);
+                    payloadForInspection = sanitized;
+                    if (_options.MaskSecretsAndPasswords)
+                    {
+                        sanitized = RedactSensitiveKvInPayload(sanitized, out int kvRedacted);
+                        if (kvRedacted > 0)
+                        {
+                            entry.PiiRedactedCount += kvRedacted;
+                            inboundPiiFound = true;
+                        }
+                    }
+
                     entry.PayloadSanitized = sanitized;
                     entry.PiiRedactedCount += detections.Count;
                     entry.RedactedDetails.AddRange(detections);
@@ -235,6 +249,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     List<(string Key, string Value)>? sanitizedUpdates = null;
                     foreach (var kvp in entry.Attributes)
                     {
+                        if (_options.MaskSecretsAndPasswords && IsSensitiveAttributeKey(kvp.Key) && !string.IsNullOrEmpty(kvp.Value))
+                        {
+                            sanitizedUpdates ??= new List<(string Key, string Value)>();
+                            sanitizedUpdates.Add((kvp.Key, "[REDACTED]"));
+                            entry.PiiRedactedCount++;
+                            inboundPiiFound = true;
+                            continue;
+                        }
+
                         var (sanitizedValue, attributeDetections) = _piiSanitizer.SanitizeText(kvp.Value);
                         if (attributeDetections.Count > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
                         {
@@ -275,12 +298,44 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
-                var threats = _threatDetector.InspectRequest(
-                    reqPath,
-                    entry.HttpMethod,
-                    reqQuery,
-                    entry.PayloadSanitized,
-                    entry.ClientIp);
+                // The engine builds its own list and copies alerts: the detector's results are not ours to mutate.
+                List<SecurityThreatAlert> threats;
+                bool bodyWasMasked = !string.IsNullOrEmpty(payloadForInspection) &&
+                                     !string.Equals(payloadForInspection, entry.PayloadSanitized, StringComparison.Ordinal);
+                if (!bodyWasMasked)
+                {
+                    // Nothing was masked: one call with the whole request, as custom detectors may correlate the parts.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, payloadForInspection, entry.ClientIp));
+                }
+                else
+                {
+                    // Detection uses the pre-mask body, so an attack inside a secret value still raises an alert. Its
+                    // evidence, though, comes only from the stored (masked) body: whatever the detector decodes or
+                    // truncates, a snippet taken from text that no longer holds the secret cannot leak it. If the
+                    // stored body no longer shows that rule, the alert says why its evidence is withheld.
+                    threats = new List<SecurityThreatAlert>(
+                        _threatDetector.InspectRequest(reqPath, entry.HttpMethod, reqQuery, null, entry.ClientIp));
+                    List<SecurityThreatAlert> storedBodyAlerts = InspectStoredBodyForEvidence(entry);
+                    foreach (var alert in _threatDetector.InspectRequest(null, entry.HttpMethod, null, payloadForInspection, entry.ClientIp))
+                    {
+                        string snippet = storedBodyAlerts.FirstOrDefault(s =>
+                                s.ThreatType == alert.ThreatType &&
+                                string.Equals(s.MatchedPattern, alert.MatchedPattern, StringComparison.Ordinal))?.SuspiciousSnippet
+                            ?? "[REDACTED: matched inside a masked secret value]";
+
+                        threats.Add(new SecurityThreatAlert
+                        {
+                            ThreatType = alert.ThreatType,
+                            Severity = alert.Severity,
+                            MatchedPattern = alert.MatchedPattern,
+                            SuspiciousSnippet = snippet,
+                            MitigationAction = alert.MitigationAction,
+                            SourceIp = alert.SourceIp,
+                            TimestampUtc = alert.TimestampUtc
+                        });
+                    }
+                }
 
                 if (threats.Count > 0)
                 {
@@ -392,6 +447,61 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
             return filtered.AsReadOnly();
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex SensitivePayloadKvRegex = new(
+            // Value right after "=" (it may itself contain "=", e.g. base64), or after spaces unless the next token is
+            // another key=value field (a name, "=", then a value character; "YWJjZA==" or "YWJjZA= " is padding, not a field).
+            @"(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=)[^\s\t;|]+" +
+            @"|(?<=\b(?:password|passwd|secret|api_key|apikey|token|access_token|refresh_token|private_key|privatekey|client_secret|authorization)=[ ]+)(?![\w.\-]+=[^\s=])[^\s\t;|]+",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled,
+            TimeSpan.FromMilliseconds(200));
+
+        private static string RedactSensitiveKvInPayload(string text, out int count)
+        {
+            int hits = 0;
+            string result = SensitivePayloadKvRegex.Replace(text, _ =>
+            {
+                hits++;
+                return "[REDACTED]";
+            });
+            count = hits;
+            return result;
+        }
+
+        // Evidence-only rescan of the stored (masked) body. The alert is already recorded, so a failing detector here must
+        // not cost the whole entry: no replacement evidence is the safe fallback.
+        private List<SecurityThreatAlert> InspectStoredBodyForEvidence(TumLogEntry entry)
+        {
+            if (string.IsNullOrEmpty(entry.PayloadSanitized))
+            {
+                return new List<SecurityThreatAlert>();
+            }
+
+            try
+            {
+                return _threatDetector.InspectRequest(null, entry.HttpMethod, null, entry.PayloadSanitized, entry.ClientIp)
+                       ?? new List<SecurityThreatAlert>();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Evidence rescan of the masked payload failed; keeping the redaction notice.");
+                return new List<SecurityThreatAlert>();
+            }
+        }
+
+        private static bool IsSensitiveAttributeKey(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                return false;
+            }
+
+            int lastDot = key.LastIndexOf('.');
+            string leaf = (lastDot >= 0 ? key.Substring(lastDot + 1) : key).Trim().ToLowerInvariant();
+            return leaf is "password" or "passwd" or "secret" or "apikey" or "api_key"
+                or "token" or "access_token" or "refresh_token" or "private_key"
+                or "privatekey" or "client_secret" or "authorization";
         }
     }
 }

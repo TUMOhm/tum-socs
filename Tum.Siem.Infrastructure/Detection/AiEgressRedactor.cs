@@ -63,35 +63,69 @@ internal static class AiEgressRedactor
 
         try
         {
-            // Credential patterns first: they understand escaped JSON values, which the PII sanitizer's secret rule
-            // would otherwise cut short and leave the tail of behind.
-            string text = input;
-            foreach (var (pattern, replacement) in SecretPatterns)
-            {
-                text = pattern.Replace(text, replacement);
-            }
-
-            return AllCategories.SanitizeText(text).SanitizedText;
+            return RedactOnce(input);
         }
         catch (RegexMatchTimeoutException)
         {
-            return "[REDACTED_UNSCANNABLE]";
+            // The timeout is wall-clock, so a GC pause or a busy CPU can push an ordinary field past it.
+            // Retry once, as TumPiiSanitizer does; input that really backtracks times out again and is withheld.
+            try
+            {
+                return RedactOnce(input);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                return "[REDACTED_UNSCANNABLE]";
+            }
         }
+    }
+
+    private static string RedactOnce(string input)
+    {
+        // Credential patterns first: they understand escaped JSON values, which the PII sanitizer's secret rule
+        // would otherwise cut short and leave the tail of behind.
+        string text = input;
+        foreach (var (pattern, replacement) in SecretPatterns)
+        {
+            text = pattern.Replace(text, replacement);
+        }
+
+        return AllCategories.SanitizeText(text).SanitizedText;
     }
 
     /// <summary>
     /// True if any credential pattern is still present in an assembled prompt (or the text cannot be scanned in time).
     /// Same patterns as <see cref="Redact"/>, except that a redacted header value may also end a JSON string field.
     /// </summary>
-    public static bool ContainsSecret(string text)
+    public static bool ContainsSecret(string text) =>
+        ContainsSecret(text, SecretPatterns.Select(p => p.Pattern == HeaderAuthorization ? HeaderAuthorizationInJson : p.Pattern).ToArray());
+
+    /// <summary>Same check against the given patterns (tests use one that always times out).</summary>
+    internal static bool ContainsSecret(string text, IReadOnlyList<Regex> patterns)
+    {
+        foreach (Regex pattern in patterns)
+        {
+            // The timeout is wall-clock, so a GC pause or a busy CPU can push an ordinary prompt past it and refuse the
+            // analysis with 400. Retry once, as Redact does; text that really backtracks times out again (fail closed).
+            bool? found = TryIsMatch(pattern, text) ?? TryIsMatch(pattern, text);
+            if (found != false)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool? TryIsMatch(Regex pattern, string text)
     {
         try
         {
-            return SecretPatterns.Any(p => (p.Pattern == HeaderAuthorization ? HeaderAuthorizationInJson : p.Pattern).IsMatch(text));
+            return pattern.IsMatch(text);
         }
         catch (RegexMatchTimeoutException)
         {
-            return true;
+            return null;
         }
     }
 }

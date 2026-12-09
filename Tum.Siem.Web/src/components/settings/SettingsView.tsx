@@ -26,6 +26,7 @@ import {
   Palette,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
+import { ReadOnlyApiKeysPanel } from './ReadOnlyApiKeysPanel';
 import {
   operationsApi,
   ApiError,
@@ -38,7 +39,7 @@ import {
 } from '../../api/operationsApi';
 import { oidcApi } from '../../api/oidcApi';
 import type { PermissionDefinition, UserProfile } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import {
   COMMON_IANA_TIMEZONES,
@@ -294,6 +295,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [environment, setEnvironment] = useState<string>('Production');
   const [alertRiskThreshold, setAlertRiskThreshold] = useState<number>(70);
   const [wormRetentionDays, setWormRetentionDays] = useState<number>(90);
+  const [retentionPolicyName, setRetentionPolicyName] = useState<string>('Global Default');
+  const [advisoryMinRetentionDays, setAdvisoryMinRetentionDays] = useState<number>(90);
+  const [maxWormRetentionDays, setMaxWormRetentionDays] = useState<number>(3650);
+  const [enforcePolicyFloor, setEnforcePolicyFloor] = useState<boolean>(false);
+  const [confirmRetentionShortening, setConfirmRetentionShortening] = useState<boolean>(false);
   const [ntpServerHost, setNtpServerHost] = useState<string>('time.nist.gov');
   const [defenseMode, setDefenseMode] = useState<DefenseMode>('AuditOnly');
   const [displayCalendar, setDisplayCalendar] = useState<DisplayCalendar>('Gregorian');
@@ -306,6 +312,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setEnvironment(cfg.environment || 'Production');
     setAlertRiskThreshold(typeof cfg.alertRiskThreshold === 'number' ? cfg.alertRiskThreshold : 70);
     setWormRetentionDays(typeof cfg.wormRetentionDays === 'number' ? cfg.wormRetentionDays : 90);
+    setRetentionPolicyName(cfg.retentionPolicyName || 'Global Default');
+    setAdvisoryMinRetentionDays(typeof cfg.advisoryMinRetentionDays === 'number' ? cfg.advisoryMinRetentionDays : 90);
+    setMaxWormRetentionDays(typeof cfg.maxWormRetentionDays === 'number' ? cfg.maxWormRetentionDays : 3650);
+    setEnforcePolicyFloor(Boolean(cfg.enforcePolicyFloor));
+    setConfirmRetentionShortening(false);
     setNtpServerHost(cfg.ntpServerHost || 'time.nist.gov');
     setDefenseMode(cfg.defenseMode || 'AuditOnly');
     const cal = (SUPPORTED_DISPLAY_CALENDARS.find((c) => c.id === cfg.displayCalendar)?.id ?? 'Gregorian') as DisplayCalendar;
@@ -384,17 +395,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setShowCreateMatrix(false);
       setUserNotice({
         type: 'success',
-        text: isTh
-          ? 'สร้างบัญชีผู้ใช้พร้อมสิทธิ์ RBAC สำเร็จและบันทึกลงคลังถาวรแล้ว'
-          : 'User account and granular RBAC permissions persisted.',
+        text: tr(lang).settingsUserAccountAndGranularRBACPermissions,
       });
       await loadUsersAndCatalog();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? isTh
-            ? 'ต้องใช้สิทธิ์ users:manage เพื่อสร้างผู้ใช้'
-            : 'users:manage permission required to create users.'
+          ? tr(lang).settingsUsersManagePermissionRequiredToCreate
           : err instanceof Error
           ? err.message
           : 'Failed to create user';
@@ -416,9 +423,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       });
       setUserNotice({
         type: 'success',
-        text: isTh
-          ? `อัปเดตสถานะผู้ใช้ "${target.username}" เป็น ${!target.isActive ? 'เปิดใช้งาน' : 'ระงับใช้งาน'} แล้ว`
-          : `Updated "${target.username}" to ${!target.isActive ? 'Active' : 'Disabled'}.`,
+        text: fmt(!target.isActive ? tr(lang).settingsUserActivated : tr(lang).settingsUserDisabled, { username: target.username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -488,9 +493,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEditResetPassword('');
       setUserNotice({
         type: 'success',
-        text: isTh
-          ? `บันทึกข้อมูลและเมทริกซ์สิทธิ์ของ "${editingUser.username}" เรียบร้อยแล้ว`
-          : `Saved profile and permission matrix for "${editingUser.username}".`,
+        text: fmt(tr(lang).settingsSavedProfileAndPermissionMatrixFor, { username: editingUser.username }),
       });
       await loadUsersAndCatalog();
       if (isEditingSelf) {
@@ -519,7 +522,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       if (editingUser?.username === username) setEditingUser(null);
       setUserNotice({
         type: 'success',
-        text: isTh ? `ลบบัญชีผู้ใช้ "${username}" ออกจากระบบแล้ว` : `Deleted user "${username}".`,
+        text: fmt(tr(lang).settingsDeletedUser, { username }),
       });
       await loadUsersAndCatalog();
     } catch (err) {
@@ -552,15 +555,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setChUrl('');
       setChannelNotice({
         type: 'success',
-        text: isTh ? 'เพิ่มช่องทางแจ้งเตือนเรียบร้อยแล้ว' : 'Alert channel added.',
+        text: tr(lang).settingsAlertChannelAdded,
       });
       await loadChannels();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? isTh
-            ? 'ต้องใช้สิทธิ์ alerts:manage เพื่อเพิ่มช่องทางแจ้งเตือน'
-            : 'alerts:manage permission required to add alert channels.'
+          ? tr(lang).settingsAlertsManagePermissionRequiredToAdd
           : err instanceof Error
           ? err.message
           : 'Failed to add alert channel';
@@ -624,7 +625,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setConfirmDeleteChannel(null);
       setChannelNotice({
         type: 'success',
-        text: isTh ? 'ลบช่องทางแจ้งเตือนแล้ว' : 'Alert channel removed.',
+        text: tr(lang).settingsAlertChannelRemoved,
       });
       await loadChannels();
     } catch (err) {
@@ -642,21 +643,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // ============================================================================
   const handleSaveSystemSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (wormRetentionDays < 90) {
+    const prevDays = settings?.wormRetentionDays ?? 90;
+    if (wormRetentionDays < 1 || wormRetentionDays > maxWormRetentionDays) {
       setSettingsNotice({
         type: 'error',
-        text: isTh
-          ? 'ระยะเวลาจัดเก็บ WORM ต้องไม่น้อยกว่า 90 วันตาม พ.ร.บ.คอมพิวเตอร์ฯ ม.26'
-          : 'WORM retention must be at least 90 days per Thai CCA Sec. 26.',
+        text: `WormRetentionDays must be between 1 and ${maxWormRetentionDays} days.`,
+      });
+      return;
+    }
+    if (enforcePolicyFloor && advisoryMinRetentionDays > 0 && wormRetentionDays < advisoryMinRetentionDays) {
+      setSettingsNotice({
+        type: 'error',
+        text: `EnforcePolicyFloor is enabled: WormRetentionDays cannot be below ${advisoryMinRetentionDays} days.`,
+      });
+      return;
+    }
+    if (wormRetentionDays < prevDays && !confirmRetentionShortening) {
+      setSettingsNotice({
+        type: 'error',
+        text: `Lowering WORM retention (${prevDays}d -> ${wormRetentionDays}d) requires checking the Shortening Confirmation box.`,
       });
       return;
     }
     if (!isValidIanaTimeZone(displayTimeZone)) {
       setSettingsNotice({
         type: 'error',
-        text: isTh
-          ? 'รหัสเขตเวลา IANA Timezone ไม่ถูกต้อง (ตัวอย่าง: UTC, Asia/Bangkok, Europe/Berlin)'
-          : 'Invalid IANA timezone identifier (e.g. UTC, Asia/Bangkok, Europe/Berlin).',
+        text: tr(lang).settingsInvalidIANATimezoneIdentifierEG,
       });
       return;
     }
@@ -667,7 +679,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         applicationName: appName.trim() || 'TUM-OpenSIEM',
         environment: environment.trim() || 'Production',
         alertRiskThreshold: Math.min(100, Math.max(10, Number(alertRiskThreshold) || 70)),
-        wormRetentionDays: Math.max(90, Number(wormRetentionDays) || 90),
+        wormRetentionDays: Math.max(1, Number(wormRetentionDays) || 90),
+        retentionPolicyName: retentionPolicyName.trim() || 'Global Default',
+        advisoryMinRetentionDays: Math.max(0, Number(advisoryMinRetentionDays) || 0),
+        maxWormRetentionDays: Math.max(1, Number(maxWormRetentionDays) || 3650),
+        enforcePolicyFloor,
+        confirmRetentionShortening: wormRetentionDays < prevDays ? confirmRetentionShortening : false,
+        ...(wormRetentionDays < prevDays && confirmRetentionShortening
+          ? { confirmedFromRetentionDays: prevDays, confirmedToRetentionDays: Math.max(1, Number(wormRetentionDays) || 90) }
+          : {}),
         ntpServerHost: ntpServerHost.trim() || 'time.nist.gov',
         defenseMode,
         displayCalendar,
@@ -679,17 +699,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       hydrateSettingsForm(updated);
       setSettingsNotice({
         type: 'success',
-        text: isTh
-          ? 'บันทึกการตั้งค่าระบบและเอนจินลงดิสก์เรียบร้อยแล้ว'
-          : 'Runtime system settings saved and persisted.',
+        text: tr(lang).settingsRuntimeSystemSettingsSavedAndPersisted,
       });
       onSystemSettingsUpdated?.();
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? isTh
-            ? 'ต้องใช้สิทธิ์ settings:manage เพื่อแก้ไขการตั้งค่าระบบ'
-            : 'settings:manage permission required to modify system settings.'
+          ? tr(lang).settingsSettingsManagePermissionRequiredToModify
           : err instanceof Error
           ? err.message
           : 'Failed to save system settings';
@@ -716,9 +732,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
           <Palette className="w-4 h-4 text-[var(--accent-dispatch)]" />
-          {isTh ? 'ธีมการแสดงผล' : 'Appearance'}
+          {tr(lang).settingsAppearance}
           <span className="text-xs font-normal text-[var(--ink-muted)]">
-            {isTh ? 'บันทึกในเบราว์เซอร์นี้' : 'Saved in this browser'}
+            {tr(lang).settingsSavedInThisBrowser}
           </span>
         </div>
         <ThemeSwitcher lang={lang} />
@@ -728,7 +744,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div
           role="tablist"
-          aria-label={isTh ? 'หมวดหมู่การตั้งค่าระบบ' : 'Settings sections'}
+          aria-label={tr(lang).settingsSettingsSections}
           className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full"
         >
           {canManageUsers && (
@@ -744,7 +760,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               <Users className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-              <span>{isTh ? 'ผู้ใช้งาน & สิทธิ์ (RBAC)' : 'Users & RBAC'}</span>
+              <span>{tr(lang).settingsUsersRBAC}</span>
             </button>
           )}
 
@@ -761,7 +777,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               }`}
             >
               <Bell className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-              <span>{isTh ? 'ช่องทางแจ้งเตือน' : 'Alert Channels'}</span>
+              <span>{tr(lang).settingsAlertChannels}</span>
             </button>
           )}
 
@@ -779,7 +795,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 }`}
               >
                 <Sliders className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                <span>{isTh ? 'ตั้งค่าระบบ & เอนจิน' : 'System Settings'}</span>
+                <span>{tr(lang).settingsSystemSettings}</span>
               </button>
 
               <button
@@ -817,15 +833,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center gap-2 text-[var(--state-warning)]">
                 <ShieldAlert className="w-5 h-5 shrink-0" />
                 <h2 className="text-sm font-semibold">
-                  {isTh
-                    ? 'จำกัดสิทธิ์เฉพาะผู้ดูแลระบบ (users:manage Required)'
-                    : 'Permission Required: users:manage (HTTP 403)'}
+                  {tr(lang).settingsPermissionRequiredUsersManageHTTP403}
                 </h2>
               </div>
               <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                {isTh
-                  ? 'บัญชีปัจจุบันของคุณไม่มีสิทธิ์เข้าถึงการจัดการผู้ใช้งานและเมทริกซ์ RBAC'
-                  : 'Your current account does not hold the users:manage permission required to administer RBAC accounts.'}
+                {tr(lang).settingsYourCurrentAccountDoesNotHold}
               </p>
             </section>
           ) : (
@@ -843,7 +855,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <Users className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{isTh ? `บัญชีผู้ใช้งาน (${users.length})` : `User Accounts (${users.length})`}</span>
+                    <span>{fmt(tr(lang).settingsUserAccounts, { usersCount: users.length })}</span>
                   </button>
                   <button
                     type="button"
@@ -855,7 +867,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     }`}
                   >
                     <FolderLock className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                    <span>{isTh ? `กลุ่มสิทธิ์ (${permissionGroups.length})` : `Permission Groups (${permissionGroups.length})`}</span>
+                    <span>{fmt(tr(lang).settingsPermissionGroups2, { permissionGroupsCount: permissionGroups.length })}</span>
                   </button>
                 </div>
               </div>
@@ -864,7 +876,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <section className="dispatch-surface overflow-hidden grid grid-cols-2 sm:grid-cols-4 gap-px bg-[var(--border-hairline)]">
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {isTh ? 'บัญชีผู้ใช้ทั้งหมด' : 'Total Accounts'}
+                    {tr(lang).settingsTotalAccounts}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
                     {users.length}
@@ -872,7 +884,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {isTh ? 'เปิดใช้งานอยู่' : 'Active Accounts'}
+                    {tr(lang).settingsActiveAccounts}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
                     {activeUsersCount}
@@ -880,7 +892,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {isTh ? 'กลุ่มสิทธิ์ (RBAC Groups)' : 'Permission Groups'}
+                    {tr(lang).settingsPermissionGroups}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--accent-dispatch)] font-tabular mt-1">
                     {permissionGroups.length}
@@ -888,7 +900,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
                 <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
                   <span className="text-xs text-[var(--ink-secondary)]">
-                    {isTh ? 'บัญชีที่ปรับแต่งสิทธิ์รายโมดูล' : 'Custom Permission Overrides'}
+                    {tr(lang).settingsCustomPermissionOverrides}
                   </span>
                   <div className="text-2xl font-semibold text-[var(--accent-dispatch)] font-tabular mt-1">
                     {customPermUsersCount}
@@ -936,7 +948,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <section className="xl:col-span-8 dispatch-surface overflow-hidden min-w-0">
                   <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {isTh ? 'รายชื่อผู้ใช้งานและเมทริกซ์สิทธิ์ (RBAC Directory)' : 'RBAC User Directory & Grants'}
+                      {tr(lang).settingsRBACUserDirectoryGrants}
                     </h2>
                     <button
                       type="button"
@@ -945,7 +957,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
-                      <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+                      <span>{tr(lang).settingsRefresh}</span>
                     </button>
                   </div>
 
@@ -954,12 +966,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {users.length === 0 ? (
                       <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
                         {usersLoading
-                          ? isTh
-                            ? 'กำลังโหลดรายชื่อผู้ใช้งาน...'
-                            : 'Loading users...'
-                          : isTh
-                          ? 'ไม่พบบัญชีผู้ใช้'
-                          : 'No user accounts found'}
+                          ? tr(lang).settingsLoadingUsers
+                          : tr(lang).settingsNoUserAccountsFound}
                       </div>
                     ) : (
                       users.map((u) => {
@@ -1019,7 +1027,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 disabled={isSelf}
                                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                               >
-                                {u.isActive ? (isTh ? 'ระงับ' : 'Disable') : isTh ? 'เปิดใช้งาน' : 'Enable'}
+                                {u.isActive ? (tr(lang).settingsDisable) : tr(lang).settingsEnable}
                               </button>
                               <button
                                 type="button"
@@ -1027,7 +1035,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <ShieldCheck className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                                <span>{isTh ? 'แก้ไข / สิทธิ์' : 'Edit / Perms'}</span>
+                                <span>{tr(lang).settingsEditPerms}</span>
                               </button>
                               {!isSelf && (
                                 <>
@@ -1037,7 +1045,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       onClick={() => setConfirmDeleteUser(null)}
                                       className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                                     >
-                                      {isTh ? 'ยกเลิก' : 'Cancel'}
+                                      {tr(lang).settingsCancel}
                                     </button>
                                   )}
                                   <button
@@ -1051,7 +1059,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                     }`}
                                   >
                                     <Trash2 className="w-3 h-3" />
-                                    <span>{isConfirmDelete ? (isTh ? 'ยืนยันลบ' : 'Confirm') : isTh ? 'ลบ' : 'Delete'}</span>
+                                    <span>{isConfirmDelete ? (tr(lang).settingsConfirm) : tr(lang).settingsDelete}</span>
                                   </button>
                                 </>
                               )}
@@ -1067,11 +1075,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <table className="w-full text-left border-collapse">
                       <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-muted)]">
                         <tr>
-                          <th className="py-2.5 px-3.5">{isTh ? 'ผู้ใช้งาน' : 'Account'}</th>
-                          <th className="py-2.5 px-3.5">{isTh ? 'บทบาท' : 'Role'}</th>
-                          <th className="py-2.5 px-3.5">{isTh ? 'สิทธิ์ที่ได้รับ (Permissions)' : 'Granted Permissions'}</th>
-                          <th className="py-2.5 px-3.5">{isTh ? 'สถานะ' : 'Status'}</th>
-                          <th className="py-2.5 px-3.5 text-right">{isTh ? 'จัดการ' : 'Actions'}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsAccount}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsRole}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsGrantedPermissions}</th>
+                          <th className="py-2.5 px-3.5">{tr(lang).settingsStatus}</th>
+                          <th className="py-2.5 px-3.5 text-right">{tr(lang).settingsActions}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
@@ -1079,12 +1087,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           <tr>
                             <td colSpan={5} className="py-10 text-center text-[var(--ink-muted)]">
                               {usersLoading
-                                ? isTh
-                                  ? 'กำลังโหลดรายชื่อผู้ใช้งาน...'
-                                  : 'Loading users...'
-                                : isTh
-                                ? 'ไม่พบบัญชีผู้ใช้'
-                                : 'No user accounts found'}
+                                ? tr(lang).settingsLoadingUsers
+                                : tr(lang).settingsNoUserAccountsFound}
                             </td>
                           </tr>
                         ) : (
@@ -1158,7 +1162,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       disabled={isSelf}
                                       className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                                     >
-                                      {u.isActive ? (isTh ? 'ระงับ' : 'Disable') : isTh ? 'เปิด' : 'Enable'}
+                                      {u.isActive ? (tr(lang).settingsDisable) : tr(lang).settingsEnable2}
                                     </button>
                                     <button
                                       type="button"
@@ -1166,7 +1170,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                       className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                                     >
                                       <ShieldCheck className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                                      <span>{isTh ? 'สิทธิ์ & แก้ไข' : 'Edit & Matrix'}</span>
+                                      <span>{tr(lang).settingsEditMatrix}</span>
                                     </button>
                                     {!isSelf && (
                                       <>
@@ -1176,7 +1180,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                             onClick={() => setConfirmDeleteUser(null)}
                                             className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                                           >
-                                            {isTh ? 'ยกเลิก' : 'Cancel'}
+                                            {tr(lang).settingsCancel}
                                           </button>
                                         )}
                                         <button
@@ -1190,7 +1194,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                                           }`}
                                         >
                                           <Trash2 className="w-3 h-3" />
-                                          <span>{isConfirmDelete ? (isTh ? 'ยืนยัน' : 'Confirm') : isTh ? 'ลบ' : 'Delete'}</span>
+                                          <span>{isConfirmDelete ? (tr(lang).settingsConfirm2) : tr(lang).settingsDelete}</span>
                                         </button>
                                       </>
                                     )}
@@ -1210,14 +1214,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
                     <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                     <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {isTh ? 'สร้างบัญชีผู้ใช้ใหม่' : 'Create User Account'}
+                      {tr(lang).settingsCreateUserAccount}
                     </h2>
                   </div>
 
                   <form onSubmit={(e) => void handleCreateUser(e)} className="p-4 space-y-3 text-xs">
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {isTh ? 'ชื่อผู้ใช้งาน (Username)' : 'Username'} *
+                        {tr(lang).settingsUsername} *
                       </label>
                       <input
                         type="text"
@@ -1231,14 +1235,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {isTh ? 'ชื่อ-นามสกุล (Full Name)' : 'Full Name'} *
+                        {tr(lang).settingsFullName} *
                       </label>
                       <input
                         type="text"
                         required
                         value={newFullName}
                         onChange={(e) => setNewFullName(e.target.value)}
-                        placeholder={isTh ? 'สมชาย รักษาความปลอดภัย' : 'Somchai SecOps'}
+                        placeholder={tr(lang).settingsSomchaiSecops}
                         className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                       />
                     </div>
@@ -1246,10 +1250,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                          {isTh ? 'ชุดสิทธิ์เริ่มต้น (Role Preset)' : 'Role Preset'}
+                          {tr(lang).settingsRolePreset}
                         </label>
                         <select
-                          aria-label={isTh ? 'ชุดสิทธิ์เริ่มต้น (Role Preset)' : 'Role Preset'}
+                          aria-label={tr(lang).settingsRolePreset}
                           value={newRole}
                           onChange={(e) => handleNewRoleChange(e.target.value)}
                           className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
@@ -1261,7 +1265,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       </div>
                       <div>
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                          {isTh ? 'หน่วยงาน / แผนก' : 'Department'}
+                          {tr(lang).settingsDepartment}
                         </label>
                         <input
                           type="text"
@@ -1275,7 +1279,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                     <div>
                       <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                        {isTh ? 'รหัสผ่าน (PBKDF2-SHA256)' : 'Password (PBKDF2-SHA256)'} *
+                        {tr(lang).settingsPasswordPbkdf2Sha256} *
                       </label>
                       <div className="relative">
                         <input
@@ -1284,7 +1288,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           minLength={8}
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder={isTh ? 'อย่างน้อย 8 ตัวอักษร' : 'Minimum 8 characters'}
+                          placeholder={tr(lang).settingsMinimum8Characters}
                           className="w-full pl-3 pr-9 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                         />
                         <button
@@ -1301,7 +1305,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     {permissionGroups.length > 0 && (
                       <div className="pt-2 border-t border-[var(--border-hairline)]">
                         <label className="block text-[11px] text-[var(--ink-secondary)] mb-1.5">
-                          {isTh ? 'กำหนดเข้ากลุ่มสิทธิ์ (Permission Groups)' : 'Assign Permission Groups'}
+                          {tr(lang).settingsAssignPermissionGroups}
                         </label>
                         <div className="flex flex-wrap gap-1.5">
                           {permissionGroups.map((g) => {
@@ -1348,7 +1352,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
                           )}
                           <span>
-                            {isTh ? 'กำหนดสิทธิ์รายโมดูล' : 'Customize Permissions'}
+                            {tr(lang).settingsCustomizePermissions}
                           </span>
                         </span>
                         <span className="stamp stamp-info">
@@ -1361,9 +1365,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">
-                    {isTh
-                      ? 'สังกัดกลุ่มสิทธิ์ (เพิ่ม/ลดกลุ่มที่ผู้ใช้นี้เป็นสมาชิก)'
-                      : 'Permission Group Memberships (Add / Remove)'}
+                    {tr(lang).settingsPermissionGroupMembershipsAddRemove}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
@@ -1417,12 +1419,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                     >
                       {creatingUser
-                        ? isTh
-                          ? 'กำลังสร้างบัญชี...'
-                          : 'Creating Account...'
-                        : isTh
-                        ? `เพิ่มผู้ใช้งานใหม่ (${newPermissions.length} สิทธิ์)`
-                        : `Create User (${newPermissions.length} perms)`}
+                        ? tr(lang).settingsCreatingAccount
+                        : fmt(tr(lang).settingsCreateUserPerms, { newPermissionsCount: newPermissions.length })}
                     </button>
                   </form>
                 </section>
@@ -1439,15 +1437,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={
-            isTh
-              ? `แก้ไขผู้ใช้งานและสิทธิ์ ${editingUser.username}`
-              : `Edit user and permissions for ${editingUser.username}`
+            fmt(tr(lang).settingsEditUserAndPermissionsFor, { username: editingUser.username })
           }
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75"
         >
           <button
             type="button"
-            aria-label={isTh ? 'ปิดหน้าต่าง' : 'Close modal'}
+            aria-label={tr(lang).settingsCloseModal}
             tabIndex={-1}
             className="fixed inset-0 w-full h-full bg-transparent border-0 p-0 cursor-default"
             onClick={() => setEditingUser(null)}
@@ -1460,15 +1456,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <ShieldCheck className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-[var(--ink-primary)] truncate">
-                    {isTh ? 'จัดการบัญชีและเมทริกซ์สิทธิ์ RBAC: ' : 'Edit Account & RBAC Permission Matrix: '}
+                    {tr(lang).settingsEditAccountRBACPermissionMatrix}
                     <span className="font-tabular text-[var(--accent-dispatch)]">
                       {editingUser.username}
                     </span>
                   </h3>
                   <p className="text-[11px] text-[var(--ink-muted)]">
-                    {isTh
-                      ? 'เลือกบทบาทเริ่มต้น (Role Preset) แล้วปรับแต่งสิทธิ์เฉพาะจุดทั้ง 22 รายการได้ตามหลัก Least Privilege'
-                      : 'Choose a Role preset and fine-tune individual granular permissions across all 22 capabilities.'}
+                    {tr(lang).settingsChooseARolePresetAndFine}
                   </p>
                 </div>
               </div>
@@ -1489,7 +1483,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'ชื่อ-นามสกุล' : 'Full Name'}
+                    {tr(lang).settingsFullName2}
                   </label>
                   <input
                     type="text"
@@ -1502,7 +1496,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'บทบาท (Role Preset)' : 'Role Preset'}
+                    {tr(lang).settingsRolePreset2}
                   </label>
                   <select
                     value={editRole}
@@ -1517,7 +1511,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'แผนก' : 'Department'}
+                    {tr(lang).settingsDepartment2}
                   </label>
                   <input
                     type="text"
@@ -1529,7 +1523,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'รีเซ็ตรหัสผ่าน (ไม่บังคับ)' : 'Reset Password (optional)'}
+                    {tr(lang).settingsResetPasswordOptional}
                   </label>
                   <input
                     type="password"
@@ -1549,16 +1543,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setEditIsActive(e.target.checked)}
                     className="accent-[var(--accent-dispatch)] w-4 h-4"
                   />
-                  <span>{isTh ? 'เปิดใช้งานบัญชีนี้ (Account Active)' : 'Account Active'}</span>
+                  <span>{tr(lang).settingsAccountActive}</span>
                 </label>
               )}
 
               {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">
-                    {isTh
-                      ? 'สังกัดกลุ่มสิทธิ์ (เพิ่ม/ลดกลุ่มที่ผู้ใช้นี้เป็นสมาชิก)'
-                      : 'Permission Group Memberships (Add / Remove)'}
+                    {tr(lang).settingsPermissionGroupMembershipsAddRemove}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
@@ -1608,7 +1600,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   onClick={() => setEditingUser(null)}
                   className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
                 >
-                  {isTh ? 'ยกเลิก' : 'Cancel'}
+                  {tr(lang).settingsCancel}
                 </button>
                 <button
                   type="submit"
@@ -1618,12 +1610,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {savingUser
-                      ? isTh
-                        ? 'กำลังบันทึก...'
-                        : 'Saving...'
-                      : isTh
-                      ? `บันทึกบัญชีและสิทธิ์ (${editPermissions.length})`
-                      : `Save User & Permissions (${editPermissions.length})`}
+                      ? tr(lang).settingsSaving
+                      : fmt(tr(lang).settingsSaveUserPermissions, { editPermissionsCount: editPermissions.length })}
                   </span>
                 </button>
               </div>
@@ -1640,7 +1628,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <section className="dispatch-surface overflow-hidden grid grid-cols-1 sm:grid-cols-3 gap-px bg-[var(--border-hairline)]">
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {isTh ? 'ช่องทางแจ้งเตือนที่ตั้งค่าไว้' : 'Configured Channels'}
+                {tr(lang).settingsConfiguredChannels}
               </span>
               <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
                 {channels.length}
@@ -1648,7 +1636,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {isTh ? 'เปิดใช้งานอยู่' : 'Enabled Channels'}
+                {tr(lang).settingsEnabledChannels}
               </span>
               <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
                 {enabledChannelsCount}
@@ -1656,7 +1644,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
             <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
               <span className="text-xs text-[var(--ink-secondary)]">
-                {isTh ? 'การป้องกัน SSRF' : 'SSRF Egress Guard'}
+                {tr(lang).settingsSSRFEgressGuard}
               </span>
               <div className="mt-2">
                 <span className="stamp stamp-verified">ENFORCED</span>
@@ -1693,7 +1681,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <section className="xl:col-span-8 dispatch-surface overflow-hidden min-w-0">
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'ช่องทางแจ้งเตือนภายนอก (Discord / Slack / Webhook)' : 'Alert Notification Channels'}
+                  {tr(lang).settingsAlertNotificationChannels}
                 </h2>
                 <button
                   type="button"
@@ -1702,7 +1690,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${channelsLoading ? 'animate-spin' : ''}`} />
-                  <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+                  <span>{tr(lang).settingsRefresh}</span>
                 </button>
               </div>
 
@@ -1710,12 +1698,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {channels.length === 0 ? (
                   <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
                     {channelsLoading
-                      ? isTh
-                        ? 'กำลังโหลดช่องทางแจ้งเตือน...'
-                        : 'Loading alert channels...'
-                      : isTh
-                      ? 'ยังไม่มีช่องทางแจ้งเตือน เพิ่ม Webhook ทางด้านขวาเพื่อส่งแจ้งเตือนแบบเรียลไทม์'
-                      : 'No alert channels configured yet. Add a Discord, Slack, or Webhook endpoint on the right.'}
+                      ? tr(lang).settingsLoadingAlertChannels
+                      : tr(lang).settingsNoAlertChannelsConfiguredYetAdd}
                   </div>
                 ) : (
                   channels.map((ch) => {
@@ -1753,12 +1737,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               <Send className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
                               <span>
                                 {testingChannelId === ch.id
-                                  ? isTh
-                                    ? 'กำลังทดสอบ...'
-                                    : 'Testing...'
-                                  : isTh
-                                  ? 'ทดสอบยิงแจ้งเตือน'
-                                  : 'Send Test'}
+                                  ? tr(lang).settingsTesting
+                                  : tr(lang).settingsSendTest}
                               </span>
                             </button>
 
@@ -1768,7 +1748,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               disabled={togglingChannelId === ch.id}
                               className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer disabled:opacity-40"
                             >
-                              {ch.enabled ? (isTh ? 'ปิดชั่วคราว' : 'Disable') : isTh ? 'เปิดใช้งาน' : 'Enable'}
+                              {ch.enabled ? (tr(lang).settingsDisable2) : tr(lang).settingsEnable}
                             </button>
 
                             {isConfirmDelete && (
@@ -1791,7 +1771,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                               }`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              <span>{isConfirmDelete ? (isTh ? 'ยืนยันลบ' : 'Confirm') : isTh ? 'ลบ' : 'Delete'}</span>
+                              <span>{isConfirmDelete ? (tr(lang).settingsConfirm) : tr(lang).settingsDelete}</span>
                             </button>
                           </div>
                         </div>
@@ -1822,14 +1802,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
                 <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'เพิ่มช่องทางแจ้งเตือนใหม่' : 'Add Alert Channel'}
+                  {tr(lang).settingsAddAlertChannel}
                 </h2>
               </div>
 
               <form onSubmit={(e) => void handleAddChannel(e)} className="p-4 space-y-3 text-xs">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'ชื่อช่องทาง (Channel Name)' : 'Channel Name'} *
+                    {tr(lang).settingsChannelName} *
                   </label>
                   <input
                     type="text"
@@ -1844,7 +1824,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                      {isTh ? 'ประเภท' : 'Type'}
+                      {tr(lang).settingsType}
                     </label>
                     <select
                       value={chType}
@@ -1858,7 +1838,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div>
                     <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                      {isTh ? 'ความรุนแรงขั้นต่ำ' : 'Min Severity'}
+                      {tr(lang).settingsMinSeverity}
                     </label>
                     <select
                       value={chMinSeverity}
@@ -1875,7 +1855,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'Webhook Endpoint URL (HTTPS)' : 'Webhook Endpoint URL'} *
+                    {tr(lang).settingsWebhookEndpointURL} *
                   </label>
                   <input
                     type="url"
@@ -1894,7 +1874,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={(e) => setChEnabled(e.target.checked)}
                     className="accent-[var(--accent-dispatch)]"
                   />
-                  <span>{isTh ? 'เปิดใช้งานทันทีหลังบันทึก' : 'Enable immediately upon creation'}</span>
+                  <span>{tr(lang).settingsEnableImmediatelyUponCreation}</span>
                 </label>
 
                 <button
@@ -1903,12 +1883,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
                 >
                   {addingChannel
-                    ? isTh
-                      ? 'กำลังบันทึก...'
-                      : 'Adding Channel...'
-                    : isTh
-                    ? 'เพิ่มช่องทางแจ้งเตือน'
-                    : 'Add Alert Channel'}
+                    ? tr(lang).settingsAddingChannel
+                    : tr(lang).settingsAddAlertChannel2}
                 </button>
               </form>
             </section>
@@ -1949,11 +1925,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'ตั้งค่าระบบและเอนจินตรวจจับ (Runtime System Settings)' : 'Runtime Engine & Compliance Settings'}
+                  {tr(lang).settingsRuntimeEngineComplianceSettings}
                 </h2>
                 {settings?.updatedAtUtc && (
                   <p className="text-[11px] font-tabular text-[var(--ink-muted)] mt-0.5">
-                    {isTh ? 'อัปเดตล่าสุด:' : 'Last updated:'} {settings.updatedAtUtc}
+                    {tr(lang).settingsLastUpdated} {settings.updatedAtUtc}
                   </p>
                 )}
               </div>
@@ -1964,7 +1940,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${settingsLoading ? 'animate-spin' : ''}`} />
-                <span>{isTh ? 'โหลดค่าล่าสุด' : 'Reload'}</span>
+                <span>{tr(lang).settingsReload}</span>
               </button>
             </div>
 
@@ -1972,7 +1948,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'ชื่อแอปพลิเคชัน (Application Name)' : 'Application Name'}
+                    {tr(lang).settingsApplicationName}
                   </label>
                   <input
                     type="text"
@@ -1984,7 +1960,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'สภาพแวดล้อม (Environment)' : 'Environment'}
+                    {tr(lang).settingsEnvironment}
                   </label>
                   <input
                     type="text"
@@ -1997,7 +1973,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'โหมดป้องกันอัตโนมัติ (Defense Mode)' : 'Defense Mode'}
+                    {tr(lang).settingsDefenseMode}
                   </label>
                   <select
                     value={defenseMode}
@@ -2012,7 +1988,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'เกณฑ์คะแนนความเสี่ยงแจ้งเตือน (10-100)' : 'Alert Risk Threshold (10-100)'}
+                    {tr(lang).settingsAlertRiskThreshold10100}
                   </label>
                   <input
                     type="number"
@@ -2026,23 +2002,89 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'ระยะเวลาจัดเก็บ WORM (วัน, ขั้นต่ำ 90 วัน)' : 'WORM Retention Days (Min 90)'}
+                    WORM Ledger Retention (Days) · Policy: {retentionPolicyName}
                   </label>
                   <input
                     type="number"
-                    min={90}
+                    min={1}
+                    max={maxWormRetentionDays}
                     value={wormRetentionDays}
-                    onChange={(e) => setWormRetentionDays(Number(e.target.value))}
+                    onChange={(e) => {
+                      setWormRetentionDays(Number(e.target.value));
+                      setConfirmRetentionShortening(false); // a confirmation covers only the decrease it was shown for
+                    }}
                     className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
                   />
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
-                    {isTh ? 'พ.ร.บ.คอมพิวเตอร์ฯ ม.26 กำหนดขั้นต่ำ 90 วัน' : 'Thai CCA Sec. 26 mandates >= 90 days'}
+                    Mode: {enforcePolicyFloor ? 'Floor Enforced' : 'Warn-Only'} · Advisory min: {advisoryMinRetentionDays}d · Hot Search: {settings?.hotSearchRetentionDays ?? 90}d · OT: {settings?.otTelemetryRetentionDays ?? 90}d
                   </span>
+                  {advisoryMinRetentionDays > 0 && wormRetentionDays < advisoryMinRetentionDays && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">
+                      {`Warning: ${wormRetentionDays}d is below advisory minimum (${advisoryMinRetentionDays}d) for policy '${retentionPolicyName}'.`}
+                    </span>
+                  )}
+                  {wormRetentionDays < (settings?.wormRetentionDays ?? 90) && (
+                    <label className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-[var(--state-warning)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={confirmRetentionShortening}
+                        onChange={(e) => setConfirmRetentionShortening(e.target.checked)}
+                        className="accent-[var(--accent-dispatch)]"
+                      />
+                      <span>Confirm shortening WORM retention ({settings?.wormRetentionDays ?? 90}d → {wormRetentionDays}d; audited in WORM, existing files preserved)</span>
+                    </label>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="retention-policy-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    Retention Policy Name &amp; Advisory Floor (Days)
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      id="retention-policy-name"
+                      type="text"
+                      value={retentionPolicyName}
+                      onChange={(e) => setRetentionPolicyName(e.target.value)}
+                      placeholder="Global Default"
+                      className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      value={advisoryMinRetentionDays}
+                      onChange={(e) => setAdvisoryMinRetentionDays(Number(e.target.value))}
+                      aria-label="Advisory minimum retention days"
+                      title="Advisory minimum days (0 disables warning)"
+                      className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mt-1 text-[10px] text-[var(--ink-muted)]">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={enforcePolicyFloor}
+                        onChange={(e) => setEnforcePolicyFloor(e.target.checked)}
+                        className="accent-[var(--accent-dispatch)]"
+                      />
+                      <span>EnforcePolicyFloor (opt-in strict block)</span>
+                    </label>
+                    <span>
+                      {settings?.diskUsagePercent != null ? `Disk: ${settings.diskUsagePercent}%` : 'Disk: —'}
+                      {settings?.estimatedDaysRemaining != null ? ` (~${settings.estimatedDaysRemaining}d left)` : ''}
+                    </span>
+                  </div>
+                  {settings?.diskWatermarkAlert && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">{settings.diskWatermarkAlert}</span>
+                  )}
+                  {settings?.clockSkewWarning && (
+                    <span className="block text-[11px] text-[var(--state-warning)] mt-1">{settings.clockSkewWarning}</span>
+                  )}
                 </div>
 
                 <div>
                   <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'เซิร์ฟเวอร์เทียบเวลา NTP (Stratum-1)' : 'NTP Server Host'}
+                    {tr(lang).settingsNTPServerHost}
                   </label>
                   <input
                     type="text"
@@ -2055,7 +2097,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 <div>
                   <label htmlFor="settings-display-calendar" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'ระบบปฏิทิน / ศักราชที่แสดงผล (Display Calendar)' : 'Display Calendar / Year Era'}
+                    {tr(lang).settingsDisplayCalendarYearEra}
                   </label>
                   <select
                     id="settings-display-calendar"
@@ -2070,15 +2112,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ))}
                   </select>
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1">
-                    {isTh
-                      ? 'มีผลเฉพาะการแสดงผล UI (WORM Ledger และ API ยังคงใช้ UTC ISO-8601 เสมอ)'
-                      : 'UI display only — WORM ledger & API contracts remain Gregorian UTC ISO-8601.'}
+                    {tr(lang).settingsUIDisplayOnlyWORMLedgerAPI}
                   </span>
                 </div>
 
                 <div>
                   <label htmlFor="settings-display-timezone" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                    {isTh ? 'เขตเวลาขององค์กร (IANA Display Timezone)' : 'Organization Display Timezone (IANA)'}
+                    {tr(lang).settingsOrganizationDisplayTimezoneIANA}
                   </label>
                   <input
                     id="settings-display-timezone"
@@ -2095,7 +2135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     ))}
                   </datalist>
                   <span className="block text-[10px] text-[var(--ink-muted)] mt-1 font-tabular">
-                    {isTh ? 'ตัวอย่างการแสดงผล:' : 'Preview:'}{' '}
+                    {tr(lang).settingsPreview}{' '}
                     {formatTimestamp(new Date(), {
                       locale: lang,
                       calendar: displayCalendar,
@@ -2111,12 +2151,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="bg-[var(--bg-well)] p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                      {isTh ? 'เปิดใช้งานเอนจินตรวจจับภัยคุกคาม (Threat Detection)' : 'Enable Threat Detection Engine'}
+                      {tr(lang).settingsEnableThreatDetectionEngine}
                     </div>
                     <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      {isTh
-                        ? 'สแกน Log ที่นำเข้าทั้งหมดด้วยกฎ Sigma และคำนวณคะแนนความเสี่ยงอัตโนมัติ'
-                        : 'Evaluate ingested logs against compiled Sigma rules and dynamic risk scoring.'}
+                      {tr(lang).settingsEvaluateIngestedLogsAgainstCompiledSigma}
                     </p>
                   </div>
                   <button
@@ -2135,12 +2173,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="bg-[var(--bg-well)] p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[var(--ink-primary)]">
-                      {isTh ? 'เปิดใช้งานสายโซ่ SHA-256 Merkle Chaining' : 'Enable SHA-256 Merkle Chaining'}
+                      {tr(lang).settingsEnableSHA256MerkleChaining}
                     </div>
                     <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                      {isTh
-                        ? 'ผูกแฮชพยานหลักฐานทุกบรรทัดแบบป้องกันการแก้ไขย้อนหลัง (WORM Custody)'
-                        : 'Cryptographically chain WORM audit entries to detect tampering.'}
+                      {tr(lang).settingsCryptographicallyChainWORMAuditEntriesTo}
                     </p>
                   </div>
                   <button
@@ -2166,17 +2202,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Save className="w-3.5 h-3.5" />
                   <span>
                     {savingSettings
-                      ? isTh
-                        ? 'กำลังบันทึก...'
-                        : 'Saving...'
-                      : isTh
-                      ? 'บันทึกการตั้งค่าระบบ'
-                      : 'Save System Settings'}
+                      ? tr(lang).settingsSaving
+                      : tr(lang).settingsSaveSystemSettings}
                   </span>
                 </button>
               </div>
             </form>
           </section>
+
+          <ReadOnlyApiKeysPanel />
         </div>
       )}
 

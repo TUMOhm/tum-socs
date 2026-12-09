@@ -4,7 +4,7 @@
 
 import React from 'react';
 import type { ThreatDashboardSummary, SystemStatus } from '../../types/siem';
-import { translations, type Language } from '../../i18n/translations';
+import { tr, translations, type Language } from '../../i18n/translations';
 
 interface MetricCardsProps {
   summary: ThreatDashboardSummary | null;
@@ -24,7 +24,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({ summary, status, lang 
   return (
     <section
       data-tour="metric-strip"
-      aria-label={lang === 'th' ? 'แถบตัวชี้วัดหลักของระบบ' : 'System telemetry strip'}
+      aria-label={tr(lang).metricCardsSystemTelemetryStrip}
       className="dispatch-surface overflow-hidden grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]"
     >
       {/* 1. Ingestion Traffic */}
@@ -38,7 +38,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({ summary, status, lang 
           </span>
           {totalEvents !== null && (
             <span className="text-xs text-[var(--ink-muted)]">
-              {lang === 'th' ? 'เหตุการณ์' : 'events'}
+              {tr(lang).metricCardsEvents}
             </span>
           )}
         </div>
@@ -64,7 +64,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({ summary, status, lang 
           </span>
           {blockedThreats !== null && (
             <span className="text-xs text-[var(--ink-muted)]">
-              {lang === 'th' ? 'รายการ' : 'alerts'}
+              {tr(lang).metricCardsAlerts}
             </span>
           )}
         </div>
@@ -86,7 +86,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({ summary, status, lang 
           </span>
           {activeRules !== null && (
             <span className="text-xs text-[var(--ink-muted)]">
-              {lang === 'th' ? 'กฎที่ใช้งาน' : 'active'}
+              {tr(lang).metricCardsActive}
             </span>
           )}
         </div>
@@ -112,7 +112,7 @@ export const MetricCards: React.FC<MetricCardsProps> = ({ summary, status, lang 
           </span>
           {piiRedacted !== null && (
             <span className="text-xs text-[var(--ink-muted)]">
-              {lang === 'th' ? 'รายการที่ปิดบัง' : 'redacted'}
+              {tr(lang).metricCardsRedacted}
             </span>
           )}
         </div>

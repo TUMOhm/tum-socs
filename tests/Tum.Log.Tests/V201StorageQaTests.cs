@@ -830,8 +830,11 @@ public sealed class V201StorageQaTests : IDisposable
                 req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
                     new OidCollection { new Oid("1.3.6.1.5.5.7.3.2") }, false));
             }
-            var cert = req.Create(Certificate, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12));
-            return cert.CopyWithPrivateKey(key);
+            using var cert = req.Create(Certificate, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(30), RandomNumberGenerator.GetBytes(12));
+            using var withKey = cert.CopyWithPrivateKey(key);
+            // Round-trip through PFX: Windows SChannel can't use the ephemeral key CopyWithPrivateKey leaves, so a client
+            // certificate built that way fails the handshake with "credentials supplied to the package were not recognized".
+            return new X509Certificate2(withKey.Export(X509ContentType.Pfx), (string?)null, X509KeyStorageFlags.Exportable);
         }
 
         public byte[] BuildExpiredCrl()
@@ -1128,25 +1131,41 @@ public sealed class V201StorageQaTests : IDisposable
     public async Task TC_STOR_018_TumRingBufferIngestor_DropOnOverflow_Vs_BackpressureMode()
     {
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var consumerParked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // Mode 1: DropOnOverflow = true
         await using (var dropIngestor = new TumRingBufferIngestor(
             new TumRingBufferOptions { Capacity = 100, BatchSize = 10, FlushIntervalMs = 50, DropOnOverflow = true },
-            async (_, ct) => await gate.Task.WaitAsync(ct)))
-        {
-            for (int i = 0; i < 150; i++)
+            async (_, ct) =>
             {
-                dropIngestor.TryEnqueue(MakeEntry($"DROP.{i}", i));
+                consumerParked.TrySetResult();
+                await gate.Task.WaitAsync(ct);
+            }))
+        {
+            try
+            {
+                // Park the consumer on one entry before filling. Otherwise a consumer thread that starts late takes a
+                // batch after the fill, frees slots, and the overflow enqueue below succeeds.
+                Assert.True(dropIngestor.TryEnqueue(MakeEntry("DROP.PARK", -1)));
+                await consumerParked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+                for (int i = 0; i < 150; i++)
+                {
+                    dropIngestor.TryEnqueue(MakeEntry($"DROP.{i}", i));
+                }
+
+                using var dropCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                bool enqueued = await dropIngestor.EnqueueAsync(MakeEntry("DROP.ENQUEUE", 999), dropCts.Token);
+                Assert.False(enqueued);
+                Assert.False(dropCts.IsCancellationRequested);
+
+                var stats = dropIngestor.GetStats();
+                Assert.True(stats.TotalDropped >= 40, $"Expected dropped entries >= 40, got {stats.TotalDropped}");
             }
-
-            using var dropCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            bool enqueued = await dropIngestor.EnqueueAsync(MakeEntry("DROP.ENQUEUE", 999), dropCts.Token);
-            Assert.False(enqueued);
-            Assert.False(dropCts.IsCancellationRequested);
-
-            var stats = dropIngestor.GetStats();
-            Assert.True(stats.TotalDropped >= 40, $"Expected dropped entries >= 40, got {stats.TotalDropped}");
-            gate.TrySetResult();
+            finally
+            {
+                gate.TrySetResult(); // release the consumer even when an assert fails, so the failure is reported, not hung
+            }
         }
 
         // Mode 2: DropOnOverflow = false blocks EnqueueAsync until cancelled when full

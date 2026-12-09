@@ -17,7 +17,7 @@ import {
   type CloudConnectorItem,
   type CloudConnectorSyncResult,
 } from '../../api/waveCApi';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -42,7 +42,6 @@ function getStatusStamp(status: string): string {
 }
 
 export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ lang, user }) => {
-  const isTh = lang === 'th';
   const canOperate = hasPermission(user, PERMISSIONS.INTEGRATIONS_OPERATE);
 
   const [connectors, setConnectors] = useState<CloudConnectorItem[]>([]);
@@ -150,14 +149,10 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
           <CloudCog className="w-5 h-5 text-[var(--accent-dispatch)]" />
           <div>
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? 'ตัวเชื่อมต่อ Cloud & Container Audit Collectors (Fail-Closed & SSRF Guard)'
-                : 'Cloud & Container Audit Collectors (Docker · GitHub · M365 · AWS · GCP)'}
+              {tr(lang).cloudIntegrationsCloudContainerAuditCollectorsDockerGithub}
             </h2>
             <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-              {isTh
-                ? 'ดึงบันทึกเหตุการณ์จริงจาก Docker Engine, GitHub Org Audit, Microsoft Graph, AWS CloudTrail และ GCP Logging ลง WORM Ledger'
-                : 'Connect live external APIs with SSRF protection, masked credentials, and tamper-proof WORM ingestion.'}
+              {tr(lang).cloudIntegrationsConnectLiveExternalApisWithSSRF}
             </p>
           </div>
         </div>
@@ -169,7 +164,7 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
           className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+          <span>{tr(lang).cloudIntegrationsRefresh}</span>
         </button>
       </section>
 

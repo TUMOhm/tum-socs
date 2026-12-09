@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { fmt, tr, translations, type Language } from '../../i18n/translations';
 import { TAB_ROUTES } from '../../utils/router';
 import { ALL_PERMISSION_CODES, canAccessTab, getEffectivePermissions } from '../../utils/permissions';
 
@@ -294,9 +294,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     : 'stamp-critical'
                 }`}
                 title={
-                  lang === 'th'
-                    ? `สิทธิ์ที่ได้รับ ${grantedPermCount} จาก ${totalPermCount} รายการ`
-                    : `${grantedPermCount} of ${totalPermCount} granular permissions granted`
+                  fmt(tr(lang).sidebarOfGranularPermissionsGranted, { grantedPermCount, totalPermCount })
                 }
               >
                 {grantedPermCount}/{totalPermCount} PERMS
@@ -313,7 +311,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             rel="noopener noreferrer"
             className="underline hover:text-[var(--ink-primary)] truncate"
           >
-            {lang === 'th' ? 'ซอร์สโค้ด' : 'Source'}
+            {tr(lang).sidebarSource}
           </a>
         </div>
       </div>
@@ -330,7 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="fixed inset-0 z-50 lg:hidden">
           <button
             type="button"
-            aria-label={lang === 'th' ? 'ปิดเมนู' : 'Close menu'}
+            aria-label={tr(lang).sidebarCloseMenu}
             className="fixed inset-0 w-full h-full bg-black/70 border-0 p-0"
             onClick={onCloseMobile}
           />

@@ -101,6 +101,7 @@ public sealed class ThreatHuntingService : IThreatHuntingService
             ["T1566.001"] = ("Spearphishing Attachment", ["initial_access"]),
             ["T1569"] = ("System Services", ["execution"]),
             ["T1569.002"] = ("Service Execution", ["execution"]),
+            ["T1609"] = ("Container Administration Command", ["execution"]),
 
             // ATT&CK v20 (October 2026) AI-enabled systems. The tactic is the matrix column used here.
             ["T1699"] = ("Direct Prompt Injection", ["execution"]),

@@ -26,7 +26,7 @@ import type {
   OidcProvidersResponse,
   UpdateOidcConfigRequest,
 } from '../../types/auth';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 
 interface OidcSsoSettingsTabProps {
   lang: Language;
@@ -156,7 +156,6 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
   lang,
   canManageSettings,
 }) => {
-  const isTh = lang === 'th';
 
   const [providers, setProviders] = useState<OidcProvidersResponse | null>(null);
   const [config, setConfig] = useState<OidcConfig | null>(null);
@@ -317,9 +316,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
     if (!allowLocalLogin && !enabled) {
       setSaveNotice({
         type: 'error',
-        text: isTh
-          ? 'ไม่อนุญาตให้ปิดการเข้าสู่ระบบภายในในขณะที่ External OIDC SSO ยังปิดอยู่ (ป้องกัน Admin Lockout)'
-          : 'Cannot disable local login while External OIDC SSO is disabled (prevents administrator lockout).',
+        text: tr(lang).oidcSsoSettingsTabCannotDisableLocalLoginWhileExternal,
       });
       return;
     }
@@ -331,9 +328,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
       hydrateFromConfig(updated);
       setSaveNotice({
         type: 'success',
-        text: isTh
-          ? 'บันทึกการตั้งค่า OAuth 2.0 / External OIDC SSO เรียบร้อยแล้ว'
-          : 'OAuth 2.0 / External OIDC SSO configuration saved.',
+        text: tr(lang).oidcSsoSettingsTabOauth20ExternalOIDCSSO,
       });
       try {
         const prov = await oidcApi.getOidcProviders();
@@ -390,13 +385,13 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
   const builtInEndpoints = [
     {
       key: 'discovery',
-      label: isTh ? 'OIDC Discovery Metadata' : 'OIDC Discovery Document',
+      label: tr(lang).oidcSsoSettingsTabOIDCDiscoveryDocument,
       url: discoveryPath.startsWith('http') ? discoveryPath : `${origin}${discoveryPath}`,
       openable: true,
     },
     {
       key: 'jwks',
-      label: isTh ? 'JWKS Public Key Set (RS256)' : 'JSON Web Key Set (JWKS)',
+      label: tr(lang).oidcSsoSettingsTabJSONWebKeySetJWKS,
       url: jwksPath.startsWith('http') ? jwksPath : `${origin}${jwksPath}`,
       openable: true,
     },
@@ -420,7 +415,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
     },
     {
       key: 'callback',
-      label: isTh ? 'Redirect / Callback URI สำหรับ IdP ภายนอก' : 'External OIDC Callback URI',
+      label: tr(lang).oidcSsoSettingsTabExternalOIDCCallbackURI,
       url: `${origin}${callbackPath.startsWith('/') ? callbackPath : `/${callbackPath}`}`,
       openable: false,
     },
@@ -439,12 +434,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
             {allowLocalLogin
-              ? isTh
-                ? 'เปิดใช้งาน Local Login ควบคู่'
-                : 'Local password sign-in enabled'
-              : isTh
-              ? 'บังคับใช้ SSO เท่านั้น'
-              : 'SSO-only login policy'}
+              ? tr(lang).oidcSsoSettingsTabLocalPasswordSignInEnabled
+              : tr(lang).oidcSsoSettingsTabSSOOnlyLoginPolicy}
           </span>
         </div>
 
@@ -464,7 +455,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-3.5 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'ผลการทดสอบ OIDC Discovery' : 'Live OIDC Discovery Check'}
+            {tr(lang).oidcSsoSettingsTabLiveOIDCDiscoveryCheck}
           </span>
           <div className="mt-1.5 flex items-center gap-2">
             {testResult ? (
@@ -477,10 +468,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)] truncate block mt-1">
             {config?.updatedAtUtc
-              ? `${isTh ? 'อัปเดต' : 'Updated'}: ${config.updatedAtUtc}`
-              : isTh
-              ? 'ยังไม่ได้บันทึกการตั้งค่า IdP ภายนอก'
-              : 'No external IdP persisted yet'}
+              ? `${tr(lang).oidcSsoSettingsTabUpdated}: ${config.updatedAtUtc}`
+              : tr(lang).oidcSsoSettingsTabNoExternalIdpPersistedYet}
           </span>
         </div>
       </section>
@@ -502,9 +491,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                 Built-in OAuth 2.0 & OIDC Provider Endpoints
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                {isTh
-                  ? 'ปลายทางมาตรฐาน OIDC Discovery และ JWKS ของ TUM-OpenSIEM พร้อม Redirect URI สำหรับลงทะเบียนใน IdP องค์กร'
-                  : 'Built-in OpenID Connect discovery, JWKS, PKCE token endpoints, and external SSO redirect URI.'}
+                {tr(lang).oidcSsoSettingsTabBuiltInOpenidConnectDiscoveryJWKS}
               </p>
             </div>
           </div>
@@ -516,7 +503,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+            <span>{tr(lang).oidcSsoSettingsTabRefresh}</span>
           </button>
         </div>
 
@@ -544,7 +531,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   ) : (
                     <Copy className="w-3 h-3 text-[var(--ink-secondary)]" />
                   )}
-                  <span>{copiedKey === ep.key ? (isTh ? 'คัดลอกแล้ว' : 'Copied') : isTh ? 'คัดลอก' : 'Copy'}</span>
+                  <span>{copiedKey === ep.key ? (tr(lang).oidcSsoSettingsTabCopied) : tr(lang).oidcSsoSettingsTabCopy}</span>
                 </button>
                 {ep.openable && (
                   <a
@@ -570,14 +557,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <KeyRound className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh
-                  ? 'ตั้งค่า External Enterprise OIDC IdP (SSO Federation)'
-                  : 'External Enterprise OIDC IdP Configuration'}
+                {tr(lang).oidcSsoSettingsTabExternalEnterpriseOIDCIdpConfiguration}
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                {isTh
-                  ? 'เชื่อมต่อ Keycloak, Microsoft Entra ID, Okta หรือ Auth0 พร้อมจับคู่ Role Claim สู่สิทธิ์ RBAC อัตโนมัติ'
-                  : 'Federate login with Keycloak, Microsoft Entra ID, Okta, or Auth0 and map external group/role claims to SIEM roles.'}
+                {tr(lang).oidcSsoSettingsTabFederateLoginWithKeycloakMicrosoftEntra}
               </p>
             </div>
           </div>
@@ -603,12 +586,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="bg-[var(--bg-well)] p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'เปิดใช้งานปุ่ม Enterprise OIDC SSO บนหน้า Login' : 'Enable External Enterprise OIDC SSO'}
+                  {tr(lang).oidcSsoSettingsTabEnableExternalEnterpriseOIDCSSO}
                 </div>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? 'แสดงปุ่มเข้าสู่ระบบด้วย IdP ภายนอกบนหน้า Login ของระบบ'
-                    : 'Expose external OIDC provider button on the operator sign-in screen.'}
+                  {tr(lang).oidcSsoSettingsTabExposeExternalOIDCProviderButtonOn}
                 </p>
               </div>
               <button
@@ -628,12 +609,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="bg-[var(--bg-well)] p-3.5 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'อนุญาตการลงชื่อเข้าใช้ด้วยรหัสผ่านภายใน (Local Login)' : 'Allow Local Password Login (PKCE)'}
+                  {tr(lang).oidcSsoSettingsTabAllowLocalPasswordLoginPKCE}
                 </div>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? 'แนะนำให้เปิดไว้จนกว่าจะทดสอบ OIDC Discovery และทดลองลงชื่อเข้าใช้ผ่าน SSO สำเร็จ'
-                    : 'Keep enabled until OIDC discovery and SSO callback login are verified.'}
+                  {tr(lang).oidcSsoSettingsTabKeepEnabledUntilOIDCDiscoveryAnd}
                 </p>
               </div>
               <button
@@ -655,7 +634,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="oidc-display-name" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'ชื่อแสดงผลบนปุ่ม SSO (Display Name)' : 'Provider Display Name'}
+                {tr(lang).oidcSsoSettingsTabProviderDisplayName}
               </label>
               <input
                 id="oidc-display-name"
@@ -701,7 +680,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div>
               <div className="flex items-center justify-between gap-2 mb-1">
                 <label htmlFor="oidc-client-secret" className="text-[11px] text-[var(--ink-secondary)]">
-                  Client Secret ({isTh ? 'ไม่บังคับสำหรับ Public PKCE Client' : 'Optional for Public PKCE'})
+                  Client Secret ({tr(lang).oidcSsoSettingsTabOptionalForPublicPKCE})
                 </label>
                 {config?.hasClientSecret && (
                   <span className="stamp stamp-verified">
@@ -721,9 +700,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   }}
                   placeholder={
                     config?.hasClientSecret
-                      ? isTh
-                        ? 'เว้นว่างเพื่อใช้ค่าเดิม หรือกรอกใหม่เพื่อแทนที่'
-                        : 'Leave blank to retain saved secret'
+                      ? tr(lang).oidcSsoSettingsTabLeaveBlankToRetainSavedSecret
                       : '••••••••••••'
                   }
                   autoComplete="off"
@@ -750,14 +727,14 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                     }}
                     className="accent-[var(--state-critical)]"
                   />
-                  <span>{isTh ? 'ล้าง Client Secret ที่บันทึกไว้' : 'Clear saved client secret'}</span>
+                  <span>{tr(lang).oidcSsoSettingsTabClearSavedClientSecret}</span>
                 </label>
               )}
             </div>
 
             <div>
               <label htmlFor="oidc-scopes" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'OIDC Scopes (คั่นด้วยช่องว่าง)' : 'OIDC Scopes (space-separated)'}
+                {tr(lang).oidcSsoSettingsTabOIDCScopesSpaceSeparated}
               </label>
               <input
                 id="oidc-scopes"
@@ -773,7 +750,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label htmlFor="oidc-role-claim" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ชื่อ Claim สำหรับบทบาท (Role Claim)' : 'Role Claim Name'}
+                  {tr(lang).oidcSsoSettingsTabRoleClaimName}
                 </label>
                 <input
                   id="oidc-role-claim"
@@ -788,7 +765,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
               <div>
                 <label htmlFor="oidc-default-role" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'บทบาทเริ่มต้นหากไม่ตรง Mapping' : 'Fallback Default Role'}
+                  {tr(lang).oidcSsoSettingsTabFallbackDefaultRole}
                 </label>
                 <select
                   id="oidc-default-role"
@@ -806,7 +783,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-auth-protocol" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'โปรโตคอลการยืนยันตัวตน (Protocol)' : 'Auth Protocol & Provider Type'}
+                {tr(lang).oidcSsoSettingsTabAuthProtocolProviderType}
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <select
@@ -833,7 +810,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-userinfo-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'UserInfo / Graph Endpoint (ไม่บังคับ)' : 'UserInfo / Graph API Endpoint (Optional)'}
+                {tr(lang).oidcSsoSettingsTabUserinfoGraphAPIEndpointOptional}
               </label>
               <input
                 id="oidc-userinfo-endpoint"
@@ -848,7 +825,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-auth-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'Authorization Endpoint Override (OAuth 2.0)' : 'Authorization Endpoint Override (Optional)'}
+                {tr(lang).oidcSsoSettingsTabAuthorizationEndpointOverrideOptional}
               </label>
               <input
                 id="oidc-auth-endpoint"
@@ -863,7 +840,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
 
             <div>
               <label htmlFor="oidc-token-endpoint" className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {isTh ? 'Token Endpoint Override (OAuth 2.0)' : 'Token Endpoint Override (Optional)'}
+                {tr(lang).oidcSsoSettingsTabTokenEndpointOverrideOptional}
               </label>
               <input
                 id="oidc-token-endpoint"
@@ -882,12 +859,10 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-xs font-semibold text-[var(--ink-primary)]">
-                  {isTh ? 'การจับคู่กลุ่ม IdP กับบทบาท SIEM (Role Claim Mappings)' : 'IdP Group / Role Claim Mappings'}
+                  {tr(lang).oidcSsoSettingsTabIdpGroupRoleClaimMappings}
                 </h3>
                 <p className="text-[11px] text-[var(--ink-muted)] mt-0.5">
-                  {isTh
-                    ? `เมื่อผู้ใช้ลงชื่อเข้าใช้ผ่าน SSO ระบบจะอ่านค่าใน Claim "${roleClaimName || 'roles'}" แล้วกำหนดบทบาทตามตารางนี้`
-                    : `Maps incoming values in the "${roleClaimName || 'roles'}" ID token claim to TUM-OpenSIEM RBAC roles.`}
+                  {fmt(tr(lang).oidcSsoSettingsTabMapsIncomingValuesInTheID, { roleClaimName: roleClaimName || 'roles' })}
                 </p>
               </div>
               {canManageSettings && (
@@ -897,7 +872,7 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
                   className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                  <span>{isTh ? 'เพิ่มการจับคู่' : 'Add Mapping'}</span>
+                  <span>{tr(lang).oidcSsoSettingsTabAddMapping}</span>
                 </button>
               )}
             </div>
@@ -1023,12 +998,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
               <ShieldCheck className={`w-3.5 h-3.5 text-[var(--accent-dispatch)] ${testing ? 'animate-spin' : ''}`} />
               <span>
                 {testing
-                  ? isTh
-                    ? 'กำลังทดสอบ OIDC Discovery...'
-                    : 'Testing Discovery...'
-                  : isTh
-                  ? 'ทดสอบ OIDC Discovery'
-                  : 'Test OIDC Discovery'}
+                  ? tr(lang).oidcSsoSettingsTabTestingDiscovery
+                  : tr(lang).oidcSsoSettingsTabTestOIDCDiscovery}
               </span>
             </button>
 
@@ -1040,12 +1011,8 @@ export const OidcSsoSettingsTab: React.FC<OidcSsoSettingsTabProps> = ({
               <Save className="w-3.5 h-3.5" />
               <span>
                 {saving
-                  ? isTh
-                    ? 'กำลังบันทึก...'
-                    : 'Saving...'
-                  : isTh
-                  ? 'บันทึกการตั้งค่า OIDC SSO'
-                  : 'Save OIDC Configuration'}
+                  ? tr(lang).oidcSsoSettingsTabSaving
+                  : tr(lang).oidcSsoSettingsTabSaveOIDCConfiguration}
               </span>
             </button>
           </div>

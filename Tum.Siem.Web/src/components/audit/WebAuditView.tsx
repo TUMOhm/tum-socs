@@ -20,7 +20,7 @@ import {
   type WebAuditEventItem,
   type WebAuditQueryResponse,
 } from '../../api/auditApi';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
@@ -66,7 +66,6 @@ function formatLocalTimestamp(iso: string): string {
 }
 
 export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
-  const isTh = lang === 'th';
   const canExportAudit = hasPermission(user, PERMISSIONS.AUDIT_EXPORT);
   const [data, setData] = useState<WebAuditQueryResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -135,7 +134,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-5 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'กิจกรรมเว็บทั้งหมด' : 'Audited Web Actions'}
+            {tr(lang).webAuditAuditedWebActions}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {summary ? summary.totalEvents : '—'}
@@ -147,7 +146,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'ปฏิเสธสิทธิ์ (401/403)' : 'Access Denials (401/403)'}
+            {tr(lang).webAuditAccessDenials401403}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--state-critical)] mt-1">
             {summary ? summary.deniedCount : '—'}
@@ -159,31 +158,31 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'ผู้ใช้ / IP ที่ใช้งาน' : 'Active Actors / IPs'}
+            {tr(lang).webAuditActiveActorsIps}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--ink-primary)] mt-1">
             {summary ? `${summary.uniqueUsersCount} / ${summary.uniqueIpsCount}` : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {isTh ? 'ผู้ปฏิบัติงานที่ยืนยันตัวตน' : 'Distinct accounts & origins'}
+            {tr(lang).webAuditDistinctAccountsOrigins}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'บันทึกลง WORM Ledger' : 'WORM Ledger Mirrored'}
+            {tr(lang).webAuditWORMLedgerMirrored}
           </span>
           <div className="text-2xl font-semibold font-tabular text-[var(--accent-dispatch)] mt-1">
             {summary ? summary.wormMirroredCount : '—'}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)]">
-            {isTh ? 'เหตุการณ์วิกฤติและ Auth' : 'Critical mutations & denials'}
+            {tr(lang).webAuditCriticalMutationsDenials}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 py-3.5">
           <span className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold">
-            {isTh ? 'สายโซ่ SHA-256 (Audit.NET)' : 'SHA-256 Chain Integrity'}
+            {tr(lang).webAuditSHA256ChainIntegrity}
           </span>
           <div className="mt-1.5 flex items-center gap-1.5">
             {summary?.hashChainValid === false ? (
@@ -197,7 +196,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
             )}
           </div>
           <span className="text-[11px] font-tabular text-[var(--ink-muted)] block mt-1">
-            {isTh ? 'เรียงลำดับตามเวลาไม่แก้ไข' : 'Append-only JSONL + WORM'}
+            {tr(lang).webAuditAppendOnlyJsonlWORM}
           </span>
         </div>
       </section>
@@ -215,9 +214,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           <div className="flex items-center gap-2">
             <ClipboardList className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `บันทึกการใช้งานเว็บและ API ของผู้ปฏิบัติงาน (${data?.totalMatched ?? 0} รายการ)`
-                : `Operator Web Usage & API Activity Audit Log (${data?.totalMatched ?? 0} records)`}
+              {fmt(tr(lang).webAuditOperatorWebUsageAPIActivityAudit, { totalMatched: data?.totalMatched ?? 0 })}
             </h2>
           </div>
 
@@ -231,20 +228,14 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
                   : 'bg-[var(--bg-well)] border-[var(--border-hairline)] text-[var(--ink-secondary)]'
               }`}
               title={
-                isTh
-                  ? 'ซ่อนการรีเฟรชอัตโนมัติของหน้าจอ เพื่อโฟกัสเฉพาะเหตุการณ์ความปลอดภัยและคำสั่งผู้ใช้'
-                  : 'Hide background UI polling to focus on meaningful security and operator actions'
+                tr(lang).webAuditHideBackgroundUIPollingToFocus
               }
             >
               <Filter className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
               <span>
                 {!includePolling
-                  ? isTh
-                    ? `ซ่อน Polling (${summary?.pollingFilteredCount ?? 0})`
-                    : `Polling Hidden (${summary?.pollingFilteredCount ?? 0})`
-                  : isTh
-                    ? 'แสดง Polling ทั้งหมด'
-                    : 'Showing All Polling'}
+                  ? fmt(tr(lang).webAuditPollingHidden, { pollingFilteredCount: summary?.pollingFilteredCount ?? 0 })
+                  : tr(lang).webAuditShowingAllPolling}
               </span>
             </button>
 
@@ -277,7 +268,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
               className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+              <span>{tr(lang).webAuditRefresh}</span>
             </button>
           </div>
         </div>
@@ -290,7 +281,7 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
               type="text"
               value={usernameFilter}
               onChange={(e) => setUsernameFilter(e.target.value)}
-              placeholder={isTh ? 'กรองตาม Username...' : 'Filter username...'}
+              placeholder={tr(lang).webAuditFilterUsername}
               className="w-full pl-8 pr-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-dispatch)]"
             />
           </div>
@@ -299,17 +290,17 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
             type="text"
             value={pathFilter}
             onChange={(e) => setPathFilter(e.target.value)}
-            placeholder={isTh ? 'ค้นหากิจกรรม, Resource หรือ Path...' : 'Search description, resource or path...'}
+            placeholder={tr(lang).webAuditSearchDescriptionResourceOrPath}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none focus:border-[var(--accent-dispatch)]"
           />
 
           <select
-            aria-label={isTh ? 'กรองตามระดับความสำคัญ' : 'Filter by severity'}
+            aria-label={tr(lang).webAuditFilterBySeverity}
             value={severityFilter}
             onChange={(e) => setSeverityFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
           >
-            <option value="">{isTh ? 'ทุกระดับความสำคัญ (OWASP)' : 'All Severities'}</option>
+            <option value="">{tr(lang).webAuditAllSeverities}</option>
             <option value="High">High (401/403, Delete, Export)</option>
             <option value="Medium">Medium (Security Config)</option>
             <option value="Low">Low (Login, Action)</option>
@@ -317,12 +308,12 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
 
           <select
-            aria-label={isTh ? 'กรองตาม HTTP Method' : 'Filter by HTTP method'}
+            aria-label={tr(lang).webAuditFilterByHTTPMethod}
             value={methodFilter}
             onChange={(e) => setMethodFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
           >
-            <option value="">{isTh ? 'ทุก HTTP Method' : 'All Methods'}</option>
+            <option value="">{tr(lang).webAuditAllMethods}</option>
             <option value="GET">GET</option>
             <option value="POST">POST</option>
             <option value="PUT">PUT</option>
@@ -331,12 +322,12 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
           </select>
 
           <select
-            aria-label={isTh ? 'กรองตามผลลัพธ์' : 'Filter by outcome'}
+            aria-label={tr(lang).webAuditFilterByOutcome}
             value={outcomeFilter}
             onChange={(e) => setOutcomeFilter(e.target.value)}
             className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
           >
-            <option value="">{isTh ? 'ทุกผลลัพธ์ (Outcome)' : 'All Outcomes'}</option>
+            <option value="">{tr(lang).webAuditAllOutcomes}</option>
             <option value="Success">Success (2xx/3xx)</option>
             <option value="Denied">Denied (401/403)</option>
             <option value="ClientError">Client Error (4xx)</option>
@@ -346,18 +337,18 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
 
         <div
           role="region"
-          aria-label={isTh ? 'ตารางบันทึกตรวจสอบ' : 'Audit events table'}
+          aria-label={tr(lang).webAuditAuditEventsTable}
           className="overflow-x-auto"
         >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] text-[var(--ink-muted)]">
               <tr>
-                <th className="py-2.5 px-3.5">{isTh ? 'เวลา (Local / UTC)' : 'Timestamp'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'ผู้ปฏิบัติงาน / Session' : 'Actor / Session'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'เหตุการณ์ & เป้าหมาย (OWASP)' : 'Activity & Target'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'ความรุนแรง' : 'Severity'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'สถานะ / ผลลัพธ์' : 'Outcome'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'ต้นทาง / เวลา' : 'Origin / Latency'}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditTimestamp}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditActorSession}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditActivityTarget}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditSeverity}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditOutcome}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).webAuditOriginLatency}</th>
                 <th className="py-2.5 px-3.5">WORM / Detail</th>
               </tr>
             </thead>
@@ -366,8 +357,8 @@ export const WebAuditView: React.FC<WebAuditViewProps> = ({ lang, user }) => {
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)]">
                     {loading
-                      ? isTh ? 'กำลังโหลดบันทึกการตรวจสอบเว็บ...' : 'Loading web activity audit logs...'
-                      : isTh ? 'ไม่พบบันทึกที่ตรงกับเงื่อนไข' : 'No matching web audit events found.'}
+                      ? tr(lang).webAuditLoadingWebActivityAuditLogs
+                      : tr(lang).webAuditNoMatchingWebAuditEventsFound}
                   </td>
                 </tr>
               ) : (

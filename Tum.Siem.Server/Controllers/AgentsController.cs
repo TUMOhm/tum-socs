@@ -4,8 +4,10 @@
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Domain.Authorization;
+using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Operations;
 
 namespace Tum.Siem.Server.Controllers;
@@ -19,10 +21,12 @@ public sealed class AgentsController : ControllerBase
     public const string AgentTokenHeaderName = "X-Agent-Token";
 
     private readonly IAgentFleetService _agentFleet;
+    private readonly SiemServerOptions _siemOptions;
 
-    public AgentsController(IAgentFleetService agentFleet)
+    public AgentsController(IAgentFleetService agentFleet, IOptions<SiemServerOptions>? siemOptions = null)
     {
         _agentFleet = agentFleet ?? throw new ArgumentNullException(nameof(agentFleet));
+        _siemOptions = siemOptions?.Value ?? new SiemServerOptions();
     }
 
     /// <summary>
@@ -57,9 +61,10 @@ public sealed class AgentsController : ControllerBase
 
         try
         {
-            string? baseUrl = Request?.Host.HasValue == true
-                ? $"{Request.Scheme}://{Request.Host}"
-                : null;
+            if (!TryResolveHttpsOrigin(out string? baseUrl, out IActionResult? originError))
+            {
+                return originError!;
+            }
 
             var enrolled = _agentFleet.EnrollAgent(request, baseUrl);
             return Created($"/api/agents/{enrolled.Agent.AgentId}", enrolled);
@@ -158,5 +163,144 @@ public sealed class AgentsController : ControllerBase
             Deleted = true,
             AgentId = agentId.Trim()
         });
+    }
+
+    /// <summary>
+    /// Redeems a single-use, short-lived bootstrap token and returns an unattended Linux Bash installer script.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("install.sh")]
+    [Produces("text/x-shellscript")]
+    [ProducesResponseType(typeof(string), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public IActionResult GetLinuxInstallScript(
+        [FromQuery] string? token = null,
+        [FromHeader(Name = "X-Bootstrap-Token")] string? headerToken = null)
+    {
+        return RedeemInstallScriptInternal("linux", token ?? headerToken, "text/x-shellscript; charset=utf-8");
+    }
+
+    /// <summary>
+    /// Redeems a single-use, short-lived bootstrap token and returns an unattended Windows PowerShell installer script.
+    /// </summary>
+    [AllowAnonymous]
+    [HttpGet("install.ps1")]
+    [Produces("text/plain")]
+    [ProducesResponseType(typeof(string), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public IActionResult GetWindowsInstallScript(
+        [FromQuery] string? token = null,
+        [FromHeader(Name = "X-Bootstrap-Token")] string? headerToken = null)
+    {
+        return RedeemInstallScriptInternal("windows", token ?? headerToken, "text/plain; charset=utf-8");
+    }
+
+    private IActionResult RedeemInstallScriptInternal(string osPlatform, string? token, string contentType)
+    {
+        if (Response?.Headers != null)
+        {
+            Response.Headers.CacheControl = "no-store, no-cache, max-age=0";
+            Response.Headers.Pragma = "no-cache";
+        }
+
+        if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) &&
+            (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
+             publicUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid PublicBaseUrl Configuration",
+                Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent onboarding.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        bool isHttps = Request == null || string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
+        bool isLoopbackConn = HttpContext?.Connection?.LocalIpAddress == null ||
+                              System.Net.IPAddress.IsLoopback(HttpContext.Connection.LocalIpAddress);
+        if (!isHttps && string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl) && !isLoopbackConn)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "HTTPS Origin Required",
+                Detail = "Agent onboarding over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        string? script = _agentFleet.RedeemInstallScript(token, osPlatform);
+        if (script == null)
+        {
+            return Unauthorized(new ProblemDetails
+            {
+                Title = "Invalid or Expired Bootstrap Token",
+                Detail = "The onboarding bootstrap token is missing, expired, or has already been redeemed.",
+                Status = StatusCodes.Status401Unauthorized
+            });
+        }
+
+        return Content(script, contentType);
+    }
+
+    private bool TryResolveHttpsOrigin(out string? baseUrl, out IActionResult? errorResult)
+    {
+        if (Request?.Host.HasValue == true &&
+            string.Equals(Request.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            baseUrl = $"{Request.Scheme}://{Request.Host}";
+            errorResult = null;
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_siemOptions.PublicBaseUrl))
+        {
+            if (!Uri.TryCreate(_siemOptions.PublicBaseUrl.Trim(), UriKind.Absolute, out Uri? publicUri) ||
+                publicUri.Scheme != Uri.UriSchemeHttps)
+            {
+                baseUrl = null;
+                errorResult = BadRequest(new ProblemDetails
+                {
+                    Title = "Invalid PublicBaseUrl Configuration",
+                    Detail = "Siem:PublicBaseUrl must be a valid https:// origin for agent onboarding.",
+                    Status = StatusCodes.Status400BadRequest
+                });
+                return false;
+            }
+
+            baseUrl = publicUri.GetLeftPart(UriPartial.Authority);
+            errorResult = null;
+            return true;
+        }
+
+        if (Request?.Host.HasValue == true && !IsLoopbackHost(Request.Host.Host))
+        {
+            baseUrl = null;
+            errorResult = BadRequest(new ProblemDetails
+            {
+                Title = "HTTPS Origin Required",
+                Detail = "Agent onboarding over non-loopback HTTP requires TLS or Siem:PublicBaseUrl configured with an https:// origin.",
+                Status = StatusCodes.Status400BadRequest
+            });
+            return false;
+        }
+
+        baseUrl = null;
+        errorResult = null;
+        return true;
+    }
+
+    private static bool IsLoopbackHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip);
     }
 }

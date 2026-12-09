@@ -51,9 +51,29 @@ export interface AttackGraphEdge {
   count: number;
 }
 
+export interface GeoPoint {
+  label: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface AttackGraphNodeGeo {
+  countryIso?: string | null;
+  countryName?: string | null;
+  province?: string | null;
+  city?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  asn?: string | null;
+  isPrivateIp: boolean;
+}
+
 export interface AttackGraphData {
   nodes: AttackGraphNode[];
   edges: AttackGraphEdge[];
+  geoAvailable?: boolean;
+  orgLocation?: GeoPoint | null;
+  nodeGeo?: Record<string, AttackGraphNodeGeo>;
 }
 
 export interface PiiDetectionResult {

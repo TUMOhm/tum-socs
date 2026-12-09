@@ -38,7 +38,7 @@ import {
 } from '../../api/endpointDepthApi';
 import type { UserProfile } from '../../types/auth';
 import { AiRuntimesPanel } from './AiRuntimesPanel';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
 interface AgentsViewProps {
@@ -85,7 +85,6 @@ const ResourceGauge: React.FC<{ label: string; value?: number | null }> = ({ lab
 };
 
 export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
-  const isTh = lang === 'th';
   const canManageAgents = hasPermission(user, PERMISSIONS.AGENTS_MANAGE);
 
   const [fleet, setFleet] = useState<AgentsFleetSummary | null>(null);
@@ -266,9 +265,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
     } catch (err) {
       const msg =
         err instanceof ApiError && err.status === 403
-          ? isTh
-            ? 'ต้องใช้สิทธิ์ผู้ดูแลระบบ (Administrator) เพื่อลงทะเบียน Agent'
-            : 'Administrator privileges required to enroll agents.'
+          ? tr(lang).agentsAdministratorPrivilegesRequiredToEnrollAgents
           : err instanceof Error
           ? err.message
           : 'Failed to enroll agent';
@@ -292,9 +289,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
     } catch (err) {
       setError(
         err instanceof ApiError && err.status === 403
-          ? isTh
-            ? 'ต้องใช้สิทธิ์ผู้ดูแลระบบ (Administrator) เพื่อเพิกถอน Agent'
-            : 'Administrator privileges required to revoke agents.'
+          ? tr(lang).agentsAdministratorPrivilegesRequiredToRevokeAgents
           : err instanceof Error
           ? err.message
           : 'Failed to revoke agent'
@@ -339,54 +334,54 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'Agent ทั้งหมด (Total)' : 'Total Agents'}
+            {tr(lang).agentsTotalAgents}
           </span>
           <div className="text-2xl font-semibold text-[var(--ink-primary)] font-tabular mt-1">
             {fleet ? fleet.totalCount : '—'}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'ลงทะเบียนในคลัง' : 'Registered Fleet'}
+            {tr(lang).agentsRegisteredFleet}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'ออนไลน์ (Active)' : 'Active'}
+            {tr(lang).agentsActive}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
             {fleet ? fleet.activeCount : '—'}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'Heartbeat < 5 นาที' : 'Heartbeat < 5m'}
+            {tr(lang).agentsHeartbeat5m}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'ขาดการเชื่อมต่อ (Disconnected)' : 'Disconnected'}
+            {tr(lang).agentsDisconnected}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-critical)] font-tabular mt-1">
             {fleet ? fleet.disconnectedCount : '—'}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'เกินกำหนด Heartbeat' : 'Stale Heartbeat'}
+            {tr(lang).agentsStaleHeartbeat}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {isTh ? 'รอเชื่อมต่อครั้งแรก (Pending)' : 'Pending'}
+            {tr(lang).agentsPending}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-warning)] font-tabular mt-1">
             {fleet ? fleet.pendingCount : '—'}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {isTh ? 'รอรับ Heartbeat แรก' : 'Awaiting First Check-in'}
+            {tr(lang).agentsAwaitingFirstCheckIn}
           </span>
         </div>
       </section>
 
-      <AiRuntimesPanel isTh={isTh} />
+      <AiRuntimesPanel lang={lang} />
 
       {error && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
@@ -407,7 +402,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           }`}
         >
           <Server className="w-3.5 h-3.5" />
-          <span>{isTh ? `ฝูง Agent (${agents.length})` : `Fleet Inventory (${agents.length})`}</span>
+          <span>{fmt(tr(lang).agentsFleetInventory, { agentsCount: agents.length })}</span>
         </button>
 
         {canManageAgents && (
@@ -421,7 +416,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
             }`}
           >
             <Terminal className="w-3.5 h-3.5" />
-            <span>{isTh ? 'ตัวช่วยติดตั้ง (5-Step Deploy Wizard)' : 'Deploy Agent Wizard'}</span>
+            <span>{tr(lang).agentsDeployAgentWizard}</span>
           </button>
         )}
 
@@ -435,7 +430,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           }`}
         >
           <Layers className="w-3.5 h-3.5" />
-          <span>{isTh ? `กลุ่มเครื่อง (${groups.length})` : `Agent Groups (${groups.length})`}</span>
+          <span>{fmt(tr(lang).agentsAgentGroups, { groupsCount: groups.length })}</span>
         </button>
       </div>
 
@@ -444,10 +439,10 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {isTh ? 'ติดตั้ง TUM.Siem.Agent แบบ 5 ขั้นตอน (Wazuh-Style Wizard)' : '5-Step Endpoint Agent Deployment Wizard'}
+                {tr(lang).agents5StepEndpointAgentDeploymentWizard}
               </h2>
               <p className="text-xs text-[var(--ink-muted)] mt-0.5">
-                {isTh ? 'เลือกระบบปฏิบัติการและกลุ่ม เพื่อรับชุดคำสั่งติดตั้งและรัน --once ตรวจสอบ' : 'Select target OS and group to generate authentic binary, config, and daemon setup commands.'}
+                {tr(lang).agentsSelectTargetOSAndGroupTo}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -546,7 +541,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                 className="px-3.5 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] font-semibold cursor-pointer inline-flex items-center justify-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{isTh ? 'สร้างกลุ่ม' : 'Create Group'}</span>
+                <span>{tr(lang).agentsCreateGroup}</span>
               </button>
             </form>
           )}
@@ -595,7 +590,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           <div className="flex items-center gap-2 min-w-0">
             <KeyRound className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh ? 'ลงทะเบียน Agent ใหม่ (Enroll Endpoint Agent)' : 'Enroll New Endpoint Agent'}
+              {tr(lang).agentsEnrollNewEndpointAgent}
             </h2>
           </div>
 
@@ -607,12 +602,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
             {showEnrollPanel ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
             <span>
               {showEnrollPanel
-                ? isTh
-                  ? 'ซ่อนฟอร์มลงทะเบียน'
-                  : 'Hide Enrollment'
-                : isTh
-                ? 'ลงทะเบียน Agent ใหม่ (Enroll)'
-                : 'Enroll Agent'}
+                ? tr(lang).agentsHideEnrollment
+                : tr(lang).agentsEnrollAgent}
             </span>
           </button>
         </div>
@@ -625,7 +616,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
             >
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ชื่อเครื่อง (Hostname)' : 'Hostname'} *
+                  {tr(lang).agentsHostname} *
                 </label>
                 <input
                   type="text"
@@ -639,7 +630,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
 
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'กลุ่มเครื่อง (Agent Group)' : 'Agent Group'}
+                  {tr(lang).agentsAgentGroup}
                 </label>
                 <select
                   value={agentGroup}
@@ -656,7 +647,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
 
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {isTh ? 'ระบบปฏิบัติการ (OS Platform)' : 'OS Platform'}
+                  {tr(lang).agentsOSPlatform}
                 </label>
                 <select
                   value={osPlatform}
@@ -677,12 +668,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                 className="w-full px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
               >
                 {enrolling
-                  ? isTh
-                    ? 'กำลังออก Token...'
-                    : 'Issuing Token...'
-                  : isTh
-                  ? 'สร้าง Token ลงทะเบียน'
-                  : 'Generate Enrollment Token'}
+                  ? tr(lang).agentsIssuingToken
+                  : tr(lang).agentsGenerateEnrollmentToken}
               </button>
             </form>
 
@@ -706,14 +693,12 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                     onClick={() => setEnrolledResult(null)}
                     className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                   >
-                    {isTh ? 'ปิดหน้าต่าง Token' : 'Dismiss'}
+                    {tr(lang).agentsDismiss}
                   </button>
                 </div>
 
                 <p className="text-[11px] text-[var(--state-warning)]">
-                  {isTh
-                    ? 'คำเตือน: Token นี้แสดงเพียงครั้งเดียวและเก็บเฉพาะค่าแฮช SHA-256 บนเซิร์ฟเวอร์ กรุณาคัดลอกเก็บไว้ทันที'
-                    : 'Security notice: This CSPRNG token is displayed once only; the server stores its SHA-256 digest only.'}
+                  {tr(lang).agentsSecurityNoticeThisCsprngTokenIs}
                 </p>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
@@ -730,9 +715,76 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
-                    <span>{copiedKey === 'token' ? (isTh ? 'คัดลอกแล้ว' : 'Copied') : isTh ? 'คัดลอก Token' : 'Copy Token'}</span>
+                    <span>{copiedKey === 'token' ? (tr(lang).agentsCopied) : tr(lang).agentsCopyToken}</span>
                   </button>
                 </div>
+
+                {(enrolledResult.linuxInstallCommand || enrolledResult.windowsInstallCommand) && (
+                  <div className="space-y-2 pt-1 border-t border-[var(--border-hairline)]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--accent-dispatch)]">
+                        One-Liner Unattended Installer (Single-Use · 15m TTL)
+                      </span>
+                      {enrolledResult.bootstrapExpiresAtUtc && (
+                        <span className="text-[10px] font-tabular text-[var(--ink-muted)]">
+                          Expires {new Date(enrolledResult.bootstrapExpiresAtUtc).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      {enrolledResult.linuxInstallCommand && (
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-tabular text-[var(--ink-secondary)] inline-flex items-center gap-1.5">
+                              <Terminal className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
+                              Linux (systemd + appsettings.json)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy('linux-install', enrolledResult.linuxInstallCommand!)}
+                              className="text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === 'linux-install' ? (
+                                <Check className="w-3 h-3 text-[var(--state-verified)]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedKey === 'linux-install' ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)] overflow-x-auto whitespace-pre-wrap break-all">
+                            {enrolledResult.linuxInstallCommand}
+                          </pre>
+                        </div>
+                      )}
+                      {enrolledResult.windowsInstallCommand && (
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-tabular text-[var(--ink-secondary)] inline-flex items-center gap-1.5">
+                              <Terminal className="w-3.5 h-3.5 text-[var(--state-info)]" />
+                              Windows (Service + appsettings.json)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy('win-install', enrolledResult.windowsInstallCommand!)}
+                              className="text-[11px] font-tabular text-[var(--ink-secondary)] hover:text-[var(--accent-dispatch)] inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedKey === 'win-install' ? (
+                                <Check className="w-3 h-3 text-[var(--state-verified)]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>{copiedKey === 'win-install' ? 'Copied' : 'Copy'}</span>
+                            </button>
+                          </div>
+                          <pre className="p-2.5 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-[11px] text-[var(--ink-primary)] overflow-x-auto whitespace-pre-wrap break-all">
+                            {enrolledResult.windowsInstallCommand}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
                   <div className="space-y-1.5 min-w-0">
@@ -796,9 +848,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           <div className="flex items-center gap-2">
             <Server className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
             <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-              {isTh
-                ? `รายการ Endpoint Agents (${filteredAgents.length} / ${agents.length})`
-                : `Endpoint Agents Fleet (${filteredAgents.length} / ${agents.length})`}
+              {fmt(tr(lang).agentsEndpointAgentsFleet, { filteredAgentsCount: filteredAgents.length, agentsCount: agents.length })}
             </h2>
           </div>
 
@@ -827,7 +877,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
               className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>{isTh ? 'รีเฟรช' : 'Refresh'}</span>
+              <span>{tr(lang).agentsRefresh}</span>
             </button>
           </div>
         </div>
@@ -840,9 +890,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={
-                isTh
-                  ? 'ค้นหา Hostname, Agent ID, IP, กลุ่ม หรือระบบปฏิบัติการ...'
-                  : 'Search hostname, agent ID, IP, group, or OS...'
+                tr(lang).agentsSearchHostnameAgentIDIPGroup
               }
               className="w-full pl-8 pr-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] text-xs focus:outline-none placeholder:text-[var(--ink-muted)]"
             />
@@ -854,12 +902,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           {filteredAgents.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
               {loading
-                ? isTh
-                  ? 'กำลังโหลดรายการ Agent...'
-                  : 'Loading agents...'
-                : isTh
-                ? 'ยังไม่มี Endpoint Agent ที่ตรงกับเงื่อนไข'
-                : 'No matching endpoint agents found'}
+                ? tr(lang).agentsLoadingAgents
+                : tr(lang).agentsNoMatchingEndpointAgentsFound}
             </div>
           ) : (
             filteredAgents.map((agent) => {
@@ -898,9 +942,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                     <span className="truncate">
                       {agent.lastHeartbeatUtc
                         ? new Date(agent.lastHeartbeatUtc).toISOString().replace('T', ' ').slice(0, 19)
-                        : isTh
-                        ? 'ยังไม่ส่ง Heartbeat'
-                        : 'Never'}
+                        : tr(lang).agentsNever}
                     </span>
 
                     {canManageAgents && (
@@ -911,7 +953,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                             onClick={() => setConfirmDeleteId(null)}
                             className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                           >
-                            {isTh ? 'ยกเลิก' : 'Cancel'}
+                            {tr(lang).agentsCancel}
                           </button>
                         )}
                         <button
@@ -925,7 +967,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                           }`}
                         >
                           <Trash2 className="w-3 h-3" />
-                          <span>{isConfirmDelete ? (isTh ? 'ยืนยัน' : 'Confirm') : isTh ? 'เพิกถอน' : 'Revoke'}</span>
+                          <span>{isConfirmDelete ? (tr(lang).agentsConfirm) : tr(lang).agentsRevoke}</span>
                         </button>
                       </div>
                     )}
@@ -941,13 +983,13 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
           <table className="w-full text-left border-collapse">
             <thead className="bg-[var(--bg-rail)] border-b border-[var(--border-hairline)] text-[11px] font-medium text-[var(--ink-muted)]">
               <tr>
-                <th className="py-2.5 px-3.5">{isTh ? 'โฮสต์เนม / ID' : 'Hostname / ID'}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).agentsHostnameID}</th>
                 <th className="py-2.5 px-3.5">IP / OS</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'กลุ่ม' : 'Group'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'สถานะ' : 'Status'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'ทรัพยากร (CPU / RAM / Disk)' : 'Telemetry (CPU / RAM / Disk)'}</th>
-                <th className="py-2.5 px-3.5">{isTh ? 'Heartbeat ล่าสุด' : 'Last Heartbeat'}</th>
-                <th className="py-2.5 px-3.5 text-right">{isTh ? 'จัดการ' : 'Action'}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).agentsGroup}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).agentsStatus}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).agentsTelemetryCPURAMDisk}</th>
+                <th className="py-2.5 px-3.5">{tr(lang).agentsLastHeartbeat}</th>
+                <th className="py-2.5 px-3.5 text-right">{tr(lang).agentsAction}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)] text-xs">
@@ -955,12 +997,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)]">
                     {loading
-                      ? isTh
-                        ? 'กำลังโหลดรายการ Agent...'
-                        : 'Loading agents...'
-                      : isTh
-                      ? 'ยังไม่มี Endpoint Agent ที่ตรงกับเงื่อนไข'
-                      : 'No matching endpoint agents found'}
+                      ? tr(lang).agentsLoadingAgents
+                      : tr(lang).agentsNoMatchingEndpointAgentsFound}
                   </td>
                 </tr>
               ) : (
@@ -999,9 +1037,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                       <td className="py-2.5 px-3.5 font-tabular text-[11px] text-[var(--ink-secondary)] whitespace-nowrap">
                         {agent.lastHeartbeatUtc
                           ? new Date(agent.lastHeartbeatUtc).toISOString().replace('T', ' ').slice(0, 19)
-                          : isTh
-                          ? 'ยังไม่ส่ง'
-                          : 'Never'}
+                          : tr(lang).agentsNever2}
                       </td>
                       <td className="py-2.5 px-3.5 whitespace-nowrap text-right">
                         <div className="inline-flex items-center gap-1.5">
@@ -1011,7 +1047,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                             className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] font-medium text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Eye className="w-3 h-3 text-[var(--accent-dispatch)]" />
-                            <span>{isTh ? 'สำรวจเครื่อง' : 'Explore'}</span>
+                            <span>{tr(lang).agentsExplore}</span>
                           </button>
                           {canManageAgents && (
                             <>
@@ -1021,7 +1057,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                                   onClick={() => setConfirmDeleteId(null)}
                                   className="px-2 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-secondary)] cursor-pointer"
                                 >
-                                  {isTh ? 'ยกเลิก' : 'Cancel'}
+                                  {tr(lang).agentsCancel}
                                 </button>
                               )}
                               <button
@@ -1037,12 +1073,8 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
                                 <Trash2 className="w-3 h-3" />
                                 <span>
                                   {isConfirmDelete
-                                    ? isTh
-                                      ? 'ยืนยันเพิกถอน'
-                                      : 'Confirm'
-                                    : isTh
-                                    ? 'เพิกถอน'
-                                    : 'Revoke'}
+                                    ? tr(lang).agentsConfirm2
+                                    : tr(lang).agentsRevoke}
                                 </span>
                               </button>
                             </>
@@ -1065,7 +1097,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
             <div className="flex items-center gap-2 min-w-0">
               <Server className="w-4 h-4 text-[var(--accent-dispatch)]" />
               <h3 className="text-sm font-semibold text-[var(--ink-primary)] truncate">
-                {isTh ? 'สำรวจเชิงลึก: ' : 'Explore Agent: '}
+                {tr(lang).agentsExploreAgent}
                 {exploreDetail?.agent.hostname ?? exploreAgentId}
               </h3>
               {exploreDetail?.inventory && (
@@ -1106,7 +1138,7 @@ export const AgentsView: React.FC<AgentsViewProps> = ({ lang, user }) => {
 
           {exploreLoading || !exploreDetail ? (
             <div className="p-8 text-center text-xs text-[var(--ink-muted)]">
-              {isTh ? 'กำลังโหลดข้อมูลเชิงลึกของ Agent...' : 'Loading authentic OS inventory and telemetry...'}
+              {tr(lang).agentsLoadingAuthenticOSInventoryAndTelemetry}
             </div>
           ) : (
             <div className="p-4 space-y-4">

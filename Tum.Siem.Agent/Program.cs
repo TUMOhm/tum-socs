@@ -172,6 +172,10 @@ public static class Program
         // Seed initial offsets at end of existing log files so daemon tails new entries cleanly.
         _ = tailer.PollNewLines(1);
 
+        (var winEvtReader, var journaldReader) = CreateNativeReaders(options);
+        winEvtReader?.SeedAtEnd();
+        journaldReader?.SeedAtEnd();
+
         using var client = new SiemServerClient(options);
 
         Console.WriteLine(
@@ -224,7 +228,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, client, options, cancellationToken).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -239,7 +243,7 @@ public static class Program
             try
             {
                 using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, client, options, shutdownCts.Token).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token).ConfigureAwait(false);
             }
             catch
             {
@@ -252,9 +256,23 @@ public static class Program
         return 0;
     }
 
-    private static async Task FlushPendingEventsAsync(
+    public static (WindowsEventLogReader? WindowsReader, SystemdJournaldReader? JournaldReader) CreateNativeReaders(AgentOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var win = options.EnableWindowsEventLog && OperatingSystem.IsWindows()
+            ? new WindowsEventLogReader(options.WindowsEventChannels, options.CursorStateDirectory)
+            : null;
+        var jnl = options.EnableJournald && OperatingSystem.IsLinux()
+            ? new SystemdJournaldReader(options.JournaldUnits, options.CursorStateDirectory, options.JournaldPriority)
+            : null;
+        return (win, jnl);
+    }
+
+    public static async Task FlushPendingEventsAsync(
         FileIntegrityMonitor fim,
         LogFileTailer tailer,
+        WindowsEventLogReader? winEvtReader,
+        SystemdJournaldReader? journaldReader,
         SiemServerClient client,
         AgentOptions options,
         CancellationToken cancellationToken)
@@ -273,9 +291,29 @@ public static class Program
             pending.Add(line.ToAgentEvent());
         }
 
+        if (winEvtReader is not null)
+        {
+            pending.AddRange(winEvtReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+        }
+
+        if (journaldReader is not null)
+        {
+            pending.AddRange(journaldReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+        }
+
         if (pending.Count > 0)
         {
-            await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            bool sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            if (sentOk)
+            {
+                winEvtReader?.CommitCheckpoints();
+                journaldReader?.CommitCheckpoints();
+            }
+            else
+            {
+                winEvtReader?.ResetPendingCheckpoints();
+                journaldReader?.ResetPendingCheckpoints();
+            }
         }
     }
 

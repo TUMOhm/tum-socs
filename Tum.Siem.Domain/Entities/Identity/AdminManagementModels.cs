@@ -279,6 +279,18 @@ public sealed record SystemSettingsDto
     public bool EnableThreatDetection { get; init; } = true;
     public bool EnableMerkleChaining { get; init; } = true;
     public int WormRetentionDays { get; init; } = 90;
+    public string RetentionPolicyName { get; init; } = "Global Default";
+    public int AdvisoryMinRetentionDays { get; init; } = 90;
+    public int MaxWormRetentionDays { get; init; } = 3650;
+    public bool EnforcePolicyFloor { get; init; }
+    public int HotSearchRetentionDays { get; init; } = 90;
+    public int OtTelemetryRetentionDays { get; init; } = 90;
+    public string? RetentionWarning { get; init; }
+    public double? DiskUsagePercent { get; init; }
+    public string? DiskWatermarkAlert { get; init; }
+    public double? EstimatedDaysRemaining { get; init; }
+    public string? ClockSkewWarning { get; init; }
+    public string LedgerCalendarBasis { get; init; } = "Gregorian UTC (tumlog_yyyyMMdd.jsonl)";
     public string NtpServerHost { get; init; } = "pool.ntp.org";
     public string DefenseMode { get; init; } = nameof(ThreatDefenseMode.AuditOnly);
     public string DisplayCalendar { get; init; } = Configuration.DisplayCalendarSystems.DefaultCalendar;
@@ -299,6 +311,14 @@ public sealed record UpdateSystemSettingsRequest
     public bool? EnableThreatDetection { get; init; }
     public bool? EnableMerkleChaining { get; init; }
     public int? WormRetentionDays { get; init; }
+    public string? RetentionPolicyName { get; init; }
+    public int? AdvisoryMinRetentionDays { get; init; }
+    public int? MaxWormRetentionDays { get; init; }
+    public bool? EnforcePolicyFloor { get; init; }
+    public bool ConfirmRetentionShortening { get; init; }
+    /// <summary>Optional: the from/to retention the operator confirmed. If sent and stale, the update is refused (409).</summary>
+    public int? ConfirmedFromRetentionDays { get; init; }
+    public int? ConfirmedToRetentionDays { get; init; }
     public string? NtpServerHost { get; init; }
     public string? DefenseMode { get; init; }
     public string? DisplayCalendar { get; init; }

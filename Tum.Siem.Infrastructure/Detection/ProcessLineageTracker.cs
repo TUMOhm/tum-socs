@@ -433,7 +433,7 @@ public sealed class ProcessLineageTracker
 
     private static string? CredentialPathIn(string text)
     {
-        foreach (string token in text.Replace('\\', '/').Split([' ', '\t', '"', '\''], StringSplitOptions.RemoveEmptyEntries))
+        foreach (string token in text.Replace('\\', '/').Split(new[] { ' ', '\t', '"', '\'' }, StringSplitOptions.RemoveEmptyEntries))
         {
             foreach (string p in CredentialPaths)
             {

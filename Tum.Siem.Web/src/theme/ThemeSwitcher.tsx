@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { Contrast, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
-import type { Language } from '../i18n/translations';
+import { tr, type Language } from '../i18n/translations';
 import {
   ACCENT_PRESETS,
   THEME_PREFERENCES,
@@ -31,7 +31,7 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
   const modeSelector = (
     <div
       role="radiogroup"
-      aria-label={isTh ? 'ธีมการแสดงผล' : 'Theme'}
+      aria-label={tr(lang).themeSwitcherTheme}
       className="flex items-center bg-[var(--bg-well)] border border-[var(--border-hairline)] rounded-[3px] p-0.5 w-fit"
     >
       {THEME_PREFERENCES.map((p) => {
@@ -70,7 +70,7 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
         <div>
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-              {isTh ? 'สีเน้นหลักของคอนโซล (Accent Color)' : 'Console Accent Color'}
+              {tr(lang).themeSwitcherConsoleAccentColor}
             </span>
             {accent.preset !== 'amber' && (
               <button
@@ -79,7 +79,7 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
                 className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer"
               >
                 <RotateCcw className="w-3 h-3" />
-                {isTh ? 'รีเซ็ต' : 'Reset'}
+                {tr(lang).themeSwitcherReset}
               </button>
             )}
           </div>
@@ -110,7 +110,7 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
             <label className="px-2 py-1 rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-well)] text-[11px] inline-flex items-center gap-1.5 cursor-pointer text-[var(--ink-secondary)]">
               <input
                 type="color"
-                aria-label={isTh ? 'เลือกสี Accent เอง' : 'Custom accent hex'}
+                aria-label={tr(lang).themeSwitcherCustomAccentHex}
                 value={accent.customHex}
                 onChange={(e) => {
                   const norm = normalizeHexColor(e.target.value);
@@ -118,7 +118,7 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
                 }}
                 className="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
               />
-              <span>{isTh ? 'กำหนดเอง' : 'Custom'}</span>
+              <span>{tr(lang).themeSwitcherCustom}</span>
             </label>
           </div>
         </div>
@@ -126,19 +126,15 @@ export const ThemeSwitcher: React.FC<{ lang: Language; compact?: boolean }> = ({
         {/* UI Density */}
         <div>
           <span className="block text-[11px] font-medium text-[var(--ink-secondary)] mb-1.5">
-            {isTh ? 'ความหนาแน่นของตารางและข้อมูล (UI Density)' : 'Interface Density'}
+            {tr(lang).themeSwitcherInterfaceDensity}
           </span>
           <div className="flex items-center bg-[var(--bg-well)] border border-[var(--border-hairline)] rounded-[3px] p-0.5 w-fit">
             {(['comfortable', 'compact'] as UiDensity[]).map((d) => {
               const active = density === d;
               const label =
                 d === 'compact'
-                  ? isTh
-                    ? 'กะทัดรัด (SOC Triage)'
-                    : 'Compact (SOC Triage)'
-                  : isTh
-                  ? 'ปกติ (Comfortable)'
-                  : 'Comfortable';
+                  ? tr(lang).themeSwitcherCompactSOCTriage
+                  : tr(lang).themeSwitcherComfortable;
               return (
                 <button
                   key={d}

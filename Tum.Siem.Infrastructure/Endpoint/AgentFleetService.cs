@@ -27,7 +27,26 @@ public sealed class AgentFleetService : IAgentFleetService
 {
     private const string RegistryFileName = "agents_registry.json";
     private static readonly TimeSpan ActiveHeartbeatWindow = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan BootstrapTokenTtl = TimeSpan.FromMinutes(15);
     private static readonly byte[] DummyTokenHash = new byte[32];
+
+    private sealed record BootstrapScriptEntry(
+        string AgentId,
+        string AgentGroup,
+        string? ServerBaseUrl,
+        byte[] Nonce,
+        byte[] Ciphertext,
+        byte[] Tag,
+        DateTimeOffset ExpiresAtUtc);
+
+    internal sealed class BootstrapAgentConfig
+    {
+        public string ServerUrl { get; set; } = string.Empty;
+        public string AgentId { get; set; } = string.Empty;
+        public string AgentToken { get; set; } = string.Empty;
+        public string AgentGroup { get; set; } = string.Empty;
+        public int HeartbeatIntervalSeconds { get; set; } = 30;
+    }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -58,8 +77,10 @@ public sealed class AgentFleetService : IAgentFleetService
     private readonly TimeProvider _timeProvider;
     private readonly IControlPlaneStore? _controlPlaneStore;
     private readonly ITenantContext? _tenants;
+    private readonly Func<AgentReleaseManifest?> _releaseManifest;
     private readonly object _lock = new();
     private readonly List<PersistedAgentRecord> _agents = new();
+    private readonly Dictionary<string, BootstrapScriptEntry> _bootstrapTokens = new(StringComparer.Ordinal);
     private bool _storeLoaded;
 
     public AgentFleetService(
@@ -67,9 +88,11 @@ public sealed class AgentFleetService : IAgentFleetService
         ILogger<AgentFleetService> logger,
         TimeProvider? timeProvider = null,
         IControlPlaneStore? controlPlaneStore = null,
-        ITenantContext? tenants = null)
+        ITenantContext? tenants = null,
+        Func<AgentReleaseManifest?>? releaseManifest = null)
     {
         _tenants = tenants;
+        _releaseManifest = releaseManifest ?? (static () => null);
         var opts = options?.Value ?? new SiemServerOptions();
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -144,9 +167,25 @@ public sealed class AgentFleetService : IAgentFleetService
             TenantId = CallerTenant
         };
 
+        string bootstrapToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        string bootstrapHashHex = ComputeSha256Hex(bootstrapToken);
+        DateTimeOffset bootstrapExpiresAt = now.Add(BootstrapTokenTtl);
+        (byte[] nonce, byte[] ciphertext, byte[] tag) = SealBootstrapToken(bootstrapToken, plaintextToken);
+        string? normalizedBaseUrl = NormalizeHttpsBaseUrl(baseUrl);
+
         lock (_lock)
         {
             EnsureStoreLoadedNoLock();
+            PruneExpiredBootstrapTokensNoLock(now);
+            _bootstrapTokens[bootstrapHashHex] = new BootstrapScriptEntry(
+                agentId,
+                agentGroup,
+                normalizedBaseUrl,
+                nonce,
+                ciphertext,
+                tag,
+                bootstrapExpiresAt);
+
             if (_controlPlaneStore != null)
             {
                 _controlPlaneStore.UpsertAgent(ToStoreRecord(record, now));
@@ -163,9 +202,16 @@ public sealed class AgentFleetService : IAgentFleetService
             LogText.Sanitize(agentId), LogText.Sanitize(hostname), LogText.Sanitize(agentGroup), LogText.Sanitize(osPlatform));
 
         string heartbeatPath = $"/api/agents/{agentId}/heartbeat";
-        string fullEndpoint = string.IsNullOrWhiteSpace(baseUrl)
+        string fullEndpoint = normalizedBaseUrl == null
             ? heartbeatPath
-            : $"{baseUrl.TrimEnd('/')}{heartbeatPath}";
+            : $"{normalizedBaseUrl}{heartbeatPath}";
+
+        string linuxInstallUrl = normalizedBaseUrl == null
+            ? $"/api/agents/install.sh?token={bootstrapToken}"
+            : $"{normalizedBaseUrl}/api/agents/install.sh?token={bootstrapToken}";
+        string windowsInstallUrl = normalizedBaseUrl == null
+            ? $"/api/agents/install.ps1?token={bootstrapToken}"
+            : $"{normalizedBaseUrl}/api/agents/install.ps1?token={bootstrapToken}";
 
         string curlCommand =
             $"curl -X POST \"{fullEndpoint}\" -H \"Content-Type: application/json\" -H \"X-Agent-Token: {plaintextToken}\" " +
@@ -181,7 +227,12 @@ public sealed class AgentFleetService : IAgentFleetService
             EnrollmentToken = plaintextToken,
             HeartbeatEndpoint = heartbeatPath,
             CurlCommand = curlCommand,
-            PowerShellCommand = powerShellCommand
+            PowerShellCommand = powerShellCommand,
+            // Plain "sudo bash" works under every sudoers policy (--preserve-env can be refused). sudo drops exported
+            // variables, so to override the binary pass them after sudo: ... | sudo TUM_AGENT_BINARY_URL=... TUM_AGENT_SHA256=... bash
+            LinuxInstallCommand = $"curl -fsSL --proto '=https' --tlsv1.2 \"{linuxInstallUrl}\" | sudo bash",
+            WindowsInstallCommand = $"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm \"{windowsInstallUrl}\" | iex",
+            BootstrapExpiresAtUtc = bootstrapExpiresAt
         };
     }
 
@@ -475,5 +526,451 @@ public sealed class AgentFleetService : IAgentFleetService
         string json = AotJson.Serialize(_agents, JsonOptions);
         File.WriteAllText(tempPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Move(tempPath, _registryFilePath, overwrite: true);
+    }
+
+    public string? RedeemInstallScript(string? bootstrapToken, string osPlatform, string? serverBaseUrl = null)
+    {
+        if (string.IsNullOrWhiteSpace(bootstrapToken))
+        {
+            return null;
+        }
+
+        string trimmedToken = bootstrapToken.Trim();
+        string hashHex = ComputeSha256Hex(trimmedToken);
+        DateTimeOffset now = _timeProvider.GetUtcNow();
+        BootstrapScriptEntry? entry;
+
+        lock (_lock)
+        {
+            PruneExpiredBootstrapTokensNoLock(now);
+            if (!_bootstrapTokens.Remove(hashHex, out entry))
+            {
+                return null;
+            }
+        }
+
+        if (entry.ExpiresAtUtc < now)
+        {
+            return null;
+        }
+
+        string? agentToken = UnsealBootstrapToken(trimmedToken, entry.Nonce, entry.Ciphertext, entry.Tag);
+        if (string.IsNullOrEmpty(agentToken))
+        {
+            return null;
+        }
+
+        string effectiveServerUrl = !string.IsNullOrWhiteSpace(serverBaseUrl)
+            ? serverBaseUrl.Trim().TrimEnd('/')
+            : (entry.ServerBaseUrl ?? "https://localhost:5001");
+
+        if (!Uri.TryCreate(effectiveServerUrl, UriKind.Absolute, out Uri? parsedUri) ||
+            parsedUri.Scheme != Uri.UriSchemeHttps)
+        {
+            effectiveServerUrl = "https://localhost:5001";
+        }
+
+        _logger.LogInformation("Redeemed single-use onboarding bootstrap script for agent '{AgentId}' (os: {Os}).",
+            LogText.Sanitize(entry.AgentId), LogText.Sanitize(osPlatform));
+
+        AgentReleaseArtifact? artifact = _releaseManifest()?.ForOs(osPlatform);
+        return string.Equals(osPlatform, "windows", StringComparison.OrdinalIgnoreCase)
+            ? RenderWindowsInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact)
+            : RenderLinuxInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact);
+    }
+
+    private void PruneExpiredBootstrapTokensNoLock(DateTimeOffset now)
+    {
+        if (_bootstrapTokens.Count == 0)
+        {
+            return;
+        }
+
+        List<string>? expiredKeys = null;
+        foreach (var kvp in _bootstrapTokens)
+        {
+            if (kvp.Value.ExpiresAtUtc < now)
+            {
+                expiredKeys ??= new List<string>();
+                expiredKeys.Add(kvp.Key);
+            }
+        }
+
+        if (expiredKeys != null)
+        {
+            foreach (string key in expiredKeys)
+            {
+                _bootstrapTokens.Remove(key);
+            }
+        }
+    }
+
+    private static byte[] DeriveBootstrapKey(string bootstrapToken)
+    {
+        return SHA256.HashData(Encoding.UTF8.GetBytes("tum-agent-bootstrap:" + bootstrapToken));
+    }
+
+    private static (byte[] Nonce, byte[] Ciphertext, byte[] Tag) SealBootstrapToken(string bootstrapToken, string plaintextAgentToken)
+    {
+        byte[] key = DeriveBootstrapKey(bootstrapToken);
+        byte[] nonce = RandomNumberGenerator.GetBytes(AesGcm.NonceByteSizes.MaxSize);
+        byte[] plaintext = Encoding.UTF8.GetBytes(plaintextAgentToken);
+        byte[] ciphertext = new byte[plaintext.Length];
+        byte[] tag = new byte[AesGcm.TagByteSizes.MaxSize];
+
+        using var aes = new AesGcm(key, AesGcm.TagByteSizes.MaxSize);
+        aes.Encrypt(nonce, plaintext, ciphertext, tag);
+        CryptographicOperations.ZeroMemory(key);
+        CryptographicOperations.ZeroMemory(plaintext);
+        return (nonce, ciphertext, tag);
+    }
+
+    private static string? UnsealBootstrapToken(string bootstrapToken, byte[] nonce, byte[] ciphertext, byte[] tag)
+    {
+        byte[] key = DeriveBootstrapKey(bootstrapToken);
+        byte[] plaintext = new byte[ciphertext.Length];
+        try
+        {
+            using var aes = new AesGcm(key, AesGcm.TagByteSizes.MaxSize);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext);
+            return Encoding.UTF8.GetString(plaintext);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
+
+    private static string? NormalizeHttpsBaseUrl(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return null;
+        }
+
+        string trimmed = baseUrl.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? parsed) ||
+            parsed.Scheme != Uri.UriSchemeHttps)
+        {
+            throw new ArgumentException("Installer and agent server URLs must use HTTPS.", nameof(baseUrl));
+        }
+
+        return trimmed;
+    }
+
+    private static string EscapeSingleQuotedShell(string value)
+    {
+        return value.Replace("'", "'\"'\"'", StringComparison.Ordinal);
+    }
+
+    private static string EscapeSingleQuotedPowerShell(string value)
+    {
+        return value.Replace("'", "''", StringComparison.Ordinal);
+    }
+
+    private static string SanitizeGroupForUnit(string group)
+    {
+        var sb = new StringBuilder(group.Length);
+        foreach (char c in group)
+        {
+            if (char.IsLetterOrDigit(c) || c is '-' or '_' or '.')
+            {
+                sb.Append(c);
+            }
+        }
+        return sb.Length > 0 ? sb.ToString() : "default";
+    }
+
+    private static string RenderLinuxInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup, AgentReleaseArtifact? artifact = null)
+    {
+        // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
+        string manifestDefault = artifact == null ? "" : $$"""
+            # The manifest only ships linux-x64: other architectures keep whatever binary they already have.
+            if [[ -z "${TUM_AGENT_BINARY_URL:-}" && "$(uname -m)" == "x86_64" ]]; then
+              TUM_AGENT_BINARY_URL='{{EscapeSingleQuotedShell(artifact.Url)}}'
+              TUM_AGENT_SHA256='{{artifact.Sha256}}'
+            fi
+
+            """;
+        string safeUrl = EscapeSingleQuotedShell(serverUrl);
+        string safeId = EscapeSingleQuotedShell(agentId);
+        string safeToken = EscapeSingleQuotedShell(agentToken);
+        string cleanGroup = SanitizeGroupForUnit(agentGroup);
+        string safeGroup = EscapeSingleQuotedShell(cleanGroup);
+        string configJson = AotJson.Serialize(new BootstrapAgentConfig
+        {
+            ServerUrl = serverUrl,
+            AgentId = agentId,
+            AgentToken = agentToken,
+            AgentGroup = cleanGroup,
+            HeartbeatIntervalSeconds = 30
+        }, JsonOptions);
+
+        return $$"""
+            #!/usr/bin/env bash
+            set -euo pipefail
+
+            SERVER_URL='{{safeUrl}}'
+            AGENT_ID='{{safeId}}'
+            AGENT_TOKEN='{{safeToken}}'
+            AGENT_GROUP='{{safeGroup}}'
+            CONFIG_DIR='{{AgentInstallLayout.LinuxConfigDir}}'
+            CONFIG_PATH="${CONFIG_DIR}/{{AgentInstallLayout.ConfigFileName}}"
+            BIN_PATH='{{AgentInstallLayout.LinuxBinaryPath}}'
+            SERVICE_PATH='{{AgentInstallLayout.LinuxServicePath}}'
+
+            BINARY_REPLACED=0
+            BACKUP_DIR=''
+            TMP_BIN=''
+            RESTORING=0
+            cleanup_install_temps() {
+              if [[ -n "${TMP_BIN}" ]]; then
+                rm -f "${TMP_BIN}"
+              fi
+              if [[ -n "${BACKUP_DIR}" ]]; then
+                if [[ "${RESTORING}" == 1 ]]; then
+                  # A rollback step failed: the backups are the only copy of the previous install.
+                  echo "ERROR: Rollback did not finish; the previous binary, config and unit are kept in ${BACKUP_DIR}." >&2
+                else
+                  rm -rf "${BACKUP_DIR}"
+                fi
+              fi
+            }
+            trap cleanup_install_temps EXIT
+
+            {{manifestDefault}}if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
+              if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
+                echo "ERROR: TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set." >&2
+                exit 1
+              fi
+              TMP_BIN="$(mktemp)"
+              curl -fsSL --proto '=https' --tlsv1.2 "${TUM_AGENT_BINARY_URL}" -o "${TMP_BIN}"
+              echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
+              BACKUP_DIR="$(mktemp -d)"
+              chmod 0700 "${BACKUP_DIR}"
+              if [[ -f "${BIN_PATH}" ]]; then
+                cp -a "${BIN_PATH}" "${BACKUP_DIR}/bin"
+              fi
+              if [[ -f "${CONFIG_PATH}" ]]; then
+                cp -a "${CONFIG_PATH}" "${BACKUP_DIR}/config"
+              fi
+              if [[ -f "${SERVICE_PATH}" ]]; then
+                cp -a "${SERVICE_PATH}" "${BACKUP_DIR}/unit"
+              fi
+              install -m 0755 "${TMP_BIN}" "${BIN_PATH}"
+              rm -f "${TMP_BIN}"
+              TMP_BIN=''
+              BINARY_REPLACED=1
+            fi
+
+            install -d -m 0750 "${CONFIG_DIR}"
+            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${CONFIG_PATH}"
+            {{configJson}}
+            __TUM_AGENT_CONFIG_EOF__
+            chmod 0600 "${CONFIG_PATH}"
+
+            if command -v systemctl >/dev/null 2>&1 && [[ -x "${BIN_PATH}" ]]; then
+              cat <<EOF > "${SERVICE_PATH}"
+            [Unit]
+            Description=TUM-OpenSIEM Endpoint Agent (${AGENT_GROUP})
+            After=network-online.target
+            Wants=network-online.target
+
+            [Service]
+            Type=simple
+            ExecStart=${BIN_PATH} --config ${CONFIG_PATH}
+            Restart=always
+            RestartSec=5
+            NoNewPrivileges=true
+
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+              systemctl daemon-reload
+              if [[ "${BINARY_REPLACED}" == 1 ]]; then
+                # A new binary was installed: restart so an already-running service picks it up,
+                # and roll back to the previous installation if the service does not stay active.
+                RESTART_OK=0
+                if systemctl enable {{AgentInstallLayout.LinuxServiceName}} && systemctl restart {{AgentInstallLayout.LinuxServiceName}}; then
+                  sleep 2
+                  for _ in 1 2 3; do
+                    if systemctl is-active --quiet {{AgentInstallLayout.LinuxServiceName}}; then
+                      RESTART_OK=1
+                      break
+                    fi
+                    sleep 1
+                  done
+                fi
+                if [[ "${RESTART_OK}" != 1 ]]; then
+                  echo "ERROR: {{AgentInstallLayout.LinuxServiceName}} failed to become active after binary swap; rolling back." >&2
+                  RESTORING=1
+                  systemctl stop {{AgentInstallLayout.LinuxServiceName}} || true
+                  if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback"
+                    mv -f "${BIN_PATH}.rollback" "${BIN_PATH}"
+                  fi
+                  if [[ -f "${BACKUP_DIR}/config" ]]; then
+                    cp -a "${BACKUP_DIR}/config" "${CONFIG_PATH}"
+                    chmod 0600 "${CONFIG_PATH}"
+                  fi
+                  if [[ -f "${BACKUP_DIR}/unit" ]]; then
+                    cp -a "${BACKUP_DIR}/unit" "${SERVICE_PATH}"
+                  fi
+                  systemctl daemon-reload
+                  if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    systemctl restart {{AgentInstallLayout.LinuxServiceName}} || echo "WARNING: Failed to restart previous {{AgentInstallLayout.LinuxServiceName}} after rollback." >&2
+                  fi
+                  RESTORING=0
+                  rm -rf "${BACKUP_DIR}"
+                  BACKUP_DIR=''
+                  echo "ERROR: Rollback complete; new agent binary did not stay active." >&2
+                  exit 1
+                fi
+                rm -rf "${BACKUP_DIR}"
+                BACKUP_DIR=''
+              else
+                # No download: leave a running agent alone, as before.
+                systemctl enable --now {{AgentInstallLayout.LinuxServiceName}}
+              fi
+            fi
+
+            if [[ -x "${BIN_PATH}" ]]; then
+              "${BIN_PATH}" --config "${CONFIG_PATH}" --once
+              echo "TUM-OpenSIEM agent '${AGENT_ID}' installed, registered, and verified."
+            else
+              # Read-only reachability check: a real heartbeat here would mark a half-installed agent Active.
+              if curl -fsS --proto '=https' --tlsv1.2 "${SERVER_URL}/health" >/dev/null; then
+                echo "DIAGNOSTIC: Config written to ${CONFIG_PATH}; server ${SERVER_URL} is reachable."
+              else
+                echo "DIAGNOSTIC: Config written to ${CONFIG_PATH}; server ${SERVER_URL} did not answer /health." >&2
+              fi
+              echo "ERROR: Agent binary not found at ${BIN_PATH}; systemd service was NOT installed." >&2
+              echo "Recovery: Place {{AgentInstallLayout.LinuxBinaryName}} at ${BIN_PATH} and create/enable {{AgentInstallLayout.LinuxServiceUnitFileName}} using ${CONFIG_PATH}, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)." >&2
+              exit 1
+            fi
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
+    }
+
+    private static string RenderWindowsInstallScript(string serverUrl, string agentId, string agentToken, string agentGroup, AgentReleaseArtifact? artifact = null)
+    {
+        // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
+        string manifestDefault = artifact == null ? "" : $$"""
+            if (-not $BinaryUrl) {
+                $BinaryUrl = '{{EscapeSingleQuotedPowerShell(artifact.Url)}}'
+                $BinarySha256 = '{{artifact.Sha256}}'
+            }
+
+            """;
+        string safeUrl = EscapeSingleQuotedPowerShell(serverUrl);
+        string safeId = EscapeSingleQuotedPowerShell(agentId);
+        string safeToken = EscapeSingleQuotedPowerShell(agentToken);
+        string cleanGroup = SanitizeGroupForUnit(agentGroup);
+        string safeGroup = EscapeSingleQuotedPowerShell(cleanGroup);
+        string configJson = AotJson.Serialize(new BootstrapAgentConfig
+        {
+            ServerUrl = serverUrl,
+            AgentId = agentId,
+            AgentToken = agentToken,
+            AgentGroup = cleanGroup,
+            HeartbeatIntervalSeconds = 30
+        }, JsonOptions);
+
+        return $$"""
+            $ErrorActionPreference = 'Stop'
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+            $ServerUrl = '{{safeUrl}}'
+            $AgentId = '{{safeId}}'
+            $AgentToken = '{{safeToken}}'
+            $AgentGroup = '{{safeGroup}}'
+            $ConfigDir = '{{AgentInstallLayout.WindowsConfigDir}}'
+            $ConfigPath = Join-Path $ConfigDir '{{AgentInstallLayout.ConfigFileName}}'
+            $BinDir = '{{AgentInstallLayout.WindowsBinDir}}'
+            $BinPath = Join-Path $BinDir '{{AgentInstallLayout.WindowsBinaryName}}'
+
+            # Script variables, not $env: (irm | iex runs in the caller's session, so a default written to $env
+            # would look like an operator override to the next install in that window).
+            $BinaryUrl = $env:TUM_AGENT_BINARY_URL
+            $BinarySha256 = $env:TUM_AGENT_SHA256
+            {{manifestDefault}}if ($BinaryUrl) {
+                if (-not $BinarySha256) {
+                    throw "TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set."
+                }
+                $CurrentUri = [Uri]$BinaryUrl
+                for ($hop = 0; $hop -lt 5; $hop++) {
+                    if ($CurrentUri.Scheme -ne 'https') {
+                        throw "TUM_AGENT_BINARY_URL must use https (got '$($CurrentUri.Scheme)')."
+                    }
+                    $Req = [System.Net.HttpWebRequest]::Create($CurrentUri)
+                    $Req.AllowAutoRedirect = $false
+                    $Resp = [System.Net.HttpWebResponse]$Req.GetResponse()
+                    $Code = [int]$Resp.StatusCode
+                    if ($Code -ge 300 -and $Code -lt 400 -and $Resp.Headers['Location']) {
+                        $NextUri = [Uri]::new($CurrentUri, $Resp.Headers['Location'])
+                        $Resp.Close()
+                        $CurrentUri = $NextUri
+                        continue
+                    }
+                    $Resp.Close()
+                    break
+                }
+                if ($CurrentUri.Scheme -ne 'https') {
+                    throw "Redirected TUM_AGENT_BINARY_URL must use https."
+                }
+                New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+                $TmpBin = Join-Path $env:TEMP ("tum-siem-agent-" + [Guid]::NewGuid().ToString("N") + ".exe")
+                Invoke-WebRequest -Uri $CurrentUri.AbsoluteUri -MaximumRedirection 0 -OutFile $TmpBin -UseBasicParsing
+                $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($ActualHash -ne $BinarySha256.Trim().ToLowerInvariant()) {
+                    Remove-Item -Force $TmpBin
+                    throw "SHA-256 checksum mismatch for {{AgentInstallLayout.WindowsBinaryName}}"
+                }
+                # Windows cannot replace a running executable: stop the installed agent first (re-enrollment).
+                Get-Process -Name '{{AgentInstallLayout.WindowsProcessName}}' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $BinPath } | ForEach-Object {
+                    try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { }
+                }
+                Move-Item -Force $TmpBin $BinPath
+            }
+
+            New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+            & icacls $ConfigDir /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls on $ConfigDir failed with exit code $LASTEXITCODE" }
+            $ConfigContent = @'
+            {{configJson}}
+            '@
+            [System.IO.File]::WriteAllText($ConfigPath, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+            & icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls on $ConfigPath failed with exit code $LASTEXITCODE" }
+
+            if (Test-Path $BinPath) {
+                & $BinPath --config $ConfigPath --once
+                if ($LASTEXITCODE -ne 0) {
+                    throw "{{AgentInstallLayout.WindowsProcessName}} --once verification failed with exit code $LASTEXITCODE"
+                }
+                $TaskName = '{{AgentInstallLayout.WindowsTaskName}}'
+                & schtasks /Create /F /SC ONSTART /RU SYSTEM /TN $TaskName /TR "`"$BinPath`" --config `"$ConfigPath`"" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "schtasks /Create failed with exit code $LASTEXITCODE" }
+                if (Get-Command Set-ScheduledTask -ErrorAction SilentlyContinue) {
+                    Set-ScheduledTask -TaskName $TaskName -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0)) | Out-Null
+                }
+                & schtasks /Run /TN $TaskName | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "schtasks /Run failed with exit code $LASTEXITCODE" }
+                Write-Output "TUM-OpenSIEM agent '$AgentId' (group: $AgentGroup) installed, scheduled, and verified."
+            } else {
+                # Read-only reachability check: a real heartbeat here would mark a half-installed agent Active.
+                try {
+                    Invoke-WebRequest -UseBasicParsing -Method Get -Uri "$ServerUrl/health" | Out-Null
+                    Write-Output "DIAGNOSTIC: Config written to $ConfigPath; server $ServerUrl is reachable."
+                } catch {
+                    Write-Warning "DIAGNOSTIC: Config written to $ConfigPath; server $ServerUrl did not answer /health."
+                }
+                throw "Agent binary not found at $BinPath; background task was NOT registered. Place {{AgentInstallLayout.WindowsBinaryName}} at $BinPath and register the task using $ConfigPath, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)."
+            }
+            """;
     }
 }

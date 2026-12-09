@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Play, RefreshCw } from 'lucide-react';
 import { waveBApi, type HuntRunRecord } from '../../api/waveBApi';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 
 interface AutonomousHuntPanelProps {
   lang: Language;
@@ -82,19 +82,19 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
         </div>
       )}
 
-      <section aria-label={isTh ? 'สมมติฐานการล่า' : 'Hunt hypotheses'} className="dispatch-surface p-4 space-y-3">
+      <section aria-label={tr(lang).autonomousHuntPanelHuntHypotheses} className="dispatch-surface p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-            {isTh ? 'สมมติฐานการล่า (การรันตามกำหนดเวลาจะแสดงในบันทึกด้านล่าง)' : 'Hunt hypotheses (scheduled runs, when enabled, appear in the trail below)'}
+            {tr(lang).autonomousHuntPanelHuntHypothesesScheduledRunsWhenEnabled}
           </h2>
           <label className="text-xs text-[var(--ink-secondary)] inline-flex items-center gap-2">
-            {isTh ? 'ช่วงเวลาย้อนหลัง (ชั่วโมง)' : 'Look back (hours)'}
+            {tr(lang).autonomousHuntPanelLookBackHours}
             <input
               type="number"
               min={1}
               max={168}
               value={hours}
-              aria-label={isTh ? 'ช่วงเวลาย้อนหลัง (ชั่วโมง)' : 'Look back (hours)'}
+              aria-label={tr(lang).autonomousHuntPanelLookBackHours}
               onChange={(e) => setHours(Math.min(168, Math.max(1, Number(e.target.value) || 1)))}
               className="w-20 px-2 py-1 rounded-[3px] bg-[var(--bg-well)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-tabular"
             />
@@ -108,39 +108,37 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                 type="button"
                 onClick={() => void run(t)}
                 disabled={busy !== null}
-                aria-label={isTh ? `รันตอนนี้: ${label(t)}` : `Run now: ${label(t)}`}
+                aria-label={fmt(tr(lang).autonomousHuntPanelRunNow2, { hunt: label(t) })}
                 className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
                 {busy === t ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{isTh ? 'รันตอนนี้' : 'Run now'}</span>
+                <span>{tr(lang).autonomousHuntPanelRunNow}</span>
               </button>
             </li>
           ))}
         </ul>
         <p className="text-[11px] text-[var(--ink-muted)]">
-          {isTh
-            ? 'การล่าไม่สั่งกักกันเอง: H1 สร้างข้อเสนอบล็อกที่รออนุมัติโดยนักวิเคราะห์เท่านั้น'
-            : 'Hunts never contain anything themselves: H1 only files a block proposal that waits for analyst approval.'}
+          {tr(lang).autonomousHuntPanelHuntsNeverContainAnythingThemselvesH1}
         </p>
       </section>
 
-      <section aria-label={isTh ? 'บันทึกการรันการล่า' : 'Hunt run audit trail'} className="dispatch-surface p-4 space-y-3">
+      <section aria-label={tr(lang).autonomousHuntPanelHuntRunAuditTrail} className="dispatch-surface p-4 space-y-3">
         <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
-          {isTh ? 'บันทึกการรันการล่า' : 'Hunt run audit trail'}
+          {tr(lang).autonomousHuntPanelHuntRunAuditTrail}
         </h2>
         {runs.length === 0 ? (
-          <p className="text-xs text-[var(--ink-muted)]">{isTh ? 'ยังไม่มีการรัน' : 'No runs yet.'}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{tr(lang).autonomousHuntPanelNoRunsYet}</p>
         ) : (
           <div className="overflow-x-auto">
-            <table aria-label={isTh ? 'ตารางบันทึกการรันการล่า' : 'Hunt run audit trail table'} className="w-full text-xs font-tabular">
+            <table aria-label={tr(lang).autonomousHuntPanelHuntRunAuditTrailTable} className="w-full text-xs font-tabular">
               <thead>
                 <tr className="text-left text-[var(--ink-muted)]">
-                  <th className="py-1 pr-3">{isTh ? 'เวลา (UTC)' : 'Started (UTC)'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'สมมติฐาน' : 'Template'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'ผู้สั่ง' : 'Trigger'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'สถานะ' : 'Status'}</th>
-                  <th className="py-1 pr-3">{isTh ? 'เหตุการณ์ที่ตรวจ' : 'Events scanned'}</th>
-                  <th className="py-1">{isTh ? 'สิ่งที่พบ' : 'Findings'}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelStartedUTC}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelTemplate}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelTrigger}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelStatus}</th>
+                  <th className="py-1 pr-3">{tr(lang).autonomousHuntPanelEventsScanned}</th>
+                  <th className="py-1">{tr(lang).autonomousHuntPanelFindings}</th>
                 </tr>
               </thead>
               <tbody>
@@ -153,12 +151,12 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                       <span className={`stamp ${r.status === 'completed' ? 'stamp-verified' : 'stamp-critical'}`}>{r.status}</span>
                       {r.error && <div className="text-[var(--state-critical)] mt-1">{r.error}</div>}
                       {r.auditPersisted === false && (
-                        <div className="text-[var(--state-warning)] mt-1">{isTh ? 'ไม่ได้บันทึกลงไฟล์ตรวจสอบ' : 'not saved to the audit file'}</div>
+                        <div className="text-[var(--state-warning)] mt-1">{tr(lang).autonomousHuntPanelNotSavedToTheAuditFile}</div>
                       )}
                     </td>
                     <td className="py-1.5 pr-3">
                       {r.eventsScanned.toLocaleString()} · {r.backend}
-                      {r.truncated && <span className="ml-1 text-[var(--state-warning)]">{isTh ? '(ถูกตัด)' : '(truncated)'}</span>}
+                      {r.truncated && <span className="ml-1 text-[var(--state-warning)]">{tr(lang).autonomousHuntPanelTruncated}</span>}
                     </td>
                     <td className="py-1.5">
                       {r.findings.length === 0 ? (
@@ -169,7 +167,7 @@ export const AutonomousHuntPanel: React.FC<AutonomousHuntPanelProps> = ({ lang, 
                             <li key={`${r.id}-${i}`}>
                               <span className="text-[var(--ink-primary)]">{f.summary}</span>
                               {f.proposedContainmentId && (
-                                <span className="ml-1 stamp stamp-warning">{isTh ? 'รออนุมัติการบล็อก' : 'block awaiting approval'}</span>
+                                <span className="ml-1 stamp stamp-warning">{tr(lang).autonomousHuntPanelBlockAwaitingApproval}</span>
                               )}
                             </li>
                           ))}

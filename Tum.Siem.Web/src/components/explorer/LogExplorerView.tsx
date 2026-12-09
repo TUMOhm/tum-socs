@@ -3,10 +3,11 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert } from 'lucide-react';
+import { Search, Copy, Check, ChevronDown, ChevronRight, Bot, ShieldAlert, Download, Bookmark, Trash2, Columns3 } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
+import { telemetryApi, type PersonalViewPreset } from '../../api/telemetryApi';
 import type { EventQueryResult, TumLogEntry } from '../../types/siem';
-import type { Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { TIME_RANGES, TIME_RANGE_STORAGE_KEY, fromUtcFor, loadTimeRange, type TimeRangeKey } from './timeRange';
 import { formatTimestamp } from '../../utils/dateFormat';
 import { ExplorerActionDrawer, type ExplorerDrawerMode } from './ExplorerActionDrawer';
@@ -59,7 +60,6 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   onCreateIncident,
   onCreateIncidents,
 }) => {
-  const isTh = lang === 'th';
   const [deepLink] = useState(readDeepLink);
   const hasDeepLink = Boolean(deepLink.logId || deepLink.fromUtc || deepLink.hasExplicitQuery);
   const [initialSession] = useState(() => (hasDeepLink ? null : loadExplorerSessionState()));
@@ -79,6 +79,91 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>(initialSession?.selectedIds ?? []);
   const [drawerMode, setDrawerMode] = useState<ExplorerDrawerMode | null>(null);
   const handleCloseDrawer = useCallback(() => setDrawerMode(null), []);
+
+  // TS-211: Personal view presets, column customization, and JSON export
+  const [presets, setPresets] = useState<PersonalViewPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('');
+  const [presetName, setPresetName] = useState<string>('');
+  const [showPresetForm, setShowPresetForm] = useState<boolean>(false);
+  const [visibleColumns, setVisibleColumns] = useState<string[]>(['timestamp', 'severity', 'sourceIp', 'event', 'payload', 'wormHash']);
+  const [showColumnsMenu, setShowColumnsMenu] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<boolean>(false);
+
+  useEffect(() => {
+    void telemetryApi
+      .listPresets()
+      .then((list) => setPresets(list.filter((p) => p.viewType === 'explorer')))
+      .catch(() => {});
+  }, []);
+
+  const handleApplyPreset = (presetId: string) => {
+    setSelectedPresetId(presetId);
+    const preset = presets.find((p) => p.presetId === presetId);
+    if (!preset) return;
+    const nextQuery = preset.query || '*';
+    const nextRange = (preset.timeRange as TimeRangeKey) || '24h';
+    setQuery(nextQuery);
+    if (preset.columns && preset.columns.length > 0) {
+      setVisibleColumns(preset.columns);
+    }
+    changeTimeRange(nextRange, nextQuery);
+  };
+
+  const handleSavePreset = async () => {
+    const trimmed = presetName.trim();
+    if (!trimmed) return;
+    try {
+      const saved = await telemetryApi.savePreset({
+        name: trimmed,
+        viewType: 'explorer',
+        query,
+        timeRange,
+        columns: visibleColumns,
+      });
+      setPresets((prev) => [saved, ...prev.filter((p) => p.presetId !== saved.presetId)]);
+      setSelectedPresetId(saved.presetId);
+      setPresetName('');
+      setShowPresetForm(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save preset');
+    }
+  };
+
+  const handleDeletePreset = async () => {
+    if (!selectedPresetId) return;
+    try {
+      await telemetryApi.deletePreset(selectedPresetId);
+      setPresets((prev) => prev.filter((p) => p.presetId !== selectedPresetId));
+      setSelectedPresetId('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete preset');
+    }
+  };
+
+  const handleExportJson = async () => {
+    setExporting(true);
+    try {
+      const blob = await telemetryApi.exportJson(query, bounds?.fromUtc ?? fromUtcFor(timeRange), bounds?.toUtc, 500);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tum-telemetry-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const toggleColumn = (col: string) => {
+    setVisibleColumns((prev) =>
+      prev.includes(col) ? (prev.length > 1 ? prev.filter((c) => c !== col) : prev) : [...prev, col],
+    );
+  };
 
   const visibleEntries = useMemo(() => result?.items ?? [], [result]);
   const visibleIds = useMemo(() => visibleEntries.map((e) => e.logId), [visibleEntries]);
@@ -142,7 +227,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
     }
   }, [timeRange, bounds, deepLink]);
 
-  const changeTimeRange = (range: TimeRangeKey) => {
+  const changeTimeRange = (range: TimeRangeKey, searchTermOverride?: string) => {
     setTimeRange(range);
     try {
       const allowedRange = TIME_RANGES.find((r) => r.key === range);
@@ -154,7 +239,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
       // storage unavailable (private mode): the choice just isn't remembered
     }
     setBounds(null);
-    void executeSearch(query, range, null);
+    void executeSearch(searchTermOverride ?? query, range, null);
   };
 
   useEffect(() => {
@@ -248,15 +333,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
-                isTh
-                  ? 'ค้นหา Log ด้วยไวยากรณ์ query (เช่น Severity=Critical, PiiRedactedCount > 0, หรือ *)'
-                  : 'Search logs with query syntax (e.g., Severity=Critical, PiiRedactedCount > 0, or *)'
+                tr(lang).logExplorerSearchLogsWithQuerySyntaxE
               }
               className="w-full pl-9 pr-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none placeholder:text-[var(--ink-muted)]"
             />
           </div>
           <select
-            aria-label={lang === 'th' ? 'ช่วงเวลา' : 'Time range'}
+            aria-label={tr(lang).logExplorerTimeRange}
             value={bounds?.fromUtc ? '__citation' : timeRange}
             onChange={(e) => changeTimeRange(e.target.value as TimeRangeKey)}
             className="px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-[var(--ink-primary)] font-tabular text-xs focus:outline-none cursor-pointer"
@@ -265,9 +348,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               <option value="__citation" disabled>
                 {bounds.toUtc
                   ? `${formatTimestamp(bounds.fromUtc)} – ${formatTimestamp(bounds.toUtc)}`
-                  : lang === 'th'
-                    ? `ตั้งแต่ ${formatTimestamp(bounds.fromUtc)}`
-                    : `Since ${formatTimestamp(bounds.fromUtc)}`}
+                  : fmt(tr(lang).logExplorerSince, { fromUtc: formatTimestamp(bounds.fromUtc) })}
               </option>
             )}
             {TIME_RANGES.map((r) => (
@@ -281,7 +362,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             disabled={loading}
             className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
           >
-            {loading ? (isTh ? 'กำลังค้นหา...' : 'Searching...') : isTh ? 'สืบค้น Log' : 'Search Logs'}
+            {loading ? (tr(lang).logExplorerSearching) : tr(lang).logExplorerSearchLogs}
           </button>
         </form>
 
@@ -301,6 +382,96 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
               </button>
             ))}
           </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 relative">
+            <select
+              aria-label="Personal View Presets"
+              value={selectedPresetId}
+              onChange={(e) => handleApplyPreset(e.target.value)}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-hairline)] text-[var(--ink-primary)] font-tabular text-[11px] cursor-pointer"
+            >
+              <option value="">{presets.length > 0 ? 'Presets…' : 'No saved presets'}</option>
+              {presets.map((p) => (
+                <option key={p.presetId} value={p.presetId}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setShowPresetForm((v) => !v)}
+              title="Save current view as preset"
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Bookmark className="w-3 h-3" />
+              <span>Save View</span>
+            </button>
+            {selectedPresetId && (
+              <button
+                type="button"
+                onClick={() => void handleDeletePreset()}
+                title="Delete selected preset"
+                className="p-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--state-critical-tint)] border border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--state-critical)] cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowColumnsMenu((v) => !v)}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Columns3 className="w-3 h-3" />
+              <span>Columns ({visibleColumns.length})</span>
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={() => void handleExportJson()}
+              className="px-2 py-1 rounded-[2px] bg-[var(--bg-well)] hover:bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] font-tabular text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3 h-3" />
+              <span>{exporting ? 'Exporting…' : 'Export JSON'}</span>
+            </button>
+          </div>
+        </div>
+
+        {showPresetForm && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <input
+              type="text"
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              placeholder="Preset name (e.g. Critical Auth Failures)"
+              className="px-2.5 py-1 rounded-[2px] bg-[var(--bg-well)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] font-tabular min-w-[220px]"
+            />
+            <button
+              type="button"
+              onClick={() => void handleSavePreset()}
+              className="px-2.5 py-1 rounded-[2px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] text-xs font-semibold cursor-pointer"
+            >
+              Save
+            </button>
+          </div>
+        )}
+
+        {showColumnsMenu && (
+          <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-tabular text-[var(--ink-secondary)]">
+            {(['timestamp', 'severity', 'sourceIp', 'event', 'payload', 'wormHash'] as const).map((col) => (
+              <label key={col} className="inline-flex items-center gap-1 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={visibleColumns.includes(col)}
+                  onChange={() => toggleColumn(col)}
+                  className="accent-[var(--accent-dispatch)]"
+                />
+                <span>{col}</span>
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
 
           {result && (
             <div className="flex flex-wrap items-center gap-3 font-tabular text-[11px] text-[var(--ink-secondary)]">
@@ -343,19 +514,15 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 checked={allVisibleSelected}
                 disabled={visibleIds.length === 0}
                 onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                aria-label={isTh ? 'เลือกทั้งหมด' : 'Select all events'}
+                aria-label={tr(lang).logExplorerSelectAllEvents}
                 className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
               />
-              <span>{isTh ? 'เลือกทั้งหมด' : 'Select All'}</span>
+              <span>{tr(lang).logExplorerSelectAll}</span>
             </label>
             <span className="font-tabular text-xs text-[var(--ink-muted)]">
               {selectedEntries.length > 0
-                ? isTh
-                  ? `เลือกแล้ว ${selectedEntries.length} รายการ`
-                  : `${selectedEntries.length} selected`
-                : isTh
-                  ? 'ยังไม่ได้เลือกเหตุการณ์'
-                  : '0 selected'}
+                ? fmt(tr(lang).logExplorerSelected, { selectedEntriesCount: selectedEntries.length })
+                : tr(lang).logExplorer0Selected}
             </span>
             {selectedEntries.length > 0 && (
               <button
@@ -366,7 +533,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                 }}
                 className="text-[11px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] underline cursor-pointer"
               >
-                {isTh ? 'ล้างที่เลือก' : 'Clear'}
+                {tr(lang).logExplorerClear}
               </button>
             )}
           </div>
@@ -382,7 +549,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <ShieldAlert className="w-3.5 h-3.5 text-[var(--state-warning)] shrink-0" />
               <span>
-                {isTh ? 'เปิดเคส (Incident)' : 'Open Incident'}
+                {tr(lang).logExplorerOpenIncident}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -396,7 +563,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
             >
               <Bot className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}
+                {tr(lang).logExplorerAnalyzeWithAI}
                 {selectedEntries.length > 0 ? ` (${selectedEntries.length})` : ''}
               </span>
             </button>
@@ -408,7 +575,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
         <div className="md:hidden divide-y divide-[var(--border-hairline)]">
           {!result || result.items.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-[var(--ink-muted)]">
-              {isTh ? 'ไม่พบข้อมูลเหตุการณ์ที่ตรงกับเงื่อนไขการค้นหา' : 'No log events matched your query.'}
+              {tr(lang).logExplorerNoLogEventsMatchedYourQuery}
             </div>
           ) : (
             result.items.map((entry) => {
@@ -545,23 +712,23 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                     checked={allVisibleSelected}
                     disabled={visibleIds.length === 0}
                     onChange={() => setSelectedIds((prev) => toggleSelectAll(prev, visibleIds))}
-                    aria-label={isTh ? 'เลือกทั้งหมดในตาราง' : 'Select all rows'}
+                    aria-label={tr(lang).logExplorerSelectAllRows}
                     className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer disabled:opacity-40"
                   />
                 </th>
-                <th className="py-2.5 px-3.5">Timestamp (UTC)</th>
-                <th className="py-2.5 px-3.5">Severity</th>
-                <th className="py-2.5 px-3.5">Client IP</th>
-                <th className="py-2.5 px-3.5">Event / Path</th>
-                <th className="py-2.5 px-3.5">Sanitized Content</th>
-                <th className="py-2.5 px-3.5">WORM Hash</th>
+                {visibleColumns.includes('timestamp') && <th className="py-2.5 px-3.5">Timestamp (UTC)</th>}
+                {visibleColumns.includes('severity') && <th className="py-2.5 px-3.5">Severity</th>}
+                {visibleColumns.includes('sourceIp') && <th className="py-2.5 px-3.5">Client IP</th>}
+                {visibleColumns.includes('event') && <th className="py-2.5 px-3.5">Event / Path</th>}
+                {visibleColumns.includes('payload') && <th className="py-2.5 px-3.5">Sanitized Content</th>}
+                {visibleColumns.includes('wormHash') && <th className="py-2.5 px-3.5">WORM Hash</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-hairline)] text-xs font-tabular">
               {!result || result.items.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-[var(--ink-muted)] font-sans">
-                    {isTh ? 'ไม่พบข้อมูลเหตุการณ์ที่ตรงกับเงื่อนไขการค้นหา' : 'No log events matched your query.'}
+                    {tr(lang).logExplorerNoLogEventsMatchedYourQuery}
                   </td>
                 </tr>
               ) : (
@@ -596,6 +763,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             className="w-3.5 h-3.5 accent-[var(--accent-dispatch)] cursor-pointer"
                           />
                         </td>
+                        {visibleColumns.includes('timestamp') && (
                         <td className="py-2.5 px-3.5 text-[var(--ink-secondary)] whitespace-nowrap">
                           <span className="inline-flex items-center gap-1.5">
                             {isExpanded ? (
@@ -606,6 +774,8 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             {new Date(entry.timestampUtc).toISOString().replace('T', ' ').slice(0, 19)}
                           </span>
                         </td>
+                        )}
+                        {visibleColumns.includes('severity') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <span
                             className={`stamp ${
@@ -619,9 +789,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             {entry.severity}
                           </span>
                         </td>
+                        )}
+                        {visibleColumns.includes('sourceIp') && (
                         <td className="py-2.5 px-3.5 text-[var(--ink-primary)] whitespace-nowrap">
                           {entry.clientIp || '—'}
                         </td>
+                        )}
+                        {visibleColumns.includes('event') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <span className="text-[var(--ink-primary)]">{entry.eventName}</span>
                           {entry.requestPath && (
@@ -630,9 +804,13 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             </span>
                           )}
                         </td>
+                        )}
+                        {visibleColumns.includes('payload') && (
                         <td className="py-2.5 px-3.5 max-w-xs truncate text-[var(--ink-secondary)]">
                           {entry.payloadSanitized}
                         </td>
+                        )}
+                        {visibleColumns.includes('wormHash') && (
                         <td className="py-2.5 px-3.5 whitespace-nowrap">
                           <div className="flex items-center gap-1.5">
                             <span className="text-[11px] text-[var(--ink-muted)] truncate max-w-[120px]">
@@ -657,6 +835,7 @@ export const LogExplorerView: React.FC<LogExplorerViewProps> = ({
                             )}
                           </div>
                         </td>
+                        )}
                       </tr>
                       {isExpanded && renderEntryDetails(entry)}
                     </React.Fragment>

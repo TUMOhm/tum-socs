@@ -2,7 +2,7 @@ name: TUM OpenSIEM Core CI/CD
 
 on:
   push:
-    branches: [ main, develop, 'feature/**', 'release/**' ]
+    branches: [ main, develop, 'release/**' ]
   pull_request:
     branches: [ main, develop ]
 

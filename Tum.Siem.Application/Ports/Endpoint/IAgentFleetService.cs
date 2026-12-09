@@ -31,4 +31,11 @@ public interface IAgentFleetService
     /// Revokes and removes an enrolled agent from the fleet registry.
     /// </summary>
     bool DeleteAgent(string agentId);
+
+    /// <summary>
+    /// Redeems a single-use, short-lived onboarding bootstrap token and renders an OS-specific
+    /// unattended install script ('linux' or 'windows'). Returns <c>null</c> (fail-closed) when
+    /// the token is missing, invalid, expired, or already redeemed.
+    /// </summary>
+    string? RedeemInstallScript(string? bootstrapToken, string osPlatform, string? serverBaseUrl = null) => null;
 }

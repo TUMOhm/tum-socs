@@ -197,6 +197,21 @@ export interface SystemSettingsConfig {
   environment: string;
   alertRiskThreshold: number;
   wormRetentionDays: number;
+  retentionPolicyName?: string;
+  advisoryMinRetentionDays?: number;
+  maxWormRetentionDays?: number;
+  enforcePolicyFloor?: boolean;
+  confirmRetentionShortening?: boolean;
+  confirmedFromRetentionDays?: number;
+  confirmedToRetentionDays?: number;
+  hotSearchRetentionDays?: number;
+  otTelemetryRetentionDays?: number;
+  retentionWarning?: string | null;
+  diskUsagePercent?: number | null;
+  diskWatermarkAlert?: string | null;
+  estimatedDaysRemaining?: number | null;
+  clockSkewWarning?: string | null;
+  ledgerCalendarBasis?: string;
   ntpServerHost: string;
   defenseMode: DefenseMode;
   displayCalendar?: string;
@@ -292,6 +307,9 @@ export interface EnrollAgentResult {
   heartbeatEndpoint?: string;
   curlCommand?: string;
   powerShellCommand?: string;
+  linuxInstallCommand?: string;
+  windowsInstallCommand?: string;
+  bootstrapExpiresAtUtc?: string;
   enrolledAtUtc?: string;
 }
 
@@ -823,6 +841,9 @@ export const operationsApi = {
       heartbeatEndpoint: typeof data.heartbeatEndpoint === 'string' ? data.heartbeatEndpoint : undefined,
       curlCommand: typeof data.curlCommand === 'string' ? data.curlCommand : undefined,
       powerShellCommand: typeof data.powerShellCommand === 'string' ? data.powerShellCommand : undefined,
+      linuxInstallCommand: typeof data.linuxInstallCommand === 'string' ? data.linuxInstallCommand : undefined,
+      windowsInstallCommand: typeof data.windowsInstallCommand === 'string' ? data.windowsInstallCommand : undefined,
+      bootstrapExpiresAtUtc: typeof data.bootstrapExpiresAtUtc === 'string' ? data.bootstrapExpiresAtUtc : undefined,
       enrolledAtUtc:
         typeof nestedAgent.enrolledAtUtc === 'string'
           ? nestedAgent.enrolledAtUtc

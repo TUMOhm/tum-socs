@@ -5,7 +5,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Briefcase, Cpu, Lock, ShieldAlert, X } from 'lucide-react';
 import type { TumLogEntry } from '../../types/siem';
-import type { Language } from '../../i18n/translations';
+import { tr, type Language } from '../../i18n/translations';
 
 interface EventInvestigationDrawerProps {
   event: TumLogEntry | null;
@@ -22,7 +22,6 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
   onAnalyzeEvent,
   onCreateIncident,
 }) => {
-  const isTh = lang === 'th';
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -50,7 +49,7 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={isTh ? 'รายละเอียดเหตุการณ์และการคัดกรอง' : 'Event Investigation'}
+      aria-label={tr(lang).eventInvestigationDrawerEventInvestigation}
       className="fixed inset-0 z-50 flex justify-end bg-[var(--overlay-scrim)]"
       onClick={onClose}
     >
@@ -90,24 +89,24 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
         <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
           <dl className="grid grid-cols-2 gap-3 p-3.5 bg-[var(--bg-well)] border border-[var(--border-hairline)] rounded-[3px]">
             <div>
-              <dt className="text-[11px] text-[var(--ink-muted)]">{isTh ? 'เวลา (UTC)' : 'Timestamp (UTC)'}</dt>
+              <dt className="text-[11px] text-[var(--ink-muted)]">{tr(lang).eventInvestigationDrawerTimestampUTC}</dt>
               <dd className="font-tabular text-[var(--ink-primary)] mt-0.5">
                 {new Date(event.timestampUtc).toISOString().replace('T', ' ').slice(0, 19)}
               </dd>
             </div>
             <div>
-              <dt className="text-[11px] text-[var(--ink-muted)]">{isTh ? 'ต้นทาง (IP)' : 'Source IP'}</dt>
+              <dt className="text-[11px] text-[var(--ink-muted)]">{tr(lang).eventInvestigationDrawerSourceIP}</dt>
               <dd className="font-tabular text-[var(--ink-primary)] mt-0.5">{event.clientIp || '—'}</dd>
             </div>
             <div className="col-span-2">
-              <dt className="text-[11px] text-[var(--ink-muted)]">{isTh ? 'คำขอ / พาธ' : 'Method / Path'}</dt>
+              <dt className="text-[11px] text-[var(--ink-muted)]">{tr(lang).eventInvestigationDrawerMethodPath}</dt>
               <dd className="font-tabular text-[var(--ink-primary)] mt-0.5 break-all">
                 {event.httpMethod ? `${event.httpMethod} ` : ''}
                 {event.requestPath || '—'}
               </dd>
             </div>
             <div>
-              <dt className="text-[11px] text-[var(--ink-muted)]">{isTh ? 'การปกปิดข้อมูล (PDPA)' : 'PII Redacted'}</dt>
+              <dt className="text-[11px] text-[var(--ink-muted)]">{tr(lang).eventInvestigationDrawerPIIRedacted}</dt>
               <dd className="font-tabular text-[var(--ink-primary)] mt-0.5 inline-flex items-center gap-1">
                 <Lock className="w-3 h-3 text-[var(--state-verified)]" />
                 {event.piiRedactedCount}
@@ -125,7 +124,7 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
             <div className="p-3.5 bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] rounded-[3px] space-y-1.5">
               <div className="flex items-center gap-1.5 font-semibold text-[var(--state-critical)]">
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>{isTh ? 'ภัยคุกคามที่ตรวจพบ' : 'Detected Threats'}</span>
+                <span>{tr(lang).eventInvestigationDrawerDetectedThreats}</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {event.securityThreats.map((threat, idx) => (
@@ -139,7 +138,7 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
 
           <div>
             <div className="text-[11px] font-medium text-[var(--ink-secondary)] mb-1.5">
-              {isTh ? 'ข้อมูลเหตุการณ์ที่ผ่านการกรอง (Sanitized Payload)' : 'Sanitized Payload'}
+              {tr(lang).eventInvestigationDrawerSanitizedPayload}
             </div>
             <pre className="p-3 bg-[var(--bg-well)] border border-[var(--border-hairline)] rounded-[3px] font-mono text-[11px] text-[var(--ink-primary)] whitespace-pre-wrap break-all max-h-64 overflow-y-auto">
               {event.payloadSanitized || JSON.stringify(event, null, 2)}
@@ -159,7 +158,7 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[3px] bg-[var(--bg-surface)] hover:bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer"
               >
                 <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                <span>{isTh ? 'วิเคราะห์ด้วย AI' : 'Analyze with AI'}</span>
+                <span>{tr(lang).eventInvestigationDrawerAnalyzeWithAI}</span>
               </button>
             )}
             {onCreateIncident && (
@@ -172,7 +171,7 @@ export const EventInvestigationDrawer: React.FC<EventInvestigationDrawerProps> =
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] text-xs font-semibold cursor-pointer"
               >
                 <Briefcase className="w-3.5 h-3.5" />
-                <span>{isTh ? 'เปิดเคสเหตุการณ์' : 'Create Incident'}</span>
+                <span>{tr(lang).eventInvestigationDrawerCreateIncident}</span>
               </button>
             )}
           </div>
