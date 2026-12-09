@@ -24,6 +24,7 @@ reviews:
     - "!**/coverage/**"
     - "!**/.venv/**"
     - "!**/vendor/**"
+    - "!Tum.Siem.Server/wwwroot/**"
 
   path_instructions:
     - path: "**/*.cs"

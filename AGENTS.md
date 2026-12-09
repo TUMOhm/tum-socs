@@ -58,9 +58,15 @@ Every AI coding agent operating within `tum-socs` must strictly adhere to the fo
 7. If evidence conflicts, requirements are ambiguous, tests fail, or security concerns arise, stop and report factually.
 8. Never expose or commit secrets, tokens, private data, or customer telemetry. Treat committed credentials as compromised and recommend rotation.
 9. Never weaken/skip tests or security controls merely to obtain a green result.
-10. Implementers cannot approve their own work. Independent review (plus CodeRabbit/Sourcery per `docs/AI_CODE_REVIEW_STRATEGY.md`) and human merge approval are mandatory.
-11. Escalate changes touching authentication, authorization/RBAC, cryptography/keys, ingestion integrity, retention/WORM, detection semantics, tenant isolation, CI permissions, or deployment to **DoA Level 2 Authority** (`GEMINI.md` Rule 7).
-12. No agent may merge, publish, deploy to production, or access production credentials.
+10. Implementers cannot approve their own work. Independent review (plus CodeRabbit/Sourcery per `docs/AI_CODE_REVIEW_STRATEGY.md`) and human merge approval are mandatory. Open WIP PRs as **Draft** first (`drafts: false` skips CodeRabbit until ready); once marked Ready for review, `auto_incremental_review: true` automatically re-reviews new fix commits so no defect slips through.
+11. **Pre-Push Self-Review Checklist (Run Before Pushing Any Code PR):**
+    - *AOT / Zero-Reflection JSON:* Never call reflection-based `JsonSerializer.Serialize/Deserialize` in production code (`SourceGeneratedJsonContractTests`); use `Utf8JsonWriter` or source-generated `JsonSerializerContext`.
+    - *Multi-Tenancy Parity:* Runtime config/retention/policy updates must propagate to tenant-scoped instances (`TenantClickHouse`, `TenantRoutedLedger`, etc.), not just the default instance.
+    - *Restart Persistence:* Runtime state changes affecting storage/compliance must be persisted and restored before startup schema/adapter initialization.
+    - *DoS / Input Bounds:* Enforce payload size, record count, decompression (`gzip`), and metadata expansion budgets before allocations.
+    - *Concurrency & Lock Ordering:* Keep state synchronization inside the governing lock/gate (`RetentionPolicyGate.Gate`) and fail closed (never swallow backend errors as `200 OK`).
+12. Escalate changes touching authentication, authorization/RBAC, cryptography/keys, ingestion integrity, retention/WORM, detection semantics, tenant isolation, CI permissions, or deployment to **DoA Level 2 Authority** (`GEMINI.md` Rule 7).
+13. No agent may merge, publish, deploy to production, or access production credentials.
 
 ## 3. SIEM Correctness Invariants
 
