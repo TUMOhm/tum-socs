@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
 
@@ -118,17 +119,20 @@ public sealed class ComplianceController : ControllerBase
     private readonly SiemServerOptions _siemOptions;
     private readonly ITumPiiSanitizer _piiSanitizer;
     private readonly ITamperProofLogStorage _storage;
+    private readonly IClickHouseRetentionSyncPort? _clickHouseRetentionSync;
 
     public ComplianceController(
         TumLogOptions options,
         ITumPiiSanitizer piiSanitizer,
         ITamperProofLogStorage storage,
-        IOptions<SiemServerOptions>? siemOptions = null)
+        IOptions<SiemServerOptions>? siemOptions = null,
+        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _piiSanitizer = piiSanitizer ?? throw new ArgumentNullException(nameof(piiSanitizer));
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
         _siemOptions = siemOptions?.Value ?? new SiemServerOptions();
+        _clickHouseRetentionSync = clickHouseRetentionSync;
     }
 
     [Authorize(Policy = SiemPermissions.ComplianceRead)]
@@ -159,6 +163,7 @@ public sealed class ComplianceController : ControllerBase
             });
         }
 
+        bool retentionChanged = false;
         await RetentionPolicyGate.Gate.WaitAsync(cancellationToken);
         try
         {
@@ -248,6 +253,7 @@ public sealed class ComplianceController : ControllerBase
                 }
                 else
                 {
+                    retentionChanged = request.WormRetentionDays != previousRetention;
                     _options.EnableAutoPiiMasking = request.EnableAutoPiiMasking;
                     _options.WormRetentionDays = request.WormRetentionDays;
                     _siemOptions.WormRetentionDays = request.WormRetentionDays;
@@ -296,6 +302,25 @@ public sealed class ComplianceController : ControllerBase
                     Detail = $"WormRetentionDays changed from {previousRetention} to {moved} days while this update was being applied. Reload and try again.",
                     Status = StatusCodes.Status409Conflict
                 });
+            }
+
+            if (_clickHouseRetentionSync != null)
+            {
+                int effectiveTarget = request.WormRetentionDays > 0 ? Math.Max(90, request.WormRetentionDays) : 0;
+                bool outOfSync = _clickHouseRetentionSync.LastSyncedRetentionDays is { } lastSynced && lastSynced != effectiveTarget;
+                if (retentionChanged || _clickHouseRetentionSync.HasPendingSync || outOfSync)
+                {
+                    var syncResult = await _clickHouseRetentionSync.ApplyRetentionDaysAsync(request.WormRetentionDays, cancellationToken);
+                    if (!syncResult.Applied && !syncResult.Skipped)
+                    {
+                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                        {
+                            Title = "ClickHouse Retention Sync Failed",
+                            Detail = syncResult.ErrorMessage ?? "Compliance policy saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
+                            Status = StatusCodes.Status503ServiceUnavailable
+                        });
+                    }
+                }
             }
         }
         finally

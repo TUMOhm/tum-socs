@@ -243,19 +243,7 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
                 indexResponse.EnsureSuccessStatusCode();
 
-                using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
-                var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
-                if (!ttlResponse.IsSuccessStatusCode)
-                {
-                    string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                    bool noExistingTtl = _options.RetentionDays <= 0 &&
-                        (ttlError.Contains("Table doesn't have any table TTL expression", StringComparison.OrdinalIgnoreCase) ||
-                         ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase));
-                    if (!noExistingTtl)
-                    {
-                        ttlResponse.EnsureSuccessStatusCode();
-                    }
-                }
+                await ExecuteRetentionMigrationAsync(endpoint, cancellationToken).ConfigureAwait(false);
 
                 _isInitialized = true;
                 _logger.LogInformation("ClickHouse table '{Database}.{TableName}' successfully initialized",
@@ -460,6 +448,50 @@ ORDER BY (timestamp, log_id){ttlClause};";
             => _options.RetentionDays > 0
                 ? $"ALTER TABLE {_options.Database}.{_options.TableName} MODIFY TTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE;"
                 : $"ALTER TABLE {_options.Database}.{_options.TableName} REMOVE TTL;";
+
+        /// <summary>
+        /// Updates <see cref="ClickHouseSinkOptions.RetentionDays"/> at runtime and issues
+        /// <c>ALTER TABLE ... MODIFY TTL</c> (or <c>REMOVE TTL</c> when 0) against ClickHouse.
+        /// </summary>
+        public async Task UpdateRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default)
+        {
+            if (retentionDays < 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(retentionDays), "RetentionDays must be >= 0.");
+            }
+
+            _options.RetentionDays = retentionDays;
+            if (string.IsNullOrWhiteSpace(_options.EndpointUri))
+            {
+                return;
+            }
+
+            ValidateTransportSecurity(_options);
+            string endpoint = _options.EndpointUri.TrimEnd('/');
+            await ExecuteRetentionMigrationAsync(endpoint, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation(
+                "Updated ClickHouse table '{Database}.{TableName}' TTL to {RetentionDays} days.",
+                _options.Database,
+                _options.TableName,
+                retentionDays > 0 ? Math.Max(90, retentionDays) : 0);
+        }
+
+        private async Task ExecuteRetentionMigrationAsync(string endpoint, CancellationToken cancellationToken)
+        {
+            using var ttlContent = new StringContent(GetRetentionMigrationSql(), Encoding.UTF8, "text/plain");
+            var ttlResponse = await _httpClient.PostAsync($"{endpoint}/", ttlContent, cancellationToken).ConfigureAwait(false);
+            if (!ttlResponse.IsSuccessStatusCode)
+            {
+                string ttlError = await ttlResponse.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                bool noExistingTtl = _options.RetentionDays <= 0 &&
+                    (ttlError.Contains("Table doesn't have any table TTL expression", StringComparison.OrdinalIgnoreCase) ||
+                     ttlError.Contains("There is no TTL in table", StringComparison.OrdinalIgnoreCase));
+                if (!noExistingTtl)
+                {
+                    ttlResponse.EnsureSuccessStatusCode();
+                }
+            }
+        }
 
         /// <summary>
         /// Formats a batch of log entries into newline-delimited ClickHouse JSONEachRow format
