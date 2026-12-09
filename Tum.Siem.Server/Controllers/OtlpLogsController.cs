@@ -3,6 +3,8 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System.Buffers;
+using System.IO.Compression;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Siem.Application.Contracts.Ingestion;
@@ -13,7 +15,7 @@ namespace Tum.Siem.Server.Controllers;
 
 /// <summary>
 /// OpenTelemetry OTLP/HTTP log ingestion endpoint (<c>POST /v1/logs</c>).
-/// Supports <c>application/json</c> and <c>application/x-protobuf</c> payloads.
+/// Supports <c>application/json</c> and <c>application/x-protobuf</c> payloads (with optional <c>Content-Encoding: gzip</c>).
 /// </summary>
 [Authorize(Policy = SiemPermissions.LogsIngest)]
 [ApiController]
@@ -48,13 +50,36 @@ public sealed class OtlpLogsController : ControllerBase
             });
         }
 
-        (byte[]? payload, bool exceededLimit) = await ReadBoundedBodyAsync(Request.Body, MaxPayloadBytes, cancellationToken);
+        (byte[]? payload, bool exceededLimit) = await ReadBoundedStreamAsync(Request.Body, MaxPayloadBytes, cancellationToken);
         if (exceededLimit || payload is null)
         {
             return StatusCode(StatusCodes.Status413PayloadTooLarge, new
             {
                 error = $"OTLP payload exceeds maximum size of {MaxPayloadBytes} bytes."
             });
+        }
+
+        if (IsGzipEncoded(Request.Headers.ContentEncoding))
+        {
+            try
+            {
+                using var compressedStream = new MemoryStream(payload, writable: false);
+                using var gzipStream = new GZipStream(compressedStream, CompressionMode.Decompress);
+                (byte[]? decompressed, bool decompressedTooLarge) = await ReadBoundedStreamAsync(gzipStream, MaxPayloadBytes, cancellationToken);
+                if (decompressedTooLarge || decompressed is null)
+                {
+                    return StatusCode(StatusCodes.Status413PayloadTooLarge, new
+                    {
+                        error = $"Decompressed OTLP payload exceeds maximum size of {MaxPayloadBytes} bytes."
+                    });
+                }
+
+                payload = decompressed;
+            }
+            catch (InvalidDataException)
+            {
+                return BadRequest(new { error = "Invalid gzip-compressed OTLP payload." });
+            }
         }
 
         string? clientIp = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -64,24 +89,30 @@ public sealed class OtlpLogsController : ControllerBase
             clientIp,
             cancellationToken);
 
+        bool wantsProtobuf = IsProtobufContentType(Request.ContentType);
+
         return result.Outcome switch
         {
-            OtlpIngestOutcome.Success => Ok(new
-            {
-                partialSuccess = new { rejectedLogRecords = 0 },
-                receivedRecords = result.ReceivedRecords,
-                sealedRecords = result.SealedRecords
-            }),
-            OtlpIngestOutcome.PartialSuccess => Ok(new
-            {
-                partialSuccess = new
+            OtlpIngestOutcome.Success => wantsProtobuf
+                ? File(EncodeExportLogsServiceResponse(0, null), "application/x-protobuf")
+                : Ok(new
                 {
-                    rejectedLogRecords = result.RejectedRecords,
-                    errorMessage = result.ErrorMessage
-                },
-                receivedRecords = result.ReceivedRecords,
-                sealedRecords = result.SealedRecords
-            }),
+                    partialSuccess = new { rejectedLogRecords = 0 },
+                    receivedRecords = result.ReceivedRecords,
+                    sealedRecords = result.SealedRecords
+                }),
+            OtlpIngestOutcome.PartialSuccess => wantsProtobuf
+                ? File(EncodeExportLogsServiceResponse(result.RejectedRecords, result.ErrorMessage), "application/x-protobuf")
+                : Ok(new
+                {
+                    partialSuccess = new
+                    {
+                        rejectedLogRecords = result.RejectedRecords,
+                        errorMessage = result.ErrorMessage
+                    },
+                    receivedRecords = result.ReceivedRecords,
+                    sealedRecords = result.SealedRecords
+                }),
             OtlpIngestOutcome.InvalidPayload => BadRequest(new { error = result.ErrorMessage }),
             OtlpIngestOutcome.UnsupportedMediaType => StatusCode(StatusCodes.Status415UnsupportedMediaType, new { error = result.ErrorMessage }),
             OtlpIngestOutcome.PayloadTooLarge => StatusCode(StatusCodes.Status413PayloadTooLarge, new { error = result.ErrorMessage }),
@@ -90,8 +121,66 @@ public sealed class OtlpLogsController : ControllerBase
         };
     }
 
-    private static async Task<(byte[]? Payload, bool ExceededLimit)> ReadBoundedBodyAsync(
-        Stream body,
+    private static bool IsGzipEncoded(Microsoft.Extensions.Primitives.StringValues contentEncoding)
+    {
+        foreach (string? val in contentEncoding)
+        {
+            if (string.Equals(val?.Trim(), "gzip", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsProtobufContentType(string? contentType)
+    {
+        if (string.IsNullOrWhiteSpace(contentType))
+            return false;
+
+        int semi = contentType.IndexOf(';');
+        string mediaType = (semi >= 0 ? contentType[..semi] : contentType).Trim();
+        return string.Equals(mediaType, "application/x-protobuf", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(mediaType, "application/protobuf", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static byte[] EncodeExportLogsServiceResponse(int rejectedRecords, string? errorMessage)
+    {
+        if (rejectedRecords <= 0 && string.IsNullOrEmpty(errorMessage))
+            return Array.Empty<byte>();
+
+        using var partialMs = new MemoryStream();
+        if (rejectedRecords > 0)
+        {
+            WriteVarint(partialMs, (1 << 3) | 0); // ExportLogsPartialSuccess.rejected_log_records (int64)
+            WriteVarint(partialMs, (ulong)rejectedRecords);
+        }
+        if (!string.IsNullOrEmpty(errorMessage))
+        {
+            byte[] errBytes = Encoding.UTF8.GetBytes(errorMessage);
+            WriteVarint(partialMs, (2 << 3) | 2); // ExportLogsPartialSuccess.error_message (string)
+            WriteVarint(partialMs, (ulong)errBytes.Length);
+            partialMs.Write(errBytes, 0, errBytes.Length);
+        }
+
+        byte[] partialBytes = partialMs.ToArray();
+        using var respMs = new MemoryStream();
+        WriteVarint(respMs, (1 << 3) | 2); // ExportLogsServiceResponse.partial_success
+        WriteVarint(respMs, (ulong)partialBytes.Length);
+        respMs.Write(partialBytes, 0, partialBytes.Length);
+        return respMs.ToArray();
+    }
+
+    private static void WriteVarint(MemoryStream ms, ulong value)
+    {
+        while (value >= 0x80)
+        {
+            ms.WriteByte((byte)((value & 0x7F) | 0x80));
+            value >>= 7;
+        }
+        ms.WriteByte((byte)value);
+    }
+
+    private static async Task<(byte[]? Payload, bool ExceededLimit)> ReadBoundedStreamAsync(
+        Stream stream,
         int maxBytes,
         CancellationToken cancellationToken)
     {
@@ -102,7 +191,7 @@ public sealed class OtlpLogsController : ControllerBase
             int totalRead = 0;
             while (true)
             {
-                int read = await body.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
+                int read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken);
                 if (read == 0)
                     break;
 

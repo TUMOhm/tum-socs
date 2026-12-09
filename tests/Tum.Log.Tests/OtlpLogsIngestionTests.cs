@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -157,14 +158,60 @@ public sealed class OtlpLogsIngestionTests : IAsyncLifetime
         content.Headers.ContentType = new MediaTypeHeaderValue("application/x-protobuf");
         var resp = await _admin!.PostAsync("/v1/logs", content);
         Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
-
-        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
-        Assert.Equal(1, doc.RootElement.GetProperty("receivedRecords").GetInt32());
-        Assert.Equal(1, doc.RootElement.GetProperty("sealedRecords").GetInt32());
+        Assert.Equal("application/x-protobuf", resp.Content.Headers.ContentType?.MediaType);
 
         var ledger = await _app!.Services.GetRequiredService<ITamperProofLogStorage>().GetRecentEntriesAsync(20);
         var entry = Assert.Single(ledger, e => e.PayloadSanitized != null && e.PayloadSanitized.Contains("OTLP-PROTO-MARKER"));
         Assert.Equal("OTLP.PROTO.DENIED", entry.EventName);
+    }
+
+    [Fact]
+    public async Task Gzip_Encoded_Otlp_Json_Is_Decompressed_And_Wrong_Type_ResourceLogs_Returns_400()
+    {
+        string json = """
+        {
+          "resourceLogs": [
+            {
+              "scopeLogs": [
+                {
+                  "logRecords": [
+                    {
+                      "body": { "stringValue": "OTLP-GZIP-MARKER compressed batch" },
+                      "attributes": [
+                        { "key": "event.name", "value": { "stringValue": "OTLP.GZIP.OK" } }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """;
+
+        byte[] gzBytes;
+        using (var ms = new MemoryStream())
+        {
+            using (var gz = new GZipStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+            {
+                byte[] raw = Encoding.UTF8.GetBytes(json);
+                gz.Write(raw, 0, raw.Length);
+            }
+            gzBytes = ms.ToArray();
+        }
+
+        using var gzContent = new ByteArrayContent(gzBytes);
+        gzContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        gzContent.Headers.ContentEncoding.Add("gzip");
+        var gzResp = await _admin!.PostAsync("/v1/logs", gzContent);
+        Assert.Equal(HttpStatusCode.OK, gzResp.StatusCode);
+
+        var ledger = await _app!.Services.GetRequiredService<ITamperProofLogStorage>().GetRecentEntriesAsync(20);
+        Assert.Contains(ledger, e => e.EventName == "OTLP.GZIP.OK");
+
+        using var wrongType = new StringContent("{\"resourceLogs\":{}}", Encoding.UTF8, "application/json");
+        var wrongResp = await _admin!.PostAsync("/v1/logs", wrongType);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongResp.StatusCode);
     }
 
     [Fact]

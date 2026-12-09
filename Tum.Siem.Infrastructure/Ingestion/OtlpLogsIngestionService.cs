@@ -76,7 +76,8 @@ public sealed class OtlpLogsIngestionService : IOtlpLogsIngestionService
         }
         catch (Exception ex) when (ex is JsonException or FormatException or ArgumentException)
         {
-            _logger.LogWarning(ex, "Rejected malformed OTLP payload ({MediaType}, {Bytes} bytes).", mediaType, payload.Length);
+            string safeFormat = isJson ? "application/json" : "application/x-protobuf";
+            _logger.LogWarning(ex, "Rejected malformed OTLP payload ({Format}, {Bytes} bytes).", safeFormat, payload.Length);
             return new OtlpIngestResult(
                 OtlpIngestOutcome.InvalidPayload,
                 0,

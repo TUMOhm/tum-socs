@@ -21,6 +21,7 @@ public static class OtlpLogsParser
     public const int MaxPayloadBytes = 8 * 1024 * 1024;
     public const int MaxRecordsPerRequest = 5_000;
     public const int MaxNestingDepth = 16;
+    public const int MaxTotalExpandedAttributes = 50_000;
 
     public static IReadOnlyList<TumLogEntry> ParseJson(ReadOnlyMemory<byte> payload, string? clientIp, int maxRecords = MaxRecordsPerRequest)
     {
@@ -36,12 +37,17 @@ public static class OtlpLogsParser
         }
 
         var entries = new List<TumLogEntry>();
-        if (!TryGetPropertyIgnoreCase(doc.RootElement, "resourceLogs", out var resourceLogs) ||
-            resourceLogs.ValueKind != JsonValueKind.Array)
+        if (!TryGetPropertyIgnoreCase(doc.RootElement, "resourceLogs", out var resourceLogs))
         {
             return entries;
         }
 
+        if (resourceLogs.ValueKind != JsonValueKind.Array)
+        {
+            throw new FormatException("OTLP 'resourceLogs' must be an array.");
+        }
+
+        int remainingAttrBudget = MaxTotalExpandedAttributes;
         string safeIp = string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp.Trim();
         foreach (var rl in resourceLogs.EnumerateArray())
         {
@@ -55,10 +61,13 @@ public static class OtlpLogsParser
                 ReadJsonAttributes(resAttrsEl, resourceAttrs, 0);
             }
 
-            if (!TryGetPropertyIgnoreCase(rl, "scopeLogs", out var scopeLogs) ||
-                scopeLogs.ValueKind != JsonValueKind.Array)
+            if (!TryGetPropertyIgnoreCase(rl, "scopeLogs", out var scopeLogs))
             {
                 continue;
+            }
+            if (scopeLogs.ValueKind != JsonValueKind.Array)
+            {
+                throw new FormatException("OTLP 'scopeLogs' must be an array.");
             }
 
             foreach (var sl in scopeLogs.EnumerateArray())
@@ -74,10 +83,13 @@ public static class OtlpLogsParser
                     scopeName = sn.GetString();
                 }
 
-                if (!TryGetPropertyIgnoreCase(sl, "logRecords", out var records) ||
-                    records.ValueKind != JsonValueKind.Array)
+                if (!TryGetPropertyIgnoreCase(sl, "logRecords", out var records))
                 {
                     continue;
+                }
+                if (records.ValueKind != JsonValueKind.Array)
+                {
+                    throw new FormatException("OTLP 'logRecords' must be an array.");
                 }
 
                 foreach (var rec in records.EnumerateArray())
@@ -88,7 +100,7 @@ public static class OtlpLogsParser
                         throw new ArgumentException($"OTLP request exceeds max {maxRecords} log records.");
                     }
 
-                    entries.Add(BuildEntryFromJson(rec, resourceAttrs, scopeName, safeIp));
+                    entries.Add(BuildEntryFromJson(rec, resourceAttrs, scopeName, safeIp, ref remainingAttrBudget));
                 }
             }
         }
@@ -104,6 +116,7 @@ public static class OtlpLogsParser
         }
 
         var entries = new List<TumLogEntry>();
+        int remainingAttrBudget = MaxTotalExpandedAttributes;
         string safeIp = string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp.Trim();
         var span = payload.Span;
         int pos = 0;
@@ -114,7 +127,7 @@ public static class OtlpLogsParser
             if (field == 1 && wireType == 2) // ExportLogsServiceRequest.resource_logs
             {
                 var rlSlice = ReadLengthDelimited(span, ref pos);
-                ParseProtoResourceLogs(rlSlice, safeIp, maxRecords, entries);
+                ParseProtoResourceLogs(rlSlice, safeIp, maxRecords, entries, ref remainingAttrBudget);
             }
             else
             {
@@ -129,13 +142,11 @@ public static class OtlpLogsParser
         JsonElement rec,
         Dictionary<string, string> resourceAttrs,
         string? scopeName,
-        string clientIp)
+        string clientIp,
+        ref int remainingAttrBudget)
     {
         var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var kv in resourceAttrs)
-        {
-            attrs[$"otlp.resource.{kv.Key}"] = kv.Value;
-        }
+        CopyResourceAttributesWithBudget(resourceAttrs, attrs, ref remainingAttrBudget);
         if (!string.IsNullOrWhiteSpace(scopeName))
         {
             attrs["otlp.scope.name"] = scopeName;
@@ -179,7 +190,12 @@ public static class OtlpLogsParser
         return CreateEntry(attrs, resourceAttrs, nano, sevNum, sevText, bodyText, traceId, spanId, clientIp);
     }
 
-    private static void ParseProtoResourceLogs(ReadOnlySpan<byte> span, string clientIp, int maxRecords, List<TumLogEntry> entries)
+    private static void ParseProtoResourceLogs(
+        ReadOnlySpan<byte> span,
+        string clientIp,
+        int maxRecords,
+        List<TumLogEntry> entries,
+        ref int remainingAttrBudget)
     {
         var resourceAttrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var scopeSlices = new List<(int Offset, int Length)>();
@@ -209,7 +225,7 @@ public static class OtlpLogsParser
 
         foreach (var (offset, length) in scopeSlices)
         {
-            ParseProtoScopeLogs(span.Slice(offset, length), resourceAttrs, clientIp, maxRecords, entries);
+            ParseProtoScopeLogs(span.Slice(offset, length), resourceAttrs, clientIp, maxRecords, entries, ref remainingAttrBudget);
         }
     }
 
@@ -237,7 +253,8 @@ public static class OtlpLogsParser
         Dictionary<string, string> resourceAttrs,
         string clientIp,
         int maxRecords,
-        List<TumLogEntry> entries)
+        List<TumLogEntry> entries,
+        ref int remainingAttrBudget)
     {
         string? scopeName = null;
         var recordSlices = new List<(int Offset, int Length)>();
@@ -270,7 +287,7 @@ public static class OtlpLogsParser
             {
                 throw new ArgumentException($"OTLP request exceeds max {maxRecords} log records.");
             }
-            entries.Add(ParseProtoLogRecord(span.Slice(offset, length), resourceAttrs, scopeName, clientIp));
+            entries.Add(ParseProtoLogRecord(span.Slice(offset, length), resourceAttrs, scopeName, clientIp, ref remainingAttrBudget));
         }
     }
 
@@ -293,13 +310,11 @@ public static class OtlpLogsParser
         ReadOnlySpan<byte> span,
         Dictionary<string, string> resourceAttrs,
         string? scopeName,
-        string clientIp)
+        string clientIp,
+        ref int remainingAttrBudget)
     {
         var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var kv in resourceAttrs)
-        {
-            attrs[$"otlp.resource.{kv.Key}"] = kv.Value;
-        }
+        CopyResourceAttributesWithBudget(resourceAttrs, attrs, ref remainingAttrBudget);
         if (!string.IsNullOrWhiteSpace(scopeName))
         {
             attrs["otlp.scope.name"] = scopeName;
@@ -448,11 +463,11 @@ public static class OtlpLogsParser
         if (el.ValueKind == JsonValueKind.String) return el.GetString() ?? string.Empty;
         if (el.ValueKind != JsonValueKind.Object) return el.ToString();
 
-        if (TryGetPropertyIgnoreCase(el, "stringValue", out var sv)) return sv.GetString() ?? string.Empty;
+        if (TryGetPropertyIgnoreCase(el, "stringValue", out var sv)) return sv.ValueKind == JsonValueKind.String ? (sv.GetString() ?? string.Empty) : sv.ToString();
         if (TryGetPropertyIgnoreCase(el, "intValue", out var iv)) return iv.ToString();
         if (TryGetPropertyIgnoreCase(el, "doubleValue", out var dv)) return dv.ToString();
         if (TryGetPropertyIgnoreCase(el, "boolValue", out var bv)) return bv.ToString();
-        if (TryGetPropertyIgnoreCase(el, "bytesValue", out var byv)) return byv.GetString() ?? string.Empty;
+        if (TryGetPropertyIgnoreCase(el, "bytesValue", out var byv)) return byv.ValueKind == JsonValueKind.String ? (byv.GetString() ?? string.Empty) : byv.ToString();
         if (TryGetPropertyIgnoreCase(el, "arrayValue", out var av) &&
             TryGetPropertyIgnoreCase(av, "values", out var vals) &&
             vals.ValueKind == JsonValueKind.Array)
@@ -467,7 +482,7 @@ public static class OtlpLogsParser
         {
             var dict = new Dictionary<string, string>();
             ReadJsonAttributes(kvals, dict, depth + 1);
-            return JsonSerializer.Serialize(dict);
+            return WriteDictionaryJson(dict);
         }
         return el.GetRawText();
     }
@@ -523,13 +538,83 @@ public static class OtlpLogsParser
                 case 2 when wireType == 0: return ReadVarint64(span, ref pos) != 0 ? "true" : "false";
                 case 3 when wireType == 0: return unchecked((long)ReadVarint64(span, ref pos)).ToString(CultureInfo.InvariantCulture);
                 case 4 when wireType == 1: return BitConverter.Int64BitsToDouble((long)ReadFixed64(span, ref pos)).ToString(CultureInfo.InvariantCulture);
-                case 5 when wireType == 2: return "[array]";
-                case 6 when wireType == 2: return "[kvlist]";
+                case 5 when wireType == 2: return ParseProtoArrayValue(ReadLengthDelimited(span, ref pos), depth + 1);
+                case 6 when wireType == 2: return ParseProtoKvListValue(ReadLengthDelimited(span, ref pos), depth + 1);
                 case 7 when wireType == 2: return Convert.ToBase64String(ReadLengthDelimited(span, ref pos));
                 default: SkipField(span, ref pos, wireType, depth + 1); break;
             }
         }
         return string.Empty;
+    }
+
+    private static string ParseProtoArrayValue(ReadOnlySpan<byte> span, int depth)
+    {
+        if (depth >= MaxNestingDepth) return "[max-depth]";
+        var parts = new List<string>();
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2)
+                parts.Add(ParseProtoAnyValue(ReadLengthDelimited(span, ref pos), depth + 1));
+            else
+                SkipField(span, ref pos, wireType, depth + 1);
+        }
+        return "[" + string.Join(", ", parts) + "]";
+    }
+
+    private static string ParseProtoKvListValue(ReadOnlySpan<byte> span, int depth)
+    {
+        if (depth >= MaxNestingDepth) return "[max-depth]";
+        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2)
+            {
+                var (k, v) = ParseProtoKeyValue(ReadLengthDelimited(span, ref pos), depth + 1);
+                if (!string.IsNullOrEmpty(k))
+                    dict[k] = v;
+            }
+            else
+            {
+                SkipField(span, ref pos, wireType, depth + 1);
+            }
+        }
+        return WriteDictionaryJson(dict);
+    }
+
+    private static string WriteDictionaryJson(Dictionary<string, string> dict)
+    {
+        using var ms = new System.IO.MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            writer.WriteStartObject();
+            foreach (var kv in dict)
+            {
+                writer.WriteString(kv.Key, kv.Value);
+            }
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static void CopyResourceAttributesWithBudget(
+        Dictionary<string, string> resourceAttrs,
+        Dictionary<string, string> targetAttrs,
+        ref int remainingAttrBudget)
+    {
+        if (resourceAttrs.Count > remainingAttrBudget)
+        {
+            throw new ArgumentException($"OTLP request exceeds expanded metadata budget of {MaxTotalExpandedAttributes} attributes.");
+        }
+
+        remainingAttrBudget -= resourceAttrs.Count;
+        foreach (var kv in resourceAttrs)
+        {
+            targetAttrs[$"otlp.resource.{kv.Key}"] = kv.Value;
+        }
     }
 
     private static (int Field, int WireType) ReadTag(ReadOnlySpan<byte> span, ref int pos)
