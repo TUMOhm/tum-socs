@@ -467,7 +467,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           )}
 
           <div className="pt-4 border-t border-[var(--border-hairline)] space-y-1 text-[11px] text-[var(--ink-muted)]">
-            <p>© 2026 TUM Trust Security Inc.</p>
             <p>
               AGPL-3.0-or-later ·{' '}
               <a
