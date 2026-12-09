@@ -691,7 +691,8 @@ public sealed class AgentFleetService : IAgentFleetService
     {
         // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
         string manifestDefault = artifact == null ? "" : $$"""
-            if [[ -z "${TUM_AGENT_BINARY_URL:-}" ]]; then
+            # The manifest only ships linux-x64: other architectures keep whatever binary they already have.
+            if [[ -z "${TUM_AGENT_BINARY_URL:-}" && "$(uname -m)" == "x86_64" ]]; then
               TUM_AGENT_BINARY_URL='{{EscapeSingleQuotedShell(artifact.Url)}}'
               TUM_AGENT_SHA256='{{artifact.Sha256}}'
             fi
@@ -727,12 +728,18 @@ public sealed class AgentFleetService : IAgentFleetService
             BINARY_REPLACED=0
             BACKUP_DIR=''
             TMP_BIN=''
+            RESTORING=0
             cleanup_install_temps() {
               if [[ -n "${TMP_BIN}" ]]; then
                 rm -f "${TMP_BIN}"
               fi
               if [[ -n "${BACKUP_DIR}" ]]; then
-                rm -rf "${BACKUP_DIR}"
+                if [[ "${RESTORING}" == 1 ]]; then
+                  # A rollback step failed: the backups are the only copy of the previous install.
+                  echo "ERROR: Rollback did not finish; the previous binary, config and unit are kept in ${BACKUP_DIR}." >&2
+                else
+                  rm -rf "${BACKUP_DIR}"
+                fi
               fi
             }
             trap cleanup_install_temps EXIT
@@ -802,6 +809,7 @@ public sealed class AgentFleetService : IAgentFleetService
                 fi
                 if [[ "${RESTART_OK}" != 1 ]]; then
                   echo "ERROR: tum-siem-agent failed to become active after binary swap; rolling back." >&2
+                  RESTORING=1
                   systemctl stop tum-siem-agent || true
                   if [[ -f "${BACKUP_DIR}/bin" ]]; then
                     cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback"
@@ -818,6 +826,7 @@ public sealed class AgentFleetService : IAgentFleetService
                   if [[ -f "${BACKUP_DIR}/bin" ]]; then
                     systemctl restart tum-siem-agent || echo "WARNING: Failed to restart previous tum-siem-agent after rollback." >&2
                   fi
+                  RESTORING=0
                   rm -rf "${BACKUP_DIR}"
                   BACKUP_DIR=''
                   echo "ERROR: Rollback complete; new agent binary did not stay active." >&2
@@ -852,9 +861,9 @@ public sealed class AgentFleetService : IAgentFleetService
     {
         // Release-manifest default, used only when the operator did not set TUM_AGENT_BINARY_URL themselves.
         string manifestDefault = artifact == null ? "" : $$"""
-            if (-not $env:TUM_AGENT_BINARY_URL) {
-                $env:TUM_AGENT_BINARY_URL = '{{EscapeSingleQuotedPowerShell(artifact.Url)}}'
-                $env:TUM_AGENT_SHA256 = '{{artifact.Sha256}}'
+            if (-not $BinaryUrl) {
+                $BinaryUrl = '{{EscapeSingleQuotedPowerShell(artifact.Url)}}'
+                $BinarySha256 = '{{artifact.Sha256}}'
             }
 
             """;
@@ -885,11 +894,15 @@ public sealed class AgentFleetService : IAgentFleetService
             $BinDir = 'C:\Program Files\TumSiemAgent'
             $BinPath = Join-Path $BinDir 'Tum.Siem.Agent.exe'
 
-            {{manifestDefault}}if ($env:TUM_AGENT_BINARY_URL) {
-                if (-not $env:TUM_AGENT_SHA256) {
+            # Script variables, not $env: (irm | iex runs in the caller's session, so a default written to $env
+            # would look like an operator override to the next install in that window).
+            $BinaryUrl = $env:TUM_AGENT_BINARY_URL
+            $BinarySha256 = $env:TUM_AGENT_SHA256
+            {{manifestDefault}}if ($BinaryUrl) {
+                if (-not $BinarySha256) {
                     throw "TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set."
                 }
-                $CurrentUri = [Uri]$env:TUM_AGENT_BINARY_URL
+                $CurrentUri = [Uri]$BinaryUrl
                 for ($hop = 0; $hop -lt 5; $hop++) {
                     if ($CurrentUri.Scheme -ne 'https') {
                         throw "TUM_AGENT_BINARY_URL must use https (got '$($CurrentUri.Scheme)')."
@@ -914,9 +927,13 @@ public sealed class AgentFleetService : IAgentFleetService
                 $TmpBin = Join-Path $env:TEMP ("tum-siem-agent-" + [Guid]::NewGuid().ToString("N") + ".exe")
                 Invoke-WebRequest -Uri $CurrentUri.AbsoluteUri -MaximumRedirection 0 -OutFile $TmpBin -UseBasicParsing
                 $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($ActualHash -ne $env:TUM_AGENT_SHA256.Trim().ToLowerInvariant()) {
+                if ($ActualHash -ne $BinarySha256.Trim().ToLowerInvariant()) {
                     Remove-Item -Force $TmpBin
                     throw "SHA-256 checksum mismatch for Tum.Siem.Agent.exe"
+                }
+                # Windows cannot replace a running executable: stop the installed agent first (re-enrollment).
+                Get-Process -Name 'Tum.Siem.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $BinPath } | ForEach-Object {
+                    try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { }
                 }
                 Move-Item -Force $TmpBin $BinPath
             }

@@ -179,6 +179,11 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("systemctl restart tum-siem-agent", rollbackSection);
         Assert.Contains("exit 1", rollbackSection);
 
+        // If a restore step fails part-way, the EXIT trap must keep the backups instead of deleting them.
+        Assert.Contains("RESTORING=1", rollbackSection);
+        Assert.True(rollbackSection.IndexOf("RESTORING=0", StringComparison.Ordinal) < rollbackSection.IndexOf("rm -rf \"${BACKUP_DIR}\"", StringComparison.Ordinal));
+        Assert.Contains("if [[ \"${RESTORING}\" == 1 ]]; then", bashScript);
+
         // Backups cleaned up on success and no-download branch preserved
         int rmBackupCount = Regex.Matches(bashScript, @"rm -rf ""\$\{BACKUP_DIR\}""").Count;
         Assert.True(rmBackupCount >= 2, "Expected backup cleanup in both rollback and success paths.");

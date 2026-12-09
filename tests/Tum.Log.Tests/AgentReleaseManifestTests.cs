@@ -95,13 +95,20 @@ public sealed class AgentReleaseManifestTests : IDisposable
     {
         var (linux, windows) = RedeemBoth(() => AgentReleaseManifest.Parse(ValidManifest(), out _));
 
-        Assert.Contains("if [[ -z \"${TUM_AGENT_BINARY_URL:-}\" ]]; then", linux);
+        // Only x86_64 hosts take the linux-x64 default; an ARM64 agent must never be overwritten with it.
+        Assert.Contains("if [[ -z \"${TUM_AGENT_BINARY_URL:-}\" && \"$(uname -m)\" == \"x86_64\" ]]; then", linux);
         Assert.Contains("TUM_AGENT_BINARY_URL='https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-linux-x64'", linux);
         Assert.Contains($"TUM_AGENT_SHA256='{LinuxSha}'", linux);
         Assert.Contains("sha256sum -c", linux); // the downloaded binary is still verified
 
-        Assert.Contains("if (-not $env:TUM_AGENT_BINARY_URL) {", windows);
-        Assert.Contains($"$env:TUM_AGENT_SHA256 = '{WinSha}'", windows);
+        Assert.Contains("$BinaryUrl = $env:TUM_AGENT_BINARY_URL", windows);
+        Assert.Contains("if (-not $BinaryUrl) {", windows);
+        Assert.Contains($"$BinarySha256 = '{WinSha}'", windows);
+        // Defaults stay in script variables: writing $env would leak into the next install in the same session.
+        Assert.DoesNotContain("$env:TUM_AGENT_BINARY_URL =", windows, StringComparison.Ordinal);
+        Assert.DoesNotContain("$env:TUM_AGENT_SHA256 =", windows, StringComparison.Ordinal);
+        // A running agent is stopped before its executable is replaced.
+        Assert.True(windows.IndexOf("$_.Kill()", StringComparison.Ordinal) < windows.IndexOf("Move-Item -Force $TmpBin $BinPath", StringComparison.Ordinal));
         Assert.Contains("Get-FileHash -Path $TmpBin -Algorithm SHA256", windows);
     }
 
@@ -111,6 +118,6 @@ public sealed class AgentReleaseManifestTests : IDisposable
         var (linux, windows) = RedeemBoth(null);
 
         Assert.DoesNotContain("TUM_AGENT_BINARY_URL='", linux);
-        Assert.DoesNotContain("$env:TUM_AGENT_BINARY_URL = '", windows);
+        Assert.DoesNotContain("$BinaryUrl = '", windows, StringComparison.Ordinal); // ordinal: ICU ignores the quote
     }
 }
