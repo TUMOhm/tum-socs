@@ -725,6 +725,18 @@ public sealed class AgentFleetService : IAgentFleetService
             SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
 
             BINARY_REPLACED=0
+            BACKUP_DIR=''
+            TMP_BIN=''
+            cleanup_install_temps() {
+              if [[ -n "${TMP_BIN}" ]]; then
+                rm -f "${TMP_BIN}"
+              fi
+              if [[ -n "${BACKUP_DIR}" ]]; then
+                rm -rf "${BACKUP_DIR}"
+              fi
+            }
+            trap cleanup_install_temps EXIT
+
             {{manifestDefault}}if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
               if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
                 echo "ERROR: TUM_AGENT_SHA256 is required when TUM_AGENT_BINARY_URL is set." >&2
@@ -733,8 +745,20 @@ public sealed class AgentFleetService : IAgentFleetService
               TMP_BIN="$(mktemp)"
               curl -fsSL --proto '=https' --tlsv1.2 "${TUM_AGENT_BINARY_URL}" -o "${TMP_BIN}"
               echo "${TUM_AGENT_SHA256}  ${TMP_BIN}" | sha256sum -c -
+              BACKUP_DIR="$(mktemp -d)"
+              chmod 0700 "${BACKUP_DIR}"
+              if [[ -f "${BIN_PATH}" ]]; then
+                cp -a "${BIN_PATH}" "${BACKUP_DIR}/bin"
+              fi
+              if [[ -f "${CONFIG_PATH}" ]]; then
+                cp -a "${CONFIG_PATH}" "${BACKUP_DIR}/config"
+              fi
+              if [[ -f "${SERVICE_PATH}" ]]; then
+                cp -a "${SERVICE_PATH}" "${BACKUP_DIR}/unit"
+              fi
               install -m 0755 "${TMP_BIN}" "${BIN_PATH}"
               rm -f "${TMP_BIN}"
+              TMP_BIN=''
               BINARY_REPLACED=1
             fi
 
@@ -763,9 +787,44 @@ public sealed class AgentFleetService : IAgentFleetService
             EOF
               systemctl daemon-reload
               if [[ "${BINARY_REPLACED}" == 1 ]]; then
-                # A new binary was installed: restart so an already-running service picks it up.
-                systemctl enable tum-siem-agent
-                systemctl restart tum-siem-agent
+                # A new binary was installed: restart so an already-running service picks it up,
+                # and roll back to the previous installation if the service does not stay active.
+                RESTART_OK=0
+                if systemctl enable tum-siem-agent && systemctl restart tum-siem-agent; then
+                  sleep 2
+                  for _ in 1 2 3; do
+                    if systemctl is-active --quiet tum-siem-agent; then
+                      RESTART_OK=1
+                      break
+                    fi
+                    sleep 1
+                  done
+                fi
+                if [[ "${RESTART_OK}" != 1 ]]; then
+                  echo "ERROR: tum-siem-agent failed to become active after binary swap; rolling back." >&2
+                  systemctl stop tum-siem-agent || true
+                  if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback"
+                    mv -f "${BIN_PATH}.rollback" "${BIN_PATH}"
+                  fi
+                  if [[ -f "${BACKUP_DIR}/config" ]]; then
+                    cp -a "${BACKUP_DIR}/config" "${CONFIG_PATH}"
+                    chmod 0600 "${CONFIG_PATH}"
+                  fi
+                  if [[ -f "${BACKUP_DIR}/unit" ]]; then
+                    cp -a "${BACKUP_DIR}/unit" "${SERVICE_PATH}"
+                  fi
+                  systemctl daemon-reload
+                  if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    systemctl restart tum-siem-agent || echo "WARNING: Failed to restart previous tum-siem-agent after rollback." >&2
+                  fi
+                  rm -rf "${BACKUP_DIR}"
+                  BACKUP_DIR=''
+                  echo "ERROR: Rollback complete; new agent binary did not stay active." >&2
+                  exit 1
+                fi
+                rm -rf "${BACKUP_DIR}"
+                BACKUP_DIR=''
               else
                 # No download: leave a running agent alone, as before.
                 systemctl enable --now tum-siem-agent
