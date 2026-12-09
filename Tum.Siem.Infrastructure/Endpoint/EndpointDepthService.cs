@@ -63,6 +63,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
     private readonly IEbpfFileTracingService? _ebpfTracing;
     private readonly ILogger<EndpointDepthService> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly Func<AgentReleaseManifest?> _releaseManifest;
     private readonly object _lock = new();
 
     private readonly Dictionary<string, AgentInventorySnapshotDto> _inventories = new(StringComparer.OrdinalIgnoreCase);
@@ -77,7 +78,8 @@ public sealed class EndpointDepthService : IEndpointDepthService
         ITamperProofLogStorage wormStorage,
         ILogger<EndpointDepthService> logger,
         IEbpfFileTracingService? ebpfTracing = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Func<AgentReleaseManifest?>? releaseManifest = null)
     {
         var opts = options?.Value ?? new SiemServerOptions();
         _storageDir = Path.IsPathRooted(opts.StorageDirectory)
@@ -91,6 +93,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
         _ebpfTracing = ebpfTracing;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _releaseManifest = releaseManifest ?? (static () => null);
 
         LoadAllStores();
         EnsureDefaultGroups();
@@ -651,6 +654,10 @@ public sealed class EndpointDepthService : IEndpointDepthService
         string safeGroup = string.IsNullOrWhiteSpace(agentGroup) ? "default" : NormalizeGroupName(agentGroup);
         if (string.IsNullOrWhiteSpace(safeGroup)) safeGroup = "default";
 
+        // The release manifest only publishes linux-x64 and win-x64; macOS stays manual.
+        AgentReleaseManifest? manifest = os is "linux" or "windows" ? _releaseManifest() : null;
+        AgentReleaseArtifact? artifact = manifest?.ForOs(os);
+
         var steps = os switch
         {
             "windows" => new List<DeployWizardStepDto>
@@ -666,8 +673,20 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 2,
                     Title = "Create Agent Directory & Download Binary",
-                    Description = "Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary.",
-                    CommandSnippet = "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'"
+                    Description = artifact == null
+                        ? "Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary."
+                        : $"Download and verify the SHA-256 checksum of the Native AOT Tum.Siem.Agent.exe v{manifest!.Version} binary (x64), then copy it to C:\\Program Files\\TumSiemAgent.",
+                    CommandSnippet = artifact == null
+                        ? "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'"
+                        : "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+                          "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
+                          "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +
+                          $"try {{ $TmpBin = Join-Path $TmpDir 'Tum.Siem.Agent.exe'; " +
+                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin -ErrorAction Stop; " +
+                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for Tum.Siem.Agent.exe' }}; " +
+                          "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop | Out-Null; " +
+                          "Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\' -ErrorAction Stop } " +
+                          "finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }"
                 },
                 new()
                 {
@@ -742,8 +761,16 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 2,
                     Title = "Install Standalone Binary",
-                    Description = "Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/tum-siem-agent.",
-                    CommandSnippet = "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent"
+                    Description = artifact == null
+                        ? "Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/tum-siem-agent."
+                        : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT Tum.Siem.Agent v{manifest!.Version} Linux binary (for x86_64 hosts) to /usr/local/bin/tum-siem-agent.",
+                    CommandSnippet = artifact == null
+                        ? "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent"
+                        : "( set -e; TMPD=\"$(mktemp -d)\"; trap 'rm -rf \"$TMPD\"' EXIT;\n" +
+                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/Tum.Siem.Agent\";\n" +
+                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c -;\n" +
+                          "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/tum-siem-agent;\n" +
+                          "sudo mkdir -p /etc/tum-agent )"
                 },
                 new()
                 {
@@ -775,8 +802,21 @@ public sealed class EndpointDepthService : IEndpointDepthService
             ServerUrl = safeServer,
             AgentGroup = safeGroup,
             AgentBinaryName = os == "windows" ? "Tum.Siem.Agent.exe" : "tum-siem-agent",
+            AgentVersion = artifact != null ? manifest!.Version : null,
+            BinaryUrl = artifact?.Url,
+            BinarySha256 = artifact?.Sha256,
             Steps = steps
         };
+    }
+
+    private static string EscapeSingleQuotedShell(string value)
+    {
+        return value.Replace("'", "'\"'\"'", StringComparison.Ordinal);
+    }
+
+    private static string EscapeSingleQuotedPowerShell(string value)
+    {
+        return value.Replace("'", "''", StringComparison.Ordinal);
     }
 
     private void LoadAllStores()
