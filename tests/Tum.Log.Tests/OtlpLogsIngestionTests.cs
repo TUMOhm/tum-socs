@@ -344,4 +344,116 @@ public sealed class OtlpLogsIngestionTests : IAsyncLifetime
             ms.Write(p, 0, p.Length);
         return ms.ToArray();
     }
+
+    [Fact]
+    public async Task Parser_Covers_All_Json_And_Protobuf_AnyValue_Types_And_Budgets()
+    {
+        string richJson = """
+        {
+          "resourceLogs": [
+            {
+              "resource": {
+                "attributes": [
+                  { "key": "service.name", "value": { "stringValue": "edge-gw" } }
+                ]
+              },
+              "scopeLogs": [
+                {
+                  "scope": { "name": "scope.v1" },
+                  "logRecords": [
+                    {
+                      "observedTimeUnixNano": 1733700000000000000,
+                      "severityNumber": 21,
+                      "traceId": "01020304",
+                      "spanId": "0506",
+                      "body": {
+                        "kvlistValue": {
+                          "values": [
+                            { "key": "code", "value": { "intValue": 500 } },
+                            { "key": "ratio", "value": { "doubleValue": 0.95 } },
+                            { "key": "ok", "value": { "boolValue": false } },
+                            { "key": "raw", "value": { "bytesValue": "AQID" } },
+                            { "key": "tags", "value": { "arrayValue": { "values": [ { "stringValue": "a" }, { "intValue": 2 } ] } } }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """;
+
+        var jsonEntries = OtlpLogsParser.ParseJson(Encoding.UTF8.GetBytes(richJson), "10.0.0.5");
+        Assert.Single(jsonEntries);
+        Assert.Equal("Critical", jsonEntries[0].Severity);
+
+        // Protobuf with InstrumentationScope, observed_time_unix_nano, trace_id, span_id, array_value, kvlist_value, bool, int, double, bytes, unknown field
+        byte[] kvBool = Concat(WriteStringField(1, "b"), WriteBytesField(2, WriteVarintField(2, 1)));
+        byte[] kvInt = Concat(WriteStringField(1, "i"), WriteBytesField(2, WriteVarintField(3, 42)));
+        byte[] kvDbl = Concat(WriteStringField(1, "d"), WriteBytesField(2, WriteFixed64Field(4, (ulong)BitConverter.DoubleToInt64Bits(3.5))));
+        byte[] kvBytes = Concat(WriteStringField(1, "raw"), WriteBytesField(2, WriteBytesField(7, [1, 2, 3])));
+        byte[] arrBody = WriteBytesField(5, WriteBytesField(1, WriteStringField(1, "item1")));
+        byte[] kvListAttr = Concat(WriteStringField(1, "meta"), WriteBytesField(2, WriteBytesField(6, WriteBytesField(1, kvBool))));
+        byte[] pbRec = Concat(
+            WriteFixed64Field(11, 1733700000000000000UL), // observed_time_unix_nano
+            WriteVarintField(2, 9),                        // severity_number = INFO
+            WriteBytesField(5, arrBody),
+            WriteBytesField(6, kvInt),
+            WriteBytesField(6, kvDbl),
+            WriteBytesField(6, kvBytes),
+            WriteBytesField(6, kvListAttr),
+            WriteBytesField(9, [1, 2]),                    // trace_id
+            WriteBytesField(10, [3, 4]),                   // span_id
+            WriteVarintField(99, 1));                      // unknown field (SkipField)
+        byte[] pbScope = WriteBytesField(1, WriteStringField(1, "pb.scope"));
+        byte[] pbScopeLogs = Concat(pbScope, WriteBytesField(2, pbRec));
+        byte[] pbReq = WriteBytesField(1, WriteBytesField(2, pbScopeLogs));
+
+        var pbEntries = OtlpLogsParser.ParseProtobuf(pbReq, null);
+        Assert.Single(pbEntries);
+        Assert.Equal("[item1]", pbEntries[0].PayloadSanitized);
+
+        // Exceeded expanded metadata budget (60 resource attrs * 900 records > 50,000)
+        var resAttrsJson = string.Join(",", Enumerable.Range(0, 60).Select(i => $"{{\"key\":\"k{i}\",\"value\":{{\"stringValue\":\"v\"}}}}"));
+        var recsJson = string.Join(",", Enumerable.Range(0, 900).Select(_ => "{\"body\":{\"stringValue\":\"x\"}}"));
+        string bombJson = $"{{\"resourceLogs\":[{{\"resource\":{{\"attributes\":[{resAttrsJson}]}},\"scopeLogs\":[{{\"logRecords\":[{recsJson}]}}]}}]}}";
+        Assert.Throws<ArgumentException>(() => OtlpLogsParser.ParseJson(Encoding.UTF8.GetBytes(bombJson), null));
+
+        // Service empty payload & Controller invalid gzip & PartialSuccess protobuf
+        using var scope = _app!.Services.CreateScope();
+        var svc = scope.ServiceProvider.GetRequiredService<Tum.Siem.Application.Ports.Ingestion.IOtlpLogsIngestionService>();
+        var emptyRes = await svc.IngestAsync(Array.Empty<byte>(), "application/json", null);
+        Assert.Equal(Tum.Siem.Application.Contracts.Ingestion.OtlpIngestOutcome.InvalidPayload, emptyRes.Outcome);
+
+        using var badGz = new ByteArrayContent([0x01, 0x02, 0x03]);
+        badGz.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        badGz.Headers.ContentEncoding.Add("gzip");
+        var badGzResp = await _admin!.PostAsync("/v1/logs", badGz);
+        Assert.Equal(HttpStatusCode.BadRequest, badGzResp.StatusCode);
+
+        var partialCtrl = new OtlpLogsController(new StubPartialOtlpService())
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext()
+            }
+        };
+        partialCtrl.HttpContext.Request.ContentType = "application/x-protobuf";
+        partialCtrl.HttpContext.Request.Body = new MemoryStream([1, 2]);
+        var partialProtoRes = await partialCtrl.IngestLogs(default) as Microsoft.AspNetCore.Mvc.FileContentResult;
+        Assert.NotNull(partialProtoRes);
+        Assert.Equal("application/x-protobuf", partialProtoRes!.ContentType);
+        Assert.True(partialProtoRes.FileContents.Length > 0);
+    }
+
+    private sealed class StubPartialOtlpService : Tum.Siem.Application.Ports.Ingestion.IOtlpLogsIngestionService
+    {
+        public Task<Tum.Siem.Application.Contracts.Ingestion.OtlpIngestResult> IngestAsync(
+            ReadOnlyMemory<byte> payload, string? contentType, string? clientIp, CancellationToken cancellationToken = default)
+            => Task.FromResult(new Tum.Siem.Application.Contracts.Ingestion.OtlpIngestResult(
+                Tum.Siem.Application.Contracts.Ingestion.OtlpIngestOutcome.PartialSuccess, 2, 1, 1, "one failed"));
+    }
 }
