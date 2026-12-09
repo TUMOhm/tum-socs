@@ -183,19 +183,25 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.DoesNotContain("\r\n", linuxCmd, StringComparison.Ordinal);
         Assert.DoesNotContain("-o Tum.Siem.Agent", linuxCmd, StringComparison.Ordinal);
         Assert.DoesNotContain("./Tum.Siem.Agent", linuxCmd, StringComparison.Ordinal);
+        const string expectedSubshell = "( set -e;";
         const string expectedMktemp = "TMPD=\"$(mktemp -d)\"";
+        const string expectedTrap = "trap 'rm -rf \"$TMPD\"' EXIT";
         string expectedCurl = $"curl -fsSL --proto '=https' --tlsv1.2 '{linuxUrl}' -o \"$TMPD/Tum.Siem.Agent\"";
         string expectedVerify = $"echo '{LinuxSha}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c -";
-        const string expectedLinuxInstall =
-            "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent";
-        const string expectedCleanup = "; rm -rf \"$TMPD\"";
+        const string expectedLinuxInstall = "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/Tum.Siem.Agent";
+        const string expectedMkdir = "sudo install -d -m 0750 /etc/tum-siem-agent )";
+        Assert.DoesNotContain("; rm -rf \"$TMPD\"", linuxCmd, StringComparison.Ordinal);
+        int subshellPos = linuxCmd.IndexOf(expectedSubshell, StringComparison.Ordinal);
         int mktempPos = linuxCmd.IndexOf(expectedMktemp, StringComparison.Ordinal);
+        int trapPos = linuxCmd.IndexOf(expectedTrap, StringComparison.Ordinal);
         int curlPos = linuxCmd.IndexOf(expectedCurl, StringComparison.Ordinal);
         int verifyPos = linuxCmd.IndexOf(expectedVerify, StringComparison.Ordinal);
         int linuxInstallPos = linuxCmd.IndexOf(expectedLinuxInstall, StringComparison.Ordinal);
-        int cleanupPos = linuxCmd.IndexOf(expectedCleanup, StringComparison.Ordinal);
-        Assert.True(mktempPos >= 0 && curlPos > mktempPos && verifyPos > curlPos && linuxInstallPos > verifyPos && cleanupPos > linuxInstallPos,
-            $"Expected mktemp -> curl -> sha256sum -> install -> cleanup order in Linux wizard step: {linuxCmd}");
+        int mkdirPos = linuxCmd.IndexOf(expectedMkdir, StringComparison.Ordinal);
+        Assert.True(
+            subshellPos == 0 && mktempPos > subshellPos && trapPos > mktempPos &&
+            curlPos > trapPos && verifyPos > curlPos && linuxInstallPos > verifyPos && mkdirPos > linuxInstallPos,
+            $"Expected subshell+set -e -> mktemp -> EXIT trap -> curl -> sha256sum -> install -> mkdir order in Linux wizard step: {linuxCmd}");
 
         DeployAgentWizardResponse windows = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
         Assert.Equal("2.1.0", windows.AgentVersion);
@@ -229,6 +235,28 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Null(macos.BinarySha256);
         Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent",
             macos.Steps.Single(s => s.StepNumber == 2).CommandSnippet);
+    }
+
+    [Fact]
+    public void DeployWizard_ManifestSteps_PropagateFailuresWhileAlwaysCleaningTempDir()
+    {
+        var depth = CreateDepthService(() => AgentReleaseManifest.Parse(ValidManifest(), out _));
+
+        string linuxCmd = depth.BuildDeployWizard("linux", "https://siem.example.org", "default")
+            .Steps.Single(s => s.StepNumber == 2).CommandSnippet;
+        Assert.StartsWith("( set -e;", linuxCmd, StringComparison.Ordinal);
+        Assert.EndsWith(")", linuxCmd, StringComparison.Ordinal);
+        Assert.Contains("TMPD=\"$(mktemp -d)\"", linuxCmd, StringComparison.Ordinal);
+        Assert.Contains("trap 'rm -rf \"$TMPD\"' EXIT", linuxCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("; rm -rf \"$TMPD\"", linuxCmd, StringComparison.Ordinal);
+
+        string winCmd = depth.BuildDeployWizard("windows", "https://siem.example.org", "default")
+            .Steps.Single(s => s.StepNumber == 2).CommandSnippet;
+        Assert.Contains("-OutFile $TmpBin -ErrorAction Stop", winCmd, StringComparison.Ordinal);
+        Assert.Contains("Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop", winCmd, StringComparison.Ordinal);
+        Assert.Contains("New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop", winCmd, StringComparison.Ordinal);
+        Assert.Contains("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop", winCmd, StringComparison.Ordinal);
+        Assert.Contains("finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }", winCmd, StringComparison.Ordinal);
     }
 
     [Fact]

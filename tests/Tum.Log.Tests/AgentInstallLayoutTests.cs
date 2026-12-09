@@ -102,8 +102,10 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.Contains(AgentInstallLayout.LinuxServicePath, serviceStep.CommandSnippet, StringComparison.Ordinal);
         Assert.Contains($"ExecStart={AgentInstallLayout.LinuxBinaryPath} --config {AgentInstallLayout.LinuxConfigPath}",
             serviceStep.CommandSnippet, StringComparison.Ordinal);
-        Assert.Contains($"systemctl enable --now {AgentInstallLayout.LinuxServiceName}",
+        Assert.Contains(
+            $"sudo systemctl daemon-reload && sudo systemctl enable {AgentInstallLayout.LinuxServiceName} && sudo systemctl restart {AgentInstallLayout.LinuxServiceName}",
             serviceStep.CommandSnippet, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl enable --now", serviceStep.CommandSnippet, StringComparison.Ordinal);
         Assert.DoesNotContain("\r\n", serviceStep.CommandSnippet, StringComparison.Ordinal);
 
         // Old paths must never appear in Linux wizard output
@@ -205,5 +207,107 @@ public sealed class AgentInstallLayoutTests : IDisposable
             Assert.DoesNotContain("agent.json", text, StringComparison.Ordinal);
             Assert.NotEqual("tum-siem-agent", wizard.AgentBinaryName);
         }
+    }
+
+    [Fact]
+    public void LinuxWizard_BacksUpExistingConfigAndRestartsServiceAfterConfigStep()
+    {
+        var (_, depth) = CreateServices();
+        DeployAgentWizardResponse wizard = depth.BuildDeployWizard("linux", "https://siem.example.org", "web-servers");
+
+        DeployWizardStepDto configStep = wizard.Steps.Single(s => s.StepNumber == 3);
+        DeployWizardStepDto serviceStep = wizard.Steps.Single(s => s.StepNumber == 5);
+        Assert.True(serviceStep.StepNumber > configStep.StepNumber);
+
+        // Description must warn about identity replacement and where the backup is saved.
+        Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
+        Assert.Contains($"{AgentInstallLayout.LinuxConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
+
+        // Config step creates a timestamped recovery copy before overwriting the canonical config.
+        string cfgCmd = configStep.CommandSnippet;
+        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi";
+        int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
+        int writePos = cfgCmd.IndexOf($"sudo tee {AgentInstallLayout.LinuxConfigPath}", StringComparison.Ordinal);
+        int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}", StringComparison.Ordinal);
+        Assert.True(backupPos >= 0 && writePos > backupPos && chmodPos > writePos,
+            $"Expected backup -> write -> chmod order in Linux config step: {cfgCmd}");
+
+        // Service step restarts an already-running daemon so it picks up the new identity.
+        string svcCmd = serviceStep.CommandSnippet;
+        Assert.Contains(
+            $"sudo systemctl daemon-reload && sudo systemctl enable {AgentInstallLayout.LinuxServiceName} && sudo systemctl restart {AgentInstallLayout.LinuxServiceName}",
+            svcCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl enable --now", svcCmd, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WindowsWizard_AppliesDirectoryAclBeforeWrite_BacksUpConfig_ChecksEveryIcacls_AndEndsAgentBeforeRun()
+    {
+        var (_, depth) = CreateServices();
+        DeployAgentWizardResponse wizard = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
+
+        DeployWizardStepDto configStep = wizard.Steps.Single(s => s.StepNumber == 3);
+        DeployWizardStepDto taskStep = wizard.Steps.Single(s => s.StepNumber == 5);
+        Assert.True(taskStep.StepNumber > configStep.StepNumber);
+
+        // Description must warn about identity replacement and where the backup is saved.
+        Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
+        Assert.Contains($"{AgentInstallLayout.WindowsConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
+
+        // Directory ACL must precede backup and config write, and use /inheritance:r /grant:r.
+        string cfgCmd = configStep.CommandSnippet;
+        string expectedDirAcl = $"& icacls '{AgentInstallLayout.WindowsConfigDir}' /inheritance:r /grant:r \"SYSTEM:(OI)(CI)(F)\" \"Administrators:(OI)(CI)(F)\"";
+        string expectedBackup = $"if (Test-Path '{AgentInstallLayout.WindowsConfigPath}') {{ Copy-Item -Force '{AgentInstallLayout.WindowsConfigPath}' (\"{AgentInstallLayout.WindowsConfigPath}.bak-\" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop }}";
+        string expectedWrite = $"[System.IO.File]::WriteAllText('{AgentInstallLayout.WindowsConfigPath}'";
+        string expectedFileAcl = $"& icacls '{AgentInstallLayout.WindowsConfigPath}' /inheritance:r /grant:r \"SYSTEM:(F)\" \"Administrators:(F)\"";
+
+        int dirAclPos = cfgCmd.IndexOf(expectedDirAcl, StringComparison.Ordinal);
+        int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
+        int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
+        int fileAclPos = cfgCmd.IndexOf(expectedFileAcl, StringComparison.Ordinal);
+        Assert.True(dirAclPos >= 0 && backupPos > dirAclPos && writePos > backupPos && fileAclPos > writePos,
+            $"Expected dir ACL -> backup -> config write -> file ACL order in Windows config step: {cfgCmd}");
+
+        // Every icacls invocation must be immediately followed by a LASTEXITCODE check.
+        string[] cfgLines = cfgCmd.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        int icaclsCount = 0;
+        for (int i = 0; i < cfgLines.Length; i++)
+        {
+            string line = cfgLines[i].Trim();
+            if (line.Contains("icacls", StringComparison.Ordinal) &&
+                !line.StartsWith("if ($LASTEXITCODE -ne 0)", StringComparison.Ordinal))
+            {
+                icaclsCount++;
+                Assert.Contains("/inheritance:r /grant:r", line, StringComparison.Ordinal);
+                Assert.True(i + 1 < cfgLines.Length, "icacls line must be followed by a LASTEXITCODE check.");
+                Assert.Equal("if ($LASTEXITCODE -ne 0) { throw \"icacls failed with exit code $LASTEXITCODE\" }", cfgLines[i + 1].Trim());
+            }
+        }
+        Assert.Equal(2, icaclsCount);
+
+        // Task step must end any running task/agent before schtasks /Run.
+        string taskCmd = taskStep.CommandSnippet;
+        int endTaskPos = taskCmd.IndexOf($"& schtasks /End /TN '{AgentInstallLayout.WindowsTaskName}'", StringComparison.Ordinal);
+        int stopProcPos = taskCmd.IndexOf($"$_.Path -eq '{AgentInstallLayout.WindowsBinaryPath}'", StringComparison.Ordinal);
+        int runTaskPos = taskCmd.IndexOf($"& schtasks /Run /TN '{AgentInstallLayout.WindowsTaskName}'", StringComparison.Ordinal);
+        Assert.True(endTaskPos >= 0 && stopProcPos > endTaskPos && runTaskPos > stopProcPos,
+            $"Expected schtasks /End -> stop canonical process -> schtasks /Run order in Windows task step: {taskCmd}");
+    }
+
+    [Fact]
+    public void MacOsWizard_BacksUpExistingConfigBeforeOverwrite()
+    {
+        var (_, depth) = CreateServices();
+        DeployAgentWizardResponse wizard = depth.BuildDeployWizard("macos", "https://siem.example.org", "web-servers");
+
+        DeployWizardStepDto configStep = wizard.Steps.Single(s => s.StepNumber == 3);
+        Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
+        Assert.Contains($"{AgentInstallLayout.MacOsConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
+
+        string cfgCmd = configStep.CommandSnippet;
+        int backupPos = cfgCmd.IndexOf($"sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"", StringComparison.Ordinal);
+        int writePos = cfgCmd.IndexOf($"sudo tee {AgentInstallLayout.MacOsConfigPath}", StringComparison.Ordinal);
+        Assert.True(backupPos >= 0 && writePos > backupPos,
+            $"Expected backup before write in macOS config step: {cfgCmd}");
     }
 }

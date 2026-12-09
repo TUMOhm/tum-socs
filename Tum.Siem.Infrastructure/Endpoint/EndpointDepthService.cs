@@ -682,25 +682,28 @@ public sealed class EndpointDepthService : IEndpointDepthService
                           "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
                           "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +
                           $"try {{ $TmpBin = Join-Path $TmpDir '{AgentInstallLayout.WindowsBinaryName}'; " +
-                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin; " +
-                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
-                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' | Out-Null; " +
-                          $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' }} " +
+                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin -ErrorAction Stop; " +
+                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
+                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' -ErrorAction Stop | Out-Null; " +
+                          $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop }} " +
                           "finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }"
                 },
                 new()
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.WindowsConfigPath})",
-                    Description = $"Create {AgentInstallLayout.WindowsConfigDir}, write {AgentInstallLayout.ConfigFileName} with serverUrl, agentId, and agentToken, and restrict ACLs to SYSTEM and Administrators.",
+                    Description = $"Create {AgentInstallLayout.WindowsConfigDir}, restrict ACLs to SYSTEM and Administrators, and write {AgentInstallLayout.ConfigFileName} with serverUrl, agentId, and agentToken. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.WindowsConfigPath} is backed up first to {AgentInstallLayout.WindowsConfigPath}.bak-<timestamp>.",
                     CommandSnippet = $$"""
-                        New-Item -ItemType Directory -Force -Path '{{AgentInstallLayout.WindowsConfigDir}}' | Out-Null
+                        New-Item -ItemType Directory -Force -Path '{{AgentInstallLayout.WindowsConfigDir}}' -ErrorAction Stop | Out-Null
                         & icacls '{{AgentInstallLayout.WindowsConfigDir}}' /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
+                        if (Test-Path '{{AgentInstallLayout.WindowsConfigPath}}') { Copy-Item -Force '{{AgentInstallLayout.WindowsConfigPath}}' ("{{AgentInstallLayout.WindowsConfigPath}}.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop }
                         $ConfigContent = @'
                         {"serverUrl":"{{safeServer}}","agentId":"<AGENT_ID>","agentToken":"<ENROLLMENT_TOKEN>","heartbeatIntervalSeconds":30}
                         '@
                         [System.IO.File]::WriteAllText('{{AgentInstallLayout.WindowsConfigPath}}', $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
                         & icacls '{{AgentInstallLayout.WindowsConfigPath}}' /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                         """
                 },
                 new()
@@ -714,11 +717,15 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 5,
                     Title = "Register Persistent Scheduled Task",
-                    Description = $"Register and start the SYSTEM scheduled task '{AgentInstallLayout.WindowsTaskName}' so the agent runs continuously from startup.",
+                    Description = $"Register the SYSTEM scheduled task '{AgentInstallLayout.WindowsTaskName}', stop any previously running agent instance, and start the task so it loads the new configuration.",
                     CommandSnippet = $$"""
                         & schtasks /Create /F /SC ONSTART /RU SYSTEM /TN '{{AgentInstallLayout.WindowsTaskName}}' /TR "`"{{AgentInstallLayout.WindowsBinaryPath}}`" --config `"{{AgentInstallLayout.WindowsConfigPath}}`""
+                        if ($LASTEXITCODE -ne 0) { throw "schtasks /Create failed with exit code $LASTEXITCODE" }
                         if (Get-Command Set-ScheduledTask -ErrorAction SilentlyContinue) { Set-ScheduledTask -TaskName '{{AgentInstallLayout.WindowsTaskName}}' -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0)) | Out-Null }
+                        try { & schtasks /End /TN '{{AgentInstallLayout.WindowsTaskName}}' *>&1 | Out-Null } catch { }
+                        Get-Process -Name '{{AgentInstallLayout.WindowsProcessName}}' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '{{AgentInstallLayout.WindowsBinaryPath}}' } | ForEach-Object { try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { } }
                         & schtasks /Run /TN '{{AgentInstallLayout.WindowsTaskName}}'
+                        if ($LASTEXITCODE -ne 0) { throw "schtasks /Run failed with exit code $LASTEXITCODE" }
                         """
                 }
             },
@@ -742,8 +749,9 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.MacOsConfigPath})",
-                    Description = "Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token.",
-                    CommandSnippet = $"cat <<'EOF' | sudo tee {AgentInstallLayout.MacOsConfigPath} > /dev/null\n" +
+                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.MacOsConfigPath} is backed up first to {AgentInstallLayout.MacOsConfigPath}.bak-<timestamp>.",
+                    CommandSnippet = $"if sudo [ -f {AgentInstallLayout.MacOsConfigPath} ]; then sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi\n" +
+                                     $"cat <<'EOF' | sudo tee {AgentInstallLayout.MacOsConfigPath} > /dev/null\n" +
                                      $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/system.log\"]}}\n" +
                                      $"EOF\nsudo chmod 0600 {AgentInstallLayout.MacOsConfigPath}"
                 },
@@ -780,17 +788,19 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT {AgentInstallLayout.LinuxBinaryName} v{manifest!.Version} Linux binary (for x86_64 hosts) to {AgentInstallLayout.LinuxBinaryPath}.",
                     CommandSnippet = artifact == null
                         ? $"sudo install -m 0755 ./{AgentInstallLayout.LinuxBinaryName} {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}"
-                        : "TMPD=\"$(mktemp -d)\" &&\n" +
-                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\" &&\n" +
-                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/{AgentInstallLayout.LinuxBinaryName}' | sha256sum -c - &&\n" +
-                          $"sudo install -m 0755 \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\" {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}; rm -rf \"$TMPD\""
+                        : "( set -e; TMPD=\"$(mktemp -d)\"; trap 'rm -rf \"$TMPD\"' EXIT;\n" +
+                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\";\n" +
+                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/{AgentInstallLayout.LinuxBinaryName}' | sha256sum -c -;\n" +
+                          $"sudo install -m 0755 \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\" {AgentInstallLayout.LinuxBinaryPath};\n" +
+                          $"sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir} )"
                 },
                 new()
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.LinuxConfigPath})",
-                    Description = "Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token.",
-                    CommandSnippet = $"cat <<'EOF' | sudo tee {AgentInstallLayout.LinuxConfigPath} > /dev/null\n" +
+                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.LinuxConfigPath} is backed up first to {AgentInstallLayout.LinuxConfigPath}.bak-<timestamp>.",
+                    CommandSnippet = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi\n" +
+                                     $"cat <<'EOF' | sudo tee {AgentInstallLayout.LinuxConfigPath} > /dev/null\n" +
                                      $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/auth.log\"]}}\n" +
                                      $"EOF\nsudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}"
                 },
@@ -805,7 +815,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 5,
                     Title = "Enable systemd Service",
-                    Description = $"Write {AgentInstallLayout.LinuxServicePath} and enable continuous daemon execution under systemd.",
+                    Description = $"Write {AgentInstallLayout.LinuxServicePath}, enable the systemd unit, and restart {AgentInstallLayout.LinuxServiceName} so it loads the new configuration.",
                     CommandSnippet = $$"""
                         cat <<'EOF' | sudo tee {{AgentInstallLayout.LinuxServicePath}} > /dev/null
                         [Unit]
@@ -823,8 +833,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         [Install]
                         WantedBy=multi-user.target
                         EOF
-                        sudo systemctl daemon-reload
-                        sudo systemctl enable --now {{AgentInstallLayout.LinuxServiceName}}
+                        sudo systemctl daemon-reload && sudo systemctl enable {{AgentInstallLayout.LinuxServiceName}} && sudo systemctl restart {{AgentInstallLayout.LinuxServiceName}}
                         """.Replace("\r\n", "\n", StringComparison.Ordinal)
                 }
             }
