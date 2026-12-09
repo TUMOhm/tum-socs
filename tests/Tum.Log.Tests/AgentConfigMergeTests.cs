@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Application.Ports.Endpoint;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Endpoint;
@@ -25,8 +26,19 @@ using AgentProgram = Tum.Siem.Agent.Program;
 
 namespace Tum.Log.Tests;
 
-public sealed class AgentConfigMergeTests : IDisposable
+public sealed partial class AgentConfigMergeTests : IDisposable
 {
+    private static readonly string[] ExpectedPreservedFimPaths = ["/etc/passwd", "/opt/custom-app/config"];
+    private static readonly string[] ExpectedPreservedLogFiles = ["/var/log/auth.log", "/var/log/custom-app.log"];
+    private static readonly string[] ExpectedAdminTags = ["prod", "pci"];
+    private static readonly string[] ExpectedUploadsFimPaths = ["/srv/app/uploads"];
+    private static readonly string[] ExpectedAuthLogFiles = ["/var/log/auth.log"];
+    private static readonly string[] ExpectedAppConfigFimPaths = ["/srv/app/config"];
+    private static readonly string[] ExpectedSecretFimPaths = ["/data/secret"];
+
+    [GeneratedRegex("token=([a-f0-9]+)")]
+    private static partial Regex EnrollmentTokenRegex();
+
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "agent_cfg_merge_" + Guid.NewGuid().ToString("N"));
 
     public AgentConfigMergeTests() => Directory.CreateDirectory(_tempDir);
@@ -95,13 +107,13 @@ public sealed class AgentConfigMergeTests : IDisposable
 
         // Host-specific settings and unknown keys preserved verbatim
         Assert.Equal(15, root.GetProperty("heartbeatIntervalSeconds").GetInt32());
-        Assert.Equal(new[] { "/etc/passwd", "/opt/custom-app/config" },
+        Assert.Equal(ExpectedPreservedFimPaths,
             root.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
-        Assert.Equal(new[] { "/var/log/auth.log", "/var/log/custom-app.log" },
+        Assert.Equal(ExpectedPreservedLogFiles,
             root.GetProperty("logFiles").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.Equal("warning", root.GetProperty("journaldPriority").GetString());
         Assert.Equal("secops", root.GetProperty("customAdminNote").GetProperty("owner").GetString());
-        Assert.Equal(new[] { "prod", "pci" },
+        Assert.Equal(ExpectedAdminTags,
             root.GetProperty("customAdminNote").GetProperty("tags").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
@@ -148,14 +160,14 @@ public sealed class AgentConfigMergeTests : IDisposable
         Assert.Equal("<ENROLLMENT_TOKEN>", root.GetProperty("AgentToken").GetString());
 
         // Existing PascalCase FimPaths preserved (not overwritten or duplicated as fimPaths)
-        Assert.Equal(new[] { "/srv/app/uploads" },
+        Assert.Equal(ExpectedUploadsFimPaths,
             root.GetProperty("FimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
         Assert.False(root.TryGetProperty("fimPaths", out _));
 
         // Keys missing from existing config were added from template
         Assert.Equal("web-servers", root.GetProperty("agentGroup").GetString());
         Assert.Equal(30, root.GetProperty("heartbeatIntervalSeconds").GetInt32());
-        Assert.Equal(new[] { "/var/log/auth.log" },
+        Assert.Equal(ExpectedAuthLogFiles,
             root.GetProperty("logFiles").EnumerateArray().Select(e => e.GetString()).ToArray());
     }
 
@@ -217,7 +229,7 @@ public sealed class AgentConfigMergeTests : IDisposable
             Assert.False(root.TryGetProperty("AllowInsecureTransport", out _));
             Assert.False(root.TryGetProperty("allowInsecureTransport", out _));
             Assert.Equal("https://new-siem.example.org", root.GetProperty("serverUrl").GetString());
-            Assert.Equal(new[] { "/srv/app/config" },
+            Assert.Equal(ExpectedAppConfigFimPaths,
                 root.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
             Assert.Equal(20, root.GetProperty("heartbeatIntervalSeconds").GetInt32());
         }
@@ -297,7 +309,7 @@ public sealed class AgentConfigMergeTests : IDisposable
             Assert.Equal("tok-new", doc.RootElement.GetProperty("agentToken").GetString());
             Assert.Equal("ops", doc.RootElement.GetProperty("agentGroup").GetString());
             Assert.False(doc.RootElement.TryGetProperty("allowInsecureTransport", out _));
-            Assert.Equal(new[] { "/data/secret" },
+            Assert.Equal(ExpectedSecretFimPaths,
                 doc.RootElement.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
         }
 
@@ -334,7 +346,7 @@ public sealed class AgentConfigMergeTests : IDisposable
             Assert.Equal("https://new", doc.RootElement.GetProperty("serverUrl").GetString());
             Assert.Equal("agt-new", doc.RootElement.GetProperty("agentId").GetString());
             Assert.False(doc.RootElement.TryGetProperty("allowInsecureTransport", out _));
-            Assert.Equal(new[] { "/data/secret" },
+            Assert.Equal(ExpectedSecretFimPaths,
                 doc.RootElement.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
         }
 
@@ -362,6 +374,169 @@ public sealed class AgentConfigMergeTests : IDisposable
         // Wrong arg count returns exit code 2
         int usageCode = await AgentProgram.Main(["--merge-config", existingPath]);
         Assert.Equal(2, usageCode);
+    }
+
+    [Theory]
+    [InlineData("{ not valid json")]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("\"just a string\"")]
+    [InlineData("42")]
+    public void TryMergeConfigJson_UnparseableEmptyOrNonObjectTemplate_ReturnsFailure(string badTemplate)
+    {
+        const string existingJson = """
+            {
+              "serverUrl": "https://siem.example.org",
+              "agentId": "agt-123",
+              "agentToken": "tok-123",
+              "agentGroup": "default"
+            }
+            """;
+
+        bool ok = AgentProgram.TryMergeConfigJson(existingJson, badTemplate, out string mergedJson, out string? error);
+
+        Assert.False(ok);
+        Assert.Equal(string.Empty, mergedJson);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void TryMergeConfigJson_KeepsAllowInsecureTransportTrue_WhenTemplateSetsIt_AndHandlesBomAndNullTemplateValues()
+    {
+        const string existingWithoutFlag = "\uFEFF" + """
+            {
+              "serverUrl": "https://old-siem.local",
+              "agentId": "agt-old",
+              "agentToken": "tok-old",
+              "fimPaths": ["/srv/app/config"]
+            }
+            """;
+
+        const string templateWithInsecureTrue = "\uFEFF" + """
+            {
+              "serverUrl": "http://lab-siem.local:5000",
+              "agentId": "agt-lab",
+              "agentToken": "tok-lab",
+              "agentGroup": null,
+              "allowInsecureTransport": true
+            }
+            """;
+
+        bool okAdd = AgentProgram.TryMergeConfigJson(existingWithoutFlag, templateWithInsecureTrue, out string mergedAdd, out string? addError);
+        Assert.True(okAdd, addError);
+        Assert.Null(addError);
+
+        using (JsonDocument doc = JsonDocument.Parse(mergedAdd))
+        {
+            JsonElement root = doc.RootElement;
+            Assert.True(root.GetProperty("allowInsecureTransport").GetBoolean());
+            Assert.Equal("http://lab-siem.local:5000", root.GetProperty("serverUrl").GetString());
+            Assert.Equal(JsonValueKind.Null, root.GetProperty("agentGroup").ValueKind);
+            Assert.Equal(ExpectedAppConfigFimPaths,
+                root.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
+        }
+
+        const string existingWithFalse = """
+            {
+              "serverUrl": "https://old-siem.local",
+              "agentId": "agt-old",
+              "agentToken": "tok-old",
+              "AllowInsecureTransport": false
+            }
+            """;
+
+        bool okOverride = AgentProgram.TryMergeConfigJson(existingWithFalse, templateWithInsecureTrue, out string mergedOverride, out string? overrideError);
+        Assert.True(okOverride, overrideError);
+        Assert.Null(overrideError);
+
+        using (JsonDocument doc = JsonDocument.Parse(mergedOverride))
+        {
+            JsonElement root = doc.RootElement;
+            Assert.True(root.GetProperty("AllowInsecureTransport").GetBoolean());
+            Assert.False(root.TryGetProperty("allowInsecureTransport", out _));
+        }
+    }
+
+    [Fact]
+    public void TryMergeConfigFiles_MissingFilesEmptyFilesInvalidOutputAndMoveFailure_ReturnFailureAndCleanUpTemps()
+    {
+        string existingPath = Path.Combine(_tempDir, "valid-existing.json");
+        string templatePath = Path.Combine(_tempDir, "valid-template.json");
+        string emptyPath = Path.Combine(_tempDir, "empty.json");
+        string missingExisting = Path.Combine(_tempDir, "does-not-exist-existing.json");
+        string missingTemplate = Path.Combine(_tempDir, "does-not-exist-template.json");
+        string outputPath = Path.Combine(_tempDir, "result.json");
+
+        File.WriteAllText(existingPath, """{"serverUrl":"https://old","agentId":"old","agentToken":"old"}""", new UTF8Encoding(false));
+        File.WriteAllText(templatePath, """{"serverUrl":"https://new","agentId":"new","agentToken":"new"}""", new UTF8Encoding(false));
+        File.WriteAllText(emptyPath, string.Empty, new UTF8Encoding(false));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, templatePath, "", out string? emptyOutErr));
+        Assert.False(string.IsNullOrWhiteSpace(emptyOutErr));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, templatePath, "   ", out string? whitespaceOutErr));
+        Assert.False(string.IsNullOrWhiteSpace(whitespaceOutErr));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(missingExisting, templatePath, outputPath, out string? missingExistingErr));
+        Assert.False(string.IsNullOrWhiteSpace(missingExistingErr));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, missingTemplate, outputPath, out string? missingTemplateErr));
+        Assert.False(string.IsNullOrWhiteSpace(missingTemplateErr));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(emptyPath, templatePath, outputPath, out string? emptyExistingErr));
+        Assert.False(string.IsNullOrWhiteSpace(emptyExistingErr));
+
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, emptyPath, outputPath, out string? emptyTemplateErr));
+        Assert.False(string.IsNullOrWhiteSpace(emptyTemplateErr));
+
+        string rootPath = Path.GetPathRoot(_tempDir)!;
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, templatePath, rootPath, out string? rootOutErr));
+        Assert.False(string.IsNullOrWhiteSpace(rootOutErr));
+
+        string missingDirOutput = Path.Combine(_tempDir, "missing-subdir", "out.json");
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, templatePath, missingDirOutput, out string? missingDirErr));
+        Assert.False(string.IsNullOrWhiteSpace(missingDirErr));
+
+        // Output path pointing to an existing directory creates the temp file, fails on File.Move, and cleans up the temp file.
+        string dirAsOutput = Path.Combine(_tempDir, "existing-dir-as-output");
+        Directory.CreateDirectory(dirAsOutput);
+        Assert.False(AgentProgram.TryMergeConfigFiles(existingPath, templatePath, dirAsOutput, out string? moveErr));
+        Assert.False(string.IsNullOrWhiteSpace(moveErr));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+        Assert.False(File.Exists(outputPath));
+    }
+
+    [Fact]
+    public async Task AgentMain_MergeConfigCli_MissingInputsAndWrongArgCounts_ReturnExpectedExitCodes()
+    {
+        string existingPath = Path.Combine(_tempDir, "cli-existing.json");
+        string templatePath = Path.Combine(_tempDir, "cli-template.json");
+        string outPath = Path.Combine(_tempDir, "cli-out.json");
+
+        File.WriteAllText(existingPath, """{"serverUrl":"https://old","agentId":"old","agentToken":"old"}""", new UTF8Encoding(false));
+        File.WriteAllText(templatePath, """{"serverUrl":"https://new","agentId":"new","agentToken":"new"}""", new UTF8Encoding(false));
+
+        Assert.Equal(1, await AgentProgram.Main(["--merge-config", Path.Combine(_tempDir, "missing.json"), templatePath, outPath]));
+        Assert.Equal(1, await AgentProgram.Main(["--merge-config", existingPath, Path.Combine(_tempDir, "missing-tpl.json"), outPath]));
+        Assert.Equal(1, await AgentProgram.Main(["--merge-config", existingPath, templatePath, Path.Combine(_tempDir, "no-such-dir", "out.json")]));
+        Assert.Equal(2, await AgentProgram.Main(["--merge-config", existingPath, templatePath, outPath, "extra"]));
+        Assert.False(File.Exists(outPath));
+    }
+
+    [Fact]
+    public void AgentOptions_DeserializeFromJson_ValidatesNullArgumentsAndNullJson()
+    {
+        Assert.Throws<ArgumentNullException>(() => AgentOptions.DeserializeFromJson(null!));
+        Assert.Throws<JsonException>(() => AgentOptions.DeserializeFromJson("null"));
+
+        AgentOptions parsed = AgentOptions.DeserializeFromJson("""{"serverUrl":"https://siem.example.org/","agentId":" agt-1 ","agentToken":" tok-1 "}""");
+        Assert.Equal("https://siem.example.org", parsed.ServerUrl);
+        Assert.Equal("agt-1", parsed.AgentId);
+        Assert.Equal("tok-1", parsed.AgentToken);
+        Assert.Equal(AgentOptions.DefaultHeartbeatIntervalSeconds, parsed.HeartbeatIntervalSeconds);
+        Assert.Empty(parsed.FimPaths);
     }
 
     [Fact]
@@ -536,7 +711,7 @@ public sealed class AgentConfigMergeTests : IDisposable
             new EnrollAgentRequest { Hostname = $"{os}-merge-01", OsPlatform = os, AgentGroup = "web-servers" },
             "https://siem.example.org");
         string cmd = os == "windows" ? enroll.WindowsInstallCommand : enroll.LinuxInstallCommand;
-        string token = Regex.Match(cmd, "token=([a-f0-9]+)").Groups[1].Value;
+        string token = EnrollmentTokenRegex().Match(cmd).Groups[1].Value;
         string? script = fleet.RedeemInstallScript(token, os, "https://siem.example.org");
         Assert.NotNull(script);
         return script!;

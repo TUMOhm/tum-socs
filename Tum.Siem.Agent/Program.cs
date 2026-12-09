@@ -2,19 +2,20 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Microsoft.Win32.SafeHandles;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
 using Tum.Siem.Agent.Services;
 
 namespace Tum.Siem.Agent;
 
-public static partial class Program
+public static class Program
 {
     private static readonly HashSet<string> IdentityConfigKeys = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -601,171 +602,35 @@ public static partial class Program
             });
         }
 
-        return WindowsProtectedFile.CreateNew(tempPath);
+        return CreateProtectedWindowsTempFileStream(tempPath);
     }
 
-    private static partial class WindowsProtectedFile
+    [SupportedOSPlatform("windows")]
+    private static FileStream CreateProtectedWindowsTempFileStream(string tempPath)
     {
-        private const uint TokenQuery = 0x0008;
-        private const uint TokenInformationClassUser = 1;
-        private const uint SddlRevision1 = 1;
-        private const uint GenericWrite = 0x40000000;
-        private const uint CreateNewDisposition = 1;
-        private const uint FileAttributeNormal = 0x00000080;
-        private const int ErrorAccessDenied = 5;
-        private const int ErrorInsufficientBuffer = 122;
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct SecurityAttributes
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, domainSid: null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, domainSid: null);
+        security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, AccessControlType.Allow));
+
+        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier? currentUserSid = identity.User;
+        if (currentUserSid is not null && !currentUserSid.Equals(systemSid) && !currentUserSid.Equals(adminsSid))
         {
-            public uint Length;
-            public nint SecurityDescriptor;
-            public int InheritHandle;
+            security.AddAccessRule(new FileSystemAccessRule(currentUserSid, FileSystemRights.FullControl, AccessControlType.Allow));
         }
 
-        public static FileStream CreateNew(string path)
-        {
-            string userSid = GetCurrentUserSid();
-            string sddl = string.Equals(userSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase)
-                ? "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
-                : $"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{userSid})";
-
-            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SddlRevision1, out nint sdPtr, out _))
-            {
-                int err = Marshal.GetLastWin32Error();
-                throw new IOException($"Failed to construct protected Windows security descriptor (Win32 error {err}).");
-            }
-
-            try
-            {
-                SecurityAttributes sa;
-                unsafe
-                {
-                    sa = new SecurityAttributes
-                    {
-                        Length = (uint)sizeof(SecurityAttributes),
-                        SecurityDescriptor = sdPtr,
-                        InheritHandle = 0
-                    };
-                }
-
-                nint handle = CreateFileW(path, GenericWrite, 0, ref sa, CreateNewDisposition, FileAttributeNormal, 0);
-                if (handle == new nint(-1))
-                {
-                    int err = Marshal.GetLastWin32Error();
-                    if (err == ErrorAccessDenied)
-                    {
-                        throw new UnauthorizedAccessException($"Access denied creating '{path}' (Win32 error {err}).");
-                    }
-
-                    throw new IOException($"Failed to create protected file '{path}' (Win32 error {err}).");
-                }
-
-                var safeHandle = new SafeFileHandle(handle, ownsHandle: true);
-                return new FileStream(safeHandle, FileAccess.Write);
-            }
-            finally
-            {
-                LocalFree(sdPtr);
-            }
-        }
-
-        private static string GetCurrentUserSid()
-        {
-            if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out nint tokenHandle))
-            {
-                int err = Marshal.GetLastWin32Error();
-                throw new IOException($"Failed to open process token (Win32 error {err}).");
-            }
-
-            nint buffer = 0;
-            nint sidStringPtr = 0;
-            try
-            {
-                _ = GetTokenInformation(tokenHandle, TokenInformationClassUser, 0, 0, out uint needed);
-                int firstErr = Marshal.GetLastWin32Error();
-                if (firstErr != ErrorInsufficientBuffer || needed == 0)
-                {
-                    throw new IOException($"Failed to query token user size (Win32 error {firstErr}).");
-                }
-
-                buffer = Marshal.AllocHGlobal((int)needed);
-                if (!GetTokenInformation(tokenHandle, TokenInformationClassUser, buffer, needed, out _))
-                {
-                    int err = Marshal.GetLastWin32Error();
-                    throw new IOException($"Failed to query token user SID (Win32 error {err}).");
-                }
-
-                nint sidPtr = Marshal.ReadIntPtr(buffer);
-                if (!ConvertSidToStringSidW(sidPtr, out sidStringPtr))
-                {
-                    int err = Marshal.GetLastWin32Error();
-                    throw new IOException($"Failed to format token user SID (Win32 error {err}).");
-                }
-
-                return Marshal.PtrToStringUni(sidStringPtr)
-                    ?? throw new IOException("Token user SID formatted to null.");
-            }
-            finally
-            {
-                if (sidStringPtr != 0)
-                {
-                    LocalFree(sidStringPtr);
-                }
-
-                if (buffer != 0)
-                {
-                    Marshal.FreeHGlobal(buffer);
-                }
-
-                CloseHandle(tokenHandle);
-            }
-        }
-
-        [LibraryImport("kernel32.dll")]
-        private static partial nint GetCurrentProcess();
-
-        [LibraryImport("advapi32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
-
-        [LibraryImport("advapi32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool GetTokenInformation(
-            nint tokenHandle,
-            uint tokenInformationClass,
-            nint tokenInformation,
-            uint tokenInformationLength,
-            out uint returnLength);
-
-        [LibraryImport("advapi32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool ConvertSidToStringSidW(nint sid, out nint stringSid);
-
-        [LibraryImport("advapi32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            string stringSecurityDescriptor,
-            uint stringSdRevision,
-            out nint securityDescriptor,
-            out uint securityDescriptorSize);
-
-        [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-        private static partial nint CreateFileW(
-            string fileName,
-            uint desiredAccess,
-            uint shareMode,
-            ref SecurityAttributes securityAttributes,
-            uint creationDisposition,
-            uint flagsAndAttributes,
-            nint templateFile);
-
-        [LibraryImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static partial bool CloseHandle(nint handle);
-
-        [LibraryImport("kernel32.dll", SetLastError = true)]
-        private static partial nint LocalFree(nint hMem);
+        return FileSystemAclExtensions.Create(
+            new FileInfo(tempPath),
+            FileMode.CreateNew,
+            FileSystemRights.Write,
+            FileShare.None,
+            bufferSize: 4096,
+            FileOptions.None,
+            security);
     }
 
     private static void PrintUsage()
