@@ -165,8 +165,10 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("cp -a \"${SERVICE_PATH}\" \"${BACKUP_DIR}/unit\"", bashScript);
 
         // Health verification after restart and rollback sequence on failure
-        int restartPos = bashScript.IndexOf("systemctl restart tum-siem-agent", StringComparison.Ordinal);
-        int activeCheckPos = bashScript.IndexOf("systemctl is-active --quiet tum-siem-agent", StringComparison.Ordinal);
+        int restartPos = bashScript.IndexOf("systemctl enable tum-siem-agent && systemctl restart tum-siem-agent", StringComparison.Ordinal);
+        int activeCheckPos = restartPos >= 0
+            ? bashScript.IndexOf("systemctl is-active --quiet tum-siem-agent", restartPos, StringComparison.Ordinal)
+            : -1;
         int rollbackPos = bashScript.IndexOf("if [[ \"${RESTART_OK}\" != 1 ]]; then", StringComparison.Ordinal);
         Assert.True(restartPos >= 0 && activeCheckPos > restartPos && rollbackPos > activeCheckPos,
             "Expected is-active check after restart and rollback branch when inactive.");

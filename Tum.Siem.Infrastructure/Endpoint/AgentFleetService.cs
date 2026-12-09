@@ -730,6 +730,10 @@ public sealed class AgentFleetService : IAgentFleetService
             TMP_CFG_TPL=''
             TMP_CFG_OUT=''
             RESTORING=0
+            WAS_ACTIVE=0
+            if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet {{AgentInstallLayout.LinuxServiceName}}; then
+              WAS_ACTIVE=1
+            fi
             cleanup_install_temps() {
               local exit_code=$?
               if [[ -n "${TMP_BIN}" ]]; then
@@ -763,7 +767,7 @@ public sealed class AgentFleetService : IAgentFleetService
                   fi
                   if command -v systemctl >/dev/null 2>&1; then
                     systemctl daemon-reload || exit 1
-                    if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    if [[ -f "${BACKUP_DIR}/bin" && "${WAS_ACTIVE}" == 1 ]]; then
                       systemctl restart {{AgentInstallLayout.LinuxServiceName}} || echo "WARNING: Failed to restart previous {{AgentInstallLayout.LinuxServiceName}} after rollback." >&2
                     fi
                   fi

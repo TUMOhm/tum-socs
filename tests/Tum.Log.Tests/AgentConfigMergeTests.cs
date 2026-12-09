@@ -547,8 +547,12 @@ public sealed partial class AgentConfigMergeTests : IDisposable
 
         Assert.DoesNotContain("\r\n", script, StringComparison.Ordinal);
 
-        // Config dir and template staging happen BEFORE the binary download/install block,
-        // while the actual merge runs after the new binary is installed.
+        // Service active state is captured BEFORE any binary swap, and config dir/template staging
+        // happen BEFORE the binary download/install block, while the actual merge runs after the new binary is installed.
+        int wasActiveInitPos = script.IndexOf("WAS_ACTIVE=0", StringComparison.Ordinal);
+        int wasActiveCheckPos = script.IndexOf(
+            $"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet {AgentInstallLayout.LinuxServiceName}; then\n  WAS_ACTIVE=1\nfi",
+            StringComparison.Ordinal);
         int configDirPos = script.IndexOf("install -d -m 0750 \"${CONFIG_DIR}\"", StringComparison.Ordinal);
         int tmpTplPos = script.IndexOf("TMP_CFG_TPL=\"$(mktemp \"${CONFIG_DIR}/.appsettings.tpl.XXXXXX\")\"", StringComparison.Ordinal);
         int installBinPos = script.IndexOf("install -m 0755 \"${TMP_BIN}\" \"${BIN_PATH}\"", StringComparison.Ordinal);
@@ -559,14 +563,23 @@ public sealed partial class AgentConfigMergeTests : IDisposable
         int chmodPos = script.IndexOf("chmod 0600 \"${CONFIG_PATH}\"", movePos, StringComparison.Ordinal);
 
         Assert.True(
-            configDirPos >= 0 && tmpTplPos > configDirPos && installBinPos > tmpTplPos &&
+            wasActiveInitPos >= 0 && wasActiveCheckPos > wasActiveInitPos && configDirPos > wasActiveCheckPos &&
+            tmpTplPos > configDirPos && installBinPos > tmpTplPos &&
             mergePos > installBinPos && backupPos > mergePos && warningPos > backupPos &&
             movePos > warningPos && chmodPos > movePos,
-            $"Expected config dir -> temp template -> binary install -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
+            $"Expected WAS_ACTIVE capture -> config dir -> temp template -> binary install -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
 
-        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1
-        Assert.Contains("local exit_code=$?", script, StringComparison.Ordinal);
-        Assert.Contains("if [[ \"${exit_code}\" -ne 0 && \"${BINARY_REPLACED}\" == 1 && \"${RESTORING}\" == 0 && -n \"${BACKUP_DIR}\" ]]; then", script, StringComparison.Ordinal);
+        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1 and only restarts the service if it was active beforehand
+        int trapStart = script.IndexOf("cleanup_install_temps() {", StringComparison.Ordinal);
+        int trapEnd = script.IndexOf("trap cleanup_install_temps EXIT", StringComparison.Ordinal);
+        Assert.True(trapStart >= 0 && trapEnd > trapStart, "Expected cleanup_install_temps definition before EXIT trap.");
+        string trapBody = script[trapStart..trapEnd];
+        Assert.Contains("local exit_code=$?", trapBody, StringComparison.Ordinal);
+        Assert.Contains("if [[ \"${exit_code}\" -ne 0 && \"${BINARY_REPLACED}\" == 1 && \"${RESTORING}\" == 0 && -n \"${BACKUP_DIR}\" ]]; then", trapBody, StringComparison.Ordinal);
+        Assert.Contains(
+            $"if [[ -f \"${{BACKUP_DIR}}/bin\" && \"${{WAS_ACTIVE}}\" == 1 ]]; then\n          systemctl restart {AgentInstallLayout.LinuxServiceName}",
+            trapBody,
+            StringComparison.Ordinal);
 
         // Existing BACKUP_DIR rollback still restores original config byte-for-byte
         Assert.Contains("cp -a \"${CONFIG_PATH}\" \"${BACKUP_DIR}/config\"", script, StringComparison.Ordinal);
