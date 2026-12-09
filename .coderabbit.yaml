@@ -12,7 +12,7 @@ reviews:
 
   auto_review:
     enabled: true
-    auto_incremental_review: true
+    auto_incremental_review: false
     drafts: false
     base_branches:
       - ".*"
@@ -24,6 +24,7 @@ reviews:
     - "!**/coverage/**"
     - "!**/.venv/**"
     - "!**/vendor/**"
+    - "!Tum.Siem.Server/wwwroot/**"
 
   path_instructions:
     - path: "**/*.cs"
