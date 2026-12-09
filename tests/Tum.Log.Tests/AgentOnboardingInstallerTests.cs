@@ -85,7 +85,8 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("set -euo pipefail", bashScript);
         Assert.Contains("CONFIG_DIR='/etc/tum-siem-agent'", bashScript);
         Assert.Contains("appsettings.json", bashScript);
-        Assert.DoesNotContain("\r\n", bashScript);
+        // Ordinal: a culture-aware search for "\r\n" also matches a lone "\n" under ICU (CR has no collation weight).
+        Assert.DoesNotContain("\r\n", bashScript, StringComparison.Ordinal);
         Assert.Contains("chmod 0600", bashScript);
         Assert.Contains("sha256sum -c", bashScript);
         Assert.Contains("systemctl enable --now tum-siem-agent", bashScript);
