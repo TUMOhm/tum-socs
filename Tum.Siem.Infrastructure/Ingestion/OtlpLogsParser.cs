@@ -1,0 +1,598 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Tum.Trust.Security.Core.Models.Logging;
+
+namespace Tum.Siem.Infrastructure.Ingestion;
+
+/// <summary>
+/// Zero-dependency, Native-AOT-safe parser for OpenTelemetry OTLP/HTTP
+/// <c>ExportLogsServiceRequest</c> payloads (<c>application/json</c> and <c>application/x-protobuf</c>).
+/// </summary>
+public static class OtlpLogsParser
+{
+    public const int MaxPayloadBytes = 8 * 1024 * 1024;
+    public const int MaxRecordsPerRequest = 5_000;
+    public const int MaxNestingDepth = 16;
+
+    public static IReadOnlyList<TumLogEntry> ParseJson(ReadOnlyMemory<byte> payload, string? clientIp, int maxRecords = MaxRecordsPerRequest)
+    {
+        if (payload.IsEmpty || payload.Length > MaxPayloadBytes)
+        {
+            throw new ArgumentException($"OTLP JSON payload must be between 1 and {MaxPayloadBytes} bytes.");
+        }
+
+        using JsonDocument doc = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 64 });
+        if (doc.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new FormatException("OTLP JSON root must be an object.");
+        }
+
+        var entries = new List<TumLogEntry>();
+        if (!TryGetPropertyIgnoreCase(doc.RootElement, "resourceLogs", out var resourceLogs) ||
+            resourceLogs.ValueKind != JsonValueKind.Array)
+        {
+            return entries;
+        }
+
+        string safeIp = string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp.Trim();
+        foreach (var rl in resourceLogs.EnumerateArray())
+        {
+            if (rl.ValueKind != JsonValueKind.Object) continue;
+
+            var resourceAttrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (TryGetPropertyIgnoreCase(rl, "resource", out var resEl) &&
+                resEl.ValueKind == JsonValueKind.Object &&
+                TryGetPropertyIgnoreCase(resEl, "attributes", out var resAttrsEl))
+            {
+                ReadJsonAttributes(resAttrsEl, resourceAttrs, 0);
+            }
+
+            if (!TryGetPropertyIgnoreCase(rl, "scopeLogs", out var scopeLogs) ||
+                scopeLogs.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var sl in scopeLogs.EnumerateArray())
+            {
+                if (sl.ValueKind != JsonValueKind.Object) continue;
+
+                string? scopeName = null;
+                if (TryGetPropertyIgnoreCase(sl, "scope", out var scopeEl) &&
+                    scopeEl.ValueKind == JsonValueKind.Object &&
+                    TryGetPropertyIgnoreCase(scopeEl, "name", out var sn) &&
+                    sn.ValueKind == JsonValueKind.String)
+                {
+                    scopeName = sn.GetString();
+                }
+
+                if (!TryGetPropertyIgnoreCase(sl, "logRecords", out var records) ||
+                    records.ValueKind != JsonValueKind.Array)
+                {
+                    continue;
+                }
+
+                foreach (var rec in records.EnumerateArray())
+                {
+                    if (rec.ValueKind != JsonValueKind.Object) continue;
+                    if (entries.Count >= maxRecords)
+                    {
+                        throw new ArgumentException($"OTLP request exceeds max {maxRecords} log records.");
+                    }
+
+                    entries.Add(BuildEntryFromJson(rec, resourceAttrs, scopeName, safeIp));
+                }
+            }
+        }
+
+        return entries;
+    }
+
+    public static IReadOnlyList<TumLogEntry> ParseProtobuf(ReadOnlyMemory<byte> payload, string? clientIp, int maxRecords = MaxRecordsPerRequest)
+    {
+        if (payload.IsEmpty || payload.Length > MaxPayloadBytes)
+        {
+            throw new ArgumentException($"OTLP Protobuf payload must be between 1 and {MaxPayloadBytes} bytes.");
+        }
+
+        var entries = new List<TumLogEntry>();
+        string safeIp = string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp.Trim();
+        var span = payload.Span;
+        int pos = 0;
+
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2) // ExportLogsServiceRequest.resource_logs
+            {
+                var rlSlice = ReadLengthDelimited(span, ref pos);
+                ParseProtoResourceLogs(rlSlice, safeIp, maxRecords, entries);
+            }
+            else
+            {
+                SkipField(span, ref pos, wireType, 0);
+            }
+        }
+
+        return entries;
+    }
+
+    private static TumLogEntry BuildEntryFromJson(
+        JsonElement rec,
+        Dictionary<string, string> resourceAttrs,
+        string? scopeName,
+        string clientIp)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in resourceAttrs)
+        {
+            attrs[$"otlp.resource.{kv.Key}"] = kv.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(scopeName))
+        {
+            attrs["otlp.scope.name"] = scopeName;
+        }
+
+        if (TryGetPropertyIgnoreCase(rec, "attributes", out var recAttrs))
+        {
+            ReadJsonAttributes(recAttrs, attrs, 0);
+        }
+
+        long nano = 0;
+        if (TryGetPropertyIgnoreCase(rec, "timeUnixNano", out var tEl))
+        {
+            nano = ParseUnixNanoJson(tEl);
+        }
+        if (nano <= 0 && TryGetPropertyIgnoreCase(rec, "observedTimeUnixNano", out var oEl))
+        {
+            nano = ParseUnixNanoJson(oEl);
+        }
+
+        int sevNum = 0;
+        if (TryGetPropertyIgnoreCase(rec, "severityNumber", out var snEl) && snEl.ValueKind == JsonValueKind.Number)
+        {
+            snEl.TryGetInt32(out sevNum);
+        }
+        string? sevText = TryGetPropertyIgnoreCase(rec, "severityText", out var stEl) && stEl.ValueKind == JsonValueKind.String
+            ? stEl.GetString()
+            : null;
+
+        string bodyText = TryGetPropertyIgnoreCase(rec, "body", out var bodyEl)
+            ? FormatJsonAnyValue(bodyEl, 0)
+            : string.Empty;
+
+        string? traceId = TryGetPropertyIgnoreCase(rec, "traceId", out var trEl) && trEl.ValueKind == JsonValueKind.String
+            ? trEl.GetString()
+            : null;
+        string? spanId = TryGetPropertyIgnoreCase(rec, "spanId", out var spEl) && spEl.ValueKind == JsonValueKind.String
+            ? spEl.GetString()
+            : null;
+
+        return CreateEntry(attrs, resourceAttrs, nano, sevNum, sevText, bodyText, traceId, spanId, clientIp);
+    }
+
+    private static void ParseProtoResourceLogs(ReadOnlySpan<byte> span, string clientIp, int maxRecords, List<TumLogEntry> entries)
+    {
+        var resourceAttrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var scopeSlices = new List<(int Offset, int Length)>();
+
+        // First pass: collect resource attributes (field 1) and remember scope_logs slices (field 2).
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2) // Resource
+            {
+                var resSlice = ReadLengthDelimited(span, ref pos);
+                ParseProtoResource(resSlice, resourceAttrs);
+            }
+            else if (field == 2 && wireType == 2) // ScopeLogs
+            {
+                int len = ReadVarint32(span, ref pos);
+                if (len < 0 || pos + len > span.Length) throw new FormatException("Truncated OTLP ScopeLogs.");
+                scopeSlices.Add((pos, len));
+                pos += len;
+            }
+            else
+            {
+                SkipField(span, ref pos, wireType, 0);
+            }
+        }
+
+        foreach (var (offset, length) in scopeSlices)
+        {
+            ParseProtoScopeLogs(span.Slice(offset, length), resourceAttrs, clientIp, maxRecords, entries);
+        }
+    }
+
+    private static void ParseProtoResource(ReadOnlySpan<byte> span, Dictionary<string, string> attrs)
+    {
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2) // Resource.attributes (KeyValue)
+            {
+                var kvSlice = ReadLengthDelimited(span, ref pos);
+                var (k, v) = ParseProtoKeyValue(kvSlice, 0);
+                if (!string.IsNullOrEmpty(k)) attrs[k] = v;
+            }
+            else
+            {
+                SkipField(span, ref pos, wireType, 0);
+            }
+        }
+    }
+
+    private static void ParseProtoScopeLogs(
+        ReadOnlySpan<byte> span,
+        Dictionary<string, string> resourceAttrs,
+        string clientIp,
+        int maxRecords,
+        List<TumLogEntry> entries)
+    {
+        string? scopeName = null;
+        var recordSlices = new List<(int Offset, int Length)>();
+
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2) // InstrumentationScope
+            {
+                var scopeSlice = ReadLengthDelimited(span, ref pos);
+                scopeName = ParseProtoInstrumentationScopeName(scopeSlice);
+            }
+            else if (field == 2 && wireType == 2) // LogRecord
+            {
+                int len = ReadVarint32(span, ref pos);
+                if (len < 0 || pos + len > span.Length) throw new FormatException("Truncated OTLP LogRecord.");
+                recordSlices.Add((pos, len));
+                pos += len;
+            }
+            else
+            {
+                SkipField(span, ref pos, wireType, 0);
+            }
+        }
+
+        foreach (var (offset, length) in recordSlices)
+        {
+            if (entries.Count >= maxRecords)
+            {
+                throw new ArgumentException($"OTLP request exceeds max {maxRecords} log records.");
+            }
+            entries.Add(ParseProtoLogRecord(span.Slice(offset, length), resourceAttrs, scopeName, clientIp));
+        }
+    }
+
+    private static string? ParseProtoInstrumentationScopeName(ReadOnlySpan<byte> span)
+    {
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2)
+            {
+                return Encoding.UTF8.GetString(ReadLengthDelimited(span, ref pos));
+            }
+            SkipField(span, ref pos, wireType, 0);
+        }
+        return null;
+    }
+
+    private static TumLogEntry ParseProtoLogRecord(
+        ReadOnlySpan<byte> span,
+        Dictionary<string, string> resourceAttrs,
+        string? scopeName,
+        string clientIp)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in resourceAttrs)
+        {
+            attrs[$"otlp.resource.{kv.Key}"] = kv.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(scopeName))
+        {
+            attrs["otlp.scope.name"] = scopeName;
+        }
+
+        long timeNano = 0;
+        long observedNano = 0;
+        int sevNum = 0;
+        string? sevText = null;
+        string bodyText = string.Empty;
+        string? traceId = null;
+        string? spanId = null;
+
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            switch (field)
+            {
+                case 1 when wireType == 1: // time_unix_nano (fixed64)
+                    timeNano = (long)ReadFixed64(span, ref pos);
+                    break;
+                case 2 when wireType == 0: // severity_number (varint)
+                    sevNum = ReadVarint32(span, ref pos);
+                    break;
+                case 3 when wireType == 2: // severity_text (string)
+                    sevText = Encoding.UTF8.GetString(ReadLengthDelimited(span, ref pos));
+                    break;
+                case 5 when wireType == 2: // body (AnyValue)
+                    bodyText = ParseProtoAnyValue(ReadLengthDelimited(span, ref pos), 0);
+                    break;
+                case 6 when wireType == 2: // attributes (KeyValue)
+                    var (k, v) = ParseProtoKeyValue(ReadLengthDelimited(span, ref pos), 0);
+                    if (!string.IsNullOrEmpty(k)) attrs[k] = v;
+                    break;
+                case 9 when wireType == 2: // trace_id (bytes)
+                    traceId = Convert.ToHexString(ReadLengthDelimited(span, ref pos)).ToLowerInvariant();
+                    break;
+                case 10 when wireType == 2: // span_id (bytes)
+                    spanId = Convert.ToHexString(ReadLengthDelimited(span, ref pos)).ToLowerInvariant();
+                    break;
+                case 11 when wireType == 1: // observed_time_unix_nano (fixed64)
+                    observedNano = (long)ReadFixed64(span, ref pos);
+                    break;
+                default:
+                    SkipField(span, ref pos, wireType, 0);
+                    break;
+            }
+        }
+
+        long effectiveNano = timeNano > 0 ? timeNano : observedNano;
+        return CreateEntry(attrs, resourceAttrs, effectiveNano, sevNum, sevText, bodyText, traceId, spanId, clientIp);
+    }
+
+    private static TumLogEntry CreateEntry(
+        Dictionary<string, string> attrs,
+        Dictionary<string, string> resourceAttrs,
+        long timeUnixNano,
+        int sevNum,
+        string? sevText,
+        string bodyText,
+        string? traceId,
+        string? spanId,
+        string clientIp)
+    {
+        if (!string.IsNullOrWhiteSpace(traceId)) attrs["otlp.trace_id"] = traceId;
+        if (!string.IsNullOrWhiteSpace(spanId)) attrs["otlp.span_id"] = spanId;
+        if (sevNum > 0) attrs["otlp.severity_number"] = sevNum.ToString(CultureInfo.InvariantCulture);
+
+        string severity = MapSeverity(sevNum, sevText);
+        string appName = resourceAttrs.TryGetValue("service.name", out var svc) && !string.IsNullOrWhiteSpace(svc)
+            ? svc
+            : "otlp-collector";
+        string env = resourceAttrs.TryGetValue("deployment.environment", out var de) && !string.IsNullOrWhiteSpace(de)
+            ? de
+            : "Production";
+
+        string eventName = attrs.TryGetValue("event.name", out var ev) && !string.IsNullOrWhiteSpace(ev)
+            ? ev
+            : "OTLP.LOG";
+
+        DateTimeOffset timestampUtc = timeUnixNano > 0
+            ? DateTimeOffset.FromUnixTimeMilliseconds(timeUnixNano / 1_000_000L)
+            : DateTimeOffset.UtcNow;
+
+        LogCategory category = severity is "Error" or "Critical"
+            ? LogCategory.SecurityThreat
+            : LogCategory.SystemDiagnostic;
+
+        return new TumLogEntry
+        {
+            TimestampUtc = timestampUtc,
+            EventName = eventName,
+            Category = category,
+            Severity = severity,
+            ApplicationName = appName,
+            Environment = env,
+            ClientIp = clientIp,
+            CorrelationId = !string.IsNullOrWhiteSpace(traceId) ? traceId : Guid.NewGuid().ToString("N"),
+            PayloadSanitized = bodyText,
+            Attributes = attrs
+        };
+    }
+
+    private static string MapSeverity(int sevNum, string? sevText)
+    {
+        if (sevNum >= 21) return "Critical";
+        if (sevNum >= 17) return "Error";
+        if (sevNum >= 13) return "Warning";
+        if (sevNum >= 9) return "Information";
+        if (sevNum >= 5) return "Debug";
+        if (sevNum >= 1) return "Trace";
+
+        if (!string.IsNullOrWhiteSpace(sevText))
+        {
+            string upper = sevText.Trim().ToUpperInvariant();
+            if (upper.Contains("FATAL", StringComparison.Ordinal) || upper.Contains("CRIT", StringComparison.Ordinal)) return "Critical";
+            if (upper.Contains("ERR", StringComparison.Ordinal)) return "Error";
+            if (upper.Contains("WARN", StringComparison.Ordinal)) return "Warning";
+            if (upper.Contains("DEBUG", StringComparison.Ordinal)) return "Debug";
+            if (upper.Contains("TRACE", StringComparison.Ordinal)) return "Trace";
+        }
+        return "Information";
+    }
+
+    private static void ReadJsonAttributes(JsonElement el, Dictionary<string, string> target, int depth)
+    {
+        if (depth >= MaxNestingDepth || el.ValueKind != JsonValueKind.Array) return;
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (TryGetPropertyIgnoreCase(item, "key", out var kEl) && kEl.ValueKind == JsonValueKind.String)
+            {
+                string? key = kEl.GetString();
+                if (!string.IsNullOrWhiteSpace(key) && TryGetPropertyIgnoreCase(item, "value", out var vEl))
+                {
+                    target[key] = FormatJsonAnyValue(vEl, depth + 1);
+                }
+            }
+        }
+    }
+
+    private static string FormatJsonAnyValue(JsonElement el, int depth)
+    {
+        if (depth >= MaxNestingDepth) return "[max-depth]";
+        if (el.ValueKind == JsonValueKind.String) return el.GetString() ?? string.Empty;
+        if (el.ValueKind != JsonValueKind.Object) return el.ToString();
+
+        if (TryGetPropertyIgnoreCase(el, "stringValue", out var sv)) return sv.GetString() ?? string.Empty;
+        if (TryGetPropertyIgnoreCase(el, "intValue", out var iv)) return iv.ToString();
+        if (TryGetPropertyIgnoreCase(el, "doubleValue", out var dv)) return dv.ToString();
+        if (TryGetPropertyIgnoreCase(el, "boolValue", out var bv)) return bv.ToString();
+        if (TryGetPropertyIgnoreCase(el, "bytesValue", out var byv)) return byv.GetString() ?? string.Empty;
+        if (TryGetPropertyIgnoreCase(el, "arrayValue", out var av) &&
+            TryGetPropertyIgnoreCase(av, "values", out var vals) &&
+            vals.ValueKind == JsonValueKind.Array)
+        {
+            var parts = new List<string>();
+            foreach (var v in vals.EnumerateArray()) parts.Add(FormatJsonAnyValue(v, depth + 1));
+            return "[" + string.Join(", ", parts) + "]";
+        }
+        if (TryGetPropertyIgnoreCase(el, "kvlistValue", out var kv) &&
+            TryGetPropertyIgnoreCase(kv, "values", out var kvals) &&
+            kvals.ValueKind == JsonValueKind.Array)
+        {
+            var dict = new Dictionary<string, string>();
+            ReadJsonAttributes(kvals, dict, depth + 1);
+            return JsonSerializer.Serialize(dict);
+        }
+        return el.GetRawText();
+    }
+
+    private static long ParseUnixNanoJson(JsonElement el)
+    {
+        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out long n)) return n;
+        if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)) return parsed;
+        return 0;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
+    {
+        if (obj.TryGetProperty(name, out value)) return true;
+        foreach (var prop in obj.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static (string Key, string Value) ParseProtoKeyValue(ReadOnlySpan<byte> span, int depth)
+    {
+        if (depth >= MaxNestingDepth) return (string.Empty, "[max-depth]");
+        string key = string.Empty;
+        string val = string.Empty;
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            if (field == 1 && wireType == 2) key = Encoding.UTF8.GetString(ReadLengthDelimited(span, ref pos));
+            else if (field == 2 && wireType == 2) val = ParseProtoAnyValue(ReadLengthDelimited(span, ref pos), depth + 1);
+            else SkipField(span, ref pos, wireType, depth + 1);
+        }
+        return (key, val);
+    }
+
+    private static string ParseProtoAnyValue(ReadOnlySpan<byte> span, int depth)
+    {
+        if (depth >= MaxNestingDepth) return "[max-depth]";
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            switch (field)
+            {
+                case 1 when wireType == 2: return Encoding.UTF8.GetString(ReadLengthDelimited(span, ref pos));
+                case 2 when wireType == 0: return ReadVarint64(span, ref pos) != 0 ? "true" : "false";
+                case 3 when wireType == 0: return unchecked((long)ReadVarint64(span, ref pos)).ToString(CultureInfo.InvariantCulture);
+                case 4 when wireType == 1: return BitConverter.Int64BitsToDouble((long)ReadFixed64(span, ref pos)).ToString(CultureInfo.InvariantCulture);
+                case 5 when wireType == 2: return "[array]";
+                case 6 when wireType == 2: return "[kvlist]";
+                case 7 when wireType == 2: return Convert.ToBase64String(ReadLengthDelimited(span, ref pos));
+                default: SkipField(span, ref pos, wireType, depth + 1); break;
+            }
+        }
+        return string.Empty;
+    }
+
+    private static (int Field, int WireType) ReadTag(ReadOnlySpan<byte> span, ref int pos)
+    {
+        int tag = ReadVarint32(span, ref pos);
+        return (tag >> 3, tag & 0x07);
+    }
+
+    private static int ReadVarint32(ReadOnlySpan<byte> span, ref int pos)
+    {
+        ulong val = ReadVarint64(span, ref pos);
+        if (val > int.MaxValue) throw new FormatException("Protobuf varint exceeds Int32 range.");
+        return (int)val;
+    }
+
+    private static ulong ReadVarint64(ReadOnlySpan<byte> span, ref int pos)
+    {
+        ulong result = 0;
+        int shift = 0;
+        while (pos < span.Length)
+        {
+            byte b = span[pos++];
+            result |= (ulong)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0) return result;
+            shift += 7;
+            if (shift >= 64) throw new FormatException("Malformed protobuf varint.");
+        }
+        throw new FormatException("Truncated protobuf varint.");
+    }
+
+    private static ulong ReadFixed64(ReadOnlySpan<byte> span, ref int pos)
+    {
+        if (pos + 8 > span.Length) throw new FormatException("Truncated protobuf fixed64.");
+        ulong val = BinaryPrimitives.ReadUInt64LittleEndian(span.Slice(pos, 8));
+        pos += 8;
+        return val;
+    }
+
+    private static ReadOnlySpan<byte> ReadLengthDelimited(ReadOnlySpan<byte> span, ref int pos)
+    {
+        int len = ReadVarint32(span, ref pos);
+        if (len < 0 || pos + len > span.Length) throw new FormatException("Truncated protobuf length-delimited field.");
+        var slice = span.Slice(pos, len);
+        pos += len;
+        return slice;
+    }
+
+    private static void SkipField(ReadOnlySpan<byte> span, ref int pos, int wireType, int depth)
+    {
+        if (depth >= MaxNestingDepth) throw new FormatException("Protobuf nesting exceeds maximum depth.");
+        switch (wireType)
+        {
+            case 0: _ = ReadVarint64(span, ref pos); break;
+            case 1:
+                if (pos + 8 > span.Length) throw new FormatException("Truncated protobuf fixed64.");
+                pos += 8;
+                break;
+            case 2: _ = ReadLengthDelimited(span, ref pos); break;
+            case 5:
+                if (pos + 4 > span.Length) throw new FormatException("Truncated protobuf fixed32.");
+                pos += 4;
+                break;
+            default: throw new FormatException($"Unsupported protobuf wire type {wireType}.");
+        }
+    }
+}

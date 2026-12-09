@@ -511,6 +511,7 @@ public static class DependencyInjection
         services.AddSingleton<ICanaryTokenService, CanaryTokenService>();
         services.AddScoped<IEventIngestionPipeline, EventIngestionPipeline>();
         services.AddScoped<IDatasetIngestionService, DatasetIngestionService>();
+        services.AddScoped<IOtlpLogsIngestionService, OtlpLogsIngestionService>();
 
         // 5. Syslog receiver (registered ONLY when Siem:Syslog:UdpPort and/or TcpPort is configured)
         var syslogSection = configuration.GetSection(SyslogListenerOptions.SectionName);
