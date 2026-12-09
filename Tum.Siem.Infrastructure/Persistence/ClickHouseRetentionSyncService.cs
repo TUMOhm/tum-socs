@@ -26,11 +26,18 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
     private readonly TenantClickHouse? _tenantClickHouse;
     private readonly ILogger<ClickHouseRetentionSyncService> _logger;
     private volatile bool _hasPendingSync;
-    private int? _lastSyncedRetentionDays;
+    private int _lastSyncedRetentionDays = -1;
 
     public bool HasPendingSync => _hasPendingSync;
 
-    public int? LastSyncedRetentionDays => Volatile.Read(ref _lastSyncedRetentionDays);
+    public int? LastSyncedRetentionDays
+    {
+        get
+        {
+            int v = Volatile.Read(ref _lastSyncedRetentionDays);
+            return v >= 0 ? v : null;
+        }
+    }
 
     public ClickHouseRetentionSyncService(
         IOptions<ClickHouseStorageOptions> storageOptions,
