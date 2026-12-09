@@ -727,10 +727,47 @@ public sealed class AgentFleetService : IAgentFleetService
             BINARY_REPLACED=0
             BACKUP_DIR=''
             TMP_BIN=''
+            TMP_CFG_TPL=''
+            TMP_CFG_OUT=''
             RESTORING=0
             cleanup_install_temps() {
+              local exit_code=$?
               if [[ -n "${TMP_BIN}" ]]; then
                 rm -f "${TMP_BIN}"
+              fi
+              if [[ -n "${TMP_CFG_TPL}" ]]; then
+                rm -f "${TMP_CFG_TPL}"
+              fi
+              if [[ -n "${TMP_CFG_OUT}" ]]; then
+                rm -f "${TMP_CFG_OUT}"
+              fi
+              if [[ "${exit_code}" -ne 0 && "${BINARY_REPLACED}" == 1 && "${RESTORING}" == 0 && -n "${BACKUP_DIR}" ]]; then
+                echo "ERROR: Install failed after binary swap (exit ${exit_code}); rolling back from ${BACKUP_DIR}." >&2
+                RESTORING=1
+                if (
+                  if [[ -f "${BACKUP_DIR}/bin" ]]; then
+                    cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback" || exit 1
+                    mv -f "${BIN_PATH}.rollback" "${BIN_PATH}" || exit 1
+                  else
+                    rm -f "${BIN_PATH}" || exit 1
+                  fi
+                  if [[ -f "${BACKUP_DIR}/config" ]]; then
+                    cp -a "${BACKUP_DIR}/config" "${CONFIG_PATH}" || exit 1
+                    chmod 0600 "${CONFIG_PATH}" || exit 1
+                  else
+                    rm -f "${CONFIG_PATH}" || exit 1
+                  fi
+                  if [[ -f "${BACKUP_DIR}/unit" ]]; then
+                    cp -a "${BACKUP_DIR}/unit" "${SERVICE_PATH}" || exit 1
+                  else
+                    rm -f "${SERVICE_PATH}" || exit 1
+                  fi
+                  if command -v systemctl >/dev/null 2>&1; then
+                    systemctl daemon-reload || exit 1
+                  fi
+                ); then
+                  RESTORING=0
+                fi
               fi
               if [[ -n "${BACKUP_DIR}" ]]; then
                 if [[ "${RESTORING}" == 1 ]]; then
@@ -742,6 +779,17 @@ public sealed class AgentFleetService : IAgentFleetService
               fi
             }
             trap cleanup_install_temps EXIT
+
+            install -d -m 0750 "${CONFIG_DIR}"
+            TMP_CFG_TPL="$(mktemp "${CONFIG_DIR}/.appsettings.tpl.XXXXXX")"
+            chmod 0600 "${TMP_CFG_TPL}"
+            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${TMP_CFG_TPL}"
+            {{configJson}}
+            __TUM_AGENT_CONFIG_EOF__
+            if [[ -f "${CONFIG_PATH}" ]]; then
+              TMP_CFG_OUT="$(mktemp "${CONFIG_DIR}/.appsettings.out.XXXXXX")"
+              chmod 0600 "${TMP_CFG_OUT}"
+            fi
 
             {{manifestDefault}}if [[ -n "${TUM_AGENT_BINARY_URL:-}" ]]; then
               if [[ -z "${TUM_AGENT_SHA256:-}" ]]; then
@@ -768,11 +816,32 @@ public sealed class AgentFleetService : IAgentFleetService
               BINARY_REPLACED=1
             fi
 
-            install -d -m 0750 "${CONFIG_DIR}"
-            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${CONFIG_PATH}"
-            {{configJson}}
-            __TUM_AGENT_CONFIG_EOF__
+            TMP_CFG_STAGE="${TMP_CFG_TPL}"
+            if [[ -f "${CONFIG_PATH}" ]]; then
+              if [[ -z "${TMP_CFG_OUT}" ]]; then
+                TMP_CFG_OUT="$(mktemp "${CONFIG_DIR}/.appsettings.out.XXXXXX")"
+                chmod 0600 "${TMP_CFG_OUT}"
+              fi
+              if [[ -x "${BIN_PATH}" ]] && "${BIN_PATH}" --merge-config "${CONFIG_PATH}" "${TMP_CFG_TPL}" "${TMP_CFG_OUT}" 2>/dev/null; then
+                TMP_CFG_STAGE="${TMP_CFG_OUT}"
+              else
+                CONFIG_BACKUP="${CONFIG_PATH}.bak-$(date +%Y%m%d%H%M%S)"
+                cp -a "${CONFIG_PATH}" "${CONFIG_BACKUP}"
+                chmod 0600 "${CONFIG_BACKUP}"
+                echo "WARNING: Could not merge existing ${CONFIG_PATH}; writing fresh template. Host-specific settings were not carried forward (backup saved to ${CONFIG_BACKUP})." >&2
+              fi
+            fi
+            chmod 0600 "${TMP_CFG_STAGE}"
+            mv -f "${TMP_CFG_STAGE}" "${CONFIG_PATH}"
             chmod 0600 "${CONFIG_PATH}"
+            if [[ -n "${TMP_CFG_TPL}" ]]; then
+              rm -f "${TMP_CFG_TPL}"
+              TMP_CFG_TPL=''
+            fi
+            if [[ -n "${TMP_CFG_OUT}" ]]; then
+              rm -f "${TMP_CFG_OUT}"
+              TMP_CFG_OUT=''
+            fi
 
             if command -v systemctl >/dev/null 2>&1 && [[ -x "${BIN_PATH}" ]]; then
               cat <<EOF > "${SERVICE_PATH}"
@@ -943,7 +1012,52 @@ public sealed class AgentFleetService : IAgentFleetService
             $ConfigContent = @'
             {{configJson}}
             '@
-            [System.IO.File]::WriteAllText($ConfigPath, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+            $TmpTpl = Join-Path $ConfigDir ('.appsettings.tpl.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            $TmpOut = Join-Path $ConfigDir ('.appsettings.out.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            try {
+                $BackupPath = $null
+                if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+                    $BackupPath = "$ConfigPath.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')
+                    New-Item -ItemType File -Path $BackupPath -Force -ErrorAction Stop | Out-Null
+                    & icacls $BackupPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "icacls on $BackupPath failed with exit code $LASTEXITCODE" }
+                    Copy-Item -Force -LiteralPath $ConfigPath -Destination $BackupPath -ErrorAction Stop
+                }
+                New-Item -ItemType File -Path $TmpTpl -Force -ErrorAction Stop | Out-Null
+                & icacls $TmpTpl /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "icacls on $TmpTpl failed with exit code $LASTEXITCODE" }
+                [System.IO.File]::WriteAllText($TmpTpl, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+                $StagePath = $TmpTpl
+                if ($null -ne $BackupPath) {
+                    $MergeOk = $false
+                    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+                        New-Item -ItemType File -Path $TmpOut -Force -ErrorAction Stop | Out-Null
+                        & icacls $TmpOut /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw "icacls on $TmpOut failed with exit code $LASTEXITCODE" }
+                        $prevEap = $ErrorActionPreference
+                        $ErrorActionPreference = 'Continue'
+                        try {
+                            & $BinPath --merge-config $ConfigPath $TmpTpl $TmpOut 2>&1 | Out-Null
+                            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $TmpOut -PathType Leaf) -and ((Get-Item -LiteralPath $TmpOut).Length -gt 0)) {
+                                $MergeOk = $true
+                            }
+                        } catch {
+                            $MergeOk = $false
+                        } finally {
+                            $ErrorActionPreference = $prevEap
+                        }
+                    }
+                    if ($MergeOk) {
+                        $StagePath = $TmpOut
+                    } else {
+                        [Console]::Error.WriteLine("WARNING: Could not merge existing $ConfigPath; writing fresh template. Host-specific settings were not carried forward (backup saved to $BackupPath).")
+                    }
+                }
+                Move-Item -Force -LiteralPath $StagePath -Destination $ConfigPath -ErrorAction Stop
+            } finally {
+                if (Test-Path -LiteralPath $TmpTpl) { Remove-Item -Force -LiteralPath $TmpTpl -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $TmpOut) { Remove-Item -Force -LiteralPath $TmpOut -ErrorAction SilentlyContinue }
+            }
             & icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "icacls on $ConfigPath failed with exit code $LASTEXITCODE" }
 

@@ -758,16 +758,60 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.WindowsConfigPath})",
-                    Description = $"Create {AgentInstallLayout.WindowsConfigDir}, restrict ACLs to SYSTEM and Administrators, and write {AgentInstallLayout.ConfigFileName} with serverUrl, agentId, and agentToken. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.WindowsConfigPath} is backed up first to {AgentInstallLayout.WindowsConfigPath}.bak-<timestamp>.",
+                    Description = $"Create {AgentInstallLayout.WindowsConfigDir}, restrict ACLs to SYSTEM and Administrators, and write {AgentInstallLayout.ConfigFileName} with serverUrl, agentId, and agentToken. Re-running the wizard on an already-enrolled host replaces its identity while preserving host-specific settings; any existing {AgentInstallLayout.WindowsConfigPath} is backed up first to {AgentInstallLayout.WindowsConfigPath}.bak-<timestamp>.",
                     CommandSnippet = $$"""
                         New-Item -ItemType Directory -Force -Path '{{AgentInstallLayout.WindowsConfigDir}}' -ErrorAction Stop | Out-Null
                         & icacls '{{AgentInstallLayout.WindowsConfigDir}}' /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
                         if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
-                        if (Test-Path '{{AgentInstallLayout.WindowsConfigPath}}') { Copy-Item -Force '{{AgentInstallLayout.WindowsConfigPath}}' ("{{AgentInstallLayout.WindowsConfigPath}}.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop }
                         $ConfigContent = @'
                         {{windowsConfigJson}}
                         '@
-                        [System.IO.File]::WriteAllText('{{AgentInstallLayout.WindowsConfigPath}}', $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+                        $TmpTpl = Join-Path '{{AgentInstallLayout.WindowsConfigDir}}' ('.appsettings.tpl.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+                        $TmpOut = Join-Path '{{AgentInstallLayout.WindowsConfigDir}}' ('.appsettings.out.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+                        try {
+                            $BackupPath = $null
+                            if (Test-Path -LiteralPath '{{AgentInstallLayout.WindowsConfigPath}}' -PathType Leaf) {
+                                $BackupPath = "{{AgentInstallLayout.WindowsConfigPath}}.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')
+                                New-Item -ItemType File -Path $BackupPath -Force -ErrorAction Stop | Out-Null
+                                & icacls $BackupPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                                if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
+                                Copy-Item -Force -LiteralPath '{{AgentInstallLayout.WindowsConfigPath}}' -Destination $BackupPath -ErrorAction Stop
+                            }
+                            New-Item -ItemType File -Path $TmpTpl -Force -ErrorAction Stop | Out-Null
+                            & icacls $TmpTpl /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                            if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
+                            [System.IO.File]::WriteAllText($TmpTpl, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+                            $StagePath = $TmpTpl
+                            if ($null -ne $BackupPath) {
+                                $MergeOk = $false
+                                if (Test-Path -LiteralPath '{{AgentInstallLayout.WindowsBinaryPath}}' -PathType Leaf) {
+                                    New-Item -ItemType File -Path $TmpOut -Force -ErrorAction Stop | Out-Null
+                                    & icacls $TmpOut /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                                    if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
+                                    $prevEap = $ErrorActionPreference
+                                    $ErrorActionPreference = 'Continue'
+                                    try {
+                                        & '{{AgentInstallLayout.WindowsBinaryPath}}' --merge-config '{{AgentInstallLayout.WindowsConfigPath}}' $TmpTpl $TmpOut 2>&1 | Out-Null
+                                        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $TmpOut -PathType Leaf) -and ((Get-Item -LiteralPath $TmpOut).Length -gt 0)) {
+                                            $MergeOk = $true
+                                        }
+                                    } catch {
+                                        $MergeOk = $false
+                                    } finally {
+                                        $ErrorActionPreference = $prevEap
+                                    }
+                                }
+                                if ($MergeOk) {
+                                    $StagePath = $TmpOut
+                                } else {
+                                    [Console]::Error.WriteLine("WARNING: Could not merge existing {{AgentInstallLayout.WindowsConfigPath}}; writing fresh template. Host-specific settings were not carried forward (backup saved to $BackupPath).")
+                                }
+                            }
+                            Move-Item -Force -LiteralPath $StagePath -Destination '{{AgentInstallLayout.WindowsConfigPath}}' -ErrorAction Stop
+                        } finally {
+                            if (Test-Path -LiteralPath $TmpTpl) { Remove-Item -Force -LiteralPath $TmpTpl -ErrorAction SilentlyContinue }
+                            if (Test-Path -LiteralPath $TmpOut) { Remove-Item -Force -LiteralPath $TmpOut -ErrorAction SilentlyContinue }
+                        }
                         & icacls '{{AgentInstallLayout.WindowsConfigPath}}' /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
                         if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                         """
@@ -824,15 +868,12 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.MacOsConfigPath})",
-                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.MacOsConfigPath} is backed up first to {AgentInstallLayout.MacOsConfigPath}.bak-<timestamp>.",
-                    CommandSnippet = $$"""
-                        ( set -e;
-                        if sudo [ -f {{AgentInstallLayout.MacOsConfigPath}} ]; then sudo cp -a {{AgentInstallLayout.MacOsConfigPath}} "{{AgentInstallLayout.MacOsConfigPath}}.bak-$(date +%Y%m%d%H%M%S)" || { echo "ERROR: backup failed; config not replaced" >&2; exit 1; }; fi
-                        sudo tee {{AgentInstallLayout.MacOsConfigPath}} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'
-                        {{macOsConfigJson}}
-                        __TUM_AGENT_CONFIG_EOF__
-                        sudo chmod 0600 {{AgentInstallLayout.MacOsConfigPath}} )
-                        """.Replace("\r\n", "\n", StringComparison.Ordinal)
+                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity while preserving host-specific settings; any existing {AgentInstallLayout.MacOsConfigPath} is backed up first to {AgentInstallLayout.MacOsConfigPath}.bak-<timestamp>.",
+                    CommandSnippet = RenderUnixWizardConfigSnippet(
+                        AgentInstallLayout.MacOsBinaryPath,
+                        AgentInstallLayout.MacOsConfigDir,
+                        AgentInstallLayout.MacOsConfigPath,
+                        macOsConfigJson)
                 },
                 new()
                 {
@@ -877,15 +918,12 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 {
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.LinuxConfigPath})",
-                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.LinuxConfigPath} is backed up first to {AgentInstallLayout.LinuxConfigPath}.bak-<timestamp>.",
-                    CommandSnippet = $$"""
-                        ( set -e;
-                        if sudo [ -f {{AgentInstallLayout.LinuxConfigPath}} ]; then sudo cp -a {{AgentInstallLayout.LinuxConfigPath}} "{{AgentInstallLayout.LinuxConfigPath}}.bak-$(date +%Y%m%d%H%M%S)" || { echo "ERROR: backup failed; config not replaced" >&2; exit 1; }; fi
-                        sudo tee {{AgentInstallLayout.LinuxConfigPath}} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'
-                        {{linuxConfigJson}}
-                        __TUM_AGENT_CONFIG_EOF__
-                        sudo chmod 0600 {{AgentInstallLayout.LinuxConfigPath}} )
-                        """.Replace("\r\n", "\n", StringComparison.Ordinal)
+                    Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity while preserving host-specific settings; any existing {AgentInstallLayout.LinuxConfigPath} is backed up first to {AgentInstallLayout.LinuxConfigPath}.bak-<timestamp>.",
+                    CommandSnippet = RenderUnixWizardConfigSnippet(
+                        AgentInstallLayout.LinuxBinaryPath,
+                        AgentInstallLayout.LinuxConfigDir,
+                        AgentInstallLayout.LinuxConfigPath,
+                        linuxConfigJson)
                 },
                 new()
                 {
@@ -933,6 +971,39 @@ public sealed class EndpointDepthService : IEndpointDepthService
             BinarySha256 = artifact?.Sha256,
             Steps = steps
         };
+    }
+
+    private static string RenderUnixWizardConfigSnippet(string binPath, string configDir, string configPath, string configJson)
+    {
+        return $$"""
+            ( set -e;
+            sudo install -d -m 0750 {{configDir}}
+            BACKUP=""
+            if sudo [ -f {{configPath}} ]; then
+              BACKUP="{{configPath}}.bak-$(date +%Y%m%d%H%M%S)"
+              sudo cp -a {{configPath}} "$BACKUP" || { echo "ERROR: backup failed; config not replaced" >&2; exit 1; }
+            fi
+            TMP_TPL="$(sudo mktemp {{configDir}}/.appsettings.tpl.XXXXXX)"
+            TMP_OUT=""
+            trap 'if [ -n "$TMP_TPL" ]; then sudo rm -f "$TMP_TPL"; fi; if [ -n "$TMP_OUT" ]; then sudo rm -f "$TMP_OUT"; fi' EXIT
+            sudo chmod 0600 "$TMP_TPL"
+            sudo tee "$TMP_TPL" >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'
+            {{configJson}}
+            __TUM_AGENT_CONFIG_EOF__
+            STAGE="$TMP_TPL"
+            if [ -n "$BACKUP" ]; then
+              TMP_OUT="$(sudo mktemp {{configDir}}/.appsettings.out.XXXXXX)"
+              sudo chmod 0600 "$TMP_OUT"
+              if sudo [ -x {{binPath}} ] && sudo {{binPath}} --merge-config {{configPath}} "$TMP_TPL" "$TMP_OUT" 2>/dev/null; then
+                STAGE="$TMP_OUT"
+              else
+                echo "WARNING: Could not merge existing {{configPath}}; writing fresh template. Host-specific settings were not carried forward (backup saved to $BACKUP)." >&2
+              fi
+            fi
+            sudo chmod 0600 "$STAGE"
+            sudo mv -f "$STAGE" {{configPath}}
+            sudo chmod 0600 {{configPath}} )
+            """.Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     private static string EscapeSingleQuotedShell(string value)

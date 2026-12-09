@@ -2,7 +2,13 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
 using Tum.Siem.Agent.Services;
@@ -11,8 +17,39 @@ namespace Tum.Siem.Agent;
 
 public static class Program
 {
+    private static readonly HashSet<string> IdentityConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ServerUrl",
+        "AgentId",
+        "AgentToken",
+        "AgentGroup"
+    };
+
+    private static readonly HashSet<string> TransportSecurityConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AllowInsecureTransport"
+    };
+
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--merge-config")
+        {
+            if (args.Length != 4)
+            {
+                await Console.Error.WriteLineAsync("Usage: Tum.Siem.Agent --merge-config <existing.json> <template.json> <out.json>").ConfigureAwait(false);
+                PrintUsage();
+                return 2;
+            }
+
+            if (!TryMergeConfigFiles(args[1], args[2], args[3], out string? mergeError))
+            {
+                await Console.Error.WriteLineAsync($"[ERROR] {mergeError}").ConfigureAwait(false);
+                return 1;
+            }
+
+            return 0;
+        }
+
         bool runOnce = false;
         string? configPath = null;
 
@@ -342,10 +379,265 @@ public static class Program
         return allSucceeded;
     }
 
+    /// <summary>
+    /// Merges an existing agent config JSON object with a new enrollment template:
+    /// replaces identity keys (ServerUrl, AgentId, AgentToken, AgentGroup) and transport-security overrides
+    /// (AllowInsecureTransport) from the template (removing transport-security overrides when absent from the template),
+    /// adds template keys missing from the existing config, preserves all other host-specific settings,
+    /// and validates that the merged JSON deserializes cleanly as <see cref="AgentOptions"/>.
+    /// </summary>
+    public static bool TryMergeConfigJson(string existingJson, string templateJson, out string mergedJson, out string? error)
+    {
+        mergedJson = string.Empty;
+        error = null;
+
+        if (string.IsNullOrWhiteSpace(existingJson))
+        {
+            error = "Existing configuration is empty.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(templateJson))
+        {
+            error = "Template configuration is empty.";
+            return false;
+        }
+
+        JsonObject? existingObj;
+        try
+        {
+            existingObj = JsonNode.Parse(existingJson.TrimStart('\uFEFF')) as JsonObject;
+        }
+        catch (JsonException ex)
+        {
+            error = $"Failed to parse existing configuration JSON: {ex.Message}";
+            return false;
+        }
+
+        if (existingObj is null)
+        {
+            error = "Existing configuration JSON root must be an object.";
+            return false;
+        }
+
+        JsonObject? templateObj;
+        try
+        {
+            templateObj = JsonNode.Parse(templateJson.TrimStart('\uFEFF')) as JsonObject;
+        }
+        catch (JsonException ex)
+        {
+            error = $"Failed to parse template configuration JSON: {ex.Message}";
+            return false;
+        }
+
+        if (templateObj is null)
+        {
+            error = "Template configuration JSON root must be an object.";
+            return false;
+        }
+
+        var templateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (KeyValuePair<string, JsonNode?> kvp in templateObj)
+        {
+            templateKeys.Add(kvp.Key);
+        }
+
+        // Transport-security overrides must never be carried forward from an existing config unless the template sets them.
+        var securityKeysToRemove = new List<string>();
+        foreach (KeyValuePair<string, JsonNode?> existingProp in existingObj)
+        {
+            if (TransportSecurityConfigKeys.Contains(existingProp.Key) && !templateKeys.Contains(existingProp.Key))
+            {
+                securityKeysToRemove.Add(existingProp.Key);
+            }
+        }
+
+        foreach (string key in securityKeysToRemove)
+        {
+            existingObj.Remove(key);
+        }
+
+        foreach (KeyValuePair<string, JsonNode?> kvp in templateObj)
+        {
+            string templateKey = kvp.Key;
+            JsonNode? templateValue = kvp.Value;
+
+            var matchingExistingKeys = new List<string>();
+            foreach (KeyValuePair<string, JsonNode?> existingProp in existingObj)
+            {
+                if (string.Equals(existingProp.Key, templateKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchingExistingKeys.Add(existingProp.Key);
+                }
+            }
+
+            if (IdentityConfigKeys.Contains(templateKey) || TransportSecurityConfigKeys.Contains(templateKey))
+            {
+                if (matchingExistingKeys.Count > 0)
+                {
+                    string primaryKey = matchingExistingKeys[0];
+                    for (int i = 1; i < matchingExistingKeys.Count; i++)
+                    {
+                        existingObj.Remove(matchingExistingKeys[i]);
+                    }
+
+                    existingObj[primaryKey] = templateValue?.DeepClone();
+                }
+                else
+                {
+                    existingObj[templateKey] = templateValue?.DeepClone();
+                }
+            }
+            else if (matchingExistingKeys.Count == 0)
+            {
+                existingObj[templateKey] = templateValue?.DeepClone();
+            }
+        }
+
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
+        {
+            Indented = true,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        }))
+        {
+            existingObj.WriteTo(writer);
+        }
+
+        string candidateJson = Encoding.UTF8.GetString(buffer.ToArray());
+
+        AgentOptions validated;
+        try
+        {
+            validated = AgentOptions.DeserializeFromJson(candidateJson);
+        }
+        catch (JsonException ex)
+        {
+            error = $"Merged configuration is not valid AgentOptions: {ex.Message}";
+            return false;
+        }
+
+        if (validated.FimPaths.Any(string.IsNullOrWhiteSpace))
+        {
+            error = "Merged configuration failed validation: FimPaths must not contain null or empty entries.";
+            return false;
+        }
+
+        IReadOnlyList<string> validationErrors = validated.Validate(requireServerCredentials: false);
+        if (validationErrors.Count > 0)
+        {
+            error = $"Merged configuration failed validation: {string.Join("; ", validationErrors)}";
+            return false;
+        }
+
+        mergedJson = candidateJson;
+        return true;
+    }
+
+    public static bool TryMergeConfigFiles(string existingPath, string templatePath, string outputPath, out string? error)
+    {
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            error = "Output configuration path is required.";
+            return false;
+        }
+
+        string? tempPath = null;
+        bool moved = false;
+        try
+        {
+            string existingJson = File.ReadAllText(existingPath, Encoding.UTF8);
+            string templateJson = File.ReadAllText(templatePath, Encoding.UTF8);
+            if (!TryMergeConfigJson(existingJson, templateJson, out string mergedJson, out error))
+            {
+                return false;
+            }
+
+            string fullOutputPath = Path.GetFullPath(outputPath);
+            string? outputDir = Path.GetDirectoryName(fullOutputPath);
+            if (string.IsNullOrEmpty(outputDir))
+            {
+                error = $"Invalid output configuration path: '{outputPath}'.";
+                return false;
+            }
+
+            tempPath = Path.Combine(outputDir, $".{Path.GetFileName(fullOutputPath)}.{Guid.NewGuid():N}.tmp");
+            byte[] utf8Bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(mergedJson);
+            using (FileStream fs = CreateProtectedTempFileStream(tempPath))
+            {
+                fs.Write(utf8Bytes, 0, utf8Bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, fullOutputPath, overwrite: true);
+            moved = true;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            error = $"Failed to merge configuration files: {ex.Message}";
+            return false;
+        }
+        finally
+        {
+            if (!moved && tempPath is not null && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
+    }
+
+    private static FileStream CreateProtectedTempFileStream(string tempPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new FileStream(tempPath, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            });
+        }
+
+        return CreateProtectedWindowsTempFileStream(tempPath);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FileStream CreateProtectedWindowsTempFileStream(string tempPath)
+    {
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+
+        var systemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, domainSid: null);
+        var adminsSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, domainSid: null);
+        security.AddAccessRule(new FileSystemAccessRule(systemSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(adminsSid, FileSystemRights.FullControl, AccessControlType.Allow));
+
+        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier? currentUserSid = identity.User;
+        if (currentUserSid is not null && !currentUserSid.Equals(systemSid) && !currentUserSid.Equals(adminsSid))
+        {
+            security.AddAccessRule(new FileSystemAccessRule(currentUserSid, FileSystemRights.FullControl, AccessControlType.Allow));
+        }
+
+        return FileSystemAclExtensions.Create(
+            new FileInfo(tempPath),
+            FileMode.CreateNew,
+            FileSystemRights.Write,
+            FileShare.None,
+            bufferSize: 4096,
+            FileOptions.None,
+            security);
+    }
+
     private static void PrintUsage()
     {
         Console.WriteLine("TUM-OpenSIEM Standalone Endpoint Agent (.NET 8 Native AOT)");
         Console.WriteLine("Usage: Tum.Siem.Agent [--config <path>] [--once] [--help]");
+        Console.WriteLine("       Tum.Siem.Agent --merge-config <existing.json> <template.json> <out.json>");
         Console.WriteLine();
         Console.WriteLine("Environment Variables:");
         Console.WriteLine("  TUM_SERVER_URL              SIEM server base URL (e.g. https://siem.corp.local:5000)");
