@@ -220,13 +220,15 @@ public sealed class AgentReleaseManifestTests : IDisposable
         int hashPos = winCmd.IndexOf("Get-FileHash -Algorithm SHA256 -Path $TmpBin", StringComparison.Ordinal);
         int shaPos = winCmd.IndexOf($"'{WinSha}'", StringComparison.Ordinal);
         int throwPos = winCmd.IndexOf("throw", StringComparison.Ordinal);
+        int stopTaskPos = winCmd.IndexOf("schtasks /End /TN 'TumSiemAgent'", StringComparison.Ordinal);
+        int stopProcPos = winCmd.IndexOf("$_.Path -eq 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
         int winInstallPos = winCmd.IndexOf("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
         int finallyCleanupPos = winCmd.IndexOf("finally { Remove-Item -Recurse -Force $TmpDir", StringComparison.Ordinal);
         Assert.True(
             tempDirPos >= 0 && guidPos > tempDirPos && mkdirTempPos > guidPos && downloadPos > mkdirTempPos &&
-            hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && winInstallPos > throwPos &&
-            finallyCleanupPos > winInstallPos,
-            $"Expected GUID temp dir -> Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> Copy-Item -> finally cleanup order in Windows wizard step: {winCmd}");
+            hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && stopTaskPos > throwPos &&
+            stopProcPos > stopTaskPos && winInstallPos > stopProcPos && finallyCleanupPos > winInstallPos,
+            $"Expected GUID temp dir -> Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> stop task/process -> Copy-Item -> finally cleanup order in Windows wizard step: {winCmd}");
 
         // macOS is not in SupportedRids: it must not receive the linux-x64 binary.
         DeployAgentWizardResponse macos = depth.BuildDeployWizard("macos", "https://siem.example.org", "web-servers");
@@ -280,7 +282,12 @@ public sealed class AgentReleaseManifestTests : IDisposable
         DeployWizardStepDto winStep = windows.Steps.Single(s => s.StepNumber == 2);
         Assert.Equal("Create Agent Directory & Download Binary", winStep.Title);
         Assert.Equal("Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary.", winStep.Description);
-        Assert.Equal("New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", winStep.CommandSnippet);
+        Assert.Equal(
+            "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop | Out-Null; " +
+            "try { & schtasks /End /TN 'TumSiemAgent' *>&1 | Out-Null } catch { }; " +
+            "Get-Process -Name 'Tum.Siem.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' } | ForEach-Object { try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { } }; " +
+            "Copy-Item -Force .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop",
+            winStep.CommandSnippet);
     }
 
     [Fact]

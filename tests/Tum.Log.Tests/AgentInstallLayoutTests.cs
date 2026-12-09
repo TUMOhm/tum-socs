@@ -5,6 +5,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -223,14 +224,20 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
         Assert.Contains($"{AgentInstallLayout.LinuxConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
 
-        // Config step creates a timestamped recovery copy before overwriting the canonical config.
+        // Config step gates overwrite behind a successful backup inside a ( set -e; ... ) subshell
+        // and embeds serialized JSON via a quoted heredoc.
         string cfgCmd = configStep.CommandSnippet;
-        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi";
+        Assert.StartsWith("( set -e;", cfgCmd, StringComparison.Ordinal);
+        Assert.EndsWith(")", cfgCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r\n", cfgCmd, StringComparison.Ordinal);
+        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}; fi";
+        string expectedWrite = $"sudo tee {AgentInstallLayout.LinuxConfigPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
         int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
-        int writePos = cfgCmd.IndexOf($"sudo tee {AgentInstallLayout.LinuxConfigPath}", StringComparison.Ordinal);
+        int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
+        int heredocEndPos = cfgCmd.IndexOf("\n__TUM_AGENT_CONFIG_EOF__\n", StringComparison.Ordinal);
         int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}", StringComparison.Ordinal);
-        Assert.True(backupPos >= 0 && writePos > backupPos && chmodPos > writePos,
-            $"Expected backup -> write -> chmod order in Linux config step: {cfgCmd}");
+        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && chmodPos > heredocEndPos,
+            $"Expected subshell -> gated backup -> quoted heredoc write -> chmod order in Linux config step: {cfgCmd}");
 
         // Service step restarts an already-running daemon so it picks up the new identity.
         string svcCmd = serviceStep.CommandSnippet;
@@ -305,9 +312,153 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.Contains($"{AgentInstallLayout.MacOsConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
 
         string cfgCmd = configStep.CommandSnippet;
-        int backupPos = cfgCmd.IndexOf($"sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"", StringComparison.Ordinal);
-        int writePos = cfgCmd.IndexOf($"sudo tee {AgentInstallLayout.MacOsConfigPath}", StringComparison.Ordinal);
-        Assert.True(backupPos >= 0 && writePos > backupPos,
-            $"Expected backup before write in macOS config step: {cfgCmd}");
+        Assert.StartsWith("( set -e;", cfgCmd, StringComparison.Ordinal);
+        Assert.EndsWith(")", cfgCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("\r\n", cfgCmd, StringComparison.Ordinal);
+        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.MacOsConfigPath} ]; then sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}; fi";
+        string expectedWrite = $"sudo tee {AgentInstallLayout.MacOsConfigPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
+        int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
+        int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
+        int heredocEndPos = cfgCmd.IndexOf("\n__TUM_AGENT_CONFIG_EOF__\n", StringComparison.Ordinal);
+        int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {AgentInstallLayout.MacOsConfigPath}", StringComparison.Ordinal);
+        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && chmodPos > heredocEndPos,
+            $"Expected subshell -> gated backup -> quoted heredoc write -> chmod order in macOS config step: {cfgCmd}");
+    }
+
+    [Fact]
+    public void WindowsWizard_Step2_StopsRunningTaskAndCanonicalProcessBeforeCopy_WithAndWithoutManifest()
+    {
+        const string sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const string manifestJson =
+            "{\"version\":\"2.2.0\",\"artifacts\":{" +
+            "\"linux-x64\":{\"url\":\"https://github.com/o/r/releases/download/v2.2.0/tum-siem-agent-2.2.0-linux-x64\",\"sha256\":\"" + sha + "\",\"size\":123}," +
+            "\"win-x64\":{\"url\":\"https://github.com/o/r/releases/download/v2.2.0/tum-siem-agent-2.2.0-win-x64.exe\",\"sha256\":\"" + sha + "\",\"size\":456}}}";
+
+        var (_, depthNoManifest) = CreateServices(null);
+        var (_, depthWithManifest) = CreateServices(() => AgentReleaseManifest.Parse(manifestJson, out _));
+
+        foreach (bool withManifest in new[] { false, true })
+        {
+            EndpointDepthService svc = withManifest ? depthWithManifest : depthNoManifest;
+            string cmd = svc.BuildDeployWizard("windows", "https://siem.example.org", "web-servers")
+                .Steps.Single(s => s.StepNumber == 2).CommandSnippet;
+
+            int endTaskPos = cmd.IndexOf($"try {{ & schtasks /End /TN '{AgentInstallLayout.WindowsTaskName}' *>&1 | Out-Null }} catch {{ }}", StringComparison.Ordinal);
+            int getProcPos = cmd.IndexOf($"Get-Process -Name '{AgentInstallLayout.WindowsProcessName}' -ErrorAction SilentlyContinue", StringComparison.Ordinal);
+            int pathFilterPos = cmd.IndexOf($"Where-Object {{ $_.Path -eq '{AgentInstallLayout.WindowsBinaryPath}' }}", StringComparison.Ordinal);
+            int killPos = cmd.IndexOf("try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { }", StringComparison.Ordinal);
+            string expectedCopy = withManifest
+                ? $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop"
+                : $"Copy-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop";
+            int copyPos = cmd.IndexOf(expectedCopy, StringComparison.Ordinal);
+
+            Assert.True(
+                endTaskPos >= 0 && getProcPos > endTaskPos && pathFilterPos > getProcPos && killPos > pathFilterPos && copyPos > killPos,
+                $"Expected schtasks /End -> Get-Process -> Path filter -> Kill+WaitForExit -> Copy-Item order (withManifest={withManifest}): {cmd}");
+
+            if (withManifest)
+            {
+                int checksumThrowPos = cmd.IndexOf("throw 'SHA-256 checksum mismatch", StringComparison.Ordinal);
+                Assert.True(checksumThrowPos >= 0 && endTaskPos > checksumThrowPos,
+                    $"Manifest variant must verify SHA-256 before stopping running agent: {cmd}");
+            }
+        }
+    }
+
+    [Fact]
+    public void AllWizards_SerializeConfigJsonSafely_EvenWithQuotesAndBackslashesInServerUrl()
+    {
+        const string trickyServerUrl = @"https://siem.example.org/tenant""quoted\path";
+        var (_, depth) = CreateServices();
+
+        // Windows: single-quoted here-string @' ... '@
+        string winCfgCmd = depth.BuildDeployWizard("windows", trickyServerUrl, "web-servers")
+            .Steps.Single(s => s.StepNumber == 3).CommandSnippet;
+        string winNormalized = winCfgCmd.Replace("\r\n", "\n", StringComparison.Ordinal);
+        const string winOpen = "$ConfigContent = @'\n";
+        const string winClose = "\n'@\n";
+        int winStart = winNormalized.IndexOf(winOpen, StringComparison.Ordinal);
+        Assert.True(winStart >= 0, $"Missing PowerShell single-quoted here-string start: {winCfgCmd}");
+        int winBodyStart = winStart + winOpen.Length;
+        int winEnd = winNormalized.IndexOf(winClose, winBodyStart, StringComparison.Ordinal);
+        Assert.True(winEnd > winBodyStart, $"Missing PowerShell single-quoted here-string terminator: {winCfgCmd}");
+
+        using (JsonDocument winDoc = JsonDocument.Parse(winNormalized[winBodyStart..winEnd]))
+        {
+            Assert.Equal(trickyServerUrl, winDoc.RootElement.GetProperty("serverUrl").GetString());
+            Assert.Equal("<AGENT_ID>", winDoc.RootElement.GetProperty("agentId").GetString());
+            Assert.Equal("<ENROLLMENT_TOKEN>", winDoc.RootElement.GetProperty("agentToken").GetString());
+            Assert.Equal("web-servers", winDoc.RootElement.GetProperty("agentGroup").GetString());
+            Assert.Equal(30, winDoc.RootElement.GetProperty("heartbeatIntervalSeconds").GetInt32());
+        }
+
+        // Linux & macOS: quoted heredoc <<'__TUM_AGENT_CONFIG_EOF__'
+        foreach ((string os, string configPath, string expectedLogFile) in new[]
+        {
+            ("linux", AgentInstallLayout.LinuxConfigPath, "/var/log/auth.log"),
+            ("macos", AgentInstallLayout.MacOsConfigPath, "/var/log/system.log")
+        })
+        {
+            string unixCfgCmd = depth.BuildDeployWizard(os, trickyServerUrl, "web-servers")
+                .Steps.Single(s => s.StepNumber == 3).CommandSnippet;
+            Assert.DoesNotContain("\r\n", unixCfgCmd, StringComparison.Ordinal);
+
+            string openMarker = $"sudo tee {configPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'\n";
+            const string closeMarker = "\n__TUM_AGENT_CONFIG_EOF__\n";
+            int start = unixCfgCmd.IndexOf(openMarker, StringComparison.Ordinal);
+            Assert.True(start >= 0, $"Missing quoted heredoc start in {os} config step: {unixCfgCmd}");
+            int bodyStart = start + openMarker.Length;
+            int end = unixCfgCmd.IndexOf(closeMarker, bodyStart, StringComparison.Ordinal);
+            Assert.True(end > bodyStart, $"Missing quoted heredoc terminator in {os} config step: {unixCfgCmd}");
+
+            using JsonDocument doc = JsonDocument.Parse(unixCfgCmd[bodyStart..end]);
+            Assert.Equal(trickyServerUrl, doc.RootElement.GetProperty("serverUrl").GetString());
+            Assert.Equal("<AGENT_ID>", doc.RootElement.GetProperty("agentId").GetString());
+            Assert.Equal("<ENROLLMENT_TOKEN>", doc.RootElement.GetProperty("agentToken").GetString());
+            Assert.Equal("web-servers", doc.RootElement.GetProperty("agentGroup").GetString());
+            Assert.Equal(30, doc.RootElement.GetProperty("heartbeatIntervalSeconds").GetInt32());
+            Assert.Contains("/etc/passwd", doc.RootElement.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()));
+            Assert.Contains(expectedLogFile, doc.RootElement.GetProperty("logFiles").EnumerateArray().Select(e => e.GetString()));
+        }
+    }
+
+    [Fact]
+    public void AllWizards_PreflightStep4_ClearsTumEnvVarsForRunAndFailsOnNonZeroExit()
+    {
+        var (_, depth) = CreateServices();
+
+        // Windows Step 4: saves & clears Env:TUM_* scoped to the step, runs --once, throws on non-zero exit, restores in finally.
+        string winStep4 = depth.BuildDeployWizard("windows", "https://siem.example.org", "default")
+            .Steps.Single(s => s.StepNumber == 4).CommandSnippet;
+        int savePos = winStep4.IndexOf("Get-ChildItem Env:TUM_* -ErrorAction SilentlyContinue)", StringComparison.Ordinal);
+        int clearPos = winStep4.IndexOf("Get-ChildItem Env:TUM_* -ErrorAction SilentlyContinue | Remove-Item", StringComparison.Ordinal);
+        int runPos = winStep4.IndexOf($"& '{AgentInstallLayout.WindowsBinaryPath}' --config '{AgentInstallLayout.WindowsConfigPath}' --once", StringComparison.Ordinal);
+        int exitCheckPos = winStep4.IndexOf("if ($LASTEXITCODE -ne 0) { throw", StringComparison.Ordinal);
+        int finallyPos = winStep4.IndexOf("finally {", StringComparison.Ordinal);
+        int restorePos = winStep4.IndexOf("Set-Item -Path (\"Env:\" +", StringComparison.Ordinal);
+        Assert.True(
+            savePos >= 0 && clearPos > savePos && runPos > clearPos && exitCheckPos > runPos &&
+            finallyPos > exitCheckPos && restorePos > finallyPos,
+            $"Expected save -> clear Env:TUM_* -> --once -> LASTEXITCODE check -> finally restore in Windows step 4: {winStep4}");
+
+        // Linux & macOS Step 4: subshell with set -e unsets TUM_* inside sudo sh -c before exec --once.
+        foreach ((string os, string binPath, string cfgPath) in new[]
+        {
+            ("linux", AgentInstallLayout.LinuxBinaryPath, AgentInstallLayout.LinuxConfigPath),
+            ("macos", AgentInstallLayout.MacOsBinaryPath, AgentInstallLayout.MacOsConfigPath)
+        })
+        {
+            string unixStep4 = depth.BuildDeployWizard(os, "https://siem.example.org", "default")
+                .Steps.Single(s => s.StepNumber == 4).CommandSnippet;
+            Assert.StartsWith("( set -e;", unixStep4, StringComparison.Ordinal);
+            Assert.EndsWith(")", unixStep4, StringComparison.Ordinal);
+            Assert.DoesNotContain("\r\n", unixStep4, StringComparison.Ordinal);
+            int unsetPos = unixStep4.IndexOf("unset \"$v\"", StringComparison.Ordinal);
+            int tumFilterPos = unixStep4.IndexOf("TUM_[A-Za-z0-9_]*", StringComparison.Ordinal);
+            int execPos = unixStep4.IndexOf($"exec {binPath} --config {cfgPath} --once", StringComparison.Ordinal);
+            Assert.True(
+                tumFilterPos >= 0 && unsetPos > tumFilterPos && execPos > unsetPos,
+                $"Expected TUM_* filter -> unset -> exec --once in {os} step 4: {unixStep4}");
+        }
     }
 }

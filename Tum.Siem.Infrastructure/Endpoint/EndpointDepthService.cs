@@ -7,7 +7,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -55,6 +57,30 @@ public sealed class EndpointDepthService : IEndpointDepthService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true
     };
+
+    // Wizard config snippets embed JSON inside quoted heredocs / single-quoted here-strings, not HTML,
+    // so relaxed escaping keeps placeholders like <AGENT_ID> readable while still escaping ", \, and control chars.
+    private static readonly JsonSerializerOptions WizardConfigJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    internal sealed class WizardAgentConfig
+    {
+        public string ServerUrl { get; set; } = string.Empty;
+        public string AgentId { get; set; } = string.Empty;
+        public string AgentToken { get; set; } = string.Empty;
+        public string AgentGroup { get; set; } = string.Empty;
+        public int HeartbeatIntervalSeconds { get; set; } = 30;
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? FimPaths { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string[]? LogFiles { get; set; }
+    }
 
     private readonly string _storageDir;
     private readonly IAgentFleetService _agentFleet;
@@ -658,6 +684,41 @@ public sealed class EndpointDepthService : IEndpointDepthService
         AgentReleaseManifest? manifest = os is "linux" or "windows" ? _releaseManifest() : null;
         AgentReleaseArtifact? artifact = manifest?.ForOs(os);
 
+        string windowsConfigJson = AotJson.Serialize(new WizardAgentConfig
+        {
+            ServerUrl = safeServer,
+            AgentId = "<AGENT_ID>",
+            AgentToken = "<ENROLLMENT_TOKEN>",
+            AgentGroup = safeGroup,
+            HeartbeatIntervalSeconds = 30
+        }, WizardConfigJsonOptions);
+
+        string linuxConfigJson = AotJson.Serialize(new WizardAgentConfig
+        {
+            ServerUrl = safeServer,
+            AgentId = "<AGENT_ID>",
+            AgentToken = "<ENROLLMENT_TOKEN>",
+            AgentGroup = safeGroup,
+            HeartbeatIntervalSeconds = 30,
+            FimPaths = ["/etc/passwd", "/etc/ssh/sshd_config"],
+            LogFiles = ["/var/log/auth.log"]
+        }, WizardConfigJsonOptions).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        string macOsConfigJson = AotJson.Serialize(new WizardAgentConfig
+        {
+            ServerUrl = safeServer,
+            AgentId = "<AGENT_ID>",
+            AgentToken = "<ENROLLMENT_TOKEN>",
+            AgentGroup = safeGroup,
+            HeartbeatIntervalSeconds = 30,
+            FimPaths = ["/etc/passwd", "/etc/ssh/sshd_config"],
+            LogFiles = ["/var/log/system.log"]
+        }, WizardConfigJsonOptions).Replace("\r\n", "\n", StringComparison.Ordinal);
+
+        string stopWindowsAgent =
+            $"try {{ & schtasks /End /TN '{AgentInstallLayout.WindowsTaskName}' *>&1 | Out-Null }} catch {{ }}; " +
+            $"Get-Process -Name '{AgentInstallLayout.WindowsProcessName}' -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{AgentInstallLayout.WindowsBinaryPath}' }} | ForEach-Object {{ try {{ $_.Kill(); [void]$_.WaitForExit(10000) }} catch {{ }} }}";
+
         var steps = os switch
         {
             "windows" => new List<DeployWizardStepDto>
@@ -677,7 +738,9 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         ? $"Prepare {AgentInstallLayout.WindowsBinDir} and copy the Native AOT {AgentInstallLayout.WindowsBinaryName} binary."
                         : $"Download and verify the SHA-256 checksum of the Native AOT {AgentInstallLayout.WindowsBinaryName} v{manifest!.Version} binary (x64), then copy it to {AgentInstallLayout.WindowsBinDir}.",
                     CommandSnippet = artifact == null
-                        ? $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' ; Copy-Item .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}'"
+                        ? $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' -ErrorAction Stop | Out-Null; " +
+                          $"{stopWindowsAgent}; " +
+                          $"Copy-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop"
                         : "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
                           "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
                           "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +
@@ -685,6 +748,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
                           $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin -ErrorAction Stop; " +
                           $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
                           $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' -ErrorAction Stop | Out-Null; " +
+                          $"{stopWindowsAgent}; " +
                           $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop }} " +
                           "finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }"
                 },
@@ -699,7 +763,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                         if (Test-Path '{{AgentInstallLayout.WindowsConfigPath}}') { Copy-Item -Force '{{AgentInstallLayout.WindowsConfigPath}}' ("{{AgentInstallLayout.WindowsConfigPath}}.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop }
                         $ConfigContent = @'
-                        {"serverUrl":"{{safeServer}}","agentId":"<AGENT_ID>","agentToken":"<ENROLLMENT_TOKEN>","heartbeatIntervalSeconds":30}
+                        {{windowsConfigJson}}
                         '@
                         [System.IO.File]::WriteAllText('{{AgentInstallLayout.WindowsConfigPath}}', $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
                         & icacls '{{AgentInstallLayout.WindowsConfigPath}}' /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
@@ -711,7 +775,16 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     StepNumber = 4,
                     Title = "Verify Connectivity (--once)",
                     Description = "Run a single authentic diagnostic pass to verify TLS, heartbeat, OS inventory, and FIM baseline shipping.",
-                    CommandSnippet = $"& '{AgentInstallLayout.WindowsBinaryPath}' --config '{AgentInstallLayout.WindowsConfigPath}' --once"
+                    CommandSnippet = $$"""
+                        $__tumSavedEnv = @(Get-ChildItem Env:TUM_* -ErrorAction SilentlyContinue)
+                        try {
+                            Get-ChildItem Env:TUM_* -ErrorAction SilentlyContinue | Remove-Item
+                            & '{{AgentInstallLayout.WindowsBinaryPath}}' --config '{{AgentInstallLayout.WindowsConfigPath}}' --once
+                            if ($LASTEXITCODE -ne 0) { throw "{{AgentInstallLayout.WindowsProcessName}} --once failed with exit code $LASTEXITCODE" }
+                        } finally {
+                            foreach ($__e in $__tumSavedEnv) { Set-Item -Path ("Env:" + $__e.Name) -Value $__e.Value }
+                        }
+                        """
                 },
                 new()
                 {
@@ -750,17 +823,21 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.MacOsConfigPath})",
                     Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.MacOsConfigPath} is backed up first to {AgentInstallLayout.MacOsConfigPath}.bak-<timestamp>.",
-                    CommandSnippet = $"if sudo [ -f {AgentInstallLayout.MacOsConfigPath} ]; then sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi\n" +
-                                     $"cat <<'EOF' | sudo tee {AgentInstallLayout.MacOsConfigPath} > /dev/null\n" +
-                                     $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/system.log\"]}}\n" +
-                                     $"EOF\nsudo chmod 0600 {AgentInstallLayout.MacOsConfigPath}"
+                    CommandSnippet = $$"""
+                        ( set -e;
+                        if sudo [ -f {{AgentInstallLayout.MacOsConfigPath}} ]; then sudo cp -a {{AgentInstallLayout.MacOsConfigPath}} "{{AgentInstallLayout.MacOsConfigPath}}.bak-$(date +%Y%m%d%H%M%S)" || { echo "ERROR: backup failed; config not replaced" >&2; exit 1; }; fi
+                        sudo tee {{AgentInstallLayout.MacOsConfigPath}} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'
+                        {{macOsConfigJson}}
+                        __TUM_AGENT_CONFIG_EOF__
+                        sudo chmod 0600 {{AgentInstallLayout.MacOsConfigPath}} )
+                        """.Replace("\r\n", "\n", StringComparison.Ordinal)
                 },
                 new()
                 {
                     StepNumber = 4,
                     Title = "Run --once Pre-Flight Probe",
                     Description = "Confirm heartbeat, process/socket inventory, and SHA-256 baseline sync succeed.",
-                    CommandSnippet = $"sudo {AgentInstallLayout.MacOsBinaryPath} --config {AgentInstallLayout.MacOsConfigPath} --once"
+                    CommandSnippet = $"( set -e; sudo sh -c 'set -e; for v in $(env | sed -n \"s/^\\(TUM_[A-Za-z0-9_]*\\)=.*/\\1/p\"); do unset \"$v\"; done; exec {AgentInstallLayout.MacOsBinaryPath} --config {AgentInstallLayout.MacOsConfigPath} --once' )"
                 },
                 new()
                 {
@@ -799,17 +876,21 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     StepNumber = 3,
                     Title = $"Write Protected Config File ({AgentInstallLayout.LinuxConfigPath})",
                     Description = $"Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token. Re-running the wizard on an already-enrolled host replaces its identity; any existing {AgentInstallLayout.LinuxConfigPath} is backed up first to {AgentInstallLayout.LinuxConfigPath}.bak-<timestamp>.",
-                    CommandSnippet = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\"; fi\n" +
-                                     $"cat <<'EOF' | sudo tee {AgentInstallLayout.LinuxConfigPath} > /dev/null\n" +
-                                     $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/auth.log\"]}}\n" +
-                                     $"EOF\nsudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}"
+                    CommandSnippet = $$"""
+                        ( set -e;
+                        if sudo [ -f {{AgentInstallLayout.LinuxConfigPath}} ]; then sudo cp -a {{AgentInstallLayout.LinuxConfigPath}} "{{AgentInstallLayout.LinuxConfigPath}}.bak-$(date +%Y%m%d%H%M%S)" || { echo "ERROR: backup failed; config not replaced" >&2; exit 1; }; fi
+                        sudo tee {{AgentInstallLayout.LinuxConfigPath}} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'
+                        {{linuxConfigJson}}
+                        __TUM_AGENT_CONFIG_EOF__
+                        sudo chmod 0600 {{AgentInstallLayout.LinuxConfigPath}} )
+                        """.Replace("\r\n", "\n", StringComparison.Ordinal)
                 },
                 new()
                 {
                     StepNumber = 4,
                     Title = "Run --once Pre-Flight Check",
                     Description = "Validate heartbeat, dpkg/apk package inventory, listening ports, and FIM baseline sync.",
-                    CommandSnippet = $"sudo {AgentInstallLayout.LinuxBinaryPath} --config {AgentInstallLayout.LinuxConfigPath} --once"
+                    CommandSnippet = $"( set -e; sudo sh -c 'set -e; for v in $(env | sed -n \"s/^\\(TUM_[A-Za-z0-9_]*\\)=.*/\\1/p\"); do unset \"$v\"; done; exec {AgentInstallLayout.LinuxBinaryPath} --config {AgentInstallLayout.LinuxConfigPath} --once' )"
                 },
                 new()
                 {
