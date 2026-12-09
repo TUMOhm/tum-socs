@@ -75,7 +75,7 @@ Bounded `Channel<T>` ring-buffer ingestion pairs with a non-blocking UDP/TCP Sys
 
 ### Sigma Rules, Risk Scoring & MITRE Hunting
 
-Run real-time rule matching across 22 baseline Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 15-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
+Run real-time rule matching across 38 built-in Sigma YAML signatures—including Sigma v2 temporal correlation (`event_count` / `value_count`), custom rule persistence, and an ephemeral dry-run sandbox (`POST /api/sigma/rules/test`)—combined with a 0–100 `DynamicRiskEngine`. Analysts gain a 15-tactic MITRE ATT&CK threat-hunting workspace, passive host FIM and OSV CVE posture inspection (`Tum.Siem.Agent`), multi-framework compliance posture evaluators, and integrated incident case workflows.
 
 [Detection Engine](docs/features/DETECTION_ENGINE.md) &middot; [Sigma Integration](docs/features/SIGMA_INTEGRATION.md) &middot; [Incidents](docs/features/INCIDENT_MANAGEMENT.md)
 
@@ -118,7 +118,7 @@ TUM-OpenSIEM strictly distinguishes verified runtime behavior from opt-in or in-
 | :--- | :--- | :--- |
 | **4-Layer Clean Architecture & SDK** | `IMPLEMENTED` | Strict `Server -> Infrastructure -> Application -> Domain` layering verified by `CleanArchitectureTests`, standalone `Tum.Log` SDK, `Tum.Siem.Agent`, and `Tum.Siem.Web` (React 19, grouped 5-domain console, `Ctrl+K` palette, clustered feed, investigation drawer, and WCAG-checked custom accent/density themes). |
 | **WORM Ledger, Syslog & Decoders** | `IMPLEMENTED` | Append-only SHA-256 Merkle chain, PII boundary redaction, UDP/TCP Syslog listener, 5 structured parsers, and offline `ledger scrub-raw-pii` CLI. *(Third-party legal certification not yet performed.)* |
-| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 22 baseline Sigma rules (with correlation) + sandbox, 15-tactic MITRE hunting, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 35 granular RBAC permissions in single-instance scope. |
+| **Sigma, Hunting, RBAC & OIDC** | `IMPLEMENTED` | 38 built-in Sigma rules (with correlation) + sandbox, 15-tactic MITRE hunting, OAuth 2.0 PKCE/RS256 OIDC + IdP SSO, and 35 granular RBAC permissions in single-instance scope. |
 | **ClickHouse Storage & Pushdown** | `PARTIAL` | Parameterized `ReplacingMergeTree FINAL` query pushdown & background replicator unit/integration-tested; sustained multi-hour live ClickHouse disk soak remains uncertified. |
 | **DuckDB, Native AOT & BYOM AI** | `PARTIAL` | the DuckDB analytical projection is opt-in (`Siem:Storage:DuckDb:DatabasePath`, replicated from the WORM ledger like ClickHouse; not yet a query store); `PublishAot` is not enabled on `Tum.Siem.Server`; BYOM AI triage works locally or via cloud APIs without automated fine-tuning loops. |
 | **Kernel eBPF Monitors** | `IN_PROGRESS` | `EbpfPacketSniffer` and `EbpfFileHookMonitor` operate as user-space prototype monitors rather than attached OS kernel probes. |

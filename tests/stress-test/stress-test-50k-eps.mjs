@@ -58,6 +58,7 @@ const THREAT_SAMPLES = [
 let totalSent = 0;
 let totalAcknowledged = 0;
 let totalErrors = 0;
+let seqCounter = 0;
 let serverReachableCount = 0;
 let latencySamples = [];
 let telemetryHistory = [];
@@ -108,7 +109,9 @@ function generateMicroBatch(count) {
   const ts = new Date().toISOString();
   for (let i = 0; i < count; i++) {
     const sample = THREAT_SAMPLES[i % THREAT_SAMPLES.length];
+    seqCounter += 1;
     batch[i] = {
+      seq: seqCounter,
       eventName: sample.event,
       category: sample.sev === 'Critical' ? 2 : 1,
       severity: sample.sev,
@@ -200,7 +203,7 @@ if (CONFIG.protocol === 'udp-syslog') {
 function sendUdpSyslogBatch(batch) {
   for (let i = 0; i < batch.length; i++) {
     const entry = batch[i];
-    const msg = `<14>1 ${entry.timestampUtc} ${entry.clientIp} tum-siem 1234 - [sec@123 event="${entry.eventName}"] ${entry.payloadSanitized}`;
+    const msg = `<14>1 ${entry.timestampUtc} ${entry.clientIp} tum-siem 1234 - [sec@123 event="${entry.eventName}" seq="${entry.seq}"] ${entry.payloadSanitized} seq=${entry.seq}`;
     const buf = Buffer.from(msg);
     totalSent += 1;
     const p = new Promise((resolve) => {
