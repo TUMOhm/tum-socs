@@ -682,10 +682,10 @@ public sealed class EndpointDepthService : IEndpointDepthService
                           "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
                           "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +
                           $"try {{ $TmpBin = Join-Path $TmpDir 'Tum.Siem.Agent.exe'; " +
-                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin; " +
-                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for Tum.Siem.Agent.exe' }}; " +
-                          "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' | Out-Null; " +
-                          "Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\' } " +
+                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin -ErrorAction Stop; " +
+                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for Tum.Siem.Agent.exe' }}; " +
+                          "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop | Out-Null; " +
+                          "Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\' -ErrorAction Stop } " +
                           "finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }"
                 },
                 new()
@@ -766,10 +766,11 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT Tum.Siem.Agent v{manifest!.Version} Linux binary (for x86_64 hosts) to /usr/local/bin/tum-siem-agent.",
                     CommandSnippet = artifact == null
                         ? "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent"
-                        : "TMPD=\"$(mktemp -d)\" &&\n" +
-                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/Tum.Siem.Agent\" &&\n" +
-                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c - &&\n" +
-                          "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent; rm -rf \"$TMPD\""
+                        : "( set -e; TMPD=\"$(mktemp -d)\"; trap 'rm -rf \"$TMPD\"' EXIT;\n" +
+                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/Tum.Siem.Agent\";\n" +
+                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c -;\n" +
+                          "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/tum-siem-agent;\n" +
+                          "sudo mkdir -p /etc/tum-agent )"
                 },
                 new()
                 {
