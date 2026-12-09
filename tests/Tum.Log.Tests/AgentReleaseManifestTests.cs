@@ -188,8 +188,8 @@ public sealed class AgentReleaseManifestTests : IDisposable
         const string expectedTrap = "trap 'rm -rf \"$TMPD\"' EXIT";
         string expectedCurl = $"curl -fsSL --proto '=https' --tlsv1.2 '{linuxUrl}' -o \"$TMPD/Tum.Siem.Agent\"";
         string expectedVerify = $"echo '{LinuxSha}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c -";
-        const string expectedLinuxInstall = "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/tum-siem-agent";
-        const string expectedMkdir = "sudo mkdir -p /etc/tum-agent )";
+        const string expectedLinuxInstall = "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/Tum.Siem.Agent";
+        const string expectedMkdir = "sudo install -d -m 0750 /etc/tum-siem-agent )";
         Assert.DoesNotContain("; rm -rf \"$TMPD\"", linuxCmd, StringComparison.Ordinal);
         int subshellPos = linuxCmd.IndexOf(expectedSubshell, StringComparison.Ordinal);
         int mktempPos = linuxCmd.IndexOf(expectedMktemp, StringComparison.Ordinal);
@@ -220,20 +220,22 @@ public sealed class AgentReleaseManifestTests : IDisposable
         int hashPos = winCmd.IndexOf("Get-FileHash -Algorithm SHA256 -Path $TmpBin", StringComparison.Ordinal);
         int shaPos = winCmd.IndexOf($"'{WinSha}'", StringComparison.Ordinal);
         int throwPos = winCmd.IndexOf("throw", StringComparison.Ordinal);
-        int winInstallPos = winCmd.IndexOf("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\'", StringComparison.Ordinal);
+        int stopTaskPos = winCmd.IndexOf("schtasks /End /TN 'TumSiemAgent'", StringComparison.Ordinal);
+        int stopProcPos = winCmd.IndexOf("$_.Path -eq 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
+        int winInstallPos = winCmd.IndexOf("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
         int finallyCleanupPos = winCmd.IndexOf("finally { Remove-Item -Recurse -Force $TmpDir", StringComparison.Ordinal);
         Assert.True(
             tempDirPos >= 0 && guidPos > tempDirPos && mkdirTempPos > guidPos && downloadPos > mkdirTempPos &&
-            hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && winInstallPos > throwPos &&
-            finallyCleanupPos > winInstallPos,
-            $"Expected GUID temp dir -> Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> Copy-Item -> finally cleanup order in Windows wizard step: {winCmd}");
+            hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && stopTaskPos > throwPos &&
+            stopProcPos > stopTaskPos && winInstallPos > stopProcPos && finallyCleanupPos > winInstallPos,
+            $"Expected GUID temp dir -> Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> stop task/process -> Copy-Item -> finally cleanup order in Windows wizard step: {winCmd}");
 
         // macOS is not in SupportedRids: it must not receive the linux-x64 binary.
         DeployAgentWizardResponse macos = depth.BuildDeployWizard("macos", "https://siem.example.org", "web-servers");
         Assert.Null(macos.AgentVersion);
         Assert.Null(macos.BinaryUrl);
         Assert.Null(macos.BinarySha256);
-        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent",
+        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent",
             macos.Steps.Single(s => s.StepNumber == 2).CommandSnippet);
     }
 
@@ -255,7 +257,7 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Contains("-OutFile $TmpBin -ErrorAction Stop", winCmd, StringComparison.Ordinal);
         Assert.Contains("Get-FileHash -Algorithm SHA256 -Path $TmpBin -ErrorAction Stop", winCmd, StringComparison.Ordinal);
         Assert.Contains("New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop", winCmd, StringComparison.Ordinal);
-        Assert.Contains("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\' -ErrorAction Stop", winCmd, StringComparison.Ordinal);
+        Assert.Contains("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop", winCmd, StringComparison.Ordinal);
         Assert.Contains("finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }", winCmd, StringComparison.Ordinal);
     }
 
@@ -270,8 +272,8 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Null(linux.BinarySha256);
         DeployWizardStepDto linuxStep = linux.Steps.Single(s => s.StepNumber == 2);
         Assert.Equal("Install Standalone Binary", linuxStep.Title);
-        Assert.Equal("Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/tum-siem-agent.", linuxStep.Description);
-        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent", linuxStep.CommandSnippet);
+        Assert.Equal("Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/Tum.Siem.Agent.", linuxStep.Description);
+        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent", linuxStep.CommandSnippet);
 
         DeployAgentWizardResponse windows = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
         Assert.Null(windows.AgentVersion);
@@ -280,7 +282,14 @@ public sealed class AgentReleaseManifestTests : IDisposable
         DeployWizardStepDto winStep = windows.Steps.Single(s => s.StepNumber == 2);
         Assert.Equal("Create Agent Directory & Download Binary", winStep.Title);
         Assert.Equal("Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary.", winStep.Description);
-        Assert.Equal("New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'", winStep.CommandSnippet);
+        Assert.Equal(
+            "$Src = Join-Path (Get-Location) 'Tum.Siem.Agent.exe'; " +
+            "if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) { throw \"Tum.Siem.Agent.exe not found in the current directory; the running agent was left untouched.\" }; " +
+            "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop | Out-Null; " +
+            "try { & schtasks /End /TN 'TumSiemAgent' *>&1 | Out-Null } catch { }; " +
+            "Get-Process -Name 'Tum.Siem.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' } | ForEach-Object { try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { } }; " +
+            "Copy-Item -Force -LiteralPath $Src -Destination 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop",
+            winStep.CommandSnippet);
     }
 
     [Fact]

@@ -719,10 +719,10 @@ public sealed class AgentFleetService : IAgentFleetService
             AGENT_ID='{{safeId}}'
             AGENT_TOKEN='{{safeToken}}'
             AGENT_GROUP='{{safeGroup}}'
-            CONFIG_DIR='/etc/tum-siem-agent'
-            CONFIG_PATH="${CONFIG_DIR}/appsettings.json"
-            BIN_PATH='/usr/local/bin/Tum.Siem.Agent'
-            SERVICE_PATH='/etc/systemd/system/tum-siem-agent.service'
+            CONFIG_DIR='{{AgentInstallLayout.LinuxConfigDir}}'
+            CONFIG_PATH="${CONFIG_DIR}/{{AgentInstallLayout.ConfigFileName}}"
+            BIN_PATH='{{AgentInstallLayout.LinuxBinaryPath}}'
+            SERVICE_PATH='{{AgentInstallLayout.LinuxServicePath}}'
 
             BINARY_REPLACED=0
             BACKUP_DIR=''
@@ -796,10 +796,10 @@ public sealed class AgentFleetService : IAgentFleetService
                 # A new binary was installed: restart so an already-running service picks it up,
                 # and roll back to the previous installation if the service does not stay active.
                 RESTART_OK=0
-                if systemctl enable tum-siem-agent && systemctl restart tum-siem-agent; then
+                if systemctl enable {{AgentInstallLayout.LinuxServiceName}} && systemctl restart {{AgentInstallLayout.LinuxServiceName}}; then
                   sleep 2
                   for _ in 1 2 3; do
-                    if systemctl is-active --quiet tum-siem-agent; then
+                    if systemctl is-active --quiet {{AgentInstallLayout.LinuxServiceName}}; then
                       RESTART_OK=1
                       break
                     fi
@@ -807,9 +807,9 @@ public sealed class AgentFleetService : IAgentFleetService
                   done
                 fi
                 if [[ "${RESTART_OK}" != 1 ]]; then
-                  echo "ERROR: tum-siem-agent failed to become active after binary swap; rolling back." >&2
+                  echo "ERROR: {{AgentInstallLayout.LinuxServiceName}} failed to become active after binary swap; rolling back." >&2
                   RESTORING=1
-                  systemctl stop tum-siem-agent || true
+                  systemctl stop {{AgentInstallLayout.LinuxServiceName}} || true
                   if [[ -f "${BACKUP_DIR}/bin" ]]; then
                     cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback"
                     mv -f "${BIN_PATH}.rollback" "${BIN_PATH}"
@@ -823,7 +823,7 @@ public sealed class AgentFleetService : IAgentFleetService
                   fi
                   systemctl daemon-reload
                   if [[ -f "${BACKUP_DIR}/bin" ]]; then
-                    systemctl restart tum-siem-agent || echo "WARNING: Failed to restart previous tum-siem-agent after rollback." >&2
+                    systemctl restart {{AgentInstallLayout.LinuxServiceName}} || echo "WARNING: Failed to restart previous {{AgentInstallLayout.LinuxServiceName}} after rollback." >&2
                   fi
                   RESTORING=0
                   rm -rf "${BACKUP_DIR}"
@@ -835,7 +835,7 @@ public sealed class AgentFleetService : IAgentFleetService
                 BACKUP_DIR=''
               else
                 # No download: leave a running agent alone, as before.
-                systemctl enable --now tum-siem-agent
+                systemctl enable --now {{AgentInstallLayout.LinuxServiceName}}
               fi
             fi
 
@@ -850,7 +850,7 @@ public sealed class AgentFleetService : IAgentFleetService
                 echo "DIAGNOSTIC: Config written to ${CONFIG_PATH}; server ${SERVER_URL} did not answer /health." >&2
               fi
               echo "ERROR: Agent binary not found at ${BIN_PATH}; systemd service was NOT installed." >&2
-              echo "Recovery: Place Tum.Siem.Agent at ${BIN_PATH} and create/enable tum-siem-agent.service using ${CONFIG_PATH}, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)." >&2
+              echo "Recovery: Place {{AgentInstallLayout.LinuxBinaryName}} at ${BIN_PATH} and create/enable {{AgentInstallLayout.LinuxServiceUnitFileName}} using ${CONFIG_PATH}, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)." >&2
               exit 1
             fi
             """.Replace("\r\n", "\n", StringComparison.Ordinal);
@@ -888,10 +888,10 @@ public sealed class AgentFleetService : IAgentFleetService
             $AgentId = '{{safeId}}'
             $AgentToken = '{{safeToken}}'
             $AgentGroup = '{{safeGroup}}'
-            $ConfigDir = 'C:\ProgramData\TumSiemAgent'
-            $ConfigPath = Join-Path $ConfigDir 'appsettings.json'
-            $BinDir = 'C:\Program Files\TumSiemAgent'
-            $BinPath = Join-Path $BinDir 'Tum.Siem.Agent.exe'
+            $ConfigDir = '{{AgentInstallLayout.WindowsConfigDir}}'
+            $ConfigPath = Join-Path $ConfigDir '{{AgentInstallLayout.ConfigFileName}}'
+            $BinDir = '{{AgentInstallLayout.WindowsBinDir}}'
+            $BinPath = Join-Path $BinDir '{{AgentInstallLayout.WindowsBinaryName}}'
 
             # Script variables, not $env: (irm | iex runs in the caller's session, so a default written to $env
             # would look like an operator override to the next install in that window).
@@ -928,10 +928,10 @@ public sealed class AgentFleetService : IAgentFleetService
                 $ActualHash = (Get-FileHash -Path $TmpBin -Algorithm SHA256).Hash.ToLowerInvariant()
                 if ($ActualHash -ne $BinarySha256.Trim().ToLowerInvariant()) {
                     Remove-Item -Force $TmpBin
-                    throw "SHA-256 checksum mismatch for Tum.Siem.Agent.exe"
+                    throw "SHA-256 checksum mismatch for {{AgentInstallLayout.WindowsBinaryName}}"
                 }
                 # Windows cannot replace a running executable: stop the installed agent first (re-enrollment).
-                Get-Process -Name 'Tum.Siem.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $BinPath } | ForEach-Object {
+                Get-Process -Name '{{AgentInstallLayout.WindowsProcessName}}' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $BinPath } | ForEach-Object {
                     try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { }
                 }
                 Move-Item -Force $TmpBin $BinPath
@@ -950,9 +950,9 @@ public sealed class AgentFleetService : IAgentFleetService
             if (Test-Path $BinPath) {
                 & $BinPath --config $ConfigPath --once
                 if ($LASTEXITCODE -ne 0) {
-                    throw "Tum.Siem.Agent --once verification failed with exit code $LASTEXITCODE"
+                    throw "{{AgentInstallLayout.WindowsProcessName}} --once verification failed with exit code $LASTEXITCODE"
                 }
-                $TaskName = 'TumSiemAgent'
+                $TaskName = '{{AgentInstallLayout.WindowsTaskName}}'
                 & schtasks /Create /F /SC ONSTART /RU SYSTEM /TN $TaskName /TR "`"$BinPath`" --config `"$ConfigPath`"" | Out-Null
                 if ($LASTEXITCODE -ne 0) { throw "schtasks /Create failed with exit code $LASTEXITCODE" }
                 if (Get-Command Set-ScheduledTask -ErrorAction SilentlyContinue) {
@@ -969,7 +969,7 @@ public sealed class AgentFleetService : IAgentFleetService
                 } catch {
                     Write-Warning "DIAGNOSTIC: Config written to $ConfigPath; server $ServerUrl did not answer /health."
                 }
-                throw "Agent binary not found at $BinPath; background task was NOT registered. Place Tum.Siem.Agent.exe at $BinPath and register the task using $ConfigPath, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)."
+                throw "Agent binary not found at $BinPath; background task was NOT registered. Place {{AgentInstallLayout.WindowsBinaryName}} at $BinPath and register the task using $ConfigPath, or generate a new enrollment command with TUM_AGENT_BINARY_URL and TUM_AGENT_SHA256 set (bootstrap tokens are single-use)."
             }
             """;
     }
