@@ -1,6 +1,6 @@
-# TUM Trust Security Contributor License Agreement (CLA)
+# TUM-OpenSIEM Contributor License Agreement (CLA)
 
-Thank you for your interest in contributing to **TUM-OpenSIEM** (`TUMOhm/tum-socs`) or other open-source projects maintained by **TUM Trust Security Inc.** ("**We**" or "**Us**").
+Thank you for your interest in contributing to **TUM-OpenSIEM** (`TUMOhm/tum-socs`) maintained by **the TUM-OpenSIEM Maintainers (Pasit Boonpanase and Patchanon Wongtangton, and their successors and assigns)** ("**We**" or "**Us**").
 
 This Contributor License Agreement ("**Agreement**") documents the rights granted by contributors ("**You**") to Us. Please read this document carefully before signing.
 

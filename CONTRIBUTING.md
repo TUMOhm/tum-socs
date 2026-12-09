@@ -97,7 +97,7 @@ For environment variables, Docker Compose / ClickHouse / PostgreSQL setup, see [
 
 Before your Pull Request can be merged into `TUMOhm/tum-socs`, external contributors must sign our [Contributor License Agreement](CLA.md).
 
-- **Why:** `TUM-OpenSIEM` uses `AGPL-3.0-or-later` (and `Apache-2.0` for `Tum.Log`) alongside commercial licensing for enterprise deployments. The CLA grants `TUM Trust Security Inc.` permission to distribute contributions under both models.
+- **Why:** `TUM-OpenSIEM` uses `AGPL-3.0-or-later` (and `Apache-2.0` for `Tum.Log`) alongside commercial licensing for enterprise deployments. The CLA grants the TUM-OpenSIEM Maintainers (and their successors and assigns) permission to distribute contributions under both models.
 - **How to sign:** Once you open a PR, the CLA check will prompt you to comment:
   ```text
   I have read the CLA Document and I hereby sign the CLA
