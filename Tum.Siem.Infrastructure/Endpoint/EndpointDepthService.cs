@@ -738,9 +738,11 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         ? $"Prepare {AgentInstallLayout.WindowsBinDir} and copy the Native AOT {AgentInstallLayout.WindowsBinaryName} binary."
                         : $"Download and verify the SHA-256 checksum of the Native AOT {AgentInstallLayout.WindowsBinaryName} v{manifest!.Version} binary (x64), then copy it to {AgentInstallLayout.WindowsBinDir}.",
                     CommandSnippet = artifact == null
-                        ? $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' -ErrorAction Stop | Out-Null; " +
+                        ? $"$Src = Join-Path (Get-Location) '{AgentInstallLayout.WindowsBinaryName}'; " +
+                          $"if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) {{ throw \"{AgentInstallLayout.WindowsBinaryName} not found in the current directory; the running agent was left untouched.\" }}; " +
+                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' -ErrorAction Stop | Out-Null; " +
                           $"{stopWindowsAgent}; " +
-                          $"Copy-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop"
+                          $"Copy-Item -Force -LiteralPath $Src -Destination '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop"
                         : "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
                           "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
                           "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +

@@ -349,7 +349,7 @@ public sealed class AgentInstallLayoutTests : IDisposable
             int killPos = cmd.IndexOf("try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { }", StringComparison.Ordinal);
             string expectedCopy = withManifest
                 ? $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop"
-                : $"Copy-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop";
+                : $"Copy-Item -Force -LiteralPath $Src -Destination '{AgentInstallLayout.WindowsBinaryPath}' -ErrorAction Stop";
             int copyPos = cmd.IndexOf(expectedCopy, StringComparison.Ordinal);
 
             Assert.True(
@@ -361,6 +361,16 @@ public sealed class AgentInstallLayoutTests : IDisposable
                 int checksumThrowPos = cmd.IndexOf("throw 'SHA-256 checksum mismatch", StringComparison.Ordinal);
                 Assert.True(checksumThrowPos >= 0 && endTaskPos > checksumThrowPos,
                     $"Manifest variant must verify SHA-256 before stopping running agent: {cmd}");
+            }
+            else
+            {
+                int srcPos = cmd.IndexOf($"$Src = Join-Path (Get-Location) '{AgentInstallLayout.WindowsBinaryName}'", StringComparison.Ordinal);
+                int testPathPos = cmd.IndexOf("Test-Path -LiteralPath $Src -PathType Leaf", StringComparison.Ordinal);
+                int missingThrowPos = cmd.IndexOf($"throw \"{AgentInstallLayout.WindowsBinaryName} not found in the current directory; the running agent was left untouched.\"", StringComparison.Ordinal);
+                Assert.True(
+                    srcPos >= 0 && testPathPos > srcPos && missingThrowPos > testPathPos &&
+                    endTaskPos > missingThrowPos && killPos > missingThrowPos,
+                    $"No-manifest variant must check Test-Path before schtasks /End and Kill: {cmd}");
             }
         }
     }

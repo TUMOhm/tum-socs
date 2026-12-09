@@ -283,10 +283,12 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Equal("Create Agent Directory & Download Binary", winStep.Title);
         Assert.Equal("Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary.", winStep.Description);
         Assert.Equal(
+            "$Src = Join-Path (Get-Location) 'Tum.Siem.Agent.exe'; " +
+            "if (-not (Test-Path -LiteralPath $Src -PathType Leaf)) { throw \"Tum.Siem.Agent.exe not found in the current directory; the running agent was left untouched.\" }; " +
             "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' -ErrorAction Stop | Out-Null; " +
             "try { & schtasks /End /TN 'TumSiemAgent' *>&1 | Out-Null } catch { }; " +
             "Get-Process -Name 'Tum.Siem.Agent' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' } | ForEach-Object { try { $_.Kill(); [void]$_.WaitForExit(10000) } catch { } }; " +
-            "Copy-Item -Force .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop",
+            "Copy-Item -Force -LiteralPath $Src -Destination 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' -ErrorAction Stop",
             winStep.CommandSnippet);
     }
 
