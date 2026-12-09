@@ -154,9 +154,10 @@ public sealed class SnmpTrapListenerServiceTests
     [Fact]
     public async Task QueueFull_Drops_Excess_Datagrams_And_Shutdown_Drains_Queued()
     {
+        var firstEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var ingested = new ConcurrentBag<(string? Tenant, TumLogEntry Entry)>();
-        var pipeline = new BlockingTestPipeline(gate.Task, ingested);
+        var pipeline = new BlockingTestPipeline(gate.Task, ingested, firstEntered);
 
         var services = new ServiceCollection();
         services.AddSingleton<IEventIngestionPipeline>(pipeline);
@@ -177,7 +178,11 @@ public sealed class SnmpTrapListenerServiceTests
         using var udp = new UdpClient();
         byte[] packet = BuildV2cTrap("public", "1.3.6.1.6.3.1.1.5.1");
 
-        // Send enough packets while the consumer is blocked on the first batch to overflow QueueCapacity=2.
+        // Send 1st datagram and wait until the consumer is blocked inside the first pipeline call.
+        await udp.SendAsync(packet, listener.UdpEndpoint!);
+        await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // While blocked, fill QueueCapacity=2 and overflow it so we know exactly 2 additional datagrams are queued.
         for (int i = 0; i < 40; i++)
         {
             await udp.SendAsync(packet, listener.UdpEndpoint!);
@@ -190,12 +195,209 @@ public sealed class SnmpTrapListenerServiceTests
         }
         Assert.True(listener.DroppedMessages > 0, "Expected DroppedMessages > 0 when queue is full.");
 
-        // Unblock pipeline and verify clean shutdown drain.
+        // Unblock pipeline and verify clean shutdown drains all 3 known datagrams (1 in-flight + 2 queued).
         gate.TrySetResult();
         await listener.StopAsync(CancellationToken.None);
 
-        Assert.True(listener.IngestedMessages >= 1);
+        Assert.Equal(3, listener.IngestedMessages);
+        Assert.Equal(3, ingested.Count);
         Assert.Equal(0, listener.AbortedOnShutdown);
+    }
+
+    [Fact]
+    public void TenantSources_Rejects_NonDefault_Tenant_When_Server_Tenancy_Disabled()
+    {
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+
+        var nonDefaultOpts = Options.Create(new SnmpTrapListenerOptions
+        {
+            TenantSources = { new SnmpTenantSource { Cidr = "10.20.0.0/16", TenantId = "tenant-a" } }
+        });
+
+        var tenancyOff = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:Tenancy:Enabled"] = "false"
+        }).Build();
+
+        Assert.Throws<InvalidOperationException>(() =>
+            new SnmpTrapListenerService(nonDefaultOpts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance, tenancyOff));
+
+        var tenancyOn = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:Tenancy:Enabled"] = "true"
+        }).Build();
+
+        using var enabledListener = new SnmpTrapListenerService(nonDefaultOpts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance, tenancyOn);
+        Assert.Equal("tenant-a", enabledListener.TenantFor(IPAddress.Parse("10.20.1.5")));
+
+        var defaultOnlyOpts = Options.Create(new SnmpTrapListenerOptions
+        {
+            TenantSources = { new SnmpTenantSource { Cidr = "10.20.0.0/16", TenantId = TenantIds.Default } }
+        });
+        using var defaultListener = new SnmpTrapListenerService(defaultOnlyOpts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance, tenancyOff);
+        Assert.Equal(TenantIds.Default, defaultListener.TenantFor(IPAddress.Parse("10.20.1.5")));
+    }
+
+    [Fact]
+    public async Task MaxQueueBytes_Enforced_On_First_Datagram_And_Allows_Exact_Fit()
+    {
+        byte[] packet = BuildV2cTrap("public", "1.3.6.1.6.3.1.1.5.1");
+        var services = new ServiceCollection();
+        var ingested = new ConcurrentBag<(string? Tenant, TumLogEntry Entry)>();
+        services.AddSingleton<IEventIngestionPipeline>(new BlockingTestPipeline(Task.CompletedTask, ingested));
+        await using var provider = services.BuildServiceProvider();
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+
+        // 1. Reject first datagram when packet.Length > MaxQueueBytes.
+        var tooSmallOpts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            MaxQueueBytes = packet.Length - 1,
+            AllowAnyCommunity = true
+        });
+        using (var listener = new SnmpTrapListenerService(tooSmallOpts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance))
+        {
+            await listener.StartAsync(CancellationToken.None);
+            using var udp = new UdpClient();
+            await udp.SendAsync(packet, listener.UdpEndpoint!);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && listener.DroppedMessages == 0)
+            {
+                await Task.Delay(20);
+            }
+
+            await listener.StopAsync(CancellationToken.None);
+            Assert.True(listener.DroppedMessages >= 1);
+            Assert.Equal(0, listener.IngestedMessages);
+        }
+
+        // 2. Allow first datagram when packet.Length == MaxQueueBytes.
+        var exactOpts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            MaxQueueBytes = packet.Length,
+            AllowAnyCommunity = true
+        });
+        using (var listener = new SnmpTrapListenerService(exactOpts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance))
+        {
+            await listener.StartAsync(CancellationToken.None);
+            using var udp = new UdpClient();
+            await udp.SendAsync(packet, listener.UdpEndpoint!);
+
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline && listener.IngestedMessages == 0)
+            {
+                await Task.Delay(20);
+            }
+
+            await listener.StopAsync(CancellationToken.None);
+            Assert.Equal(1, listener.IngestedMessages);
+            Assert.Equal(0, listener.DroppedMessages);
+        }
+    }
+
+    [Fact]
+    public async Task Consumer_Recoverable_Batch_Error_Increments_FailedSeals_And_Continues()
+    {
+        var pipeline = new ThrowOnceThenSucceedPipeline();
+        var services = new ServiceCollection();
+        services.AddSingleton<IEventIngestionPipeline>(pipeline);
+        await using var provider = services.BuildServiceProvider();
+
+        var opts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            AllowAnyCommunity = true
+        });
+
+        using var listener = new SnmpTrapListenerService(opts, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<SnmpTrapListenerService>.Instance);
+        await listener.StartAsync(CancellationToken.None);
+        using var udp = new UdpClient();
+        byte[] packet = BuildV2cTrap("public", "1.3.6.1.6.3.1.1.5.1");
+
+        await udp.SendAsync(packet, listener.UdpEndpoint!);
+        var firstDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < firstDeadline && listener.FailedSeals == 0)
+        {
+            await Task.Delay(20);
+        }
+        Assert.Equal(1, listener.FailedSeals);
+
+        // Second datagram must still be processed after the transient batch exception.
+        await udp.SendAsync(packet, listener.UdpEndpoint!);
+        var secondDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < secondDeadline && listener.IngestedMessages == 0)
+        {
+            await Task.Delay(20);
+        }
+
+        await listener.StopAsync(CancellationToken.None);
+        Assert.Equal(1, listener.IngestedMessages);
+        Assert.Equal(1, listener.FailedSeals);
+    }
+
+    [Fact]
+    public async Task Consumer_Fatal_Exit_Stops_Receiver_And_Propagates_To_Host()
+    {
+        var scopeFactory = new FaultingScopeFactory();
+        var opts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            AllowAnyCommunity = true
+        });
+
+        using var listener = new SnmpTrapListenerService(opts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance);
+        await listener.StartAsync(CancellationToken.None);
+        using var udp = new UdpClient();
+        await udp.SendAsync(BuildV2cTrap("public", "1.3.6.1.6.3.1.1.5.1"), listener.UdpEndpoint!);
+
+        var executeTask = listener.ExecuteTask;
+        Assert.NotNull(executeTask);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await executeTask!.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await listener.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task PreSeal_Shutdown_Cancellation_Counts_As_AbortedOnShutdown()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pipeline = new PreSealCancelPipeline(entered);
+        var services = new ServiceCollection();
+        services.AddSingleton<IEventIngestionPipeline>(pipeline);
+        await using var provider = services.BuildServiceProvider();
+
+        var opts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            AllowAnyCommunity = true
+        });
+
+        using var listener = new SnmpTrapListenerService(opts, provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<SnmpTrapListenerService>.Instance);
+        await listener.StartAsync(CancellationToken.None);
+        using var udp = new UdpClient();
+        await udp.SendAsync(BuildV2cTrap("public", "1.3.6.1.6.3.1.1.5.1"), listener.UdpEndpoint!);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await listener.StopAsync(CancellationToken.None);
+
+        // ExecuteAsync may return on ShutdownDrainTimeout while ConsumeAsync's post-cancel continuation finishes.
+        var abortDeadline = DateTime.UtcNow.AddSeconds(2);
+        while (DateTime.UtcNow < abortDeadline && listener.AbortedOnShutdown == 0)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.Equal(1, listener.AbortedOnShutdown);
+        Assert.Equal(0, listener.FailedSeals);
+        Assert.Equal(0, listener.IngestedMessages);
     }
 
     private static byte[] BuildV2cTrap(string community, string trapOid)
@@ -214,6 +416,11 @@ public sealed class SnmpTrapListenerServiceTests
                 {
                     using (writer.PushSequence())
                     {
+                        writer.WriteObjectIdentifier("1.3.6.1.2.1.1.3.0");
+                        writer.WriteInteger(0, new Asn1Tag(TagClass.Application, 3));
+                    }
+                    using (writer.PushSequence())
+                    {
                         writer.WriteObjectIdentifier("1.3.6.1.6.3.1.1.4.1.0");
                         writer.WriteObjectIdentifier(trapOid);
                     }
@@ -228,18 +435,78 @@ public sealed class SnmpTrapListenerServiceTests
     {
         private readonly Task _blocker;
         private readonly ConcurrentBag<(string? Tenant, TumLogEntry Entry)> _ingested;
+        private readonly TaskCompletionSource? _firstEntered;
 
-        public BlockingTestPipeline(Task blocker, ConcurrentBag<(string? Tenant, TumLogEntry Entry)> ingested)
+        public BlockingTestPipeline(
+            Task blocker,
+            ConcurrentBag<(string? Tenant, TumLogEntry Entry)> ingested,
+            TaskCompletionSource? firstEntered = null)
         {
             _blocker = blocker;
             _ingested = ingested;
+            _firstEntered = firstEntered;
         }
 
         public async Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
         {
+            _firstEntered?.TrySetResult();
             await _blocker.WaitAsync(cancellationToken).ConfigureAwait(false);
             _ingested.Add((TenantScope.Current, entry));
             return new IngestLogResponse { LogId = entry.LogId };
         }
+    }
+
+    private sealed class ThrowOnceThenSucceedPipeline : IEventIngestionPipeline
+    {
+        private int _calls;
+
+        public Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => Task.FromResult(new IngestLogResponse { LogId = entry.LogId });
+
+        public Task<IReadOnlyList<IngestBatchResult>> IngestBatchAsync(
+            IReadOnlyList<TumLogEntry> entries,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                throw new IOException("Simulated ledger directory creation failure");
+            }
+
+            IReadOnlyList<IngestBatchResult> results = entries
+                .Select(e => new IngestBatchResult(new IngestLogResponse { LogId = e.LogId }, null))
+                .ToList();
+            return Task.FromResult(results);
+        }
+    }
+
+    private sealed class PreSealCancelPipeline : IEventIngestionPipeline
+    {
+        private readonly TaskCompletionSource _entered;
+
+        public PreSealCancelPipeline(TaskCompletionSource entered) => _entered = entered;
+
+        public Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => Task.FromResult(new IngestLogResponse { LogId = entry.LogId });
+
+        public async Task<IReadOnlyList<IngestBatchResult>> IngestBatchAsync(
+            IReadOnlyList<TumLogEntry> entries,
+            CancellationToken cancellationToken = default)
+        {
+            _entered.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return Array.Empty<IngestBatchResult>();
+            }
+            catch (OperationCanceledException oce)
+            {
+                return entries.Select(_ => new IngestBatchResult(null, oce)).ToList();
+            }
+        }
+    }
+
+    private sealed class FaultingScopeFactory : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => throw new InvalidOperationException("Simulated DI scope failure");
     }
 }

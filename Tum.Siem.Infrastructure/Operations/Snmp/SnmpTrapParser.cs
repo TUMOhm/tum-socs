@@ -4,8 +4,11 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Formats.Asn1;
+using System.Globalization;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Tum.Siem.Domain.Configuration;
@@ -32,8 +35,14 @@ public static class SnmpTrapParser
 
     private const int UsmSecurityModel = 3;
     private const int Sha1MacLength = 12;
-    private const int Sha256MacLength = 16;
+    private const int Sha256MacLength = 24;
     private const int LocalizedKeySeedBytes = 1_048_576;
+    private const int UsmTimeWindowSeconds = 150;
+    private const int MaxTrackedEnginesPerListener = 4096;
+
+    private static readonly Asn1Tag ConstructedOctetStringTag = new(UniversalTagNumber.OctetString, isConstructed: true);
+    private static readonly ConditionalWeakTable<SnmpTrapListenerOptions, EngineTimelinessTable> TimelinessTables = new();
+    private static readonly ConditionalWeakTable<SnmpV3UserOptions, UserKeyCache> UserKeyCaches = new();
 
     private const string SysUpTimeOid = "1.3.6.1.2.1.1.3.0";
     private const string SnmpTrapOid = "1.3.6.1.6.3.1.1.4.1.0";
@@ -110,14 +119,9 @@ public static class SnmpTrapParser
         int peerPort,
         SnmpTrapListenerOptions options)
     {
-        if (!TryReadBoundedOctetString(message, out ReadOnlyMemory<byte> communityBytes))
+        if (!TryAuthorizeCommunity(message, "SNMPv1", options, out string? authError))
         {
-            return SnmpParseResult.Fail("Invalid or oversized community string.");
-        }
-
-        if (!IsCommunityAuthorized(communityBytes.Span, options))
-        {
-            return SnmpParseResult.Fail("Unauthorized SNMPv1 community.");
+            return SnmpParseResult.Fail(authError!);
         }
 
         if (!message.HasData || message.PeekTag() != TagV1TrapPdu)
@@ -169,22 +173,18 @@ public static class SnmpTrapParser
             ? $"{enterprise}.0.{specificTrap}"
             : $"1.3.6.1.6.3.1.1.5.{genericTrap + 1}";
 
-        var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            [TumLogAttributes.Protocol] = "SNMPv1",
-            ["snmp_version"] = "1",
-            ["snmp_pdu_type"] = "Trap",
-            ["snmp_enterprise"] = enterprise,
-            ["snmp_agent_addr"] = agentAddr,
-            ["snmp_generic_trap"] = genericTrap.ToString(),
-            ["snmp_specific_trap"] = specificTrap.ToString(),
-            ["snmp_trap_oid"] = trapOid,
-            ["snmp_sys_uptime"] = timeTicks.ToString()
-        };
-        if (peerPort > 0)
-        {
-            attributes[TumLogAttributes.SourcePort] = peerPort.ToString();
-        }
+        var attributes = CreateBaseAttributes(
+            versionLabel: "SNMPv1",
+            versionNum: "1",
+            pduType: "Trap",
+            trapOid: trapOid,
+            sysUpTime: timeTicks.ToString(CultureInfo.InvariantCulture),
+            securityLevel: null,
+            peerPort: peerPort);
+        attributes["snmp_enterprise"] = enterprise;
+        attributes["snmp_agent_addr"] = agentAddr;
+        attributes["snmp_generic_trap"] = genericTrap.ToString(CultureInfo.InvariantCulture);
+        attributes["snmp_specific_trap"] = specificTrap.ToString(CultureInfo.InvariantCulture);
         AppendVarBindAttributes(attributes, varBinds);
 
         bool isAuthFailure = genericTrap == 4;
@@ -211,14 +211,9 @@ public static class SnmpTrapParser
         int peerPort,
         SnmpTrapListenerOptions options)
     {
-        if (!TryReadBoundedOctetString(message, out ReadOnlyMemory<byte> communityBytes))
+        if (!TryAuthorizeCommunity(message, "SNMPv2c", options, out string? authError))
         {
-            return SnmpParseResult.Fail("Invalid or oversized community string.");
-        }
-
-        if (!IsCommunityAuthorized(communityBytes.Span, options))
-        {
-            return SnmpParseResult.Fail("Unauthorized SNMPv2c community.");
+            return SnmpParseResult.Fail(authError!);
         }
 
         if (!message.HasData)
@@ -275,7 +270,7 @@ public static class SnmpTrapParser
         }
         header.ThrowIfNotEmpty();
 
-        if (!TryReadBoundedOctetString(message, out ReadOnlyMemory<byte> secParamsBytes))
+        if (!TryReadBoundedOctetString(message, depth: 2, out ReadOnlyMemory<byte> secParamsBytes))
         {
             return SnmpParseResult.Fail("Invalid or oversized msgSecurityParameters.");
         }
@@ -287,12 +282,12 @@ public static class SnmpTrapParser
             return SnmpParseResult.Fail("Trailing data in msgSecurityParameters.");
         }
 
-        if (!TryReadBoundedOctetString(usm, out ReadOnlyMemory<byte> engineId) ||
+        if (!TryReadBoundedOctetString(usm, depth: 3, out ReadOnlyMemory<byte> engineId) ||
             !usm.TryReadInt32(out int engineBoots) || engineBoots < 0 ||
             !usm.TryReadInt32(out int engineTime) || engineTime < 0 ||
-            !TryReadBoundedOctetString(usm, out ReadOnlyMemory<byte> userNameBytes) ||
+            !TryReadBoundedOctetString(usm, depth: 3, out ReadOnlyMemory<byte> userNameBytes) ||
             !usm.TryReadPrimitiveOctetString(out ReadOnlyMemory<byte> authParamsSlice) ||
-            !TryReadBoundedOctetString(usm, out ReadOnlyMemory<byte> privParamsBytes))
+            !TryReadBoundedOctetString(usm, depth: 3, out ReadOnlyMemory<byte> privParamsBytes))
         {
             return SnmpParseResult.Fail("Malformed USM security parameters.");
         }
@@ -315,9 +310,22 @@ public static class SnmpTrapParser
             return SnmpParseResult.Fail("SNMPv3 security level downgrade or protocol mismatch.");
         }
 
-        if (authFlag && !VerifyUsmHmac(datagram, authParamsSlice, engineId.Span, user))
+        if (authFlag)
         {
-            return SnmpParseResult.Fail("SNMPv3 HMAC verification failed.");
+            if (engineId.IsEmpty)
+            {
+                return SnmpParseResult.Fail("Missing SNMPv3 msgAuthoritativeEngineID.");
+            }
+
+            if (!VerifyUsmHmac(datagram, authParamsSlice, engineId.Span, user))
+            {
+                return SnmpParseResult.Fail("SNMPv3 HMAC verification failed.");
+            }
+
+            if (!CheckAndUpdateUsmTimeliness(options, engineId.Span, engineBoots, engineTime))
+            {
+                return SnmpParseResult.Fail("SNMPv3 message outside USM time window.");
+            }
         }
 
         AsnReader scopedPduOuter;
@@ -331,9 +339,9 @@ public static class SnmpTrapParser
                     return SnmpParseResult.Fail("Invalid SNMPv3 msgPrivacyParameters length.");
                 }
 
-                if (!message.TryReadPrimitiveOctetString(out ReadOnlyMemory<byte> encryptedPdu))
+                if (!TryReadOctetStringWithMaxDepth(message, depth: 2, out ReadOnlyMemory<byte> encryptedPdu))
                 {
-                    encryptedPdu = message.ReadOctetString();
+                    return SnmpParseResult.Fail("Invalid encryptedPDU encoding.");
                 }
 
                 if (encryptedPdu.IsEmpty || encryptedPdu.Length > options.MaxDatagramBytes)
@@ -367,8 +375,8 @@ public static class SnmpTrapParser
                 return SnmpParseResult.Fail("Trailing data after ScopedPDU.");
             }
 
-            if (!TryReadBoundedOctetString(scopedPdu, out _) ||
-                !TryReadBoundedOctetString(scopedPdu, out _))
+            if (!TryReadBoundedOctetString(scopedPdu, depth: 3, out _) ||
+                !TryReadBoundedOctetString(scopedPdu, depth: 3, out _))
             {
                 return SnmpParseResult.Fail("Invalid ScopedPDU context fields.");
             }
@@ -432,43 +440,27 @@ public static class SnmpTrapParser
 
         pdu.ThrowIfNotEmpty();
 
-        string? trapOid = null;
-        string? sysUpTime = null;
-        foreach (var (oid, value) in varBinds)
+        if (varBinds.Count < 2 ||
+            varBinds[0].Oid != SysUpTimeOid ||
+            varBinds[0].Tag != TagTimeTicks ||
+            varBinds[1].Oid != SnmpTrapOid ||
+            varBinds[1].Tag != Asn1Tag.ObjectIdentifier)
         {
-            if (oid == SnmpTrapOid && trapOid == null)
-            {
-                trapOid = value;
-            }
-            else if (oid == SysUpTimeOid && sysUpTime == null)
-            {
-                sysUpTime = value;
-            }
+            return SnmpParseResult.Fail("Missing or invalid required SNMPv2/v3 notification VarBinds.");
         }
 
+        string sysUpTime = varBinds[0].Value;
+        string trapOid = varBinds[1].Value;
+
         string pduType = isInform ? "InformRequest" : "SNMPv2-Trap";
-        var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            [TumLogAttributes.Protocol] = versionLabel,
-            ["snmp_version"] = versionNum,
-            ["snmp_pdu_type"] = pduType
-        };
-        if (trapOid != null)
-        {
-            attributes["snmp_trap_oid"] = trapOid;
-        }
-        if (sysUpTime != null)
-        {
-            attributes["snmp_sys_uptime"] = sysUpTime;
-        }
-        if (securityLevel != null)
-        {
-            attributes["snmp_security_level"] = securityLevel;
-        }
-        if (peerPort > 0)
-        {
-            attributes[TumLogAttributes.SourcePort] = peerPort.ToString();
-        }
+        var attributes = CreateBaseAttributes(
+            versionLabel: versionLabel,
+            versionNum: versionNum,
+            pduType: pduType,
+            trapOid: trapOid,
+            sysUpTime: sysUpTime,
+            securityLevel: securityLevel,
+            peerPort: peerPort);
         AppendVarBindAttributes(attributes, varBinds);
 
         var entry = new TumLogEntry
@@ -481,11 +473,64 @@ public static class SnmpTrapParser
             ApplicationName = "snmp-trap",
             ClientIp = peer.ToString(),
             UserId = authenticatedUser,
-            PayloadSanitized = BuildSanitizedPayload(versionLabel, pduType, trapOid ?? "unknown", null, varBinds),
+            PayloadSanitized = BuildSanitizedPayload(versionLabel, pduType, trapOid, null, varBinds),
             Attributes = TumLogAttributes.Normalize(attributes)
         };
 
         return SnmpParseResult.Ok(entry);
+    }
+
+    private static bool TryAuthorizeCommunity(
+        AsnReader message,
+        string versionLabel,
+        SnmpTrapListenerOptions options,
+        out string? error)
+    {
+        if (!TryReadBoundedOctetString(message, depth: 2, out ReadOnlyMemory<byte> communityBytes))
+        {
+            error = "Invalid or oversized community string.";
+            return false;
+        }
+
+        if (!IsCommunityAuthorized(communityBytes.Span, options))
+        {
+            error = $"Unauthorized {versionLabel} community.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static Dictionary<string, string> CreateBaseAttributes(
+        string versionLabel,
+        string versionNum,
+        string pduType,
+        string trapOid,
+        string sysUpTime,
+        string? securityLevel,
+        int peerPort)
+    {
+        var attributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [TumLogAttributes.Protocol] = versionLabel,
+            ["snmp_version"] = versionNum,
+            ["snmp_pdu_type"] = pduType,
+            ["snmp_trap_oid"] = trapOid,
+            ["snmp_sys_uptime"] = sysUpTime
+        };
+
+        if (securityLevel != null)
+        {
+            attributes["snmp_security_level"] = securityLevel;
+        }
+
+        if (peerPort > 0)
+        {
+            attributes[TumLogAttributes.SourcePort] = peerPort.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return attributes;
     }
 
     private static bool IsCommunityAuthorized(ReadOnlySpan<byte> community, SnmpTrapListenerOptions options)
@@ -578,20 +623,36 @@ public static class SnmpTrapParser
         return true;
     }
 
+    private static bool TryGetAuthAlgorithm(
+        SnmpV3AuthProtocol protocol,
+        out HashAlgorithmName hashAlg,
+        out int macLength)
+    {
+        switch (protocol)
+        {
+            case SnmpV3AuthProtocol.HmacSha256:
+                hashAlg = HashAlgorithmName.SHA256;
+                macLength = Sha256MacLength;
+                return true;
+            case SnmpV3AuthProtocol.HmacSha1:
+                hashAlg = HashAlgorithmName.SHA1;
+                macLength = Sha1MacLength;
+                return true;
+            default:
+                hashAlg = default;
+                macLength = 0;
+                return false;
+        }
+    }
+
     private static bool VerifyUsmHmac(
         ReadOnlyMemory<byte> datagram,
         ReadOnlyMemory<byte> authParamsSlice,
         ReadOnlySpan<byte> engineId,
         SnmpV3UserOptions user)
     {
-        (HashAlgorithmName hashAlg, int macLength) = user.AuthProtocol switch
-        {
-            SnmpV3AuthProtocol.HmacSha256 => (HashAlgorithmName.SHA256, Sha256MacLength),
-            SnmpV3AuthProtocol.HmacSha1 => (HashAlgorithmName.SHA1, Sha1MacLength),
-            _ => default
-        };
-
-        if (macLength == 0 || authParamsSlice.Length != macLength)
+        if (!TryGetAuthAlgorithm(user.AuthProtocol, out HashAlgorithmName hashAlg, out int macLength) ||
+            authParamsSlice.Length != macLength)
         {
             return false;
         }
@@ -604,7 +665,8 @@ public static class SnmpTrapParser
         }
 
         byte[] rented = ArrayPool<byte>.Shared.Rent(datagram.Length);
-        byte[] authKey = LocalizeKey(user.AuthPassphrase, engineId, hashAlg);
+        byte[] masterKey = GetOrComputeMasterKey(user, isAuth: true, hashAlg);
+        byte[] authKey = LocalizeMasterKey(masterKey, engineId, hashAlg);
         Span<byte> computedMac = stackalloc byte[32];
         try
         {
@@ -635,14 +697,13 @@ public static class SnmpTrapParser
         ReadOnlySpan<byte> privParams,
         SnmpV3UserOptions user)
     {
-        HashAlgorithmName hashAlg = user.AuthProtocol switch
+        if (!TryGetAuthAlgorithm(user.AuthProtocol, out HashAlgorithmName hashAlg, out _))
         {
-            SnmpV3AuthProtocol.HmacSha256 => HashAlgorithmName.SHA256,
-            SnmpV3AuthProtocol.HmacSha1 => HashAlgorithmName.SHA1,
-            _ => throw new CryptographicException("Unsupported auth protocol for key localization.")
-        };
+            throw new CryptographicException("Unsupported auth protocol for key localization.");
+        }
 
-        byte[] localizedKey = LocalizeKey(user.PrivPassphrase, engineId, hashAlg);
+        byte[] masterKey = GetOrComputeMasterKey(user, isAuth: false, hashAlg);
+        byte[] localizedKey = LocalizeMasterKey(masterKey, engineId, hashAlg);
         Span<byte> iv = stackalloc byte[16];
         BinaryPrimitives.WriteInt32BigEndian(iv[..4], engineBoots);
         BinaryPrimitives.WriteInt32BigEndian(iv.Slice(4, 4), engineTime);
@@ -681,44 +742,208 @@ public static class SnmpTrapParser
     /// <summary>RFC 3414 / RFC 7860 password-to-key localization: Kul = H(Ku || engineID || Ku).</summary>
     internal static byte[] LocalizeKey(string passphrase, ReadOnlySpan<byte> engineId, HashAlgorithmName hashAlgorithm)
     {
+        byte[] ku = ComputeMasterKey(passphrase, hashAlgorithm);
+        try
+        {
+            return LocalizeMasterKey(ku, engineId, hashAlgorithm);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(ku);
+        }
+    }
+
+    private static byte[] GetOrComputeMasterKey(SnmpV3UserOptions user, bool isAuth, HashAlgorithmName hashAlgorithm)
+    {
+        var cache = UserKeyCaches.GetOrCreateValue(user);
+        return isAuth
+            ? cache.GetOrComputeAuthKey(user.AuthPassphrase, user.AuthProtocol, hashAlgorithm)
+            : cache.GetOrComputePrivKey(user.PrivPassphrase, user.AuthProtocol, hashAlgorithm);
+    }
+
+    private static byte[] ComputeMasterKey(string passphrase, HashAlgorithmName hashAlgorithm)
+    {
         byte[] passwordBytes = Encoding.UTF8.GetBytes(passphrase);
+        if (passwordBytes.Length == 0)
+        {
+            throw new CryptographicException("SNMPv3 passphrase cannot be empty.");
+        }
+
+        const int blockSize = 4096;
+        byte[] block = ArrayPool<byte>.Shared.Rent(blockSize);
         using var hasher = IncrementalHash.CreateHash(hashAlgorithm);
         try
         {
-            int remaining = LocalizedKeySeedBytes;
-            while (remaining > 0)
+            int filled = 0;
+            while (filled < blockSize)
             {
-                int chunk = Math.Min(remaining, passwordBytes.Length);
-                hasher.AppendData(passwordBytes.AsSpan(0, chunk));
-                remaining -= chunk;
+                int copyLen = Math.Min(passwordBytes.Length, blockSize - filled);
+                passwordBytes.AsSpan(0, copyLen).CopyTo(block.AsSpan(filled, copyLen));
+                filled += copyLen;
             }
 
-            byte[] ku = hasher.GetHashAndReset();
-            try
+            // If passwordBytes doesn't evenly divide blockSize, repeat cleanly at passwordBytes boundary.
+            int chunkSize = passwordBytes.Length <= blockSize
+                ? blockSize - (blockSize % passwordBytes.Length)
+                : blockSize;
+
+            if (passwordBytes.Length <= blockSize)
             {
-                hasher.AppendData(ku);
-                hasher.AppendData(engineId);
-                hasher.AppendData(ku);
-                return hasher.GetHashAndReset();
+                int remaining = LocalizedKeySeedBytes;
+                while (remaining > 0)
+                {
+                    int chunk = Math.Min(remaining, chunkSize);
+                    hasher.AppendData(block.AsSpan(0, chunk));
+                    remaining -= chunk;
+                }
             }
-            finally
+            else
             {
-                CryptographicOperations.ZeroMemory(ku);
+                int remaining = LocalizedKeySeedBytes;
+                while (remaining > 0)
+                {
+                    int chunk = Math.Min(remaining, passwordBytes.Length);
+                    hasher.AppendData(passwordBytes.AsSpan(0, chunk));
+                    remaining -= chunk;
+                }
             }
+
+            return hasher.GetHashAndReset();
         }
         finally
         {
             CryptographicOperations.ZeroMemory(passwordBytes);
+            CryptographicOperations.ZeroMemory(block.AsSpan(0, blockSize));
+            ArrayPool<byte>.Shared.Return(block);
+        }
+    }
+
+    private static byte[] LocalizeMasterKey(ReadOnlySpan<byte> ku, ReadOnlySpan<byte> engineId, HashAlgorithmName hashAlgorithm)
+    {
+        using var hasher = IncrementalHash.CreateHash(hashAlgorithm);
+        hasher.AppendData(ku);
+        hasher.AppendData(engineId);
+        hasher.AppendData(ku);
+        return hasher.GetHashAndReset();
+    }
+
+    private static bool CheckAndUpdateUsmTimeliness(
+        SnmpTrapListenerOptions options,
+        ReadOnlySpan<byte> engineId,
+        int engineBoots,
+        int engineTime)
+    {
+        if (engineBoots == int.MaxValue)
+        {
+            return false;
+        }
+
+        var table = TimelinessTables.GetOrCreateValue(options);
+        long nowSeconds = Stopwatch.GetTimestamp() / Stopwatch.Frequency;
+        return table.CheckAndUpdate(Convert.ToHexString(engineId), engineBoots, engineTime, nowSeconds);
+    }
+
+    private readonly record struct SnmpVarBind(string Oid, Asn1Tag Tag, string Value);
+
+    private sealed class UserKeyCache
+    {
+        private readonly object _gate = new();
+        private string? _authPassphrase;
+        private SnmpV3AuthProtocol _authProtocol;
+        private byte[]? _authKu;
+        private string? _privPassphrase;
+        private SnmpV3AuthProtocol _privAuthProtocol;
+        private byte[]? _privKu;
+
+        public byte[] GetOrComputeAuthKey(string passphrase, SnmpV3AuthProtocol protocol, HashAlgorithmName hashAlg)
+        {
+            lock (_gate)
+            {
+                if (_authKu != null &&
+                    _authProtocol == protocol &&
+                    string.Equals(_authPassphrase, passphrase, StringComparison.Ordinal))
+                {
+                    return _authKu;
+                }
+
+                _authKu = ComputeMasterKey(passphrase, hashAlg);
+                _authPassphrase = passphrase;
+                _authProtocol = protocol;
+                return _authKu;
+            }
+        }
+
+        public byte[] GetOrComputePrivKey(string passphrase, SnmpV3AuthProtocol protocol, HashAlgorithmName hashAlg)
+        {
+            lock (_gate)
+            {
+                if (_privKu != null &&
+                    _privAuthProtocol == protocol &&
+                    string.Equals(_privPassphrase, passphrase, StringComparison.Ordinal))
+                {
+                    return _privKu;
+                }
+
+                _privKu = ComputeMasterKey(passphrase, hashAlg);
+                _privPassphrase = passphrase;
+                _privAuthProtocol = protocol;
+                return _privKu;
+            }
+        }
+    }
+
+    private sealed class EngineTimelinessTable
+    {
+        private readonly object _gate = new();
+        private readonly Dictionary<string, (int Boots, int Time, long RecordedAtSeconds)> _engines = new(StringComparer.Ordinal);
+        private readonly Queue<string> _insertionOrder = new();
+
+        public bool CheckAndUpdate(string engineKey, int msgBoots, int msgTime, long nowSeconds)
+        {
+            lock (_gate)
+            {
+                if (_engines.TryGetValue(engineKey, out var state))
+                {
+                    long elapsed = Math.Max(0, nowSeconds - state.RecordedAtSeconds);
+                    long estimatedTime = state.Time + elapsed;
+
+                    if (msgBoots < state.Boots)
+                    {
+                        return false;
+                    }
+
+                    if (msgBoots == state.Boots && msgTime < estimatedTime - UsmTimeWindowSeconds)
+                    {
+                        return false;
+                    }
+
+                    if (msgBoots > state.Boots || (msgBoots == state.Boots && msgTime > estimatedTime))
+                    {
+                        _engines[engineKey] = (msgBoots, msgTime, nowSeconds);
+                    }
+
+                    return true;
+                }
+
+                if (_engines.Count >= MaxTrackedEnginesPerListener && _insertionOrder.TryDequeue(out string? oldest))
+                {
+                    _engines.Remove(oldest);
+                }
+
+                _engines[engineKey] = (msgBoots, msgTime, nowSeconds);
+                _insertionOrder.Enqueue(engineKey);
+                return true;
+            }
         }
     }
 
     private static bool TryReadVarBindList(
         AsnReader pdu,
         int depth,
-        out List<(string Oid, string Value)> varBinds,
+        out List<SnmpVarBind> varBinds,
         out string? error)
     {
-        varBinds = new List<(string Oid, string Value)>();
+        varBinds = new List<SnmpVarBind>();
         if (depth > MaxBerDepth)
         {
             error = "BER nesting depth exceeds MaxBerDepth.";
@@ -747,13 +972,20 @@ public static class SnmpTrapParser
                 return false;
             }
 
+            if (!vb.HasData)
+            {
+                error = "Missing VarBind value.";
+                return false;
+            }
+
+            var valueTag = vb.PeekTag();
             if (!TryReadBerValue(vb, depth + 2, out string value, out error))
             {
                 return false;
             }
 
             vb.ThrowIfNotEmpty();
-            varBinds.Add((oid, value));
+            varBinds.Add(new SnmpVarBind(oid, valueTag, value));
         }
 
         error = null;
@@ -783,25 +1015,32 @@ public static class SnmpTrapParser
         var tag = reader.PeekTag();
         if (tag == Asn1Tag.Integer)
         {
+            if (reader.PeekContentBytes().Length > MaxValueBytes)
+            {
+                value = string.Empty;
+                error = "VarBind INTEGER exceeds MaxValueBytes.";
+                return false;
+            }
+
             if (reader.TryReadInt64(out long intVal))
             {
-                value = intVal.ToString();
+                value = intVal.ToString(CultureInfo.InvariantCulture);
             }
             else
             {
                 var bigInt = reader.ReadInteger();
-                value = bigInt.ToString();
+                value = bigInt.ToString(CultureInfo.InvariantCulture);
             }
             error = null;
             return true;
         }
 
-        if (tag == Asn1Tag.PrimitiveOctetString || tag == new Asn1Tag(UniversalTagNumber.OctetString, isConstructed: true))
+        if (tag == Asn1Tag.PrimitiveOctetString || tag == ConstructedOctetStringTag)
         {
-            if (!TryReadBoundedOctetString(reader, out ReadOnlyMemory<byte> octets))
+            if (!TryReadBoundedOctetString(reader, depth, out ReadOnlyMemory<byte> octets))
             {
                 value = string.Empty;
-                error = "VarBind OCTET STRING exceeds MaxValueBytes.";
+                error = "VarBind OCTET STRING exceeds MaxValueBytes or MaxBerDepth.";
                 return false;
             }
 
@@ -856,7 +1095,7 @@ public static class SnmpTrapParser
                 return false;
             }
 
-            value = u32.ToString();
+            value = u32.ToString(CultureInfo.InvariantCulture);
             error = null;
             return true;
         }
@@ -870,7 +1109,7 @@ public static class SnmpTrapParser
                 return false;
             }
 
-            value = u64.ToString();
+            value = u64.ToString(CultureInfo.InvariantCulture);
             error = null;
             return true;
         }
@@ -916,6 +1155,13 @@ public static class SnmpTrapParser
 
         if (tag.IsConstructed)
         {
+            if (tag.TagClass == TagClass.Universal && tag != Asn1Tag.Sequence)
+            {
+                value = string.Empty;
+                error = $"Unsupported constructed ASN.1 tag {tag}.";
+                return false;
+            }
+
             var nested = reader.ReadSequence(tag);
             var parts = new List<string>();
             while (nested.HasData)
@@ -946,21 +1192,83 @@ public static class SnmpTrapParser
         return true;
     }
 
-    private static bool TryReadBoundedOctetString(AsnReader reader, out ReadOnlyMemory<byte> value)
+    private static bool TryReadBoundedOctetString(AsnReader reader, int depth, out ReadOnlyMemory<byte> value)
     {
-        if (reader.TryReadPrimitiveOctetString(out value))
+        if (!TryReadOctetStringWithMaxDepth(reader, depth, out value))
         {
-            return value.Length <= MaxValueBytes;
+            return false;
         }
 
-        byte[] bytes = reader.ReadOctetString();
-        if (bytes.Length > MaxValueBytes)
+        if (value.Length > MaxValueBytes)
         {
             value = default;
             return false;
         }
 
-        value = bytes;
+        return true;
+    }
+
+    private static bool TryReadOctetStringWithMaxDepth(AsnReader reader, int depth, out ReadOnlyMemory<byte> value)
+    {
+        if (reader.TryReadPrimitiveOctetString(out value))
+        {
+            return true;
+        }
+
+        if (!ValidateConstructedOctetStringDepth(reader.PeekEncodedValue(), depth))
+        {
+            value = default;
+            return false;
+        }
+
+        value = reader.ReadOctetString();
+        return true;
+    }
+
+    private static bool ValidateConstructedOctetStringDepth(ReadOnlyMemory<byte> encodedValue, int depth)
+    {
+        if (depth > MaxBerDepth)
+        {
+            return false;
+        }
+
+        Asn1Tag tag = AsnDecoder.ReadEncodedValue(
+            encodedValue.Span,
+            AsnEncodingRules.BER,
+            out int contentOffset,
+            out int contentLength,
+            out _);
+
+        if (tag != ConstructedOctetStringTag)
+        {
+            return false;
+        }
+
+        var inner = new AsnReader(encodedValue.Slice(contentOffset, contentLength), AsnEncodingRules.BER);
+        while (inner.HasData)
+        {
+            var childTag = inner.PeekTag();
+            if (childTag == Asn1Tag.PrimitiveOctetString)
+            {
+                if (depth + 1 > MaxBerDepth)
+                {
+                    return false;
+                }
+                inner.ReadEncodedValue();
+            }
+            else if (childTag == ConstructedOctetStringTag)
+            {
+                if (!ValidateConstructedOctetStringDepth(inner.ReadEncodedValue(), depth + 1))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
         return true;
     }
 
@@ -1003,25 +1311,25 @@ public static class SnmpTrapParser
 
     private static void AppendVarBindAttributes(
         Dictionary<string, string> attributes,
-        IReadOnlyList<(string Oid, string Value)> varBinds)
+        IReadOnlyList<SnmpVarBind> varBinds)
     {
         for (int i = 0; i < varBinds.Count; i++)
         {
-            var (oid, val) = varBinds[i];
-            if (oid is SnmpTrapOid or SysUpTimeOid)
+            var vb = varBinds[i];
+            if (vb.Oid is SnmpTrapOid or SysUpTimeOid)
             {
                 continue;
             }
 
-            string key = $"vb_{oid}";
+            string key = $"vb_{vb.Oid}";
             if (key.Length > TumLogAttributes.MaxKeyLength)
             {
                 key = $"vb_{i}";
             }
 
-            if (!string.IsNullOrEmpty(val))
+            if (!string.IsNullOrEmpty(vb.Value))
             {
-                attributes.TryAdd(key, val);
+                attributes.TryAdd(key, vb.Value);
             }
         }
     }
@@ -1031,7 +1339,7 @@ public static class SnmpTrapParser
         string pduType,
         string trapOid,
         string? agentAddr,
-        IReadOnlyList<(string Oid, string Value)> varBinds)
+        IReadOnlyList<SnmpVarBind> varBinds)
     {
         var sb = new StringBuilder(128);
         sb.Append(version).Append(' ').Append(pduType).Append(" oid=").Append(trapOid);
@@ -1041,9 +1349,9 @@ public static class SnmpTrapParser
         }
 
         int shown = 0;
-        foreach (var (oid, val) in varBinds)
+        foreach (var vb in varBinds)
         {
-            if (oid is SnmpTrapOid or SysUpTimeOid)
+            if (vb.Oid is SnmpTrapOid or SysUpTimeOid)
             {
                 continue;
             }
@@ -1054,7 +1362,7 @@ public static class SnmpTrapParser
                 break;
             }
 
-            sb.Append(' ').Append(oid).Append('=').Append(val);
+            sb.Append(' ').Append(vb.Oid).Append('=').Append(vb.Value);
             shown++;
         }
 

@@ -91,8 +91,7 @@ public sealed class SnmpTrapParserTests
         byte[] packet = BuildV2cPacket(
             community,
             isInform,
-            ("1.3.6.1.2.1.1.3.0", null, "999"),
-            ("1.3.6.1.6.3.1.1.4.1.0", "1.3.6.1.4.1.8072.2.3.0.1", null),
+            "1.3.6.1.4.1.8072.2.3.0.1",
             ("1.3.6.1.4.1.8072.2.3.2.1", null, "link-flapped"));
 
         var opts = new SnmpTrapListenerOptions { AllowedCommunities = { community } };
@@ -109,7 +108,7 @@ public sealed class SnmpTrapParserTests
     [Fact]
     public void Parse_Community_Fails_Closed_By_Default_And_On_Mismatch()
     {
-        byte[] packet = BuildV2cPacket("public", isInform: false);
+        byte[] packet = BuildV2cPacket("public", isInform: false, "1.3.6.1.6.3.1.1.5.1");
 
         var defaultOpts = new SnmpTrapListenerOptions();
         Assert.False(SnmpTrapParser.TryParse(packet, Peer, 161, defaultOpts).Success);
@@ -230,7 +229,7 @@ public sealed class SnmpTrapParserTests
         Assert.False(SnmpTrapParser.TryParse(ReadOnlyMemory<byte>.Empty, Peer, 162, opts).Success);
         Assert.False(SnmpTrapParser.TryParse(new byte[] { 0x30, 0x80 }, Peer, 162, opts).Success);
 
-        byte[] valid = BuildV2cPacket("public", isInform: false);
+        byte[] valid = BuildV2cPacket("public", isInform: false, "1.3.6.1.6.3.1.1.5.1");
         Assert.False(SnmpTrapParser.TryParse(valid.AsMemory(0, valid.Length - 3), Peer, 162, opts).Success);
         Assert.False(SnmpTrapParser.TryParse(new byte[513], Peer, 162, opts).Success);
     }
@@ -244,19 +243,154 @@ public sealed class SnmpTrapParserTests
         var tooManyVarBinds = Enumerable.Range(0, SnmpTrapParser.MaxVarBinds + 1)
             .Select(i => ("1.3.6.1.4.1.1." + i, (string?)null, (string?)"v"))
             .ToArray();
-        byte[] vbPacket = BuildV2cPacket("public", false, tooManyVarBinds);
+        byte[] vbPacket = BuildV2cPacket("public", false, "1.3.6.1.6.3.1.1.5.1", tooManyVarBinds);
         Assert.False(SnmpTrapParser.TryParse(vbPacket, Peer, 162, opts).Success);
 
         // 2. ValueBytes > 2048
-        byte[] bigValPacket = BuildV2cPacket("public", false, ("1.3.6.1.4.1.1.1", null, new string('A', SnmpTrapParser.MaxValueBytes + 1)));
+        byte[] bigValPacket = BuildV2cPacket("public", false, "1.3.6.1.6.3.1.1.5.1", ("1.3.6.1.4.1.1.1", null, new string('A', SnmpTrapParser.MaxValueBytes + 1)));
         Assert.False(SnmpTrapParser.TryParse(bigValPacket, Peer, 162, opts).Success);
 
         // 3. OID arcs > 128
         string deepOid = "1.3." + string.Join('.', Enumerable.Repeat("1", SnmpTrapParser.MaxOidArcs));
-        byte[] deepOidPacket = BuildV2cPacket("public", false, (deepOid, null, "x"));
+        byte[] deepOidPacket = BuildV2cPacket("public", false, "1.3.6.1.6.3.1.1.5.1", (deepOid, null, "x"));
         Assert.False(SnmpTrapParser.TryParse(deepOidPacket, Peer, 162, opts).Success);
 
         // 4. BER depth > 16 inside varbind value
+        byte[] deepBerPacket = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.1");
+            var scopes = new Stack<AsnWriter.Scope>();
+            for (int d = 0; d < 16; d++)
+            {
+                scopes.Push(w.PushSequence());
+            }
+            w.WriteInteger(42);
+            while (scopes.Count > 0)
+            {
+                scopes.Pop().Dispose();
+            }
+        });
+        Assert.False(SnmpTrapParser.TryParse(deepBerPacket, Peer, 162, opts).Success);
+    }
+
+    [Theory]
+    [InlineData(SnmpV3AuthProtocol.HmacSha256, 24, true)]
+    [InlineData(SnmpV3AuthProtocol.HmacSha256, 16, false)]
+    [InlineData(SnmpV3AuthProtocol.HmacSha1, 12, true)]
+    [InlineData(SnmpV3AuthProtocol.HmacSha1, 16, false)]
+    public void Parse_SnmpV3_Verifies_Rfc7860_And_Rfc3414_Mac_Lengths_Independently(
+        SnmpV3AuthProtocol protocol,
+        int macLength,
+        bool expectedSuccess)
+    {
+        var user = new SnmpV3UserOptions
+        {
+            Username = "rfc-wire-user",
+            SecurityLevel = SnmpV3SecurityLevel.AuthNoPriv,
+            AuthProtocol = protocol,
+            AuthPassphrase = "independent-wire-passphrase"
+        };
+        var opts = new SnmpTrapListenerOptions { V3Users = { user } };
+
+        byte[] packet = BuildV3Packet(
+            user,
+            authFlag: true,
+            privFlag: false,
+            engineId: [0x80, 0x00, 0x1F, 0x88, 0x04, 0x55],
+            engineBoots: 2,
+            engineTime: 1000,
+            trapOid: "1.3.6.1.6.3.1.1.5.3",
+            macLengthOverride: macLength,
+            useIndependentKeyGen: true);
+
+        var result = SnmpTrapParser.TryParse(packet, Peer, 162, opts);
+        Assert.Equal(expectedSuccess, result.Success);
+    }
+
+    [Fact]
+    public void Parse_SnmpV3_Enforces_Usm_Timeliness_After_Hmac_And_Caches_Key_Expansion()
+    {
+        var user = new SnmpV3UserOptions
+        {
+            Username = "timeliness-user",
+            SecurityLevel = SnmpV3SecurityLevel.AuthNoPriv,
+            AuthProtocol = SnmpV3AuthProtocol.HmacSha256,
+            AuthPassphrase = "timeliness-passphrase-123"
+        };
+        var opts = new SnmpTrapListenerOptions { V3Users = { user } };
+        byte[] engineId = [0x80, 0x00, 0x00, 0x09, 0x01, 0x02];
+
+        // 1. Initial authenticated packet establishes engineBoots=5, engineTime=1000.
+        byte[] p1 = BuildV3Packet(user, true, false, engineId, 5, 1000, "1.3.6.1.6.3.1.1.5.1");
+        Assert.True(SnmpTrapParser.TryParse(p1, Peer, 162, opts).Success);
+
+        // 2. Tampered packet with future boots must fail HMAC and NOT advance timeliness state.
+        byte[] tampered = BuildV3Packet(user, true, false, engineId, 99, 5000, "1.3.6.1.6.3.1.1.5.1");
+        tampered[^1] ^= 0xFF;
+        Assert.False(SnmpTrapParser.TryParse(tampered, Peer, 162, opts).Success);
+
+        // 3. Valid packet at boots=5, time=1005 still succeeds (cached Ku reused, state uncorrupted by tampered packet).
+        byte[] p2 = BuildV3Packet(user, true, false, engineId, 5, 1005, "1.3.6.1.6.3.1.1.5.1");
+        Assert.True(SnmpTrapParser.TryParse(p2, Peer, 162, opts).Success);
+
+        // 4. Stale engineTime (> 150s behind) and lower engineBoots must be rejected.
+        byte[] staleTime = BuildV3Packet(user, true, false, engineId, 5, 800, "1.3.6.1.6.3.1.1.5.1");
+        Assert.False(SnmpTrapParser.TryParse(staleTime, Peer, 162, opts).Success);
+
+        byte[] lowerBoots = BuildV3Packet(user, true, false, engineId, 4, 1005, "1.3.6.1.6.3.1.1.5.1");
+        Assert.False(SnmpTrapParser.TryParse(lowerBoots, Peer, 162, opts).Success);
+
+        // 5. Latched engineBoots == int.MaxValue must be rejected.
+        byte[] maxBoots = BuildV3Packet(user, true, false, engineId, int.MaxValue, 1005, "1.3.6.1.6.3.1.1.5.1");
+        Assert.False(SnmpTrapParser.TryParse(maxBoots, Peer, 162, opts).Success);
+    }
+
+    public static IEnumerable<object[]> InvalidNotificationVarBindCases()
+    {
+        yield return new object[] { "EmptyVarBinds", Array.Empty<(string, Asn1Tag, Action<AsnWriter>)>() };
+        yield return new object[]
+        {
+            "WrongFirstOid",
+            new (string, Asn1Tag, Action<AsnWriter>)[]
+            {
+                ("1.3.6.1.4.1.1.1", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(1, new Asn1Tag(TagClass.Application, 3))),
+                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+            }
+        };
+        yield return new object[]
+        {
+            "SysUpTimeNotTimeTicks",
+            new (string, Asn1Tag, Action<AsnWriter>)[]
+            {
+                ("1.3.6.1.2.1.1.3.0", Asn1Tag.Integer, w => w.WriteInteger(100)),
+                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+            }
+        };
+        yield return new object[]
+        {
+            "MissingTrapOid",
+            new (string, Asn1Tag, Action<AsnWriter>)[]
+            {
+                ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3)))
+            }
+        };
+        yield return new object[]
+        {
+            "TrapOidAsOctetString",
+            new (string, Asn1Tag, Action<AsnWriter>)[]
+            {
+                ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3))),
+                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.PrimitiveOctetString, w => w.WriteOctetString(Encoding.UTF8.GetBytes("1.3.6.1.6.3.1.1.5.1")))
+            }
+        };
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidNotificationVarBindCases))]
+    public void Parse_Rejects_Invalid_Notification_VarBind_Order_Or_Types(
+        string _,
+        (string Oid, Asn1Tag Tag, Action<AsnWriter> WriteVal)[] varBinds)
+    {
         var writer = new AsnWriter(AsnEncodingRules.BER);
         using (writer.PushSequence())
         {
@@ -264,29 +398,72 @@ public sealed class SnmpTrapParserTests
             writer.WriteOctetString(Encoding.UTF8.GetBytes("public"));
             using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 7, true)))
             {
-                writer.WriteInteger(1);
+                writer.WriteInteger(1001);
                 writer.WriteInteger(0);
                 writer.WriteInteger(0);
                 using (writer.PushSequence())
                 {
-                    using (writer.PushSequence())
+                    foreach (var (oid, _, writeVal) in varBinds)
                     {
-                        writer.WriteObjectIdentifier("1.3.6.1.4.1.1");
-                        var scopes = new Stack<AsnWriter.Scope>();
-                        for (int d = 0; d < 16; d++)
+                        using (writer.PushSequence())
                         {
-                            scopes.Push(writer.PushSequence());
-                        }
-                        writer.WriteInteger(42);
-                        while (scopes.Count > 0)
-                        {
-                            scopes.Pop().Dispose();
+                            writer.WriteObjectIdentifier(oid);
+                            writeVal(writer);
                         }
                     }
                 }
             }
         }
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
         Assert.False(SnmpTrapParser.TryParse(writer.Encode(), Peer, 162, opts).Success);
+    }
+
+    [Fact]
+    public void Parse_Rejects_Unsupported_Constructed_Universal_Tag_Without_Throwing()
+    {
+        byte[] packet = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.1.1");
+            using (w.PushSetOf())
+            {
+                w.WriteInteger(1);
+            }
+        });
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
+        var result = SnmpTrapParser.TryParse(packet, Peer, 162, opts);
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public void Parse_Rejects_Oversized_Integer_Before_Formatting()
+    {
+        byte[] bigIntBytes = new byte[SnmpTrapParser.MaxValueBytes + 1];
+        bigIntBytes[0] = 0x01; // positive BigInteger
+
+        byte[] packet = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.1.1");
+            w.WriteInteger(new System.Numerics.BigInteger(bigIntBytes, isUnsigned: true, isBigEndian: true));
+        });
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true, MaxDatagramBytes = 65_507 };
+        Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
+    }
+
+    [Fact]
+    public void Parse_Rejects_Deeply_Nested_Constructed_OctetString()
+    {
+        byte[] nestedOctetString = BuildNestedConstructedOctetString(depth: SnmpTrapParser.MaxBerDepth + 2);
+        byte[] packet = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.1.1");
+            w.WriteEncodedValue(nestedOctetString);
+        });
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
+        Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
     }
 
     private static byte[] BuildV1Trap(
@@ -337,7 +514,8 @@ public sealed class SnmpTrapParserTests
     private static byte[] BuildV2cPacket(
         string community,
         bool isInform,
-        params (string Oid, string? OidVal, string? StrVal)[] varBinds)
+        string trapOid,
+        params (string Oid, string? OidVal, string? StrVal)[] extraVarBinds)
     {
         var writer = new AsnWriter(AsnEncodingRules.BER);
         using (writer.PushSequence())
@@ -351,7 +529,8 @@ public sealed class SnmpTrapParserTests
                 writer.WriteInteger(0);
                 using (writer.PushSequence())
                 {
-                    foreach (var (oid, oidVal, strVal) in varBinds)
+                    WriteRequiredNotificationVarBinds(writer, trapOid);
+                    foreach (var (oid, oidVal, strVal) in extraVarBinds)
                     {
                         using (writer.PushSequence())
                         {
@@ -373,6 +552,85 @@ public sealed class SnmpTrapParserTests
         return writer.Encode();
     }
 
+    private static byte[] BuildV2cWithCustomVarBind(Action<AsnWriter> writeVarBind)
+    {
+        var writer = new AsnWriter(AsnEncodingRules.BER);
+        using (writer.PushSequence())
+        {
+            writer.WriteInteger(1);
+            writer.WriteOctetString(Encoding.UTF8.GetBytes("public"));
+            using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 7, true)))
+            {
+                writer.WriteInteger(1001);
+                writer.WriteInteger(0);
+                writer.WriteInteger(0);
+                using (writer.PushSequence())
+                {
+                    WriteRequiredNotificationVarBinds(writer, "1.3.6.1.6.3.1.1.5.1");
+                    using (writer.PushSequence())
+                    {
+                        writeVarBind(writer);
+                    }
+                }
+            }
+        }
+
+        return writer.Encode();
+    }
+
+    private static void WriteRequiredNotificationVarBinds(AsnWriter writer, string trapOid)
+    {
+        using (writer.PushSequence())
+        {
+            writer.WriteObjectIdentifier("1.3.6.1.2.1.1.3.0");
+            writer.WriteInteger(999, new Asn1Tag(TagClass.Application, 3));
+        }
+
+        using (writer.PushSequence())
+        {
+            writer.WriteObjectIdentifier("1.3.6.1.6.3.1.1.4.1.0");
+            writer.WriteObjectIdentifier(trapOid);
+        }
+    }
+
+    private static byte[] BuildNestedConstructedOctetString(int depth)
+    {
+        byte[] inner = [0x04, 0x01, 0x41];
+        for (int i = 0; i < depth; i++)
+        {
+            byte[] wrapped = new byte[2 + inner.Length];
+            wrapped[0] = 0x24; // Constructed OCTET STRING
+            wrapped[1] = (byte)inner.Length;
+            inner.CopyTo(wrapped, 2);
+            inner = wrapped;
+        }
+
+        return inner;
+    }
+
+    private static byte[] LocalizeKeyIndependent(string passphrase, byte[] engineId, HashAlgorithmName alg)
+    {
+        byte[] passBytes = Encoding.UTF8.GetBytes(passphrase);
+        byte[] expanded = new byte[1_048_576];
+        for (int i = 0; i < expanded.Length; i++)
+        {
+            expanded[i] = passBytes[i % passBytes.Length];
+        }
+
+        byte[] ku = alg == HashAlgorithmName.SHA256
+            ? SHA256.HashData(expanded)
+            : SHA1.HashData(expanded);
+
+        byte[] combined = new byte[ku.Length + engineId.Length + ku.Length];
+        ku.CopyTo(combined, 0);
+        engineId.CopyTo(combined, ku.Length);
+        ku.CopyTo(combined, ku.Length + engineId.Length);
+
+        return alg == HashAlgorithmName.SHA256
+            ? SHA256.HashData(combined)
+            : SHA1.HashData(combined);
+    }
+
     private static byte[] BuildV3Packet(
         SnmpV3UserOptions user,
         bool authFlag,
@@ -380,7 +638,9 @@ public sealed class SnmpTrapParserTests
         byte[] engineId,
         int engineBoots,
         int engineTime,
-        string trapOid)
+        string trapOid,
+        int? macLengthOverride = null,
+        bool useIndependentKeyGen = false)
     {
         byte[] scopedPduBytes;
         {
@@ -396,11 +656,7 @@ public sealed class SnmpTrapParserTests
                     spWriter.WriteInteger(0);
                     using (spWriter.PushSequence())
                     {
-                        using (spWriter.PushSequence())
-                        {
-                            spWriter.WriteObjectIdentifier("1.3.6.1.6.3.1.1.4.1.0");
-                            spWriter.WriteObjectIdentifier(trapOid);
-                        }
+                        WriteRequiredNotificationVarBinds(spWriter, trapOid);
                     }
                 }
             }
@@ -412,7 +668,9 @@ public sealed class SnmpTrapParserTests
         if (privFlag)
         {
             var hashAlg = user.AuthProtocol == SnmpV3AuthProtocol.HmacSha256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA1;
-            byte[] privKey = SnmpTrapParser.LocalizeKey(user.PrivPassphrase, engineId, hashAlg);
+            byte[] privKey = useIndependentKeyGen
+                ? LocalizeKeyIndependent(user.PrivPassphrase, engineId, hashAlg)
+                : SnmpTrapParser.LocalizeKey(user.PrivPassphrase, engineId, hashAlg);
             Span<byte> iv = stackalloc byte[16];
             BinaryPrimitives.WriteInt32BigEndian(iv[..4], engineBoots);
             BinaryPrimitives.WriteInt32BigEndian(iv.Slice(4, 4), engineTime);
@@ -440,7 +698,7 @@ public sealed class SnmpTrapParserTests
         }
 
         int macLen = authFlag
-            ? (user.AuthProtocol == SnmpV3AuthProtocol.HmacSha256 ? 16 : 12)
+            ? (macLengthOverride ?? (user.AuthProtocol == SnmpV3AuthProtocol.HmacSha256 ? 24 : 12))
             : 0;
         byte[] authPlaceholder = new byte[macLen];
 
@@ -490,7 +748,9 @@ public sealed class SnmpTrapParserTests
         }
 
         var alg = user.AuthProtocol == SnmpV3AuthProtocol.HmacSha256 ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA1;
-        byte[] authKey = SnmpTrapParser.LocalizeKey(user.AuthPassphrase, engineId, alg);
+        byte[] authKey = useIndependentKeyGen
+            ? LocalizeKeyIndependent(user.AuthPassphrase, engineId, alg)
+            : SnmpTrapParser.LocalizeKey(user.AuthPassphrase, engineId, alg);
         byte[] fullMac = alg == HashAlgorithmName.SHA256
             ? HMACSHA256.HashData(authKey, packet)
             : HMACSHA1.HashData(authKey, packet);

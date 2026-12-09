@@ -6,10 +6,12 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
@@ -39,6 +41,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
     private readonly IReadOnlyList<(IPNetwork Range, string TenantId)> _tenantSources;
 
     private UdpClient? _udp;
+    private Task? _consumerTask;
     private long _droppedMessages;
     private long _ingestedMessages;
     private long _rejectedMessages;
@@ -46,10 +49,16 @@ public sealed class SnmpTrapListenerService : BackgroundService
     private long _unprocessedSealedMessages;
     private long _abortedOnShutdown;
 
+    /// <summary>
+    /// Initializes a new <see cref="SnmpTrapListenerService"/>.
+    /// Non-default <see cref="SnmpTrapListenerOptions.TenantSources"/> mappings require
+    /// <c>Siem:Tenancy:Enabled=true</c> when <paramref name="configuration"/> is supplied.
+    /// </summary>
     public SnmpTrapListenerService(
         IOptions<SnmpTrapListenerOptions> options,
         IServiceScopeFactory scopeFactory,
-        ILogger<SnmpTrapListenerService> logger)
+        ILogger<SnmpTrapListenerService> logger,
+        IConfiguration? configuration = null)
     {
         _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -62,6 +71,14 @@ public sealed class SnmpTrapListenerService : BackgroundService
         });
         _byteBudget = new QueueByteBudget(Math.Max(1, _options.MaxQueueBytes));
         _tenantSources = ParseTenantSources(_options.TenantSources);
+
+        if (configuration != null &&
+            !(bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyEnabled) && tenancyEnabled) &&
+            _tenantSources.Any(s => !string.Equals(s.TenantId, TenantIds.Default, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException(
+                "Siem:SnmpTrap:TenantSources contains non-default tenant mappings, which require Siem:Tenancy:Enabled=true.");
+        }
     }
 
     public IPEndPoint? UdpEndpoint { get; private set; }
@@ -155,51 +172,102 @@ public sealed class SnmpTrapListenerService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var consumer = ConsumeAsync(_drainCts.Token);
+        _consumerTask = consumer;
+        var receiver = ReceiveUdpAsync(receiveCts.Token);
         try
         {
-            await ReceiveUdpAsync(stoppingToken).ConfigureAwait(false);
+            var first = await Task.WhenAny(receiver, consumer).ConfigureAwait(false);
+            if (first == consumer)
+            {
+                receiveCts.Cancel();
+                await receiver.ConfigureAwait(false);
+                await consumer.ConfigureAwait(false);
+                return;
+            }
+
+            await receiver.ConfigureAwait(false);
         }
         finally
         {
-            _drainCts.CancelAfter(ShutdownDrainTimeout);
+            receiveCts.Cancel();
             _queue.Writer.TryComplete();
-            try
+            if (!consumer.IsCompleted)
             {
-                await consumer.ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                long left = 0;
-                long abortedBytes = 0;
-                while (_queue.Reader.TryRead(out var dropped))
+                // Signaling _drainCts stops new batches/tenant runs from starting at ShutdownDrainTimeout,
+                // but does not guarantee immediate completion because an active WORM Flush(true) cannot be
+                // interrupted mid-write. If the active write outlasts the deadline, we abort unstarted queued
+                // datagrams and let the committing batch finish without disposing _drainCts underneath it.
+                _drainCts.CancelAfter(ShutdownDrainTimeout);
+                try
                 {
-                    left++;
-                    abortedBytes += dropped.EstimatedBytes;
+                    await consumer.WaitAsync(ShutdownDrainTimeout).ConfigureAwait(false);
                 }
-
-                if (abortedBytes > 0)
+                catch (OperationCanceledException)
                 {
-                    _byteBudget.Release(abortedBytes);
+                    long aborted = DrainUnstartedQueueOnShutdown();
+                    _logger.LogWarning("SNMP Trap shutdown drain exceeded {Timeout}s; {Aborted} accepted datagrams were not ingested.",
+                        ShutdownDrainTimeout.TotalSeconds, aborted);
                 }
-
-                long aborted = Interlocked.Add(ref _abortedOnShutdown, left);
-                _logger.LogWarning("SNMP Trap shutdown drain exceeded {Timeout}s; {Aborted} accepted datagrams were not ingested.",
-                    ShutdownDrainTimeout.TotalSeconds, aborted);
+                catch (TimeoutException)
+                {
+                    _drainCts.Cancel();
+                    long aborted = DrainUnstartedQueueOnShutdown();
+                    _logger.LogWarning(
+                        "SNMP Trap shutdown drain exceeded {Timeout}s while an active WORM batch is still committing; {Aborted} queued datagrams were aborted and the active write will finish without interruption.",
+                        ShutdownDrainTimeout.TotalSeconds, aborted);
+                }
             }
         }
+    }
+
+    private long DrainUnstartedQueueOnShutdown()
+    {
+        long left = 0;
+        long abortedBytes = 0;
+        while (_queue.Reader.TryRead(out var dropped))
+        {
+            left++;
+            abortedBytes += dropped.EstimatedBytes;
+        }
+
+        if (abortedBytes > 0)
+        {
+            _byteBudget.Release(abortedBytes);
+        }
+
+        return Interlocked.Add(ref _abortedOnShutdown, left);
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
-        _udp?.Dispose();
+        Interlocked.Exchange(ref _udp, null)?.Dispose();
     }
 
     public override void Dispose()
     {
-        _drainCts.Dispose();
-        _udp?.Dispose();
+        var consumer = _consumerTask;
+        if (consumer is { IsCompleted: false })
+        {
+            _ = consumer.ContinueWith(
+                static (t, state) =>
+                {
+                    _ = t.Exception;
+                    ((CancellationTokenSource)state!).Dispose();
+                },
+                _drainCts,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+        else
+        {
+            _drainCts.Dispose();
+        }
+
+        Interlocked.Exchange(ref _udp, null)?.Dispose();
         base.Dispose();
     }
 
@@ -395,54 +463,62 @@ public sealed class SnmpTrapListenerService : BackgroundService
                 var entries = new List<TumLogEntry>(batch.Count);
                 var peers = new List<IPAddress>(batch.Count);
 
+                var parsed = new SnmpParseResult[batch.Count];
                 if (batch.Count >= ParallelDecodeThreshold && DecodeParallelism > 1)
                 {
-                    var results = new SnmpParseResult[batch.Count];
-                    Parallel.For(0, batch.Count, new ParallelOptions { MaxDegreeOfParallelism = DecodeParallelism }, i =>
+                    Parallel.For(0, batch.Count, new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = DecodeParallelism,
+                        CancellationToken = drainToken
+                    }, i =>
                     {
                         var item = batch[i];
-                        results[i] = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
+                        parsed[i] = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
                     });
-
-                    for (int i = 0; i < batch.Count; i++)
-                    {
-                        if (results[i].Success && results[i].Entry is { } entry)
-                        {
-                            entries.Add(entry);
-                            peers.Add(batch[i].Peer);
-                        }
-                        else
-                        {
-                            pending--;
-                            RecordRejection(batch[i].Peer, results[i].RejectionReason);
-                        }
-                    }
                 }
                 else
                 {
-                    foreach (var item in batch)
+                    for (int i = 0; i < batch.Count; i++)
                     {
-                        var result = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
-                        if (result.Success && result.Entry is { } entry)
-                        {
-                            entries.Add(entry);
-                            peers.Add(item.Peer);
-                        }
-                        else
-                        {
-                            pending--;
-                            RecordRejection(item.Peer, result.RejectionReason);
-                        }
+                        drainToken.ThrowIfCancellationRequested();
+                        var item = batch[i];
+                        parsed[i] = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
+                    }
+                }
+
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    if (parsed[i].Success && parsed[i].Entry is { } entry)
+                    {
+                        entries.Add(entry);
+                        peers.Add(batch[i].Peer);
+                    }
+                    else
+                    {
+                        pending--;
+                        RecordRejection(batch[i].Peer, parsed[i].RejectionReason);
                     }
                 }
 
                 foreach (var (tenant, indexes) in TenantRuns(entries.Count, i => TenantFor(peers[i])))
                 {
                     drainToken.ThrowIfCancellationRequested();
-                    pending -= indexes.Count;
 
                     using var tenantScope = TenantScope.Use(tenant);
-                    var results = await pipeline.IngestBatchAsync(indexes.Select(i => entries[i]).ToList(), drainToken).ConfigureAwait(false);
+                    IReadOnlyList<IngestBatchResult> results;
+                    try
+                    {
+                        results = await pipeline.IngestBatchAsync(indexes.Select(i => entries[i]).ToList(), drainToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        pending -= indexes.Count;
+                        Interlocked.Add(ref _failedSeals, indexes.Count);
+                        _logger.LogError(ex, "Failed to ingest SNMP trap batch of {Count} event(s) for tenant {Tenant}.", indexes.Count, tenant);
+                        continue;
+                    }
+
+                    pending -= indexes.Count;
                     for (int r = 0; r < results.Count; r++)
                     {
                         if (results[r].Error is not { } error)
@@ -461,6 +537,10 @@ public sealed class SnmpTrapListenerService : BackgroundService
                             {
                                 Interlocked.Increment(ref _unprocessedSealedMessages);
                             }
+                        }
+                        else if (error is OperationCanceledException && drainToken.IsCancellationRequested)
+                        {
+                            Interlocked.Increment(ref _abortedOnShutdown);
                         }
                         else
                         {
@@ -567,7 +647,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
         {
             lock (_gate)
             {
-                if (_used > 0 && _used + bytes > _limit)
+                if (bytes > _limit - _used)
                 {
                     return false;
                 }
