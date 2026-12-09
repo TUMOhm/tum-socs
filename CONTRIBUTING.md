@@ -90,3 +90,16 @@ For environment variables, Docker Compose / ClickHouse / PostgreSQL setup, see [
 - **No Unapproved Security Bypasses:** Changes affecting auth, RBAC, cryptography, WORM ledger, or CI permissions must follow human approval requirements in [AI_APPROVAL_POLICY.md](docs/ai/AI_APPROVAL_POLICY.md).
 - **Zero-Mock Rule:** Never add fake telemetry generators or test stubs inside production projects (`Tum.Log`, `Tum.Siem.*`, `Tum.Siem.Agent`). All test doubles belong under `tests/`.
 - **Licensing Boundary:** Core SIEM components (`Tum.Siem.*`, `Tum.Siem.Agent`, `Tum.Siem.Web`, `rules/`, `tests/`) are licensed under **[GNU AGPLv3](LICENSE)**, while the standalone `Tum.Log` SDK (`Tum.Log/`) is licensed under **[Apache License 2.0](Tum.Log/LICENSE)**. All new files must use the matching repository header and joint copyright attribution (`Pasit Boonpanase and Patchanon Wongtangton`).
+
+---
+
+## Contributor License Agreement (CLA)
+
+Before your Pull Request can be merged into `TUMOhm/tum-socs`, external contributors must sign our [Contributor License Agreement](CLA.md).
+
+- **Why:** `TUM-OpenSIEM` uses `AGPL-3.0-or-later` (and `Apache-2.0` for `Tum.Log`) alongside commercial licensing for enterprise deployments. The CLA grants the TUM-OpenSIEM Maintainers (and their successors and assigns) permission to distribute contributions under both models.
+- **How to sign:** Once you open a PR, the CLA check will prompt you to comment:
+  ```text
+  I have read the CLA Document and I hereby sign the CLA
+  ```
+- You only need to sign once per GitHub account.
