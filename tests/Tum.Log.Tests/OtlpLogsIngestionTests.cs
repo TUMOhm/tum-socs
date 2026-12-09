@@ -460,4 +460,48 @@ public sealed class OtlpLogsIngestionTests : IAsyncLifetime
             => Task.FromResult(new Tum.Siem.Application.Contracts.Ingestion.OtlpIngestResult(
                 Tum.Siem.Application.Contracts.Ingestion.OtlpIngestOutcome.PartialSuccess, 2, 1, 1, "one failed"));
     }
+
+    [Fact]
+    public void ParseProtobuf_KvListBody_PreservesCaseDistinctKeys_NestedTypes_And_RejectsOversizedSerializedValue()
+    {
+        byte[] kvUpper = Concat(WriteStringField(1, "User"), WriteBytesField(2, WriteStringField(1, "Alice")));
+        byte[] kvLower = Concat(WriteStringField(1, "user"), WriteBytesField(2, WriteStringField(1, "bob")));
+        byte[] kvBool = Concat(WriteStringField(1, "ok"), WriteBytesField(2, WriteVarintField(2, 1)));
+        byte[] kvInt = Concat(WriteStringField(1, "code"), WriteBytesField(2, WriteVarintField(3, 200)));
+        byte[] kvDbl = Concat(WriteStringField(1, "score"), WriteBytesField(2, WriteFixed64Field(4, (ulong)BitConverter.DoubleToInt64Bits(1.5))));
+        byte[] kvBytes = Concat(WriteStringField(1, "bin"), WriteBytesField(2, WriteBytesField(7, [1, 2])));
+        byte[] nestedArr = WriteBytesField(5, Concat(WriteBytesField(1, WriteStringField(1, "x")), WriteBytesField(1, WriteVarintField(3, 9))));
+        byte[] kvArr = Concat(WriteStringField(1, "arr"), WriteBytesField(2, nestedArr));
+        byte[] innerKvList = WriteBytesField(6, WriteBytesField(1, Concat(WriteStringField(1, "inner"), WriteBytesField(2, WriteStringField(1, "v")))));
+        byte[] kvNested = Concat(WriteStringField(1, "obj"), WriteBytesField(2, innerKvList));
+
+        byte[] topKvList = Concat(
+            WriteBytesField(1, kvUpper),
+            WriteBytesField(1, kvLower),
+            WriteBytesField(1, kvBool),
+            WriteBytesField(1, kvInt),
+            WriteBytesField(1, kvDbl),
+            WriteBytesField(1, kvBytes),
+            WriteBytesField(1, kvArr),
+            WriteBytesField(1, kvNested));
+
+        byte[] rec = WriteBytesField(5, WriteBytesField(6, topKvList));
+        byte[] req = WriteBytesField(1, WriteBytesField(2, WriteBytesField(2, rec)));
+
+        var entries = OtlpLogsParser.ParseProtobuf(req, "10.1.1.1");
+        Assert.Single(entries);
+        string body = entries[0].PayloadSanitized!;
+        Assert.Contains("\"User\":\"Alice\"", body);
+        Assert.Contains("\"user\":\"bob\"", body);
+        Assert.Contains("\"ok\":true", body);
+        Assert.Contains("\"code\":200", body);
+        Assert.Contains("\"arr\":[\"x\",9]", body);
+        Assert.Contains("\"obj\":{\"inner\":\"v\"}", body);
+
+        // Exceeds MaxSerializedValueBytes (512 KB) via single >600 KB string inside kvlist
+        string big = new string('\\', 300_000);
+        byte[] bigKv = Concat(WriteStringField(1, "big"), WriteBytesField(2, WriteStringField(1, big)));
+        byte[] bigReq = WriteBytesField(1, WriteBytesField(2, WriteBytesField(2, WriteBytesField(5, WriteBytesField(6, WriteBytesField(1, bigKv))))));
+        Assert.Throws<ArgumentException>(() => OtlpLogsParser.ParseProtobuf(bigReq, null));
+    }
 }
