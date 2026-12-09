@@ -77,7 +77,7 @@ public sealed class AgentFleetService : IAgentFleetService
     private readonly TimeProvider _timeProvider;
     private readonly IControlPlaneStore? _controlPlaneStore;
     private readonly ITenantContext? _tenants;
-    private readonly Lazy<AgentReleaseManifest?> _releaseManifest;
+    private readonly Func<AgentReleaseManifest?> _releaseManifest;
     private readonly object _lock = new();
     private readonly List<PersistedAgentRecord> _agents = new();
     private readonly Dictionary<string, BootstrapScriptEntry> _bootstrapTokens = new(StringComparer.Ordinal);
@@ -92,8 +92,7 @@ public sealed class AgentFleetService : IAgentFleetService
         Func<AgentReleaseManifest?>? releaseManifest = null)
     {
         _tenants = tenants;
-        // Loaded on first redemption, once: a missing or invalid manifest leaves installers as they were.
-        _releaseManifest = new Lazy<AgentReleaseManifest?>(releaseManifest ?? (() => null), LazyThreadSafetyMode.ExecutionAndPublication);
+        _releaseManifest = releaseManifest ?? (static () => null);
         var opts = options?.Value ?? new SiemServerOptions();
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -574,7 +573,7 @@ public sealed class AgentFleetService : IAgentFleetService
         _logger.LogInformation("Redeemed single-use onboarding bootstrap script for agent '{AgentId}' (os: {Os}).",
             LogText.Sanitize(entry.AgentId), LogText.Sanitize(osPlatform));
 
-        AgentReleaseArtifact? artifact = _releaseManifest.Value?.ForOs(osPlatform);
+        AgentReleaseArtifact? artifact = _releaseManifest()?.ForOs(osPlatform);
         return string.Equals(osPlatform, "windows", StringComparison.OrdinalIgnoreCase)
             ? RenderWindowsInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact)
             : RenderLinuxInstallScript(effectiveServerUrl, entry.AgentId, agentToken, entry.AgentGroup, artifact);

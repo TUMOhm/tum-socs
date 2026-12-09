@@ -63,7 +63,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
     private readonly IEbpfFileTracingService? _ebpfTracing;
     private readonly ILogger<EndpointDepthService> _logger;
     private readonly TimeProvider _timeProvider;
-    private readonly Lazy<AgentReleaseManifest?> _releaseManifest;
+    private readonly Func<AgentReleaseManifest?> _releaseManifest;
     private readonly object _lock = new();
 
     private readonly Dictionary<string, AgentInventorySnapshotDto> _inventories = new(StringComparer.OrdinalIgnoreCase);
@@ -93,9 +93,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
         _ebpfTracing = ebpfTracing;
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _releaseManifest = new Lazy<AgentReleaseManifest?>(
-            releaseManifest ?? (() => null),
-            LazyThreadSafetyMode.ExecutionAndPublication);
+        _releaseManifest = releaseManifest ?? (static () => null);
 
         LoadAllStores();
         EnsureDefaultGroups();
@@ -657,7 +655,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
         if (string.IsNullOrWhiteSpace(safeGroup)) safeGroup = "default";
 
         // The release manifest only publishes linux-x64 and win-x64; macOS stays manual.
-        AgentReleaseManifest? manifest = os is "linux" or "windows" ? _releaseManifest.Value : null;
+        AgentReleaseManifest? manifest = os is "linux" or "windows" ? _releaseManifest() : null;
         AgentReleaseArtifact? artifact = manifest?.ForOs(os);
 
         var steps = os switch
@@ -680,10 +678,15 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         : $"Download and verify the SHA-256 checksum of the Native AOT {AgentInstallLayout.WindowsBinaryName} v{manifest!.Version} binary (x64), then copy it to {AgentInstallLayout.WindowsBinDir}.",
                     CommandSnippet = artifact == null
                         ? $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' ; Copy-Item .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}'"
-                        : $"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
-                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile {AgentInstallLayout.WindowsBinaryName}; " +
-                          $"if ((Get-FileHash -Algorithm SHA256 -Path .\\{AgentInstallLayout.WindowsBinaryName}).Hash -ne '{artifact.Sha256}') {{ Remove-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} -ErrorAction SilentlyContinue; throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
-                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' ; Copy-Item .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}'"
+                        : "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+                          "$TmpDir = Join-Path $env:TEMP ('tum-agent-' + [Guid]::NewGuid().ToString('N')); " +
+                          "New-Item -ItemType Directory -Path $TmpDir -ErrorAction Stop | Out-Null; " +
+                          $"try {{ $TmpBin = Join-Path $TmpDir '{AgentInstallLayout.WindowsBinaryName}'; " +
+                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile $TmpBin; " +
+                          $"if ((Get-FileHash -Algorithm SHA256 -Path $TmpBin).Hash -ne '{artifact.Sha256}') {{ throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
+                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' | Out-Null; " +
+                          $"Copy-Item -Force $TmpBin '{AgentInstallLayout.WindowsBinaryPath}' }} " +
+                          "finally { Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue }"
                 },
                 new()
                 {
@@ -777,9 +780,10 @@ public sealed class EndpointDepthService : IEndpointDepthService
                         : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT {AgentInstallLayout.LinuxBinaryName} v{manifest!.Version} Linux binary (for x86_64 hosts) to {AgentInstallLayout.LinuxBinaryPath}.",
                     CommandSnippet = artifact == null
                         ? $"sudo install -m 0755 ./{AgentInstallLayout.LinuxBinaryName} {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}"
-                        : $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o {AgentInstallLayout.LinuxBinaryName} &&\n" +
-                          $"echo '{artifact.Sha256}  {AgentInstallLayout.LinuxBinaryName}' | sha256sum -c - &&\n" +
-                          $"sudo install -m 0755 ./{AgentInstallLayout.LinuxBinaryName} {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}"
+                        : "TMPD=\"$(mktemp -d)\" &&\n" +
+                          $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\" &&\n" +
+                          $"echo '{artifact.Sha256}  '\"$TMPD\"'/{AgentInstallLayout.LinuxBinaryName}' | sha256sum -c - &&\n" +
+                          $"sudo install -m 0755 \"$TMPD/{AgentInstallLayout.LinuxBinaryName}\" {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}; rm -rf \"$TMPD\""
                 },
                 new()
                 {

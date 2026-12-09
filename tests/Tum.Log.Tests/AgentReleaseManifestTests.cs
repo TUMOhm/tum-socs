@@ -143,6 +143,14 @@ public sealed class AgentReleaseManifestTests : IDisposable
         public bool IsSet => TenantId != TenantIds.Default;
     }
 
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private DateTimeOffset _utcNow;
+        public FakeTimeProvider(DateTimeOffset initialUtc) => _utcNow = initialUtc;
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+        public void Advance(TimeSpan delta) => _utcNow += delta;
+    }
+
     private EndpointDepthService CreateDepthService(Func<AgentReleaseManifest?>? manifest)
     {
         var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = _dir });
@@ -173,15 +181,21 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Contains("x86_64", linuxStep.Description, StringComparison.Ordinal);
         string linuxCmd = linuxStep.CommandSnippet;
         Assert.DoesNotContain("\r\n", linuxCmd, StringComparison.Ordinal);
-        string expectedCurl = $"curl -fsSL --proto '=https' --tlsv1.2 '{linuxUrl}' -o Tum.Siem.Agent";
-        string expectedVerify = $"echo '{LinuxSha}  Tum.Siem.Agent' | sha256sum -c -";
+        Assert.DoesNotContain("-o Tum.Siem.Agent", linuxCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("./Tum.Siem.Agent", linuxCmd, StringComparison.Ordinal);
+        const string expectedMktemp = "TMPD=\"$(mktemp -d)\"";
+        string expectedCurl = $"curl -fsSL --proto '=https' --tlsv1.2 '{linuxUrl}' -o \"$TMPD/Tum.Siem.Agent\"";
+        string expectedVerify = $"echo '{LinuxSha}  '\"$TMPD\"'/Tum.Siem.Agent' | sha256sum -c -";
         const string expectedLinuxInstall =
-            "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent";
+            "sudo install -m 0755 \"$TMPD/Tum.Siem.Agent\" /usr/local/bin/Tum.Siem.Agent && sudo install -d -m 0750 /etc/tum-siem-agent";
+        const string expectedCleanup = "; rm -rf \"$TMPD\"";
+        int mktempPos = linuxCmd.IndexOf(expectedMktemp, StringComparison.Ordinal);
         int curlPos = linuxCmd.IndexOf(expectedCurl, StringComparison.Ordinal);
         int verifyPos = linuxCmd.IndexOf(expectedVerify, StringComparison.Ordinal);
         int linuxInstallPos = linuxCmd.IndexOf(expectedLinuxInstall, StringComparison.Ordinal);
-        Assert.True(curlPos >= 0 && verifyPos > curlPos && linuxInstallPos > verifyPos,
-            $"Expected curl -> sha256sum -> install order in Linux wizard step: {linuxCmd}");
+        int cleanupPos = linuxCmd.IndexOf(expectedCleanup, StringComparison.Ordinal);
+        Assert.True(mktempPos >= 0 && curlPos > mktempPos && verifyPos > curlPos && linuxInstallPos > verifyPos && cleanupPos > linuxInstallPos,
+            $"Expected mktemp -> curl -> sha256sum -> install -> cleanup order in Linux wizard step: {linuxCmd}");
 
         DeployAgentWizardResponse windows = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
         Assert.Equal("2.1.0", windows.AgentVersion);
@@ -190,14 +204,23 @@ public sealed class AgentReleaseManifestTests : IDisposable
 
         DeployWizardStepDto winStep = windows.Steps.Single(s => s.StepNumber == 2);
         string winCmd = winStep.CommandSnippet;
-        string expectedDownload = $"Invoke-WebRequest -UseBasicParsing -Uri '{winUrl}' -OutFile Tum.Siem.Agent.exe";
+        Assert.DoesNotContain("-OutFile Tum.Siem.Agent.exe", winCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain(".\\Tum.Siem.Agent.exe", winCmd, StringComparison.Ordinal);
+        int tempDirPos = winCmd.IndexOf("$TmpDir = Join-Path $env:TEMP", StringComparison.Ordinal);
+        int guidPos = winCmd.IndexOf("[Guid]::NewGuid()", StringComparison.Ordinal);
+        int mkdirTempPos = winCmd.IndexOf("New-Item -ItemType Directory -Path $TmpDir", StringComparison.Ordinal);
+        string expectedDownload = $"Invoke-WebRequest -UseBasicParsing -Uri '{winUrl}' -OutFile $TmpBin";
         int downloadPos = winCmd.IndexOf(expectedDownload, StringComparison.Ordinal);
-        int hashPos = winCmd.IndexOf("Get-FileHash -Algorithm SHA256", StringComparison.Ordinal);
+        int hashPos = winCmd.IndexOf("Get-FileHash -Algorithm SHA256 -Path $TmpBin", StringComparison.Ordinal);
         int shaPos = winCmd.IndexOf($"'{WinSha}'", StringComparison.Ordinal);
         int throwPos = winCmd.IndexOf("throw", StringComparison.Ordinal);
-        int winInstallPos = winCmd.IndexOf("Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
-        Assert.True(downloadPos >= 0 && hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && winInstallPos > throwPos,
-            $"Expected Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> install order in Windows wizard step: {winCmd}");
+        int winInstallPos = winCmd.IndexOf("Copy-Item -Force $TmpBin 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe'", StringComparison.Ordinal);
+        int finallyCleanupPos = winCmd.IndexOf("finally { Remove-Item -Recurse -Force $TmpDir", StringComparison.Ordinal);
+        Assert.True(
+            tempDirPos >= 0 && guidPos > tempDirPos && mkdirTempPos > guidPos && downloadPos > mkdirTempPos &&
+            hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && winInstallPos > throwPos &&
+            finallyCleanupPos > winInstallPos,
+            $"Expected GUID temp dir -> Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> Copy-Item -> finally cleanup order in Windows wizard step: {winCmd}");
 
         // macOS is not in SupportedRids: it must not receive the linux-x64 binary.
         DeployAgentWizardResponse macos = depth.BuildDeployWizard("macos", "https://siem.example.org", "web-servers");
@@ -290,16 +313,16 @@ public sealed class AgentReleaseManifestTests : IDisposable
     public void SharedManifestProvider_IsInvokedOnlyOnce_WhenUsedByBothServices()
     {
         int loadCount = 0;
-        var shared = new Lazy<AgentReleaseManifest?>(() =>
+        var provider = new AgentReleaseManifestProvider(() =>
         {
             Interlocked.Increment(ref loadCount);
             return AgentReleaseManifest.Parse(ValidManifest(), out _);
-        }, LazyThreadSafetyMode.ExecutionAndPublication);
+        });
 
         var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = _dir });
-        var fleet = new AgentFleetService(siemOpts, NullLogger<AgentFleetService>.Instance, TimeProvider.System, releaseManifest: () => shared.Value);
+        var fleet = new AgentFleetService(siemOpts, NullLogger<AgentFleetService>.Instance, TimeProvider.System, releaseManifest: provider.Get);
         var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = _dir, RecentEntryCacheSize = 16 });
-        var depth = new EndpointDepthService(siemOpts, fleet, new StubPostureService(), worm, NullLogger<EndpointDepthService>.Instance, releaseManifest: () => shared.Value);
+        var depth = new EndpointDepthService(siemOpts, fleet, new StubPostureService(), worm, NullLogger<EndpointDepthService>.Instance, releaseManifest: provider.Get);
 
         Assert.Equal(0, Volatile.Read(ref loadCount));
 
@@ -313,5 +336,111 @@ public sealed class AgentReleaseManifestTests : IDisposable
         Assert.Equal(WinSha, winWizard.BinarySha256);
         Assert.Contains(LinuxSha, script, StringComparison.Ordinal);
         Assert.Equal(1, Volatile.Read(ref loadCount));
+    }
+
+    [Fact]
+    public void ManifestProvider_RetriesAfterFailedLoadOnceIntervalPasses_AndCachesSuccess()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero));
+        int attempts = 0;
+        var expected = AgentReleaseManifest.Parse(ValidManifest(), out _)!;
+
+        var provider = new AgentReleaseManifestProvider(() =>
+        {
+            int attempt = Interlocked.Increment(ref attempts);
+            return attempt >= 3 ? expected : null;
+        }, clock);
+
+        // First call fails and starts the 60s cooldown.
+        Assert.Null(provider.Get());
+        Assert.Equal(1, Volatile.Read(ref attempts));
+
+        // Calls inside the 60s interval must not re-invoke the loader.
+        Assert.Null(provider.Get());
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Null(provider.Get());
+        Assert.Equal(1, Volatile.Read(ref attempts));
+
+        // Once 60s have elapsed, the provider retries; still failing starts a new 60s window.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(provider.Get());
+        Assert.Equal(2, Volatile.Read(ref attempts));
+
+        clock.Advance(TimeSpan.FromSeconds(30));
+        Assert.Null(provider.Get());
+        Assert.Equal(2, Volatile.Read(ref attempts));
+
+        // After another 30s (60s since the 2nd failure), the 3rd attempt succeeds and is cached forever.
+        clock.Advance(TimeSpan.FromSeconds(30));
+        AgentReleaseManifest? firstSuccess = provider.Get();
+        Assert.Same(expected, firstSuccess);
+        Assert.Equal(3, Volatile.Read(ref attempts));
+
+        // Further calls (even well past the retry interval) return the cached manifest without reloading.
+        clock.Advance(TimeSpan.FromMinutes(10));
+        Assert.Same(expected, provider.Get());
+        Assert.Equal(3, Volatile.Read(ref attempts));
+    }
+
+    [Fact]
+    public void DependencyInjection_RetriesTransientManifestFailureAfterInterval_AcrossFleetAndDeployWizard()
+    {
+        string manifestPath = Path.Combine(_dir, "late-manifest.json");
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 9, 12, 0, 0, TimeSpan.Zero));
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = _dir,
+                ["Siem:Tenancy:Enabled"] = "false",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Hunting:Autonomous:Enabled"] = "false",
+                ["Siem:Agent:ReleaseManifestPath"] = manifestPath
+            })
+            .Build();
+        var siemOptions = config.GetSection(SiemServerOptions.SectionName).Get<SiemServerOptions>() ?? new SiemServerOptions();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(config);
+        services.AddSingleton<TimeProvider>(clock);
+        services.Configure<SiemServerOptions>(config.GetSection(SiemServerOptions.SectionName));
+        services.AddSiemInfrastructureLayer(config, siemOptions);
+
+        using ServiceProvider sp = services.BuildServiceProvider();
+        var depth = sp.GetRequiredService<IEndpointDepthService>();
+        var fleet = sp.GetRequiredService<IAgentFleetService>();
+
+        // 1. Initial wizard call occurs while the manifest file is not yet available (transient failure).
+        DeployAgentWizardResponse initialWizard = depth.BuildDeployWizard("linux", "https://siem.example.org", "default");
+        Assert.Null(initialWizard.BinarySha256);
+
+        // 2. Manifest becomes available, but within the 60s retry window neither service retries yet.
+        File.WriteAllText(manifestPath, ValidManifest());
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Null(depth.BuildDeployWizard("linux", "https://siem.example.org", "default").BinarySha256);
+
+        EnrollAgentResponse enrollBefore = fleet.EnrollAgent(
+            new EnrollAgentRequest { Hostname = "retry-before-01", OsPlatform = "linux" },
+            "https://siem.example.org");
+        string tokenBefore = Regex.Match(enrollBefore.LinuxInstallCommand, "token=([a-f0-9]+)").Groups[1].Value;
+        string scriptBefore = fleet.RedeemInstallScript(tokenBefore, "linux", "https://siem.example.org")!;
+        Assert.DoesNotContain("TUM_AGENT_BINARY_URL='", scriptBefore, StringComparison.Ordinal);
+
+        // 3. Once the 60s interval passes, retry succeeds and reaches both services.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        DeployAgentWizardResponse recoveredWizard = depth.BuildDeployWizard("linux", "https://siem.example.org", "default");
+        Assert.Equal(LinuxSha, recoveredWizard.BinarySha256);
+
+        // Delete the file to verify the successful load is now cached for both services.
+        File.Delete(manifestPath);
+
+        EnrollAgentResponse enrollAfter = fleet.EnrollAgent(
+            new EnrollAgentRequest { Hostname = "retry-after-01", OsPlatform = "linux" },
+            "https://siem.example.org");
+        string tokenAfter = Regex.Match(enrollAfter.LinuxInstallCommand, "token=([a-f0-9]+)").Groups[1].Value;
+        string scriptAfter = fleet.RedeemInstallScript(tokenAfter, "linux", "https://siem.example.org")!;
+        Assert.Contains($"TUM_AGENT_SHA256='{LinuxSha}'", scriptAfter, StringComparison.Ordinal);
+        Assert.Equal(WinSha, depth.BuildDeployWizard("windows", "https://siem.example.org", "default").BinarySha256);
     }
 }
