@@ -676,35 +676,47 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     StepNumber = 2,
                     Title = "Create Agent Directory & Download Binary",
                     Description = artifact == null
-                        ? "Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary."
-                        : $"Download and verify the SHA-256 checksum of the Native AOT Tum.Siem.Agent.exe v{manifest!.Version} binary (x64), then copy it to C:\\Program Files\\TumSiemAgent.",
+                        ? $"Prepare {AgentInstallLayout.WindowsBinDir} and copy the Native AOT {AgentInstallLayout.WindowsBinaryName} binary."
+                        : $"Download and verify the SHA-256 checksum of the Native AOT {AgentInstallLayout.WindowsBinaryName} v{manifest!.Version} binary (x64), then copy it to {AgentInstallLayout.WindowsBinDir}.",
                     CommandSnippet = artifact == null
-                        ? "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'"
+                        ? $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' ; Copy-Item .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}'"
                         : $"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
-                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile Tum.Siem.Agent.exe; " +
-                          $"if ((Get-FileHash -Algorithm SHA256 -Path .\\Tum.Siem.Agent.exe).Hash -ne '{artifact.Sha256}') {{ Remove-Item -Force .\\Tum.Siem.Agent.exe -ErrorAction SilentlyContinue; throw 'SHA-256 checksum mismatch for Tum.Siem.Agent.exe' }}; " +
-                          "New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'"
+                          $"Invoke-WebRequest -UseBasicParsing -Uri '{EscapeSingleQuotedPowerShell(artifact.Url)}' -OutFile {AgentInstallLayout.WindowsBinaryName}; " +
+                          $"if ((Get-FileHash -Algorithm SHA256 -Path .\\{AgentInstallLayout.WindowsBinaryName}).Hash -ne '{artifact.Sha256}') {{ Remove-Item -Force .\\{AgentInstallLayout.WindowsBinaryName} -ErrorAction SilentlyContinue; throw 'SHA-256 checksum mismatch for {AgentInstallLayout.WindowsBinaryName}' }}; " +
+                          $"New-Item -ItemType Directory -Force '{AgentInstallLayout.WindowsBinDir}' ; Copy-Item .\\{AgentInstallLayout.WindowsBinaryName} '{AgentInstallLayout.WindowsBinaryPath}'"
                 },
                 new()
                 {
                     StepNumber = 3,
-                    Title = "Write Runtime Configuration & TLS CA",
-                    Description = "Configure serverUrl, agentId, agentToken, FIM paths (Windows/System32/drivers/etc), and log tail targets.",
-                    CommandSnippet = $"$env:TUM_SERVER_URL='{safeServer}'; $env:TUM_AGENT_ID='<AGENT_ID>'; $env:TUM_AGENT_TOKEN='<ENROLLMENT_TOKEN>'"
+                    Title = $"Write Protected Config File ({AgentInstallLayout.WindowsConfigPath})",
+                    Description = $"Create {AgentInstallLayout.WindowsConfigDir}, write {AgentInstallLayout.ConfigFileName} with serverUrl, agentId, and agentToken, and restrict ACLs to SYSTEM and Administrators.",
+                    CommandSnippet = $$"""
+                        New-Item -ItemType Directory -Force -Path '{{AgentInstallLayout.WindowsConfigDir}}' | Out-Null
+                        & icacls '{{AgentInstallLayout.WindowsConfigDir}}' /inheritance:r /grant:r "SYSTEM:(OI)(CI)(F)" "Administrators:(OI)(CI)(F)" | Out-Null
+                        $ConfigContent = @'
+                        {"serverUrl":"{{safeServer}}","agentId":"<AGENT_ID>","agentToken":"<ENROLLMENT_TOKEN>","heartbeatIntervalSeconds":30}
+                        '@
+                        [System.IO.File]::WriteAllText('{{AgentInstallLayout.WindowsConfigPath}}', $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+                        & icacls '{{AgentInstallLayout.WindowsConfigPath}}' /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                        """
                 },
                 new()
                 {
                     StepNumber = 4,
                     Title = "Verify Connectivity (--once)",
                     Description = "Run a single authentic diagnostic pass to verify TLS, heartbeat, OS inventory, and FIM baseline shipping.",
-                    CommandSnippet = "& 'C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe' --once"
+                    CommandSnippet = $"& '{AgentInstallLayout.WindowsBinaryPath}' --config '{AgentInstallLayout.WindowsConfigPath}' --once"
                 },
                 new()
                 {
                     StepNumber = 5,
-                    Title = "Register Persistent Windows Service",
-                    Description = "Start the continuous daemon service to stream live FIM tamper alerts and Sysmon/Event logs.",
-                    CommandSnippet = "sc.exe create TumSiemAgent binPath= '\"C:\\Program Files\\TumSiemAgent\\Tum.Siem.Agent.exe\"' start= auto ; sc.exe start TumSiemAgent"
+                    Title = "Register Persistent Scheduled Task",
+                    Description = $"Register and start the SYSTEM scheduled task '{AgentInstallLayout.WindowsTaskName}' so the agent runs continuously from startup.",
+                    CommandSnippet = $$"""
+                        & schtasks /Create /F /SC ONSTART /RU SYSTEM /TN '{{AgentInstallLayout.WindowsTaskName}}' /TR "`"{{AgentInstallLayout.WindowsBinaryPath}}`" --config `"{{AgentInstallLayout.WindowsConfigPath}}`""
+                        if (Get-Command Set-ScheduledTask -ErrorAction SilentlyContinue) { Set-ScheduledTask -TaskName '{{AgentInstallLayout.WindowsTaskName}}' -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds 0)) | Out-Null }
+                        & schtasks /Run /TN '{{AgentInstallLayout.WindowsTaskName}}'
+                        """
                 }
             },
             "macos" => new List<DeployWizardStepDto>
@@ -719,30 +731,32 @@ public sealed class EndpointDepthService : IEndpointDepthService
                 new()
                 {
                     StepNumber = 2,
-                    Title = "Install Binary to /usr/local/bin",
-                    Description = "Copy the macOS arm64/x64 Tum.Siem.Agent binary with 0755 permissions.",
-                    CommandSnippet = "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent"
+                    Title = $"Install Binary to {AgentInstallLayout.MacOsBinDir}",
+                    Description = $"Copy the macOS arm64/x64 {AgentInstallLayout.MacOsBinaryName} binary to {AgentInstallLayout.MacOsBinaryPath} with 0755 permissions and prepare {AgentInstallLayout.MacOsConfigDir}.",
+                    CommandSnippet = $"sudo install -m 0755 ./{AgentInstallLayout.MacOsBinaryName} {AgentInstallLayout.MacOsBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.MacOsConfigDir}"
                 },
                 new()
                 {
                     StepNumber = 3,
-                    Title = "Configure Agent Environment",
-                    Description = "Set TUM_SERVER_URL, TUM_AGENT_ID, TUM_AGENT_TOKEN and monitored FIM directories.",
-                    CommandSnippet = $"export TUM_SERVER_URL='{safeServer}' TUM_AGENT_ID='<AGENT_ID>' TUM_AGENT_TOKEN='<ENROLLMENT_TOKEN>'"
+                    Title = $"Write Protected Config File ({AgentInstallLayout.MacOsConfigPath})",
+                    Description = "Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token.",
+                    CommandSnippet = $"cat <<'EOF' | sudo tee {AgentInstallLayout.MacOsConfigPath} > /dev/null\n" +
+                                     $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/system.log\"]}}\n" +
+                                     $"EOF\nsudo chmod 0600 {AgentInstallLayout.MacOsConfigPath}"
                 },
                 new()
                 {
                     StepNumber = 4,
                     Title = "Run --once Pre-Flight Probe",
                     Description = "Confirm heartbeat, process/socket inventory, and SHA-256 baseline sync succeed.",
-                    CommandSnippet = "tum-siem-agent --once"
+                    CommandSnippet = $"sudo {AgentInstallLayout.MacOsBinaryPath} --config {AgentInstallLayout.MacOsConfigPath} --once"
                 },
                 new()
                 {
                     StepNumber = 5,
                     Title = "Launch Daemon Process",
                     Description = "Start continuous background monitoring via launchctl or terminal daemon.",
-                    CommandSnippet = "nohup tum-siem-agent > /var/log/tum-siem-agent.log 2>&1 &"
+                    CommandSnippet = $"sudo nohup {AgentInstallLayout.MacOsBinaryPath} --config {AgentInstallLayout.MacOsConfigPath} > {AgentInstallLayout.MacOsLogPath} 2>&1 &"
                 }
             },
             _ => new List<DeployWizardStepDto>
@@ -759,34 +773,55 @@ public sealed class EndpointDepthService : IEndpointDepthService
                     StepNumber = 2,
                     Title = "Install Standalone Binary",
                     Description = artifact == null
-                        ? "Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/tum-siem-agent."
-                        : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT Tum.Siem.Agent v{manifest!.Version} Linux binary (for x86_64 hosts) to /usr/local/bin/tum-siem-agent.",
+                        ? $"Deploy the Native AOT {AgentInstallLayout.LinuxBinaryName} Linux binary to {AgentInstallLayout.LinuxBinaryPath}."
+                        : $"Download, verify the SHA-256 checksum of, and deploy the Native AOT {AgentInstallLayout.LinuxBinaryName} v{manifest!.Version} Linux binary (for x86_64 hosts) to {AgentInstallLayout.LinuxBinaryPath}.",
                     CommandSnippet = artifact == null
-                        ? "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent"
-                        : $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o Tum.Siem.Agent &&\n" +
-                          $"echo '{artifact.Sha256}  Tum.Siem.Agent' | sha256sum -c - &&\n" +
-                          "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent"
+                        ? $"sudo install -m 0755 ./{AgentInstallLayout.LinuxBinaryName} {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}"
+                        : $"curl -fsSL --proto '=https' --tlsv1.2 '{EscapeSingleQuotedShell(artifact.Url)}' -o {AgentInstallLayout.LinuxBinaryName} &&\n" +
+                          $"echo '{artifact.Sha256}  {AgentInstallLayout.LinuxBinaryName}' | sha256sum -c - &&\n" +
+                          $"sudo install -m 0755 ./{AgentInstallLayout.LinuxBinaryName} {AgentInstallLayout.LinuxBinaryPath} && sudo install -d -m 0750 {AgentInstallLayout.LinuxConfigDir}"
                 },
                 new()
                 {
                     StepNumber = 3,
-                    Title = "Write Protected Config File (/etc/tum-agent/agent.json)",
+                    Title = $"Write Protected Config File ({AgentInstallLayout.LinuxConfigPath})",
                     Description = "Restrict permissions to 0600 (root only) containing ServerUrl, AgentId, and X-Agent-Token.",
-                    CommandSnippet = $"cat <<'EOF' | sudo tee /etc/tum-agent/agent.json > /dev/null\n{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/auth.log\"]}}\nEOF\nsudo chmod 600 /etc/tum-agent/agent.json"
+                    CommandSnippet = $"cat <<'EOF' | sudo tee {AgentInstallLayout.LinuxConfigPath} > /dev/null\n" +
+                                     $"{{\"serverUrl\":\"{safeServer}\",\"agentId\":\"<AGENT_ID>\",\"agentToken\":\"<ENROLLMENT_TOKEN>\",\"heartbeatIntervalSeconds\":30,\"fimPaths\":[\"/etc/passwd\",\"/etc/ssh/sshd_config\"],\"logFiles\":[\"/var/log/auth.log\"]}}\n" +
+                                     $"EOF\nsudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}"
                 },
                 new()
                 {
                     StepNumber = 4,
                     Title = "Run --once Pre-Flight Check",
                     Description = "Validate heartbeat, dpkg/apk package inventory, listening ports, and FIM baseline sync.",
-                    CommandSnippet = "sudo tum-siem-agent --config /etc/tum-agent/agent.json --once"
+                    CommandSnippet = $"sudo {AgentInstallLayout.LinuxBinaryPath} --config {AgentInstallLayout.LinuxConfigPath} --once"
                 },
                 new()
                 {
                     StepNumber = 5,
                     Title = "Enable systemd Service",
-                    Description = "Install and enable continuous daemon execution under systemd.",
-                    CommandSnippet = "sudo systemctl enable --now tum-siem-agent"
+                    Description = $"Write {AgentInstallLayout.LinuxServicePath} and enable continuous daemon execution under systemd.",
+                    CommandSnippet = $$"""
+                        cat <<'EOF' | sudo tee {{AgentInstallLayout.LinuxServicePath}} > /dev/null
+                        [Unit]
+                        Description=TUM-OpenSIEM Endpoint Agent ({{safeGroup}})
+                        After=network-online.target
+                        Wants=network-online.target
+
+                        [Service]
+                        Type=simple
+                        ExecStart={{AgentInstallLayout.LinuxBinaryPath}} --config {{AgentInstallLayout.LinuxConfigPath}}
+                        Restart=always
+                        RestartSec=5
+                        NoNewPrivileges=true
+
+                        [Install]
+                        WantedBy=multi-user.target
+                        EOF
+                        sudo systemctl daemon-reload
+                        sudo systemctl enable --now {{AgentInstallLayout.LinuxServiceName}}
+                        """.Replace("\r\n", "\n", StringComparison.Ordinal)
                 }
             }
         };
@@ -796,7 +831,7 @@ public sealed class EndpointDepthService : IEndpointDepthService
             TargetOs = os,
             ServerUrl = safeServer,
             AgentGroup = safeGroup,
-            AgentBinaryName = os == "windows" ? "Tum.Siem.Agent.exe" : "tum-siem-agent",
+            AgentBinaryName = AgentInstallLayout.BinaryNameForOs(os),
             AgentVersion = artifact != null ? manifest!.Version : null,
             BinaryUrl = artifact?.Url,
             BinarySha256 = artifact?.Sha256,
