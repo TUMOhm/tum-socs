@@ -749,9 +749,6 @@ public sealed class AgentFleetService : IAgentFleetService
                 echo "ERROR: Install failed after binary swap (exit ${exit_code}); rolling back from ${BACKUP_DIR}." >&2
                 RESTORING=1
                 if (
-                  if command -v systemctl >/dev/null 2>&1; then
-                    systemctl stop {{AgentInstallLayout.LinuxServiceName}} || true
-                  fi
                   if [[ -f "${BACKUP_DIR}/bin" ]]; then
                     cp -a "${BACKUP_DIR}/bin" "${BIN_PATH}.rollback" || exit 1
                     mv -f "${BIN_PATH}.rollback" "${BIN_PATH}" || exit 1

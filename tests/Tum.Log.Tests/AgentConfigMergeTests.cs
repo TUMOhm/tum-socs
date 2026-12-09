@@ -569,17 +569,28 @@ public sealed partial class AgentConfigMergeTests : IDisposable
             movePos > warningPos && chmodPos > movePos,
             $"Expected WAS_ACTIVE capture -> config dir -> temp template -> binary install -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
 
-        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1 and only restarts the service if it was active beforehand
+        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1 without stopping the running service before restore,
+        // and only restarts the service if it was active beforehand
         int trapStart = script.IndexOf("cleanup_install_temps() {", StringComparison.Ordinal);
         int trapEnd = script.IndexOf("trap cleanup_install_temps EXIT", StringComparison.Ordinal);
         Assert.True(trapStart >= 0 && trapEnd > trapStart, "Expected cleanup_install_temps definition before EXIT trap.");
         string trapBody = script[trapStart..trapEnd];
         Assert.Contains("local exit_code=$?", trapBody, StringComparison.Ordinal);
         Assert.Contains("if [[ \"${exit_code}\" -ne 0 && \"${BINARY_REPLACED}\" == 1 && \"${RESTORING}\" == 0 && -n \"${BACKUP_DIR}\" ]]; then", trapBody, StringComparison.Ordinal);
-        Assert.Contains(
+        Assert.DoesNotContain("systemctl stop", trapBody, StringComparison.Ordinal);
+        int trapRestoreBinPos = trapBody.IndexOf("cp -a \"${BACKUP_DIR}/bin\" \"${BIN_PATH}.rollback\" || exit 1", StringComparison.Ordinal);
+        int trapReloadPos = trapBody.IndexOf("systemctl daemon-reload || exit 1", StringComparison.Ordinal);
+        int trapRestartPos = trapBody.IndexOf(
             $"if [[ -f \"${{BACKUP_DIR}}/bin\" && \"${{WAS_ACTIVE}}\" == 1 ]]; then\n          systemctl restart {AgentInstallLayout.LinuxServiceName}",
-            trapBody,
             StringComparison.Ordinal);
+        Assert.True(
+            trapRestoreBinPos >= 0 && trapReloadPos > trapRestoreBinPos && trapRestartPos > trapReloadPos,
+            $"Expected restore -> daemon-reload -> conditional restart order in EXIT trap rollback: {trapBody}");
+
+        // Explicit post-restart failure rollback branch still stops the failed new service before restoring
+        int explicitRollbackPos = script.IndexOf("if [[ \"${RESTART_OK}\" != 1 ]]; then", StringComparison.Ordinal);
+        Assert.True(explicitRollbackPos >= 0, "Expected explicit post-restart rollback branch.");
+        Assert.Contains($"systemctl stop {AgentInstallLayout.LinuxServiceName} || true", script[explicitRollbackPos..], StringComparison.Ordinal);
 
         // Existing BACKUP_DIR rollback still restores original config byte-for-byte
         Assert.Contains("cp -a \"${CONFIG_PATH}\" \"${BACKUP_DIR}/config\"", script, StringComparison.Ordinal);
