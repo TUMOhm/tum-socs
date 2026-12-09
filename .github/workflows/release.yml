@@ -87,6 +87,8 @@ jobs:
       - name: Package Release Archives, NuGet & Staged Helm Chart
         env:
           SEMVER: ${{ steps.version.outputs.semver }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
           OWNER_LOWER: ${{ github.repository_owner }}
         run: |
           OWNER=$(printf '%s' "$OWNER_LOWER" | tr '[:upper:]' '[:lower:]')
@@ -99,12 +101,31 @@ jobs:
           dotnet publish Tum.Siem.Server/Tum.Siem.Server.csproj -c Release -r linux-x64 --no-self-contained "/p:SiemReleaseVersion=${SEMVER}" -o release-dist/server-linux-x64
           cp -r rules release-dist/server-linux-x64/rules
 
-          dotnet publish Tum.Siem.Agent/Tum.Siem.Agent.csproj -c Release -r linux-x64 --no-self-contained "/p:SiemReleaseVersion=${SEMVER}" -o release-dist/agent-linux-x64
-          dotnet publish Tum.Siem.Agent/Tum.Siem.Agent.csproj -c Release -r win-x64 --no-self-contained "/p:SiemReleaseVersion=${SEMVER}" -o release-dist/agent-win-x64
+          # Agent: self-contained single file, so target hosts need no .NET runtime.
+          dotnet publish Tum.Siem.Agent/Tum.Siem.Agent.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "/p:SiemReleaseVersion=${SEMVER}" -o release-dist/agent-linux-x64
+          dotnet publish Tum.Siem.Agent/Tum.Siem.Agent.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true "/p:SiemReleaseVersion=${SEMVER}" -o release-dist/agent-win-x64
 
           tar -czf "release-dist/assets/tum-opensiem-server-${SEMVER}-linux-x64.tar.gz" -C release-dist/server-linux-x64 .
           tar -czf "release-dist/assets/tum-siem-agent-${SEMVER}-linux-x64.tar.gz" -C release-dist/agent-linux-x64 .
           (cd release-dist/agent-win-x64 && zip -rq "../assets/tum-siem-agent-${SEMVER}-win-x64.zip" .)
+
+          # Raw agent executables plus a manifest the server reads (Siem:Agent:ReleaseManifestUrl/Path) to fill
+          # TUM_AGENT_BINARY_URL / TUM_AGENT_SHA256 into installer scripts. Both are release assets, so the
+          # provenance attestation of release-assets/* covers them.
+          LINUX_BIN="tum-siem-agent-${SEMVER}-linux-x64"
+          WIN_BIN="tum-siem-agent-${SEMVER}-win-x64.exe"
+          cp release-dist/agent-linux-x64/Tum.Siem.Agent "release-dist/assets/${LINUX_BIN}"
+          cp release-dist/agent-win-x64/Tum.Siem.Agent.exe "release-dist/assets/${WIN_BIN}"
+          BASE="https://github.com/${REPO}/releases/download/${TAG}"
+          python3 - "$SEMVER" "$BASE" "release-dist/assets/${LINUX_BIN}" "release-dist/assets/${WIN_BIN}" > release-dist/assets/agent-manifest.json <<'PY'
+          import hashlib, json, os, sys
+          version, base, linux, win = sys.argv[1:5]
+          def entry(path):
+              data = open(path, 'rb').read()
+              return {"url": f"{base}/{os.path.basename(path)}", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+          print(json.dumps({"version": version, "artifacts": {"linux-x64": entry(linux), "win-x64": entry(win)}}, indent=2))
+          PY
+          cat release-dist/assets/agent-manifest.json
 
           cp -r deploy/helm/tum-opensiem/* release-dist/helm-stage/
           sed -i -E "s|repository: (tum-trust/tum-opensiem\|ghcr\.io/tumohm/tum-opensiem)|repository: ${IMAGE}|g" release-dist/helm-stage/values.yaml

@@ -366,7 +366,8 @@ public static class DependencyInjection
             sp.GetRequiredService<ILogger<AgentFleetService>>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<IControlPlaneStore>(),
-            sp.GetService<ITenantContext>()));
+            sp.GetService<ITenantContext>(),
+            () => AgentReleaseManifest.Load(sp.GetService<IOptions<AgentReleaseOptions>>()?.Value, sp.GetRequiredService<ILogger<AgentFleetService>>())));
         services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
             new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
@@ -534,6 +535,7 @@ public static class DependencyInjection
 
         // Open-Core extension port defaults (downstream hosts may override via DI before or after).
         services.Configure<GeoIpOptions>(configuration.GetSection(GeoIpOptions.SectionName));
+        services.Configure<AgentReleaseOptions>(configuration.GetSection(AgentReleaseOptions.SectionName));
         services.TryAddSingleton<IGeoIpLookupPort, MaxMindGeoIpLookupAdapter>();
         services.TryAddSingleton<ISystemCapabilitiesProvider, OssSystemCapabilitiesProvider>();
         services.TryAddSingleton<IRetentionFreezePolicy, AllowAllRetentionFreezePolicy>();
