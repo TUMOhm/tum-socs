@@ -345,45 +345,42 @@ public sealed class SnmpTrapParserTests
         Assert.False(SnmpTrapParser.TryParse(maxBoots, Peer, 162, opts).Success);
     }
 
-    public static IEnumerable<object[]> InvalidNotificationVarBindCases()
-    {
-        yield return new object[] { "EmptyVarBinds", Array.Empty<(string, Asn1Tag, Action<AsnWriter>)>() };
-        yield return new object[]
+    public static TheoryData<string, (string Oid, Asn1Tag Tag, Action<AsnWriter> WriteVal)[]> InvalidNotificationVarBindCases() =>
+        new()
         {
-            "WrongFirstOid",
-            new (string, Asn1Tag, Action<AsnWriter>)[]
+            { "EmptyVarBinds", Array.Empty<(string, Asn1Tag, Action<AsnWriter>)>() },
             {
-                ("1.3.6.1.4.1.1.1", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(1, new Asn1Tag(TagClass.Application, 3))),
-                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+                "WrongFirstOid",
+                new (string, Asn1Tag, Action<AsnWriter>)[]
+                {
+                    ("1.3.6.1.4.1.1.1", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(1, new Asn1Tag(TagClass.Application, 3))),
+                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+                }
+            },
+            {
+                "SysUpTimeNotTimeTicks",
+                new (string, Asn1Tag, Action<AsnWriter>)[]
+                {
+                    ("1.3.6.1.2.1.1.3.0", Asn1Tag.Integer, w => w.WriteInteger(100)),
+                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+                }
+            },
+            {
+                "MissingTrapOid",
+                new (string, Asn1Tag, Action<AsnWriter>)[]
+                {
+                    ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3)))
+                }
+            },
+            {
+                "TrapOidAsOctetString",
+                new (string, Asn1Tag, Action<AsnWriter>)[]
+                {
+                    ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3))),
+                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.PrimitiveOctetString, w => w.WriteOctetString(Encoding.UTF8.GetBytes("1.3.6.1.6.3.1.1.5.1")))
+                }
             }
         };
-        yield return new object[]
-        {
-            "SysUpTimeNotTimeTicks",
-            new (string, Asn1Tag, Action<AsnWriter>)[]
-            {
-                ("1.3.6.1.2.1.1.3.0", Asn1Tag.Integer, w => w.WriteInteger(100)),
-                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
-            }
-        };
-        yield return new object[]
-        {
-            "MissingTrapOid",
-            new (string, Asn1Tag, Action<AsnWriter>)[]
-            {
-                ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3)))
-            }
-        };
-        yield return new object[]
-        {
-            "TrapOidAsOctetString",
-            new (string, Asn1Tag, Action<AsnWriter>)[]
-            {
-                ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3))),
-                ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.PrimitiveOctetString, w => w.WriteOctetString(Encoding.UTF8.GetBytes("1.3.6.1.6.3.1.1.5.1")))
-            }
-        };
-    }
 
     [Theory]
     [MemberData(nameof(InvalidNotificationVarBindCases))]
@@ -464,6 +461,129 @@ public sealed class SnmpTrapParserTests
 
         var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
         Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
+    }
+
+    [Theory]
+    [InlineData(0, 0, "1.3.6.1.6.3.1.1.5.1")]
+    [InlineData(1, 0, "1.3.6.1.6.3.1.1.5.2")]
+    [InlineData(3, 0, "1.3.6.1.6.3.1.1.5.4")]
+    [InlineData(5, 0, "1.3.6.1.6.3.1.1.5.6")]
+    [InlineData(6, 42, "1.3.6.1.4.1.9.9.1.0.42")]
+    public void Parse_SnmpV1_Maps_Generic_And_EnterpriseSpecific_TrapOids(int genericTrap, int specificTrap, string expectedTrapOid)
+    {
+        byte[] packet = BuildV1Trap("pub", "1.3.6.1.4.1.9.9.1", IPAddress.Parse("10.0.0.5"), genericTrap, specificTrap, 777);
+        var opts = new SnmpTrapListenerOptions { AllowedCommunities = { "pub" } };
+
+        var result = SnmpTrapParser.TryParse(packet, Peer, 162, opts);
+        Assert.True(result.Success, result.RejectionReason);
+        Assert.Equal(expectedTrapOid, result.Entry!.Attributes!["snmp_trap_oid"]);
+        Assert.Equal("1.3.6.1.4.1.9.9.1", result.Entry.Attributes["snmp_enterprise"]);
+    }
+
+    public static TheoryData<string, Action<AsnWriter>, string> VarBindValueTypeCases() =>
+        new()
+        {
+            { "IpAddress", w => w.WriteOctetString([192, 0, 2, 10], new Asn1Tag(TagClass.Application, 0)), "192.0.2.10" },
+            { "Counter32", w => w.WriteInteger(123456, new Asn1Tag(TagClass.Application, 1)), "123456" },
+            { "Gauge32", w => w.WriteInteger(789, new Asn1Tag(TagClass.Application, 2)), "789" },
+            { "Opaque", w => w.WriteOctetString([0xDE, 0xAD], new Asn1Tag(TagClass.Application, 4)), "DEAD" },
+            { "Counter64", w => w.WriteInteger(9876543210L, new Asn1Tag(TagClass.Application, 6)), "9876543210" },
+            { "Null", w => w.WriteNull(), "1.3.6.1.4.1.99.1.0=" }
+        };
+
+    [Theory]
+    [MemberData(nameof(VarBindValueTypeCases))]
+    public void Parse_Decodes_Standard_Snmp_VarBind_Value_Types(string _, Action<AsnWriter> writeValue, string expectedSubstring)
+    {
+        byte[] packet = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.99.1.0");
+            writeValue(w);
+        });
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
+        var result = SnmpTrapParser.TryParse(packet, Peer, 162, opts);
+
+        Assert.True(result.Success, result.RejectionReason);
+        Assert.Contains(expectedSubstring, result.Entry!.PayloadSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static TheoryData<string, byte[]> MalformedAndUnsupportedPacketCases()
+    {
+        var data = new TheoryData<string, byte[]>();
+
+        // 1. Trailing bytes after valid v2c packet
+        byte[] valid = BuildV2cPacket("public", false, "1.3.6.1.6.3.1.1.5.1");
+        byte[] withTrailing = [.. valid, 0x05, 0x00];
+        data.Add("TrailingBytes", withTrailing);
+
+        // 2. Unsupported SNMP version (99)
+        var verWriter = new AsnWriter(AsnEncodingRules.BER);
+        using (verWriter.PushSequence())
+        {
+            verWriter.WriteInteger(99);
+            verWriter.WriteOctetString("public"u8);
+        }
+        data.Add("UnsupportedVersion", verWriter.Encode());
+
+        // 3. Unsupported PDU tag (GetRequest ContextSpecific 0)
+        var pduWriter = new AsnWriter(AsnEncodingRules.BER);
+        using (pduWriter.PushSequence())
+        {
+            pduWriter.WriteInteger(1);
+            pduWriter.WriteOctetString("public"u8);
+            using (pduWriter.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 0, true)))
+            {
+                pduWriter.WriteInteger(1);
+                pduWriter.WriteInteger(0);
+                pduWriter.WriteInteger(0);
+                using (pduWriter.PushSequence()) { }
+            }
+        }
+        data.Add("UnsupportedPduTag", pduWriter.Encode());
+
+        // 4. SNMPv3 Priv-without-Auth invalid msgFlags (0x02)
+        var v3BadFlags = new AsnWriter(AsnEncodingRules.BER);
+        using (v3BadFlags.PushSequence())
+        {
+            v3BadFlags.WriteInteger(3);
+            using (v3BadFlags.PushSequence())
+            {
+                v3BadFlags.WriteInteger(1);
+                v3BadFlags.WriteInteger(65507);
+                v3BadFlags.WriteOctetString([0x02]);
+                v3BadFlags.WriteInteger(3);
+            }
+            v3BadFlags.WriteOctetString(Array.Empty<byte>());
+            v3BadFlags.WriteOctetString(Array.Empty<byte>());
+        }
+        data.Add("V3PrivWithoutAuth", v3BadFlags.Encode());
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(MalformedAndUnsupportedPacketCases))]
+    public void Parse_Rejects_TrailingBytes_UnsupportedVersion_UnsupportedPdu_And_InvalidV3Flags(string _, byte[] packet)
+    {
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true };
+        Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
+    }
+
+    [Fact]
+    public void Parse_SnmpV3_NoAuthNoPriv_Succeeds_When_Configured()
+    {
+        var user = new SnmpV3UserOptions
+        {
+            Username = "noauth-user",
+            SecurityLevel = SnmpV3SecurityLevel.NoAuthNoPriv
+        };
+        var opts = new SnmpTrapListenerOptions { V3Users = { user } };
+        byte[] packet = BuildV3Packet(user, authFlag: false, privFlag: false, [0x80, 0x01], 0, 0, "1.3.6.1.6.3.1.1.5.1");
+
+        var result = SnmpTrapParser.TryParse(packet, Peer, 162, opts);
+        Assert.True(result.Success, result.RejectionReason);
+        Assert.Equal("NoAuthNoPriv", result.Entry!.Attributes!["snmp_security_level"]);
     }
 
     private static byte[] BuildV1Trap(

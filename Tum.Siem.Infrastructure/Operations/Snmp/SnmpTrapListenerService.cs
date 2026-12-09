@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.Channels;
@@ -38,7 +37,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
     private readonly Channel<SnmpTrapDatagram> _queue;
     private readonly QueueByteBudget _byteBudget;
     private readonly CancellationTokenSource _drainCts = new();
-    private readonly IReadOnlyList<(IPNetwork Range, string TenantId)> _tenantSources;
+    private readonly IReadOnlyList<CidrRule> _tenantSources;
 
     private UdpClient? _udp;
     private Task? _consumerTask;
@@ -70,7 +69,11 @@ public sealed class SnmpTrapListenerService : BackgroundService
             FullMode = BoundedChannelFullMode.Wait
         });
         _byteBudget = new QueueByteBudget(Math.Max(1, _options.MaxQueueBytes));
-        _tenantSources = ParseTenantSources(_options.TenantSources);
+        _tenantSources = UdpListenerSupport.ParseCidrs(
+            _options.TenantSources,
+            static s => s.Cidr,
+            static s => s.TenantId,
+            "Siem:SnmpTrap:TenantSources");
 
         if (configuration != null &&
             !(bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyEnabled) && tenancyEnabled) &&
@@ -90,63 +93,11 @@ public sealed class SnmpTrapListenerService : BackgroundService
     public long UnprocessedSealedMessages => Interlocked.Read(ref _unprocessedSealedMessages);
     public long AbortedOnShutdown => Interlocked.Read(ref _abortedOnShutdown);
 
-    private static List<(IPNetwork Range, string TenantId)> ParseTenantSources(IEnumerable<SnmpTenantSource>? sources)
-    {
-        var parsed = new List<(IPNetwork Range, string TenantId)>();
-        foreach (var source in sources ?? Enumerable.Empty<SnmpTenantSource>())
-        {
-            if (!IPNetwork.TryParse(source.Cidr?.Trim(), out var range))
-            {
-                throw new InvalidOperationException($"Siem:SnmpTrap:TenantSources: '{source.Cidr}' is not a CIDR range.");
-            }
-
-            string tenant = TenantIds.Normalize(source.TenantId);
-            if (!TenantIds.IsValid(tenant))
-            {
-                throw new InvalidOperationException($"Siem:SnmpTrap:TenantSources: '{source.TenantId}' is not a valid tenant id.");
-            }
-
-            if (range.BaseAddress.IsIPv4MappedToIPv6 && range.PrefixLength >= 96)
-            {
-                range = new IPNetwork(range.BaseAddress.MapToIPv4(), range.PrefixLength - 96);
-            }
-
-            parsed.Add((range, tenant));
-        }
-
-        return parsed.OrderByDescending(s => s.Range.PrefixLength).ToList();
-    }
-
     public static List<(string Tenant, List<int> Indexes)> TenantRuns(int count, Func<int, string> tenantOf)
-    {
-        var runs = new List<(string Tenant, List<int> Indexes)>();
-        for (int i = 0; i < count; i++)
-        {
-            string tenant = tenantOf(i);
-            if (runs.Count == 0 || runs[^1].Tenant != tenant)
-            {
-                runs.Add((tenant, new List<int>()));
-            }
-
-            runs[^1].Indexes.Add(i);
-        }
-
-        return runs;
-    }
+        => UdpListenerSupport.TenantRuns(count, tenantOf);
 
     public string TenantFor(IPAddress peer)
-    {
-        IPAddress address = peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
-        foreach (var (range, tenant) in _tenantSources)
-        {
-            if (range.Contains(address))
-            {
-                return tenant;
-            }
-        }
-
-        return TenantIds.Default;
-    }
+        => UdpListenerSupport.ResolveTenantId(_tenantSources, peer);
 
     public override Task StartAsync(CancellationToken cancellationToken)
     {
@@ -181,7 +132,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
             var first = await Task.WhenAny(receiver, consumer).ConfigureAwait(false);
             if (first == consumer)
             {
-                receiveCts.Cancel();
+                await receiveCts.CancelAsync().ConfigureAwait(false);
                 await receiver.ConfigureAwait(false);
                 await consumer.ConfigureAwait(false);
                 return;
@@ -191,7 +142,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
         }
         finally
         {
-            receiveCts.Cancel();
+            await receiveCts.CancelAsync().ConfigureAwait(false);
             _queue.Writer.TryComplete();
             if (!consumer.IsCompleted)
             {
@@ -202,7 +153,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                 _drainCts.CancelAfter(ShutdownDrainTimeout);
                 try
                 {
-                    await consumer.WaitAsync(ShutdownDrainTimeout).ConfigureAwait(false);
+                    await consumer.WaitAsync(ShutdownDrainTimeout, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -212,7 +163,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                 }
                 catch (TimeoutException)
                 {
-                    _drainCts.Cancel();
+                    await _drainCts.CancelAsync().ConfigureAwait(false);
                     long aborted = DrainUnstartedQueueOnShutdown();
                     _logger.LogWarning(
                         "SNMP Trap shutdown drain exceeded {Timeout}s while an active WORM batch is still committing; {Aborted} queued datagrams were aborted and the active write will finish without interruption.",
@@ -356,7 +307,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                             continue;
                         }
 
-                        var peer = ResolvePeerAddress(remoteAddress, cachedIpBytes, ref cachedIpLen, ref cachedScopeId, ref cachedPeer, out int peerPort);
+                        var peer = UdpListenerSupport.ResolvePeerAddress(remoteAddress, cachedIpBytes, ref cachedIpLen, ref cachedScopeId, ref cachedPeer, out int peerPort);
                         byte[] payload = buffer.AsSpan(0, received).ToArray();
                         if (!TryEnqueueUdp(payload, peer, peerPort))
                         {
@@ -388,51 +339,6 @@ public sealed class SnmpTrapListenerService : BackgroundService
 
         thread.Start();
         return done.Task;
-    }
-
-    private static IPAddress ResolvePeerAddress(
-        SocketAddress remoteAddress,
-        byte[] cachedIpBytes,
-        ref int cachedIpLen,
-        ref long cachedScopeId,
-        ref IPAddress cachedPeer,
-        out int peerPort)
-    {
-        peerPort = remoteAddress.Size >= 4
-            ? BinaryPrimitives.ReadUInt16BigEndian(remoteAddress.Buffer.Span.Slice(2, 2))
-            : 0;
-
-        ReadOnlySpan<byte> addrSpan = ReadOnlySpan<byte>.Empty;
-        long scopeId = 0;
-        var span = remoteAddress.Buffer.Span;
-        if (remoteAddress.Family == AddressFamily.InterNetwork && remoteAddress.Size >= 8)
-        {
-            addrSpan = span.Slice(4, 4);
-        }
-        else if (remoteAddress.Family == AddressFamily.InterNetworkV6 && remoteAddress.Size >= 24)
-        {
-            addrSpan = span.Slice(8, 16);
-            if (remoteAddress.Size >= 28)
-            {
-                scopeId = BitConverter.ToUInt32(span.Slice(24, 4));
-            }
-        }
-
-        if (addrSpan.IsEmpty)
-        {
-            return IPAddress.None;
-        }
-
-        if (addrSpan.Length == cachedIpLen && scopeId == cachedScopeId && addrSpan.SequenceEqual(cachedIpBytes.AsSpan(0, cachedIpLen)))
-        {
-            return cachedPeer;
-        }
-
-        addrSpan.CopyTo(cachedIpBytes);
-        cachedIpLen = addrSpan.Length;
-        cachedScopeId = scopeId;
-        cachedPeer = addrSpan.Length == 16 ? new IPAddress(addrSpan, scopeId) : new IPAddress(addrSpan);
-        return cachedPeer;
     }
 
     private async Task ConsumeAsync(CancellationToken drainToken)
@@ -634,35 +540,4 @@ public sealed class SnmpTrapListenerService : BackgroundService
     }
 
     private readonly record struct SnmpTrapDatagram(byte[] Payload, IPAddress Peer, int PeerPort, long EstimatedBytes);
-
-    private sealed class QueueByteBudget
-    {
-        private readonly long _limit;
-        private readonly object _gate = new();
-        private long _used;
-
-        public QueueByteBudget(long limit) => _limit = Math.Max(1, limit);
-
-        public bool TryAcquire(long bytes)
-        {
-            lock (_gate)
-            {
-                if (bytes > _limit - _used)
-                {
-                    return false;
-                }
-
-                _used += bytes;
-                return true;
-            }
-        }
-
-        public void Release(long bytes)
-        {
-            lock (_gate)
-            {
-                _used = Math.Max(0, _used - bytes);
-            }
-        }
-    }
 }

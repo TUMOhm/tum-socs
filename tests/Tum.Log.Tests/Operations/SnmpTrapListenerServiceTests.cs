@@ -400,6 +400,30 @@ public sealed class SnmpTrapListenerServiceTests
         Assert.Equal(0, listener.IngestedMessages);
     }
 
+    [Fact]
+    public async Task Disabled_Listener_Without_UdpPort_Does_Not_Bind_And_Stops_Cleanly()
+    {
+        var opts = Options.Create(new SnmpTrapListenerOptions { UdpPort = null });
+        Assert.False(opts.Value.IsEnabled);
+
+        using var provider = new ServiceCollection().BuildServiceProvider();
+        using var listener = new SnmpTrapListenerService(
+            opts,
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<SnmpTrapListenerService>.Instance);
+
+        await listener.StartAsync(CancellationToken.None);
+        Assert.Null(listener.UdpEndpoint);
+        await listener.StopAsync(CancellationToken.None);
+
+        Assert.Equal(0, listener.IngestedMessages);
+        Assert.Equal(0, listener.DroppedMessages);
+        Assert.Equal(0, listener.RejectedMessages);
+        Assert.Equal(0, listener.FailedSeals);
+        Assert.Equal(0, listener.UnprocessedSealedMessages);
+        Assert.Equal(0, listener.AbortedOnShutdown);
+    }
+
     private static byte[] BuildV2cTrap(string community, string trapOid)
     {
         var writer = new AsnWriter(AsnEncodingRules.BER);

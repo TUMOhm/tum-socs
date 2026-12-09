@@ -375,8 +375,12 @@ public static class SnmpTrapParser
                 return SnmpParseResult.Fail("Trailing data after ScopedPDU.");
             }
 
-            if (!TryReadBoundedOctetString(scopedPdu, depth: 3, out _) ||
-                !TryReadBoundedOctetString(scopedPdu, depth: 3, out _))
+            if (!TryReadBoundedOctetString(scopedPdu, depth: 3, out _))
+            {
+                return SnmpParseResult.Fail("Invalid ScopedPDU context fields.");
+            }
+
+            if (!TryReadBoundedOctetString(scopedPdu, depth: 3, out _))
             {
                 return SnmpParseResult.Fail("Invalid ScopedPDU context fields.");
             }
@@ -426,11 +430,12 @@ public static class SnmpTrapParser
         IPAddress peer,
         int peerPort)
     {
-        if (!pdu.TryReadInt32(out _) ||
-            !pdu.TryReadInt32(out _) ||
-            !pdu.TryReadInt32(out _))
+        for (int i = 0; i < 3; i++)
         {
-            return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
+            if (!pdu.TryReadInt32(out _))
+            {
+                return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
+            }
         }
 
         if (!TryReadVarBindList(pdu, depth + 1, out var varBinds, out string? vbError))
@@ -676,7 +681,7 @@ public static class SnmpTrapParser
 
             int written = hashAlg == HashAlgorithmName.SHA256
                 ? HMACSHA256.HashData(authKey, packetSpan, computedMac)
-                : HMACSHA1.HashData(authKey, packetSpan, computedMac);
+                : HMACSHA1.HashData(authKey, packetSpan, computedMac); // NOSONAR: RFC 3414 SNMPv3 USM HMAC-SHA-96 legacy opt-in protocol; HMAC-SHA-256 (RFC 7860) is preferred.
 
             return written >= macLength &&
                    CryptographicOperations.FixedTimeEquals(computedMac[..macLength], authParamsSlice.Span);
