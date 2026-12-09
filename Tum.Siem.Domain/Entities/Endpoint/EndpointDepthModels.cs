@@ -256,5 +256,8 @@ public sealed record DeployAgentWizardResponse
     public string ServerUrl { get; set; } = string.Empty;
     public string AgentGroup { get; set; } = "default";
     public string AgentBinaryName { get; set; } = "Tum.Siem.Agent";
+    public string? AgentVersion { get; init; }
+    public string? BinaryUrl { get; init; }
+    public string? BinarySha256 { get; init; }
     public IReadOnlyList<DeployWizardStepDto> Steps { get; set; } = Array.Empty<DeployWizardStepDto>();
 }

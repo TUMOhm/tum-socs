@@ -361,13 +361,23 @@ public static class DependencyInjection
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
                 TenantStore(sp, tenant))));
-        services.AddSingleton<IAgentFleetService>(sp => new AgentFleetService(
-            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            sp.GetRequiredService<ILogger<AgentFleetService>>(),
-            sp.GetService<TimeProvider>(),
-            sp.GetService<IControlPlaneStore>(),
-            sp.GetService<ITenantContext>(),
-            () => AgentReleaseManifest.Load(sp.GetService<IOptions<AgentReleaseOptions>>()?.Value, sp.GetRequiredService<ILogger<AgentFleetService>>())));
+        // Shared release manifest loader: fetched/parsed at most once on first installer redemption or deploy wizard call.
+        services.AddSingleton(sp => new Lazy<AgentReleaseManifest?>(
+            () => AgentReleaseManifest.Load(
+                sp.GetService<IOptions<AgentReleaseOptions>>()?.Value,
+                sp.GetRequiredService<ILogger<AgentReleaseManifest>>()),
+            LazyThreadSafetyMode.ExecutionAndPublication));
+        services.AddSingleton<IAgentFleetService>(sp =>
+        {
+            var manifest = sp.GetRequiredService<Lazy<AgentReleaseManifest?>>();
+            return new AgentFleetService(
+                sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+                sp.GetRequiredService<ILogger<AgentFleetService>>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<IControlPlaneStore>(),
+                sp.GetService<ITenantContext>(),
+                () => manifest.Value);
+        });
         services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
             new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
@@ -427,14 +437,19 @@ public static class DependencyInjection
             sp.GetService<ITumPiiSanitizer>(),
             sp.GetService<TimeProvider>()));
         // Agent inventory, FIM snapshots, groups and CVE scans per tenant (files under tenants/{id}/).
-        EndpointDepthService DepthStore(IServiceProvider sp, IOptions<SiemServerOptions> options) => new(
-            options,
-            sp.GetRequiredService<IAgentFleetService>(),
-            sp.GetRequiredService<IPostureAndCveService>(),
-            sp.GetRequiredService<ITamperProofLogStorage>(),
-            sp.GetRequiredService<ILogger<EndpointDepthService>>(),
-            sp.GetService<IEbpfFileTracingService>(),
-            sp.GetService<TimeProvider>());
+        EndpointDepthService DepthStore(IServiceProvider sp, IOptions<SiemServerOptions> options)
+        {
+            var manifest = sp.GetRequiredService<Lazy<AgentReleaseManifest?>>();
+            return new(
+                options,
+                sp.GetRequiredService<IAgentFleetService>(),
+                sp.GetRequiredService<IPostureAndCveService>(),
+                sp.GetRequiredService<ITamperProofLogStorage>(),
+                sp.GetRequiredService<ILogger<EndpointDepthService>>(),
+                sp.GetService<IEbpfFileTracingService>(),
+                sp.GetService<TimeProvider>(),
+                () => manifest.Value);
+        }
         services.AddSingleton<IEndpointDepthService>(sp => Tenanted<IEndpointDepthService>(sp,
             DepthStore(sp, sp.GetRequiredService<IOptions<SiemServerOptions>>()),
             tenant => DepthStore(sp, Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }))));

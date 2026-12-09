@@ -3,11 +3,20 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Endpoint;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Endpoint;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure;
 using Tum.Siem.Infrastructure.Endpoint;
+using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Logging;
 using Xunit;
 
 namespace Tum.Log.Tests;
@@ -117,7 +126,191 @@ public sealed class AgentReleaseManifestTests : IDisposable
     {
         var (linux, windows) = RedeemBoth(null);
 
-        Assert.DoesNotContain("TUM_AGENT_BINARY_URL='", linux);
+        Assert.DoesNotContain("TUM_AGENT_BINARY_URL='", linux, StringComparison.Ordinal);
         Assert.DoesNotContain("$BinaryUrl = '", windows, StringComparison.Ordinal); // ordinal: ICU ignores the quote
+    }
+
+    private sealed class StubPostureService : IPostureAndCveService
+    {
+        public ScaBaselineReport EvaluateScaBaseline() => new();
+        public Task<CveScanResponse> ScanPackagesForCvesAsync(CveScanRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new CveScanResponse());
+    }
+
+    private sealed class MutableTenantContext : ITenantContext
+    {
+        public string TenantId { get; set; } = TenantIds.Default;
+        public bool IsSet => TenantId != TenantIds.Default;
+    }
+
+    private EndpointDepthService CreateDepthService(Func<AgentReleaseManifest?>? manifest)
+    {
+        var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = _dir });
+        var fleet = new AgentFleetService(siemOpts, NullLogger<AgentFleetService>.Instance, TimeProvider.System, releaseManifest: manifest);
+        var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = _dir, RecentEntryCacheSize = 16 });
+        return new EndpointDepthService(
+            siemOpts,
+            fleet,
+            new StubPostureService(),
+            worm,
+            NullLogger<EndpointDepthService>.Instance,
+            releaseManifest: manifest);
+    }
+
+    [Fact]
+    public void DeployWizard_WithManifest_IncludesDownloadAndChecksumBeforeInstall()
+    {
+        const string linuxUrl = "https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-linux-x64";
+        const string winUrl = "https://github.com/o/r/releases/download/v2.1.0/tum-siem-agent-2.1.0-win-x64.exe";
+        var depth = CreateDepthService(() => AgentReleaseManifest.Parse(ValidManifest(linuxUrl), out _));
+
+        DeployAgentWizardResponse linux = depth.BuildDeployWizard("linux", "https://siem.example.org", "web-servers");
+        Assert.Equal("2.1.0", linux.AgentVersion);
+        Assert.Equal(linuxUrl, linux.BinaryUrl);
+        Assert.Equal(LinuxSha, linux.BinarySha256);
+
+        DeployWizardStepDto linuxStep = linux.Steps.Single(s => s.StepNumber == 2);
+        Assert.Contains("x86_64", linuxStep.Description, StringComparison.Ordinal);
+        string linuxCmd = linuxStep.CommandSnippet;
+        Assert.DoesNotContain("\r\n", linuxCmd, StringComparison.Ordinal);
+        string expectedCurl = $"curl -fsSL --proto '=https' --tlsv1.2 '{linuxUrl}' -o Tum.Siem.Agent";
+        string expectedVerify = $"echo '{LinuxSha}  Tum.Siem.Agent' | sha256sum -c -";
+        const string expectedLinuxInstall = "sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent";
+        int curlPos = linuxCmd.IndexOf(expectedCurl, StringComparison.Ordinal);
+        int verifyPos = linuxCmd.IndexOf(expectedVerify, StringComparison.Ordinal);
+        int linuxInstallPos = linuxCmd.IndexOf(expectedLinuxInstall, StringComparison.Ordinal);
+        Assert.True(curlPos >= 0 && verifyPos > curlPos && linuxInstallPos > verifyPos,
+            $"Expected curl -> sha256sum -> install order in Linux wizard step: {linuxCmd}");
+
+        DeployAgentWizardResponse windows = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
+        Assert.Equal("2.1.0", windows.AgentVersion);
+        Assert.Equal(winUrl, windows.BinaryUrl);
+        Assert.Equal(WinSha, windows.BinarySha256);
+
+        DeployWizardStepDto winStep = windows.Steps.Single(s => s.StepNumber == 2);
+        string winCmd = winStep.CommandSnippet;
+        string expectedDownload = $"Invoke-WebRequest -UseBasicParsing -Uri '{winUrl}' -OutFile Tum.Siem.Agent.exe";
+        int downloadPos = winCmd.IndexOf(expectedDownload, StringComparison.Ordinal);
+        int hashPos = winCmd.IndexOf("Get-FileHash -Algorithm SHA256", StringComparison.Ordinal);
+        int shaPos = winCmd.IndexOf($"'{WinSha}'", StringComparison.Ordinal);
+        int throwPos = winCmd.IndexOf("throw", StringComparison.Ordinal);
+        int winInstallPos = winCmd.IndexOf("Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'", StringComparison.Ordinal);
+        Assert.True(downloadPos >= 0 && hashPos > downloadPos && shaPos > hashPos && throwPos > shaPos && winInstallPos > throwPos,
+            $"Expected Invoke-WebRequest -> Get-FileHash -> sha256 compare -> throw -> install order in Windows wizard step: {winCmd}");
+
+        // macOS is not in SupportedRids: it must not receive the linux-x64 binary.
+        DeployAgentWizardResponse macos = depth.BuildDeployWizard("macos", "https://siem.example.org", "web-servers");
+        Assert.Null(macos.AgentVersion);
+        Assert.Null(macos.BinaryUrl);
+        Assert.Null(macos.BinarySha256);
+        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent",
+            macos.Steps.Single(s => s.StepNumber == 2).CommandSnippet);
+    }
+
+    [Fact]
+    public void DeployWizard_WithoutManifest_StepsAreUnchanged()
+    {
+        var depth = CreateDepthService(null);
+
+        DeployAgentWizardResponse linux = depth.BuildDeployWizard("linux", "https://siem.example.org", "web-servers");
+        Assert.Null(linux.AgentVersion);
+        Assert.Null(linux.BinaryUrl);
+        Assert.Null(linux.BinarySha256);
+        DeployWizardStepDto linuxStep = linux.Steps.Single(s => s.StepNumber == 2);
+        Assert.Equal("Install Standalone Binary", linuxStep.Title);
+        Assert.Equal("Deploy the Native AOT Tum.Siem.Agent Linux binary to /usr/local/bin/tum-siem-agent.", linuxStep.Description);
+        Assert.Equal("sudo install -m 0755 ./Tum.Siem.Agent /usr/local/bin/tum-siem-agent && sudo mkdir -p /etc/tum-agent", linuxStep.CommandSnippet);
+
+        DeployAgentWizardResponse windows = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers");
+        Assert.Null(windows.AgentVersion);
+        Assert.Null(windows.BinaryUrl);
+        Assert.Null(windows.BinarySha256);
+        DeployWizardStepDto winStep = windows.Steps.Single(s => s.StepNumber == 2);
+        Assert.Equal("Create Agent Directory & Download Binary", winStep.Title);
+        Assert.Equal("Prepare C:\\Program Files\\TumSiemAgent and copy the Native AOT Tum.Siem.Agent.exe binary.", winStep.Description);
+        Assert.Equal("New-Item -ItemType Directory -Force 'C:\\Program Files\\TumSiemAgent' ; Copy-Item .\\Tum.Siem.Agent.exe 'C:\\Program Files\\TumSiemAgent\\'", winStep.CommandSnippet);
+    }
+
+    [Fact]
+    public void DependencyInjection_LoadsManifestOnlyOnce_AcrossFleetAndTenantedDeployWizard()
+    {
+        string manifestPath = Path.Combine(_dir, "agent-manifest.json");
+        File.WriteAllText(manifestPath, ValidManifest());
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = _dir,
+                ["Siem:Tenancy:Enabled"] = "true",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Hunting:Autonomous:Enabled"] = "false",
+                ["Siem:Agent:ReleaseManifestPath"] = manifestPath
+            })
+            .Build();
+        var siemOptions = config.GetSection(SiemServerOptions.SectionName).Get<SiemServerOptions>() ?? new SiemServerOptions();
+        var tenantContext = new MutableTenantContext();
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(config);
+        services.Configure<SiemServerOptions>(config.GetSection(SiemServerOptions.SectionName));
+        services.AddSingleton<ITenantContext>(tenantContext);
+        services.AddSiemInfrastructureLayer(config, siemOptions);
+
+        using ServiceProvider sp = services.BuildServiceProvider();
+        var depth = sp.GetRequiredService<IEndpointDepthService>();
+        var fleet = sp.GetRequiredService<IAgentFleetService>();
+
+        // 1. First use (default tenant wizard) triggers the single manifest load from disk.
+        DeployAgentWizardResponse defaultLinux = depth.BuildDeployWizard("linux", "https://siem.example.org", "default");
+        Assert.Equal(LinuxSha, defaultLinux.BinarySha256);
+        Assert.Contains(LinuxSha, defaultLinux.Steps.Single(s => s.StepNumber == 2).CommandSnippet, StringComparison.Ordinal);
+
+        // Delete the manifest file: any second load attempt from AgentFleetService or another tenant's
+        // EndpointDepthService would fail and return null.
+        File.Delete(manifestPath);
+
+        // 2. AgentFleetService must reuse the same cached manifest without reloading.
+        EnrollAgentResponse enroll = fleet.EnrollAgent(
+            new EnrollAgentRequest { Hostname = "di-linux-01", OsPlatform = "linux" },
+            "https://siem.example.org");
+        string token = Regex.Match(enroll.LinuxInstallCommand, "token=([a-f0-9]+)").Groups[1].Value;
+        string script = fleet.RedeemInstallScript(token, "linux", "https://siem.example.org")!;
+        Assert.Contains($"TUM_AGENT_SHA256='{LinuxSha}'", script, StringComparison.Ordinal);
+
+        // 3. Per-tenant EndpointDepthService instance (via Tenanted<IEndpointDepthService>) must also share the single load.
+        tenantContext.TenantId = "tenant-beta";
+        DeployAgentWizardResponse tenantWindows = depth.BuildDeployWizard("windows", "https://siem.example.org", "default");
+        Assert.Equal(WinSha, tenantWindows.BinarySha256);
+        Assert.Contains(WinSha, tenantWindows.Steps.Single(s => s.StepNumber == 2).CommandSnippet, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SharedManifestProvider_IsInvokedOnlyOnce_WhenUsedByBothServices()
+    {
+        int loadCount = 0;
+        var shared = new Lazy<AgentReleaseManifest?>(() =>
+        {
+            Interlocked.Increment(ref loadCount);
+            return AgentReleaseManifest.Parse(ValidManifest(), out _);
+        }, LazyThreadSafetyMode.ExecutionAndPublication);
+
+        var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = _dir });
+        var fleet = new AgentFleetService(siemOpts, NullLogger<AgentFleetService>.Instance, TimeProvider.System, releaseManifest: () => shared.Value);
+        var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = _dir, RecentEntryCacheSize = 16 });
+        var depth = new EndpointDepthService(siemOpts, fleet, new StubPostureService(), worm, NullLogger<EndpointDepthService>.Instance, releaseManifest: () => shared.Value);
+
+        Assert.Equal(0, Volatile.Read(ref loadCount));
+
+        DeployAgentWizardResponse linuxWizard = depth.BuildDeployWizard("linux", "https://siem.example.org", "default");
+        DeployAgentWizardResponse winWizard = depth.BuildDeployWizard("windows", "https://siem.example.org", "default");
+        EnrollAgentResponse enroll = fleet.EnrollAgent(new EnrollAgentRequest { Hostname = "shared-01", OsPlatform = "linux" }, "https://siem.example.org");
+        string token = Regex.Match(enroll.LinuxInstallCommand, "token=([a-f0-9]+)").Groups[1].Value;
+        string script = fleet.RedeemInstallScript(token, "linux", "https://siem.example.org")!;
+
+        Assert.Equal(LinuxSha, linuxWizard.BinarySha256);
+        Assert.Equal(WinSha, winWizard.BinarySha256);
+        Assert.Contains(LinuxSha, script, StringComparison.Ordinal);
+        Assert.Equal(1, Volatile.Read(ref loadCount));
     }
 }
