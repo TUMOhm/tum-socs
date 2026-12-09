@@ -138,6 +138,59 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
     }
 
     [Fact]
+    public void RedeemInstallScript_LinuxIncludesRollbackAfterBinarySwapFailure()
+    {
+        var svc = CreateService(new CapturingLogger<AgentFleetService>(), TimeProvider.System);
+
+        EnrollAgentResponse enroll = svc.EnrollAgent(
+            new EnrollAgentRequest { Hostname = "rollback-linux-01", AgentGroup = "default", OsPlatform = "linux" },
+            "https://siem.example.org");
+        string token = ExtractTokenFromCommand(enroll.LinuxInstallCommand);
+
+        string? bashScript = svc.RedeemInstallScript(token, "linux", "https://siem.example.org");
+        Assert.NotNull(bashScript);
+        Assert.DoesNotContain("\r\n", bashScript, StringComparison.Ordinal);
+
+        // Backups are taken after sha256 verification and before installing the new binary
+        int shaPos = bashScript.IndexOf("sha256sum -c -", StringComparison.Ordinal);
+        int backupPos = bashScript.IndexOf("BACKUP_DIR=\"$(mktemp -d)\"", StringComparison.Ordinal);
+        int installPos = bashScript.IndexOf("install -m 0755 \"${TMP_BIN}\" \"${BIN_PATH}\"", StringComparison.Ordinal);
+        Assert.True(shaPos >= 0 && backupPos > shaPos && installPos > backupPos,
+            "Expected backup directory creation after sha256 verification and before binary swap.");
+
+        Assert.Contains("chmod 0700 \"${BACKUP_DIR}\"", bashScript);
+        Assert.Contains("cp -a \"${BIN_PATH}\" \"${BACKUP_DIR}/bin\"", bashScript);
+        Assert.Contains("cp -a \"${CONFIG_PATH}\" \"${BACKUP_DIR}/config\"", bashScript);
+        Assert.Contains("cp -a \"${SERVICE_PATH}\" \"${BACKUP_DIR}/unit\"", bashScript);
+
+        // Health verification after restart and rollback sequence on failure
+        int restartPos = bashScript.IndexOf("systemctl restart tum-siem-agent", StringComparison.Ordinal);
+        int activeCheckPos = bashScript.IndexOf("systemctl is-active --quiet tum-siem-agent", StringComparison.Ordinal);
+        int rollbackPos = bashScript.IndexOf("if [[ \"${RESTART_OK}\" != 1 ]]; then", StringComparison.Ordinal);
+        Assert.True(restartPos >= 0 && activeCheckPos > restartPos && rollbackPos > activeCheckPos,
+            "Expected is-active check after restart and rollback branch when inactive.");
+
+        string rollbackSection = bashScript[rollbackPos..];
+        Assert.Contains("cp -a \"${BACKUP_DIR}/bin\" \"${BIN_PATH}.rollback\"", rollbackSection);
+        Assert.Contains("mv -f \"${BIN_PATH}.rollback\" \"${BIN_PATH}\"", rollbackSection);
+        Assert.Contains("cp -a \"${BACKUP_DIR}/config\" \"${CONFIG_PATH}\"", rollbackSection);
+        Assert.Contains("cp -a \"${BACKUP_DIR}/unit\" \"${SERVICE_PATH}\"", rollbackSection);
+        Assert.Contains("systemctl daemon-reload", rollbackSection);
+        Assert.Contains("systemctl restart tum-siem-agent", rollbackSection);
+        Assert.Contains("exit 1", rollbackSection);
+
+        // If a restore step fails part-way, the EXIT trap must keep the backups instead of deleting them.
+        Assert.Contains("RESTORING=1", rollbackSection);
+        Assert.True(rollbackSection.IndexOf("RESTORING=0", StringComparison.Ordinal) < rollbackSection.IndexOf("rm -rf \"${BACKUP_DIR}\"", StringComparison.Ordinal));
+        Assert.Contains("if [[ \"${RESTORING}\" == 1 ]]; then", bashScript);
+
+        // Backups cleaned up on success and no-download branch preserved
+        int rmBackupCount = Regex.Matches(bashScript, @"rm -rf ""\$\{BACKUP_DIR\}""").Count;
+        Assert.True(rmBackupCount >= 2, "Expected backup cleanup in both rollback and success paths.");
+        Assert.Contains("systemctl enable --now tum-siem-agent", bashScript);
+    }
+
+    [Fact]
     public void RedeemInstallScript_FailsClosed_WhenTokenExpiredOrInvalid()
     {
         var clock = new MutableTimeProvider(new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero));
