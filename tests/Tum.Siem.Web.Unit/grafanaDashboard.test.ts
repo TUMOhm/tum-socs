@@ -17,7 +17,7 @@ describe('Grafana telemetry dashboard', () => {
     const dashboard = JSON.parse(raw) as {
       title?: string;
       __inputs?: Array<{ pluginId?: string }>;
-      panels?: Array<{ targets?: Array<{ url?: string; datasource?: { type?: string } }> }>;
+      panels?: Array<{ title?: string; type?: string; targets?: Array<{ url?: string; format?: string; datasource?: { type?: string } }> }>;
     };
 
     assert.ok(dashboard.title && dashboard.title.length > 0);
@@ -26,6 +26,17 @@ describe('Grafana telemetry dashboard', () => {
       'Dashboard must declare Infinity data source input',
     );
     assert.ok(Array.isArray(dashboard.panels) && dashboard.panels.length >= 2);
+
+    for (const panel of dashboard.panels) {
+      const targetsSummary = (panel.targets ?? []).some((t) => t.url?.startsWith('/api/telemetry/summary'));
+      if (targetsSummary) {
+        assert.notEqual(
+          panel.type,
+          'timeseries',
+          `Panel "${panel.title ?? '(unnamed)'}" must not render single-snapshot /api/telemetry/summary as a timeseries`,
+        );
+      }
+    }
 
     const controllerSrc = readFileSync(controllerUrl, 'utf8');
     const routeMatches = [...controllerSrc.matchAll(/\[HttpGet\("([^"]+)"\)\]/g)].map((m) => `/api/telemetry/${m[1]}`);
