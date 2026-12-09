@@ -58,7 +58,7 @@ Every AI coding agent operating within `tum-socs` must strictly adhere to the fo
 7. If evidence conflicts, requirements are ambiguous, tests fail, or security concerns arise, stop and report factually.
 8. Never expose or commit secrets, tokens, private data, or customer telemetry. Treat committed credentials as compromised and recommend rotation.
 9. Never weaken/skip tests or security controls merely to obtain a green result.
-10. Implementers cannot approve their own work. Independent review (plus CodeRabbit/Sourcery per `docs/AI_CODE_REVIEW_STRATEGY.md`) and human merge approval are mandatory. Open WIP PRs as **Draft** first (`drafts: false` skips CodeRabbit until ready); since `auto_incremental_review: false`, trigger `@coderabbitai review` manually after pushing fixes if a re-review is needed.
+10. Implementers cannot approve their own work. Independent review (plus CodeRabbit/Sourcery per `docs/AI_CODE_REVIEW_STRATEGY.md`) and human merge approval are mandatory. Open WIP PRs as **Draft** first (`drafts: false` skips CodeRabbit until ready); once marked Ready for review, `auto_incremental_review: true` automatically re-reviews new fix commits so no defect slips through.
 11. **Pre-Push Self-Review Checklist (Run Before Pushing Any Code PR):**
     - *AOT / Zero-Reflection JSON:* Never call reflection-based `JsonSerializer.Serialize/Deserialize` in production code (`SourceGeneratedJsonContractTests`); use `Utf8JsonWriter` or source-generated `JsonSerializerContext`.
     - *Multi-Tenancy Parity:* Runtime config/retention/policy updates must propagate to tenant-scoped instances (`TenantClickHouse`, `TenantRoutedLedger`, etc.), not just the default instance.
