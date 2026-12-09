@@ -2,17 +2,19 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
 using Tum.Siem.Agent.Services;
 
 namespace Tum.Siem.Agent;
 
-public static class Program
+public static partial class Program
 {
     private static readonly HashSet<string> IdentityConfigKeys = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -20,6 +22,11 @@ public static class Program
         "AgentId",
         "AgentToken",
         "AgentGroup"
+    };
+
+    private static readonly HashSet<string> TransportSecurityConfigKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AllowInsecureTransport"
     };
 
     public static async Task<int> Main(string[] args)
@@ -373,8 +380,10 @@ public static class Program
 
     /// <summary>
     /// Merges an existing agent config JSON object with a new enrollment template:
-    /// replaces only identity keys (ServerUrl, AgentId, AgentToken, AgentGroup, matched case-insensitively),
-    /// adds template keys missing from the existing config, and preserves all other host-specific settings.
+    /// replaces identity keys (ServerUrl, AgentId, AgentToken, AgentGroup) and transport-security overrides
+    /// (AllowInsecureTransport) from the template (removing transport-security overrides when absent from the template),
+    /// adds template keys missing from the existing config, preserves all other host-specific settings,
+    /// and validates that the merged JSON deserializes cleanly as <see cref="AgentOptions"/>.
     /// </summary>
     public static bool TryMergeConfigJson(string existingJson, string templateJson, out string mergedJson, out string? error)
     {
@@ -427,6 +436,27 @@ public static class Program
             return false;
         }
 
+        var templateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (KeyValuePair<string, JsonNode?> kvp in templateObj)
+        {
+            templateKeys.Add(kvp.Key);
+        }
+
+        // Transport-security overrides must never be carried forward from an existing config unless the template sets them.
+        var securityKeysToRemove = new List<string>();
+        foreach (KeyValuePair<string, JsonNode?> existingProp in existingObj)
+        {
+            if (TransportSecurityConfigKeys.Contains(existingProp.Key) && !templateKeys.Contains(existingProp.Key))
+            {
+                securityKeysToRemove.Add(existingProp.Key);
+            }
+        }
+
+        foreach (string key in securityKeysToRemove)
+        {
+            existingObj.Remove(key);
+        }
+
         foreach (KeyValuePair<string, JsonNode?> kvp in templateObj)
         {
             string templateKey = kvp.Key;
@@ -441,7 +471,7 @@ public static class Program
                 }
             }
 
-            if (IdentityConfigKeys.Contains(templateKey))
+            if (IdentityConfigKeys.Contains(templateKey) || TransportSecurityConfigKeys.Contains(templateKey))
             {
                 if (matchingExistingKeys.Count > 0)
                 {
@@ -474,12 +504,46 @@ public static class Program
             existingObj.WriteTo(writer);
         }
 
-        mergedJson = Encoding.UTF8.GetString(buffer.ToArray());
+        string candidateJson = Encoding.UTF8.GetString(buffer.ToArray());
+
+        AgentOptions validated;
+        try
+        {
+            validated = AgentOptions.DeserializeFromJson(candidateJson);
+        }
+        catch (JsonException ex)
+        {
+            error = $"Merged configuration is not valid AgentOptions: {ex.Message}";
+            return false;
+        }
+
+        if (validated.FimPaths.Any(string.IsNullOrWhiteSpace))
+        {
+            error = "Merged configuration failed validation: FimPaths must not contain null or empty entries.";
+            return false;
+        }
+
+        IReadOnlyList<string> validationErrors = validated.Validate(requireServerCredentials: false);
+        if (validationErrors.Count > 0)
+        {
+            error = $"Merged configuration failed validation: {string.Join("; ", validationErrors)}";
+            return false;
+        }
+
+        mergedJson = candidateJson;
         return true;
     }
 
     public static bool TryMergeConfigFiles(string existingPath, string templatePath, string outputPath, out string? error)
     {
+        if (string.IsNullOrWhiteSpace(outputPath))
+        {
+            error = "Output configuration path is required.";
+            return false;
+        }
+
+        string? tempPath = null;
+        bool moved = false;
         try
         {
             string existingJson = File.ReadAllText(existingPath, Encoding.UTF8);
@@ -489,7 +553,24 @@ public static class Program
                 return false;
             }
 
-            File.WriteAllText(outputPath, mergedJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            string fullOutputPath = Path.GetFullPath(outputPath);
+            string? outputDir = Path.GetDirectoryName(fullOutputPath);
+            if (string.IsNullOrEmpty(outputDir))
+            {
+                error = $"Invalid output configuration path: '{outputPath}'.";
+                return false;
+            }
+
+            tempPath = Path.Combine(outputDir, $".{Path.GetFileName(fullOutputPath)}.{Guid.NewGuid():N}.tmp");
+            byte[] utf8Bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(mergedJson);
+            using (FileStream fs = CreateProtectedTempFileStream(tempPath))
+            {
+                fs.Write(utf8Bytes, 0, utf8Bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, fullOutputPath, overwrite: true);
+            moved = true;
             return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
@@ -497,6 +578,194 @@ public static class Program
             error = $"Failed to merge configuration files: {ex.Message}";
             return false;
         }
+        finally
+        {
+            if (!moved && tempPath is not null && File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+        }
+    }
+
+    private static FileStream CreateProtectedTempFileStream(string tempPath)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return new FileStream(tempPath, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+            });
+        }
+
+        return WindowsProtectedFile.CreateNew(tempPath);
+    }
+
+    private static partial class WindowsProtectedFile
+    {
+        private const uint TokenQuery = 0x0008;
+        private const uint TokenInformationClassUser = 1;
+        private const uint SddlRevision1 = 1;
+        private const uint GenericWrite = 0x40000000;
+        private const uint CreateNewDisposition = 1;
+        private const uint FileAttributeNormal = 0x00000080;
+        private const int ErrorAccessDenied = 5;
+        private const int ErrorInsufficientBuffer = 122;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SecurityAttributes
+        {
+            public uint Length;
+            public nint SecurityDescriptor;
+            public int InheritHandle;
+        }
+
+        public static FileStream CreateNew(string path)
+        {
+            string userSid = GetCurrentUserSid();
+            string sddl = string.Equals(userSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase)
+                ? "D:P(A;;FA;;;SY)(A;;FA;;;BA)"
+                : $"D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{userSid})";
+
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SddlRevision1, out nint sdPtr, out _))
+            {
+                int err = Marshal.GetLastWin32Error();
+                throw new IOException($"Failed to construct protected Windows security descriptor (Win32 error {err}).");
+            }
+
+            try
+            {
+                SecurityAttributes sa;
+                unsafe
+                {
+                    sa = new SecurityAttributes
+                    {
+                        Length = (uint)sizeof(SecurityAttributes),
+                        SecurityDescriptor = sdPtr,
+                        InheritHandle = 0
+                    };
+                }
+
+                nint handle = CreateFileW(path, GenericWrite, 0, ref sa, CreateNewDisposition, FileAttributeNormal, 0);
+                if (handle == new nint(-1))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    if (err == ErrorAccessDenied)
+                    {
+                        throw new UnauthorizedAccessException($"Access denied creating '{path}' (Win32 error {err}).");
+                    }
+
+                    throw new IOException($"Failed to create protected file '{path}' (Win32 error {err}).");
+                }
+
+                var safeHandle = new SafeFileHandle(handle, ownsHandle: true);
+                return new FileStream(safeHandle, FileAccess.Write);
+            }
+            finally
+            {
+                LocalFree(sdPtr);
+            }
+        }
+
+        private static string GetCurrentUserSid()
+        {
+            if (!OpenProcessToken(GetCurrentProcess(), TokenQuery, out nint tokenHandle))
+            {
+                int err = Marshal.GetLastWin32Error();
+                throw new IOException($"Failed to open process token (Win32 error {err}).");
+            }
+
+            nint buffer = 0;
+            nint sidStringPtr = 0;
+            try
+            {
+                _ = GetTokenInformation(tokenHandle, TokenInformationClassUser, 0, 0, out uint needed);
+                int firstErr = Marshal.GetLastWin32Error();
+                if (firstErr != ErrorInsufficientBuffer || needed == 0)
+                {
+                    throw new IOException($"Failed to query token user size (Win32 error {firstErr}).");
+                }
+
+                buffer = Marshal.AllocHGlobal((int)needed);
+                if (!GetTokenInformation(tokenHandle, TokenInformationClassUser, buffer, needed, out _))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    throw new IOException($"Failed to query token user SID (Win32 error {err}).");
+                }
+
+                nint sidPtr = Marshal.ReadIntPtr(buffer);
+                if (!ConvertSidToStringSidW(sidPtr, out sidStringPtr))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    throw new IOException($"Failed to format token user SID (Win32 error {err}).");
+                }
+
+                return Marshal.PtrToStringUni(sidStringPtr)
+                    ?? throw new IOException("Token user SID formatted to null.");
+            }
+            finally
+            {
+                if (sidStringPtr != 0)
+                {
+                    LocalFree(sidStringPtr);
+                }
+
+                if (buffer != 0)
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+
+                CloseHandle(tokenHandle);
+            }
+        }
+
+        [LibraryImport("kernel32.dll")]
+        private static partial nint GetCurrentProcess();
+
+        [LibraryImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool OpenProcessToken(nint processHandle, uint desiredAccess, out nint tokenHandle);
+
+        [LibraryImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool GetTokenInformation(
+            nint tokenHandle,
+            uint tokenInformationClass,
+            nint tokenInformation,
+            uint tokenInformationLength,
+            out uint returnLength);
+
+        [LibraryImport("advapi32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool ConvertSidToStringSidW(nint sid, out nint stringSid);
+
+        [LibraryImport("advapi32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string stringSecurityDescriptor,
+            uint stringSdRevision,
+            out nint securityDescriptor,
+            out uint securityDescriptorSize);
+
+        [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+        private static partial nint CreateFileW(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            ref SecurityAttributes securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            nint templateFile);
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static partial bool CloseHandle(nint handle);
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        private static partial nint LocalFree(nint hMem);
     }
 
     private static void PrintUsage()

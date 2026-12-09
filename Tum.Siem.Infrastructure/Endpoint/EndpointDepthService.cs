@@ -772,18 +772,27 @@ public sealed class EndpointDepthService : IEndpointDepthService
                             $BackupPath = $null
                             if (Test-Path -LiteralPath '{{AgentInstallLayout.WindowsConfigPath}}' -PathType Leaf) {
                                 $BackupPath = "{{AgentInstallLayout.WindowsConfigPath}}.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')
+                                New-Item -ItemType File -Path $BackupPath -Force -ErrorAction Stop | Out-Null
+                                & icacls $BackupPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                                if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                                 Copy-Item -Force -LiteralPath '{{AgentInstallLayout.WindowsConfigPath}}' -Destination $BackupPath -ErrorAction Stop
                             }
+                            New-Item -ItemType File -Path $TmpTpl -Force -ErrorAction Stop | Out-Null
+                            & icacls $TmpTpl /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                            if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                             [System.IO.File]::WriteAllText($TmpTpl, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
                             $StagePath = $TmpTpl
                             if ($null -ne $BackupPath) {
                                 $MergeOk = $false
                                 if (Test-Path -LiteralPath '{{AgentInstallLayout.WindowsBinaryPath}}' -PathType Leaf) {
+                                    New-Item -ItemType File -Path $TmpOut -Force -ErrorAction Stop | Out-Null
+                                    & icacls $TmpOut /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
+                                    if ($LASTEXITCODE -ne 0) { throw "icacls failed with exit code $LASTEXITCODE" }
                                     $prevEap = $ErrorActionPreference
                                     $ErrorActionPreference = 'Continue'
                                     try {
                                         & '{{AgentInstallLayout.WindowsBinaryPath}}' --merge-config '{{AgentInstallLayout.WindowsConfigPath}}' $TmpTpl $TmpOut 2>&1 | Out-Null
-                                        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $TmpOut -PathType Leaf)) {
+                                        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $TmpOut -PathType Leaf) -and ((Get-Item -LiteralPath $TmpOut).Length -gt 0)) {
                                             $MergeOk = $true
                                         }
                                     } catch {

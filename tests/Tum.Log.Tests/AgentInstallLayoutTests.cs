@@ -298,7 +298,7 @@ public sealed class AgentInstallLayoutTests : IDisposable
                 Assert.Equal("if ($LASTEXITCODE -ne 0) { throw \"icacls failed with exit code $LASTEXITCODE\" }", cfgLines[i + 1].Trim());
             }
         }
-        Assert.Equal(2, icaclsCount);
+        Assert.Equal(5, icaclsCount);
 
         // Task step must end any running task/agent before schtasks /Run.
         string taskCmd = taskStep.CommandSnippet;

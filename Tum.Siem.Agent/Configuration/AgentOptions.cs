@@ -63,6 +63,20 @@ public sealed class AgentOptions
     public bool AllowInsecureTransport { get; set; }
 
     /// <summary>
+    /// Deserializes and normalizes configuration from JSON without reading process environment variables
+    /// or probing the host filesystem for web upload directories. Uses the same source-generated
+    /// <see cref="AgentJsonContext"/> as <see cref="Load"/> (Native AOT-safe).
+    /// </summary>
+    public static AgentOptions DeserializeFromJson(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+        AgentOptions options = JsonSerializer.Deserialize(json, AgentJsonContext.Default.AgentOptions)
+            ?? throw new JsonException("Agent configuration JSON deserialized to null.");
+        Normalize(options, discoverWebUploads: false);
+        return options;
+    }
+
+    /// <summary>
     /// Loads configuration from an optional JSON file and overlays standard TUM_* environment variables.
     /// </summary>
     public static AgentOptions Load(string? configFilePath = null)
@@ -273,7 +287,7 @@ public sealed class AgentOptions
         return errors;
     }
 
-    private static void Normalize(AgentOptions options)
+    private static void Normalize(AgentOptions options, bool discoverWebUploads = true)
     {
         options.ServerUrl = (options.ServerUrl ?? string.Empty).Trim().TrimEnd('/');
         options.AgentId = (options.AgentId ?? string.Empty).Trim();
@@ -294,7 +308,10 @@ public sealed class AgentOptions
             "Microsoft-Windows-Sysmon/Operational",
         };
         options.JournaldUnits ??= new List<string>();
-        ApplyWebUploadPolicy(options);
+        if (discoverWebUploads)
+        {
+            ApplyWebUploadPolicy(options);
+        }
     }
 
     /// <summary>Adds the web upload directories that exist to <see cref="FimPaths"/> when the default policy is on.</summary>
