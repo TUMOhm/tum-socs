@@ -224,20 +224,24 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
         Assert.Contains($"{AgentInstallLayout.LinuxConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
 
-        // Config step gates overwrite behind a successful backup inside a ( set -e; ... ) subshell
-        // and embeds serialized JSON via a quoted heredoc.
+        // Config step gates overwrite behind a successful backup inside a ( set -e; ... ) subshell,
+        // embeds serialized JSON via a quoted heredoc into a temp file, tries --merge-config, and moves into place.
         string cfgCmd = configStep.CommandSnippet;
         Assert.StartsWith("( set -e;", cfgCmd, StringComparison.Ordinal);
         Assert.EndsWith(")", cfgCmd, StringComparison.Ordinal);
         Assert.DoesNotContain("\r\n", cfgCmd, StringComparison.Ordinal);
-        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.LinuxConfigPath} ]; then sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"{AgentInstallLayout.LinuxConfigPath}.bak-$(date +%Y%m%d%H%M%S)\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}; fi";
-        string expectedWrite = $"sudo tee {AgentInstallLayout.LinuxConfigPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
+        string expectedBackup = $"sudo cp -a {AgentInstallLayout.LinuxConfigPath} \"$BACKUP\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}";
+        string expectedWrite = "sudo tee \"$TMP_TPL\" >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
+        string expectedMerge = $"sudo {AgentInstallLayout.LinuxBinaryPath} --merge-config {AgentInstallLayout.LinuxConfigPath} \"$TMP_TPL\" \"$TMP_OUT\"";
+        string expectedMove = $"sudo mv -f \"$STAGE\" {AgentInstallLayout.LinuxConfigPath}";
         int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
         int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
         int heredocEndPos = cfgCmd.IndexOf("\n__TUM_AGENT_CONFIG_EOF__\n", StringComparison.Ordinal);
+        int mergePos = cfgCmd.IndexOf(expectedMerge, StringComparison.Ordinal);
+        int movePos = cfgCmd.IndexOf(expectedMove, StringComparison.Ordinal);
         int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {AgentInstallLayout.LinuxConfigPath}", StringComparison.Ordinal);
-        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && chmodPos > heredocEndPos,
-            $"Expected subshell -> gated backup -> quoted heredoc write -> chmod order in Linux config step: {cfgCmd}");
+        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && mergePos > heredocEndPos && movePos > mergePos && chmodPos > movePos,
+            $"Expected subshell -> gated backup -> quoted heredoc temp write -> merge -> atomic mv -> chmod order in Linux config step: {cfgCmd}");
 
         // Service step restarts an already-running daemon so it picks up the new identity.
         string svcCmd = serviceStep.CommandSnippet;
@@ -261,19 +265,23 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.Contains("replaces its identity", configStep.Description, StringComparison.Ordinal);
         Assert.Contains($"{AgentInstallLayout.WindowsConfigPath}.bak-", configStep.Description, StringComparison.Ordinal);
 
-        // Directory ACL must precede backup and config write, and use /inheritance:r /grant:r.
+        // Directory ACL must precede backup, temp write, merge, atomic move, and file ACL, using /inheritance:r /grant:r.
         string cfgCmd = configStep.CommandSnippet;
         string expectedDirAcl = $"& icacls '{AgentInstallLayout.WindowsConfigDir}' /inheritance:r /grant:r \"SYSTEM:(OI)(CI)(F)\" \"Administrators:(OI)(CI)(F)\"";
-        string expectedBackup = $"if (Test-Path '{AgentInstallLayout.WindowsConfigPath}') {{ Copy-Item -Force '{AgentInstallLayout.WindowsConfigPath}' (\"{AgentInstallLayout.WindowsConfigPath}.bak-\" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop }}";
-        string expectedWrite = $"[System.IO.File]::WriteAllText('{AgentInstallLayout.WindowsConfigPath}'";
+        string expectedBackup = $"Copy-Item -Force -LiteralPath '{AgentInstallLayout.WindowsConfigPath}' -Destination $BackupPath -ErrorAction Stop";
+        string expectedWrite = "[System.IO.File]::WriteAllText($TmpTpl, $ConfigContent";
+        string expectedMerge = $"& '{AgentInstallLayout.WindowsBinaryPath}' --merge-config '{AgentInstallLayout.WindowsConfigPath}' $TmpTpl $TmpOut";
+        string expectedMove = $"Move-Item -Force -LiteralPath $StagePath -Destination '{AgentInstallLayout.WindowsConfigPath}' -ErrorAction Stop";
         string expectedFileAcl = $"& icacls '{AgentInstallLayout.WindowsConfigPath}' /inheritance:r /grant:r \"SYSTEM:(F)\" \"Administrators:(F)\"";
 
         int dirAclPos = cfgCmd.IndexOf(expectedDirAcl, StringComparison.Ordinal);
         int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
         int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
+        int mergePos = cfgCmd.IndexOf(expectedMerge, StringComparison.Ordinal);
+        int movePos = cfgCmd.IndexOf(expectedMove, StringComparison.Ordinal);
         int fileAclPos = cfgCmd.IndexOf(expectedFileAcl, StringComparison.Ordinal);
-        Assert.True(dirAclPos >= 0 && backupPos > dirAclPos && writePos > backupPos && fileAclPos > writePos,
-            $"Expected dir ACL -> backup -> config write -> file ACL order in Windows config step: {cfgCmd}");
+        Assert.True(dirAclPos >= 0 && backupPos > dirAclPos && writePos > backupPos && mergePos > writePos && movePos > mergePos && fileAclPos > movePos,
+            $"Expected dir ACL -> backup -> temp write -> merge -> atomic move -> file ACL order in Windows config step: {cfgCmd}");
 
         // Every icacls invocation must be immediately followed by a LASTEXITCODE check.
         string[] cfgLines = cfgCmd.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
@@ -315,14 +323,18 @@ public sealed class AgentInstallLayoutTests : IDisposable
         Assert.StartsWith("( set -e;", cfgCmd, StringComparison.Ordinal);
         Assert.EndsWith(")", cfgCmd, StringComparison.Ordinal);
         Assert.DoesNotContain("\r\n", cfgCmd, StringComparison.Ordinal);
-        string expectedBackup = $"if sudo [ -f {AgentInstallLayout.MacOsConfigPath} ]; then sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"{AgentInstallLayout.MacOsConfigPath}.bak-$(date +%Y%m%d%H%M%S)\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}; fi";
-        string expectedWrite = $"sudo tee {AgentInstallLayout.MacOsConfigPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
+        string expectedBackup = $"sudo cp -a {AgentInstallLayout.MacOsConfigPath} \"$BACKUP\" || {{ echo \"ERROR: backup failed; config not replaced\" >&2; exit 1; }}";
+        string expectedWrite = "sudo tee \"$TMP_TPL\" >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'";
+        string expectedMerge = $"sudo {AgentInstallLayout.MacOsBinaryPath} --merge-config {AgentInstallLayout.MacOsConfigPath} \"$TMP_TPL\" \"$TMP_OUT\"";
+        string expectedMove = $"sudo mv -f \"$STAGE\" {AgentInstallLayout.MacOsConfigPath}";
         int backupPos = cfgCmd.IndexOf(expectedBackup, StringComparison.Ordinal);
         int writePos = cfgCmd.IndexOf(expectedWrite, StringComparison.Ordinal);
         int heredocEndPos = cfgCmd.IndexOf("\n__TUM_AGENT_CONFIG_EOF__\n", StringComparison.Ordinal);
+        int mergePos = cfgCmd.IndexOf(expectedMerge, StringComparison.Ordinal);
+        int movePos = cfgCmd.IndexOf(expectedMove, StringComparison.Ordinal);
         int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {AgentInstallLayout.MacOsConfigPath}", StringComparison.Ordinal);
-        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && chmodPos > heredocEndPos,
-            $"Expected subshell -> gated backup -> quoted heredoc write -> chmod order in macOS config step: {cfgCmd}");
+        Assert.True(backupPos > 0 && writePos > backupPos && heredocEndPos > writePos && mergePos > heredocEndPos && movePos > mergePos && chmodPos > movePos,
+            $"Expected subshell -> gated backup -> quoted heredoc temp write -> merge -> atomic mv -> chmod order in macOS config step: {cfgCmd}");
     }
 
     [Fact]
@@ -413,7 +425,7 @@ public sealed class AgentInstallLayoutTests : IDisposable
                 .Steps.Single(s => s.StepNumber == 3).CommandSnippet;
             Assert.DoesNotContain("\r\n", unixCfgCmd, StringComparison.Ordinal);
 
-            string openMarker = $"sudo tee {configPath} >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'\n";
+            const string openMarker = "sudo tee \"$TMP_TPL\" >/dev/null <<'__TUM_AGENT_CONFIG_EOF__'\n";
             const string closeMarker = "\n__TUM_AGENT_CONFIG_EOF__\n";
             int start = unixCfgCmd.IndexOf(openMarker, StringComparison.Ordinal);
             Assert.True(start >= 0, $"Missing quoted heredoc start in {os} config step: {unixCfgCmd}");

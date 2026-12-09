@@ -727,10 +727,18 @@ public sealed class AgentFleetService : IAgentFleetService
             BINARY_REPLACED=0
             BACKUP_DIR=''
             TMP_BIN=''
+            TMP_CFG_TPL=''
+            TMP_CFG_OUT=''
             RESTORING=0
             cleanup_install_temps() {
               if [[ -n "${TMP_BIN}" ]]; then
                 rm -f "${TMP_BIN}"
+              fi
+              if [[ -n "${TMP_CFG_TPL}" ]]; then
+                rm -f "${TMP_CFG_TPL}"
+              fi
+              if [[ -n "${TMP_CFG_OUT}" ]]; then
+                rm -f "${TMP_CFG_OUT}"
               fi
               if [[ -n "${BACKUP_DIR}" ]]; then
                 if [[ "${RESTORING}" == 1 ]]; then
@@ -769,10 +777,35 @@ public sealed class AgentFleetService : IAgentFleetService
             fi
 
             install -d -m 0750 "${CONFIG_DIR}"
-            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${CONFIG_PATH}"
+            TMP_CFG_TPL="$(mktemp "${CONFIG_DIR}/.appsettings.tpl.XXXXXX")"
+            chmod 0600 "${TMP_CFG_TPL}"
+            cat <<'__TUM_AGENT_CONFIG_EOF__' > "${TMP_CFG_TPL}"
             {{configJson}}
             __TUM_AGENT_CONFIG_EOF__
+            TMP_CFG_STAGE="${TMP_CFG_TPL}"
+            if [[ -f "${CONFIG_PATH}" ]]; then
+              TMP_CFG_OUT="$(mktemp "${CONFIG_DIR}/.appsettings.out.XXXXXX")"
+              chmod 0600 "${TMP_CFG_OUT}"
+              if [[ -x "${BIN_PATH}" ]] && "${BIN_PATH}" --merge-config "${CONFIG_PATH}" "${TMP_CFG_TPL}" "${TMP_CFG_OUT}" 2>/dev/null; then
+                TMP_CFG_STAGE="${TMP_CFG_OUT}"
+              else
+                CONFIG_BACKUP="${CONFIG_PATH}.bak-$(date +%Y%m%d%H%M%S)"
+                cp -a "${CONFIG_PATH}" "${CONFIG_BACKUP}"
+                chmod 0600 "${CONFIG_BACKUP}"
+                echo "WARNING: Could not merge existing ${CONFIG_PATH}; writing fresh template. Host-specific settings were not carried forward (backup saved to ${CONFIG_BACKUP})." >&2
+              fi
+            fi
+            chmod 0600 "${TMP_CFG_STAGE}"
+            mv -f "${TMP_CFG_STAGE}" "${CONFIG_PATH}"
             chmod 0600 "${CONFIG_PATH}"
+            if [[ -n "${TMP_CFG_TPL}" ]]; then
+              rm -f "${TMP_CFG_TPL}"
+              TMP_CFG_TPL=''
+            fi
+            if [[ -n "${TMP_CFG_OUT}" ]]; then
+              rm -f "${TMP_CFG_OUT}"
+              TMP_CFG_OUT=''
+            fi
 
             if command -v systemctl >/dev/null 2>&1 && [[ -x "${BIN_PATH}" ]]; then
               cat <<EOF > "${SERVICE_PATH}"
@@ -943,7 +976,40 @@ public sealed class AgentFleetService : IAgentFleetService
             $ConfigContent = @'
             {{configJson}}
             '@
-            [System.IO.File]::WriteAllText($ConfigPath, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+            $TmpTpl = Join-Path $ConfigDir ('.appsettings.tpl.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            $TmpOut = Join-Path $ConfigDir ('.appsettings.out.' + [Guid]::NewGuid().ToString('N') + '.tmp')
+            try {
+                [System.IO.File]::WriteAllText($TmpTpl, $ConfigContent, (New-Object System.Text.UTF8Encoding($false)))
+                $StagePath = $TmpTpl
+                if (Test-Path -LiteralPath $ConfigPath -PathType Leaf) {
+                    $MergeOk = $false
+                    if (Test-Path -LiteralPath $BinPath -PathType Leaf) {
+                        $prevEap = $ErrorActionPreference
+                        $ErrorActionPreference = 'Continue'
+                        try {
+                            & $BinPath --merge-config $ConfigPath $TmpTpl $TmpOut 2>&1 | Out-Null
+                            if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $TmpOut -PathType Leaf)) {
+                                $MergeOk = $true
+                            }
+                        } catch {
+                            $MergeOk = $false
+                        } finally {
+                            $ErrorActionPreference = $prevEap
+                        }
+                    }
+                    if ($MergeOk) {
+                        $StagePath = $TmpOut
+                    } else {
+                        $BackupPath = "$ConfigPath.bak-" + (Get-Date -Format 'yyyyMMddHHmmss')
+                        Copy-Item -Force -LiteralPath $ConfigPath -Destination $BackupPath -ErrorAction Stop
+                        [Console]::Error.WriteLine("WARNING: Could not merge existing $ConfigPath; writing fresh template. Host-specific settings were not carried forward (backup saved to $BackupPath).")
+                    }
+                }
+                Move-Item -Force -LiteralPath $StagePath -Destination $ConfigPath -ErrorAction Stop
+            } finally {
+                if (Test-Path -LiteralPath $TmpTpl) { Remove-Item -Force -LiteralPath $TmpTpl -ErrorAction SilentlyContinue }
+                if (Test-Path -LiteralPath $TmpOut) { Remove-Item -Force -LiteralPath $TmpOut -ErrorAction SilentlyContinue }
+            }
             & icacls $ConfigPath /inheritance:r /grant:r "SYSTEM:(F)" "Administrators:(F)" | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "icacls on $ConfigPath failed with exit code $LASTEXITCODE" }
 

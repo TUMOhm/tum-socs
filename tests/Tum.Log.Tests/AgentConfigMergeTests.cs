@@ -1,0 +1,361 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Endpoint;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Endpoint;
+using Tum.Siem.Domain.Entities.Operations;
+using Tum.Siem.Infrastructure.Endpoint;
+using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Logging;
+using Xunit;
+using AgentProgram = Tum.Siem.Agent.Program;
+
+namespace Tum.Log.Tests;
+
+public sealed class AgentConfigMergeTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "agent_cfg_merge_" + Guid.NewGuid().ToString("N"));
+
+    public AgentConfigMergeTests() => Directory.CreateDirectory(_tempDir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_tempDir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void TryMergeConfigJson_ReplacesOnlyIdentityKeys_AndPreservesHostSettings()
+    {
+        const string existingJson = """
+            {
+              "serverUrl": "https://old-siem.local",
+              "agentId": "agt-old000000001",
+              "agentToken": "old-secret-token",
+              "agentGroup": "legacy-group",
+              "heartbeatIntervalSeconds": 15,
+              "fimPaths": [
+                "/etc/passwd",
+                "/opt/custom-app/config"
+              ],
+              "logFiles": [
+                "/var/log/auth.log",
+                "/var/log/custom-app.log"
+              ],
+              "journaldPriority": "warning",
+              "customAdminNote": {
+                "owner": "secops",
+                "tags": ["prod", "pci"]
+              }
+            }
+            """;
+
+        const string templateJson = """
+            {
+              "serverUrl": "https://new-siem.example.org",
+              "agentId": "agt-new999999999",
+              "agentToken": "new-secret-token",
+              "agentGroup": "web-servers",
+              "heartbeatIntervalSeconds": 30,
+              "fimPaths": [
+                "/etc/passwd",
+                "/etc/ssh/sshd_config"
+              ],
+              "logFiles": [
+                "/var/log/auth.log"
+              ]
+            }
+            """;
+
+        bool ok = AgentProgram.TryMergeConfigJson(existingJson, templateJson, out string mergedJson, out string? error);
+
+        Assert.True(ok, error);
+        Assert.Null(error);
+
+        using JsonDocument doc = JsonDocument.Parse(mergedJson);
+        JsonElement root = doc.RootElement;
+
+        // Identity keys updated from template
+        Assert.Equal("https://new-siem.example.org", root.GetProperty("serverUrl").GetString());
+        Assert.Equal("agt-new999999999", root.GetProperty("agentId").GetString());
+        Assert.Equal("new-secret-token", root.GetProperty("agentToken").GetString());
+        Assert.Equal("web-servers", root.GetProperty("agentGroup").GetString());
+
+        // Host-specific settings and unknown keys preserved verbatim
+        Assert.Equal(15, root.GetProperty("heartbeatIntervalSeconds").GetInt32());
+        Assert.Equal(new[] { "/etc/passwd", "/opt/custom-app/config" },
+            root.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(new[] { "/var/log/auth.log", "/var/log/custom-app.log" },
+            root.GetProperty("logFiles").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal("warning", root.GetProperty("journaldPriority").GetString());
+        Assert.Equal("secops", root.GetProperty("customAdminNote").GetProperty("owner").GetString());
+        Assert.Equal(new[] { "prod", "pci" },
+            root.GetProperty("customAdminNote").GetProperty("tags").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
+    [Fact]
+    public void TryMergeConfigJson_AddsTemplateOnlyKeys_AndMatchesCaseInsensitivelyPreservingExistingCasing()
+    {
+        const string existingJson = """
+            {
+              "ServerUrl": "https://old.local",
+              "AgentId": "agt-111111111111",
+              "agentId": "agt-duplicate-stale",
+              "AgentToken": "old-tok",
+              "FimPaths": ["/srv/app/uploads"]
+            }
+            """;
+
+        const string templateJson = """
+            {
+              "serverUrl": "https://siem.example.org",
+              "agentId": "<AGENT_ID>",
+              "agentToken": "<ENROLLMENT_TOKEN>",
+              "agentGroup": "web-servers",
+              "heartbeatIntervalSeconds": 30,
+              "fimPaths": ["/etc/passwd"],
+              "logFiles": ["/var/log/auth.log"]
+            }
+            """;
+
+        bool ok = AgentProgram.TryMergeConfigJson(existingJson, templateJson, out string mergedJson, out string? error);
+
+        Assert.True(ok, error);
+        Assert.Null(error);
+        // Placeholders must not be HTML-escaped to \u003C
+        Assert.Contains("<AGENT_ID>", mergedJson, StringComparison.Ordinal);
+        Assert.Contains("<ENROLLMENT_TOKEN>", mergedJson, StringComparison.Ordinal);
+
+        using JsonDocument doc = JsonDocument.Parse(mergedJson);
+        JsonElement root = doc.RootElement;
+
+        // Existing PascalCase identity keys kept their casing; duplicate case-variant removed
+        Assert.Equal("https://siem.example.org", root.GetProperty("ServerUrl").GetString());
+        Assert.Equal("<AGENT_ID>", root.GetProperty("AgentId").GetString());
+        Assert.False(root.TryGetProperty("agentId", out _));
+        Assert.Equal("<ENROLLMENT_TOKEN>", root.GetProperty("AgentToken").GetString());
+
+        // Existing PascalCase FimPaths preserved (not overwritten or duplicated as fimPaths)
+        Assert.Equal(new[] { "/srv/app/uploads" },
+            root.GetProperty("FimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.False(root.TryGetProperty("fimPaths", out _));
+
+        // Keys missing from existing config were added from template
+        Assert.Equal("web-servers", root.GetProperty("agentGroup").GetString());
+        Assert.Equal(30, root.GetProperty("heartbeatIntervalSeconds").GetInt32());
+        Assert.Equal(new[] { "/var/log/auth.log" },
+            root.GetProperty("logFiles").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
+    [Theory]
+    [InlineData("{ not valid json")]
+    [InlineData("")]
+    [InlineData("[]")]
+    [InlineData("null")]
+    [InlineData("\"just a string\"")]
+    public void TryMergeConfigJson_UnparseableOrNonObjectExisting_ReturnsFailure(string badExisting)
+    {
+        const string templateJson = """
+            {
+              "serverUrl": "https://siem.example.org",
+              "agentId": "agt-123",
+              "agentToken": "tok-123",
+              "agentGroup": "default"
+            }
+            """;
+
+        bool ok = AgentProgram.TryMergeConfigJson(badExisting, templateJson, out string mergedJson, out string? error);
+
+        Assert.False(ok);
+        Assert.Equal(string.Empty, mergedJson);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public async Task AgentMain_MergeConfigCli_WritesMergedFile_AndReturnsNonZeroOnBadInput()
+    {
+        string existingPath = Path.Combine(_tempDir, "existing.json");
+        string templatePath = Path.Combine(_tempDir, "template.json");
+        string outputPath = Path.Combine(_tempDir, "out.json");
+
+        File.WriteAllText(existingPath, """{"serverUrl":"https://old","agentId":"old","agentToken":"old","fimPaths":["/data/secret"]}""", new UTF8Encoding(false));
+        File.WriteAllText(templatePath, """{"serverUrl":"https://new","agentId":"agt-new","agentToken":"tok-new","agentGroup":"ops"}""", new UTF8Encoding(false));
+
+        int exitCode = await AgentProgram.Main(["--merge-config", existingPath, templatePath, outputPath]);
+        Assert.Equal(0, exitCode);
+
+        using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(outputPath)))
+        {
+            Assert.Equal("https://new", doc.RootElement.GetProperty("serverUrl").GetString());
+            Assert.Equal("agt-new", doc.RootElement.GetProperty("agentId").GetString());
+            Assert.Equal("tok-new", doc.RootElement.GetProperty("agentToken").GetString());
+            Assert.Equal("ops", doc.RootElement.GetProperty("agentGroup").GetString());
+            Assert.Equal(new[] { "/data/secret" },
+                doc.RootElement.GetProperty("fimPaths").EnumerateArray().Select(e => e.GetString()).ToArray());
+        }
+
+        // Unparseable existing file returns non-zero (1) and leaves output untouched
+        string corruptPath = Path.Combine(_tempDir, "corrupt.json");
+        string untouchedOut = Path.Combine(_tempDir, "untouched.json");
+        File.WriteAllText(corruptPath, "{broken", new UTF8Encoding(false));
+        int failCode = await AgentProgram.Main(["--merge-config", corruptPath, templatePath, untouchedOut]);
+        Assert.Equal(1, failCode);
+        Assert.False(File.Exists(untouchedOut));
+
+        // Wrong arg count returns exit code 2
+        int usageCode = await AgentProgram.Main(["--merge-config", existingPath]);
+        Assert.Equal(2, usageCode);
+    }
+
+    [Fact]
+    public void LinuxInstallerScript_MergesExistingConfigViaTempFile_WarnsOnFallback_AndKeepsPermissionsAndRollback()
+    {
+        var (fleet, _) = CreateServices();
+        string script = RedeemScript(fleet, "linux");
+
+        Assert.DoesNotContain("\r\n", script, StringComparison.Ordinal);
+
+        // Merge runs after binary download/install path and only when binary is executable
+        int installBinPos = script.IndexOf("install -m 0755 \"${TMP_BIN}\" \"${BIN_PATH}\"", StringComparison.Ordinal);
+        int tmpTplPos = script.IndexOf("TMP_CFG_TPL=\"$(mktemp \"${CONFIG_DIR}/.appsettings.tpl.XXXXXX\")\"", StringComparison.Ordinal);
+        int mergePos = script.IndexOf("if [[ -x \"${BIN_PATH}\" ]] && \"${BIN_PATH}\" --merge-config \"${CONFIG_PATH}\" \"${TMP_CFG_TPL}\" \"${TMP_CFG_OUT}\"", StringComparison.Ordinal);
+        int backupPos = script.IndexOf("CONFIG_BACKUP=\"${CONFIG_PATH}.bak-$(date +%Y%m%d%H%M%S)\"", StringComparison.Ordinal);
+        int warningPos = script.IndexOf("echo \"WARNING: Could not merge existing ${CONFIG_PATH}; writing fresh template. Host-specific settings were not carried forward (backup saved to ${CONFIG_BACKUP}).\" >&2", StringComparison.Ordinal);
+        int movePos = script.IndexOf("mv -f \"${TMP_CFG_STAGE}\" \"${CONFIG_PATH}\"", StringComparison.Ordinal);
+        int chmodPos = script.IndexOf("chmod 0600 \"${CONFIG_PATH}\"", movePos, StringComparison.Ordinal);
+
+        Assert.True(
+            installBinPos >= 0 && tmpTplPos > installBinPos && mergePos > tmpTplPos &&
+            backupPos > mergePos && warningPos > backupPos && movePos > warningPos && chmodPos > movePos,
+            $"Expected binary install -> temp template -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
+
+        // Existing BACKUP_DIR rollback still restores original config byte-for-byte
+        Assert.Contains("cp -a \"${CONFIG_PATH}\" \"${BACKUP_DIR}/config\"", script, StringComparison.Ordinal);
+        Assert.Contains("cp -a \"${BACKUP_DIR}/config\" \"${CONFIG_PATH}\"", script, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WindowsInstallerScript_MergesExistingConfigViaTempFile_WarnsOnFallback_AndKeepsAcls()
+    {
+        var (fleet, _) = CreateServices();
+        string script = RedeemScript(fleet, "windows");
+
+        // Must stay Windows PowerShell 5.1 compatible
+        Assert.DoesNotContain("-AsHashtable", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("??", script, StringComparison.Ordinal);
+
+        int installBinPos = script.IndexOf("Move-Item -Force $TmpBin $BinPath", StringComparison.Ordinal);
+        int dirAclPos = script.IndexOf("& icacls $ConfigDir /inheritance:r /grant:r \"SYSTEM:(OI)(CI)(F)\" \"Administrators:(OI)(CI)(F)\"", StringComparison.Ordinal);
+        int tmpTplPos = script.IndexOf("$TmpTpl = Join-Path $ConfigDir", StringComparison.Ordinal);
+        int binCheckPos = script.IndexOf("if (Test-Path -LiteralPath $BinPath -PathType Leaf)", StringComparison.Ordinal);
+        int mergePos = script.IndexOf("& $BinPath --merge-config $ConfigPath $TmpTpl $TmpOut", StringComparison.Ordinal);
+        int backupPos = script.IndexOf("Copy-Item -Force -LiteralPath $ConfigPath -Destination $BackupPath -ErrorAction Stop", StringComparison.Ordinal);
+        int warningPos = script.IndexOf("[Console]::Error.WriteLine(\"WARNING: Could not merge existing $ConfigPath; writing fresh template. Host-specific settings were not carried forward (backup saved to $BackupPath).\")", StringComparison.Ordinal);
+        int movePos = script.IndexOf("Move-Item -Force -LiteralPath $StagePath -Destination $ConfigPath -ErrorAction Stop", StringComparison.Ordinal);
+        int fileAclPos = script.IndexOf("& icacls $ConfigPath /inheritance:r /grant:r \"SYSTEM:(F)\" \"Administrators:(F)\"", StringComparison.Ordinal);
+
+        Assert.True(
+            installBinPos >= 0 && dirAclPos > installBinPos && tmpTplPos > dirAclPos &&
+            binCheckPos > tmpTplPos && mergePos > binCheckPos && backupPos > mergePos &&
+            warningPos > backupPos && movePos > warningPos && fileAclPos > movePos,
+            $"Expected binary install -> dir ACL -> temp file -> bin check -> merge -> fallback backup & stderr warning -> atomic move -> file ACL order in Windows installer: {script}");
+    }
+
+    [Theory]
+    [InlineData("linux", AgentInstallLayout.LinuxBinaryPath, AgentInstallLayout.LinuxConfigDir, AgentInstallLayout.LinuxConfigPath)]
+    [InlineData("macos", AgentInstallLayout.MacOsBinaryPath, AgentInstallLayout.MacOsConfigDir, AgentInstallLayout.MacOsConfigPath)]
+    public void UnixWizardConfigStep_MergesViaTempFile_WarnsOnFallback_AndKeepsBackupAndPermissions(
+        string os, string binPath, string configDir, string configPath)
+    {
+        var (_, depth) = CreateServices();
+        string cfgCmd = depth.BuildDeployWizard(os, "https://siem.example.org", "web-servers")
+            .Steps.Single(s => s.StepNumber == 3).CommandSnippet;
+
+        Assert.DoesNotContain("\r\n", cfgCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("jq", cfgCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("python", cfgCmd, StringComparison.Ordinal);
+
+        int backupPos = cfgCmd.IndexOf($"BACKUP=\"{configPath}.bak-$(date +%Y%m%d%H%M%S)\"", StringComparison.Ordinal);
+        int tmpTplPos = cfgCmd.IndexOf($"TMP_TPL=\"$(sudo mktemp {configDir}/.appsettings.tpl.XXXXXX)\"", StringComparison.Ordinal);
+        int mergePos = cfgCmd.IndexOf($"if sudo [ -x {binPath} ] && sudo {binPath} --merge-config {configPath} \"$TMP_TPL\" \"$TMP_OUT\"", StringComparison.Ordinal);
+        int warningPos = cfgCmd.IndexOf($"echo \"WARNING: Could not merge existing {configPath}; writing fresh template. Host-specific settings were not carried forward (backup saved to $BACKUP).\" >&2", StringComparison.Ordinal);
+        int movePos = cfgCmd.IndexOf($"sudo mv -f \"$STAGE\" {configPath}", StringComparison.Ordinal);
+        int chmodPos = cfgCmd.IndexOf($"sudo chmod 0600 {configPath}", StringComparison.Ordinal);
+
+        Assert.True(
+            backupPos >= 0 && tmpTplPos > backupPos && mergePos > tmpTplPos &&
+            warningPos > mergePos && movePos > warningPos && chmodPos > movePos,
+            $"Expected backup -> temp file -> merge -> fallback stderr warning -> atomic mv -> chmod 0600 in {os} wizard config step: {cfgCmd}");
+    }
+
+    [Fact]
+    public void WindowsWizardConfigStep_MergesViaTempFile_WarnsOnFallback_AndKeepsBackupAndAcls()
+    {
+        var (_, depth) = CreateServices();
+        string cfgCmd = depth.BuildDeployWizard("windows", "https://siem.example.org", "web-servers")
+            .Steps.Single(s => s.StepNumber == 3).CommandSnippet;
+
+        // Must stay Windows PowerShell 5.1 compatible
+        Assert.DoesNotContain("-AsHashtable", cfgCmd, StringComparison.Ordinal);
+        Assert.DoesNotContain("??", cfgCmd, StringComparison.Ordinal);
+
+        int dirAclPos = cfgCmd.IndexOf($"& icacls '{AgentInstallLayout.WindowsConfigDir}' /inheritance:r /grant:r \"SYSTEM:(OI)(CI)(F)\" \"Administrators:(OI)(CI)(F)\"", StringComparison.Ordinal);
+        int tmpTplPos = cfgCmd.IndexOf($"$TmpTpl = Join-Path '{AgentInstallLayout.WindowsConfigDir}'", StringComparison.Ordinal);
+        int backupPos = cfgCmd.IndexOf($"Copy-Item -Force -LiteralPath '{AgentInstallLayout.WindowsConfigPath}' -Destination $BackupPath -ErrorAction Stop", StringComparison.Ordinal);
+        int binCheckPos = cfgCmd.IndexOf($"if (Test-Path -LiteralPath '{AgentInstallLayout.WindowsBinaryPath}' -PathType Leaf)", StringComparison.Ordinal);
+        int mergePos = cfgCmd.IndexOf($"& '{AgentInstallLayout.WindowsBinaryPath}' --merge-config '{AgentInstallLayout.WindowsConfigPath}' $TmpTpl $TmpOut", StringComparison.Ordinal);
+        int warningPos = cfgCmd.IndexOf($"[Console]::Error.WriteLine(\"WARNING: Could not merge existing {AgentInstallLayout.WindowsConfigPath}; writing fresh template. Host-specific settings were not carried forward (backup saved to $BackupPath).\")", StringComparison.Ordinal);
+        int movePos = cfgCmd.IndexOf($"Move-Item -Force -LiteralPath $StagePath -Destination '{AgentInstallLayout.WindowsConfigPath}' -ErrorAction Stop", StringComparison.Ordinal);
+        int fileAclPos = cfgCmd.IndexOf($"& icacls '{AgentInstallLayout.WindowsConfigPath}' /inheritance:r /grant:r \"SYSTEM:(F)\" \"Administrators:(F)\"", StringComparison.Ordinal);
+
+        Assert.True(
+            dirAclPos >= 0 && tmpTplPos > dirAclPos && backupPos > tmpTplPos &&
+            binCheckPos > backupPos && mergePos > binCheckPos && warningPos > mergePos &&
+            movePos > warningPos && fileAclPos > movePos,
+            $"Expected dir ACL -> temp file -> backup -> bin check -> merge -> fallback stderr warning -> atomic move -> file ACL order in Windows wizard config step: {cfgCmd}");
+    }
+
+    private sealed class StubPostureService : IPostureAndCveService
+    {
+        public ScaBaselineReport EvaluateScaBaseline() => new();
+        public Task<CveScanResponse> ScanPackagesForCvesAsync(CveScanRequest request, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new CveScanResponse());
+    }
+
+    private (AgentFleetService Fleet, EndpointDepthService Depth) CreateServices()
+    {
+        var opts = Options.Create(new SiemServerOptions { StorageDirectory = _tempDir });
+        var fleet = new AgentFleetService(opts, NullLogger<AgentFleetService>.Instance, TimeProvider.System);
+        var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = _tempDir, RecentEntryCacheSize = 16 });
+        var depth = new EndpointDepthService(
+            opts,
+            fleet,
+            new StubPostureService(),
+            worm,
+            NullLogger<EndpointDepthService>.Instance);
+        return (fleet, depth);
+    }
+
+    private static string RedeemScript(AgentFleetService fleet, string os)
+    {
+        EnrollAgentResponse enroll = fleet.EnrollAgent(
+            new EnrollAgentRequest { Hostname = $"{os}-merge-01", OsPlatform = os, AgentGroup = "web-servers" },
+            "https://siem.example.org");
+        string cmd = os == "windows" ? enroll.WindowsInstallCommand : enroll.LinuxInstallCommand;
+        string token = Regex.Match(cmd, "token=([a-f0-9]+)").Groups[1].Value;
+        string? script = fleet.RedeemInstallScript(token, os, "https://siem.example.org");
+        Assert.NotNull(script);
+        return script!;
+    }
+}
