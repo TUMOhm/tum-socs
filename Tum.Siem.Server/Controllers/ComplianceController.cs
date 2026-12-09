@@ -304,17 +304,22 @@ public sealed class ComplianceController : ControllerBase
                 });
             }
 
-            if ((retentionChanged || (_clickHouseRetentionSync?.HasPendingSync ?? false)) && _clickHouseRetentionSync != null)
+            if (_clickHouseRetentionSync != null)
             {
-                var syncResult = await _clickHouseRetentionSync.ApplyRetentionDaysAsync(request.WormRetentionDays, cancellationToken);
-                if (!syncResult.Applied && !syncResult.Skipped)
+                int effectiveTarget = request.WormRetentionDays > 0 ? Math.Max(90, request.WormRetentionDays) : 0;
+                bool outOfSync = _clickHouseRetentionSync.LastSyncedRetentionDays is { } lastSynced && lastSynced != effectiveTarget;
+                if (retentionChanged || _clickHouseRetentionSync.HasPendingSync || outOfSync)
                 {
-                    return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                    var syncResult = await _clickHouseRetentionSync.ApplyRetentionDaysAsync(request.WormRetentionDays, cancellationToken);
+                    if (!syncResult.Applied && !syncResult.Skipped)
                     {
-                        Title = "ClickHouse Retention Sync Failed",
-                        Detail = syncResult.ErrorMessage ?? "Compliance policy saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
-                        Status = StatusCodes.Status503ServiceUnavailable
-                    });
+                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                        {
+                            Title = "ClickHouse Retention Sync Failed",
+                            Detail = syncResult.ErrorMessage ?? "Compliance policy saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
+                            Status = StatusCodes.Status503ServiceUnavailable
+                        });
+                    }
                 }
             }
         }

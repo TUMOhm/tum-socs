@@ -72,6 +72,7 @@ public static class DependencyInjection
         if (persistedWorm.WormRetentionDays >= 0)
         {
             clickHouseOptions.RetentionDays = persistedWorm.WormRetentionDays > 0 ? Math.Max(90, persistedWorm.WormRetentionDays) : 0;
+            services.PostConfigure<ClickHouseStorageOptions>(opts => opts.RetentionDays = clickHouseOptions.RetentionDays);
         }
         if (clickHouseOptions.IsConfigured)
         {

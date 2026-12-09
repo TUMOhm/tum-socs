@@ -67,25 +67,28 @@ public sealed class ClickHouseRetentionSyncTests : IDisposable
         public List<int> AppliedDays { get; } = new();
         public bool ShouldFail { get; set; }
         public bool HasPendingSync { get; set; }
+        public int? LastSyncedRetentionDays { get; private set; }
 
         public Task<ClickHouseRetentionSyncResult> ApplyRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default)
         {
             AppliedDays.Add(retentionDays);
+            int effective = retentionDays > 0 ? Math.Max(90, retentionDays) : 0;
             if (ShouldFail)
             {
                 HasPendingSync = true;
                 return Task.FromResult(new ClickHouseRetentionSyncResult(
                     Applied: false,
                     Skipped: false,
-                    EffectiveRetentionDays: retentionDays > 0 ? Math.Max(90, retentionDays) : 0,
+                    EffectiveRetentionDays: effective,
                     ErrorMessage: "ClickHouse unavailable"));
             }
 
+            LastSyncedRetentionDays = effective;
             HasPendingSync = false;
             return Task.FromResult(new ClickHouseRetentionSyncResult(
                 Applied: true,
                 Skipped: false,
-                EffectiveRetentionDays: retentionDays > 0 ? Math.Max(90, retentionDays) : 0));
+                EffectiveRetentionDays: effective));
         }
     }
 

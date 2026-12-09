@@ -26,8 +26,11 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
     private readonly TenantClickHouse? _tenantClickHouse;
     private readonly ILogger<ClickHouseRetentionSyncService> _logger;
     private volatile bool _hasPendingSync;
+    private int? _lastSyncedRetentionDays;
 
     public bool HasPendingSync => _hasPendingSync;
+
+    public int? LastSyncedRetentionDays => Volatile.Read(ref _lastSyncedRetentionDays);
 
     public ClickHouseRetentionSyncService(
         IOptions<ClickHouseStorageOptions> storageOptions,
@@ -60,6 +63,7 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
                 EffectiveRetentionDays: effectiveDays);
         }
 
+        _hasPendingSync = true;
         try
         {
             await _sinkAdapter.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
@@ -67,6 +71,7 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
             {
                 await _tenantClickHouse.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
             }
+            Volatile.Write(ref _lastSyncedRetentionDays, effectiveDays);
             _hasPendingSync = false;
             return new ClickHouseRetentionSyncResult(
                 Applied: true,
@@ -75,7 +80,6 @@ public sealed class ClickHouseRetentionSyncService : IClickHouseRetentionSyncPor
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _hasPendingSync = true;
             _logger.LogWarning(
                 ex,
                 "Failed to apply ClickHouse MODIFY TTL for retentionDays={RetentionDays} (effective={EffectiveDays}).",

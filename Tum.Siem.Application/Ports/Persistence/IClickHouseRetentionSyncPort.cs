@@ -15,5 +15,7 @@ public interface IClickHouseRetentionSyncPort
 {
     bool HasPendingSync { get; }
 
+    int? LastSyncedRetentionDays { get; }
+
     Task<ClickHouseRetentionSyncResult> ApplyRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default);
 }

@@ -529,17 +529,22 @@ public sealed class SettingsController : ControllerBase
                     }
                 }
 
-                if ((resolvedRetention != previousRetention || (_clickHouseRetentionSync?.HasPendingSync ?? false)) && _clickHouseRetentionSync != null)
+                if (_clickHouseRetentionSync != null)
                 {
-                    var syncResult = _clickHouseRetentionSync.ApplyRetentionDaysAsync(resolvedRetention).GetAwaiter().GetResult();
-                    if (!syncResult.Applied && !syncResult.Skipped)
+                    int effectiveTarget = resolvedRetention > 0 ? Math.Max(90, resolvedRetention) : 0;
+                    bool outOfSync = _clickHouseRetentionSync.LastSyncedRetentionDays is { } lastSynced && lastSynced != effectiveTarget;
+                    if (resolvedRetention != previousRetention || _clickHouseRetentionSync.HasPendingSync || outOfSync)
                     {
-                        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                        var syncResult = _clickHouseRetentionSync.ApplyRetentionDaysAsync(resolvedRetention).GetAwaiter().GetResult();
+                        if (!syncResult.Applied && !syncResult.Skipped)
                         {
-                            Title = "ClickHouse Retention Sync Failed",
-                            Detail = syncResult.ErrorMessage ?? "System settings saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
-                            Status = StatusCodes.Status503ServiceUnavailable
-                        });
+                            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+                            {
+                                Title = "ClickHouse Retention Sync Failed",
+                                Detail = syncResult.ErrorMessage ?? "System settings saved, but ClickHouse MODIFY TTL failed. Retry to synchronize ClickHouse.",
+                                Status = StatusCodes.Status503ServiceUnavailable
+                            });
+                        }
                     }
                 }
 

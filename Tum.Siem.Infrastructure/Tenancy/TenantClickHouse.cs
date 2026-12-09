@@ -21,6 +21,7 @@ public sealed class TenantClickHouse
     private readonly ClickHouseSinkOptions _options;
     private readonly ILoggerFactory _loggers;
     private readonly ConcurrentDictionary<string, Lazy<ClickHouseSinkAdapter>> _adapters = new(StringComparer.Ordinal);
+    private readonly object _retentionLock = new();
 
     public TenantClickHouse(ClickHouseSinkOptions options, ILoggerFactory loggers)
     {
@@ -34,7 +35,14 @@ public sealed class TenantClickHouse
             : throw new ArgumentException($"No separate table for tenant '{tenantId}'.", nameof(tenantId));
 
     public ClickHouseSinkAdapter For(string tenantId) => _adapters.GetOrAdd(tenantId, t => new Lazy<ClickHouseSinkAdapter>(() =>
-        new ClickHouseSinkAdapter(new ClickHouseSinkOptions
+    {
+        int retentionDays;
+        lock (_retentionLock)
+        {
+            retentionDays = _options.RetentionDays;
+        }
+
+        return new ClickHouseSinkAdapter(new ClickHouseSinkOptions
         {
             EndpointUri = _options.EndpointUri,
             Database = _options.Database,
@@ -43,24 +51,27 @@ public sealed class TenantClickHouse
             Password = _options.Password,
             BatchSize = _options.BatchSize,
             FlushIntervalMs = _options.FlushIntervalMs,
-            RetentionDays = _options.RetentionDays,
+            RetentionDays = retentionDays,
             AutoCreateSchema = _options.AutoCreateSchema,
             IsEnabled = _options.IsEnabled,
             AllowInsecureTransport = _options.AllowInsecureTransport,
             CustomHttpMessageHandler = _options.CustomHttpMessageHandler
-        }, logger: _loggers.CreateLogger<ClickHouseSinkAdapter>()))).Value;
+        }, logger: _loggers.CreateLogger<ClickHouseSinkAdapter>());
+    })).Value;
 
     public async Task UpdateRetentionDaysAsync(int retentionDays, CancellationToken cancellationToken = default)
     {
         int effectiveDays = retentionDays > 0 ? Math.Max(90, retentionDays) : 0;
-        _options.RetentionDays = effectiveDays;
-
-        foreach (Lazy<ClickHouseSinkAdapter> lazy in _adapters.Values)
+        Lazy<ClickHouseSinkAdapter>[] snapshot;
+        lock (_retentionLock)
         {
-            if (lazy.IsValueCreated)
-            {
-                await lazy.Value.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
-            }
+            _options.RetentionDays = effectiveDays;
+            snapshot = _adapters.Values.ToArray();
+        }
+
+        foreach (Lazy<ClickHouseSinkAdapter> lazy in snapshot)
+        {
+            await lazy.Value.UpdateRetentionDaysAsync(retentionDays, cancellationToken).ConfigureAwait(false);
         }
     }
 }
