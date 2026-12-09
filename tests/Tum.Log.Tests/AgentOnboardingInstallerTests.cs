@@ -183,9 +183,23 @@ public sealed class AgentOnboardingInstallerTests : IDisposable
         Assert.Contains("exit 1", rollbackSection);
 
         // If a restore step fails part-way, the EXIT trap must keep the backups instead of deleting them.
-        Assert.Contains("RESTORING=1", rollbackSection);
+        Assert.Contains("RESTORING=1", rollbackSection, StringComparison.Ordinal);
         Assert.True(rollbackSection.IndexOf("RESTORING=0", StringComparison.Ordinal) < rollbackSection.IndexOf("rm -rf \"${BACKUP_DIR}\"", StringComparison.Ordinal));
-        Assert.Contains("if [[ \"${RESTORING}\" == 1 ]]; then", bashScript);
+        Assert.Contains("if [[ \"${RESTORING}\" == 1 ]]; then", bashScript, StringComparison.Ordinal);
+
+        // EXIT trap rollback restores prior contents or prior absence and never starts, stops, or restarts the service.
+        Assert.DoesNotContain("WAS_ACTIVE", bashScript, StringComparison.Ordinal);
+        int trapStart = bashScript.IndexOf("cleanup_install_temps() {", StringComparison.Ordinal);
+        int trapEnd = bashScript.IndexOf("trap cleanup_install_temps EXIT", StringComparison.Ordinal);
+        Assert.True(trapStart >= 0 && trapEnd > trapStart, "Expected cleanup_install_temps definition before EXIT trap.");
+        string trapSection = bashScript[trapStart..trapEnd];
+        Assert.DoesNotContain("systemctl restart", trapSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl stop", trapSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl start", trapSection, StringComparison.Ordinal);
+        Assert.Contains("rm -f \"${BIN_PATH}\" || exit 1", trapSection, StringComparison.Ordinal);
+        Assert.Contains("rm -f \"${CONFIG_PATH}\" || exit 1", trapSection, StringComparison.Ordinal);
+        Assert.Contains("rm -f \"${SERVICE_PATH}\" || exit 1", trapSection, StringComparison.Ordinal);
+        Assert.Contains("systemctl daemon-reload || exit 1", trapSection, StringComparison.Ordinal);
 
         // Backups cleaned up on success and no-download branch preserved
         int rmBackupCount = Regex.Matches(bashScript, @"rm -rf ""\$\{BACKUP_DIR\}""").Count;

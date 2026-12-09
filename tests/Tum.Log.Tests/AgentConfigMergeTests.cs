@@ -547,12 +547,9 @@ public sealed partial class AgentConfigMergeTests : IDisposable
 
         Assert.DoesNotContain("\r\n", script, StringComparison.Ordinal);
 
-        // Service active state is captured BEFORE any binary swap, and config dir/template staging
-        // happen BEFORE the binary download/install block, while the actual merge runs after the new binary is installed.
-        int wasActiveInitPos = script.IndexOf("WAS_ACTIVE=0", StringComparison.Ordinal);
-        int wasActiveCheckPos = script.IndexOf(
-            $"if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet {AgentInstallLayout.LinuxServiceName}; then\n  WAS_ACTIVE=1\nfi",
-            StringComparison.Ordinal);
+        // Config dir/template staging happen BEFORE the binary download/install block,
+        // while the actual merge runs after the new binary is installed.
+        Assert.DoesNotContain("WAS_ACTIVE", script, StringComparison.Ordinal);
         int configDirPos = script.IndexOf("install -d -m 0750 \"${CONFIG_DIR}\"", StringComparison.Ordinal);
         int tmpTplPos = script.IndexOf("TMP_CFG_TPL=\"$(mktemp \"${CONFIG_DIR}/.appsettings.tpl.XXXXXX\")\"", StringComparison.Ordinal);
         int installBinPos = script.IndexOf("install -m 0755 \"${TMP_BIN}\" \"${BIN_PATH}\"", StringComparison.Ordinal);
@@ -563,29 +560,36 @@ public sealed partial class AgentConfigMergeTests : IDisposable
         int chmodPos = script.IndexOf("chmod 0600 \"${CONFIG_PATH}\"", movePos, StringComparison.Ordinal);
 
         Assert.True(
-            wasActiveInitPos >= 0 && wasActiveCheckPos > wasActiveInitPos && configDirPos > wasActiveCheckPos &&
-            tmpTplPos > configDirPos && installBinPos > tmpTplPos &&
+            configDirPos >= 0 && tmpTplPos > configDirPos && installBinPos > tmpTplPos &&
             mergePos > installBinPos && backupPos > mergePos && warningPos > backupPos &&
             movePos > warningPos && chmodPos > movePos,
-            $"Expected WAS_ACTIVE capture -> config dir -> temp template -> binary install -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
+            $"Expected config dir -> temp template -> binary install -> merge -> fallback backup & warning -> atomic mv -> chmod 0600 order in Linux installer: {script}");
 
-        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1 without stopping the running service before restore,
-        // and only restarts the service if it was active beforehand
+        // EXIT trap rolls back any unexpected failure after BINARY_REPLACED=1 (prior to the explicit restart check):
+        // it restores prior contents or prior absence for binary, config, and unit, reloads systemd, and never touches service state.
         int trapStart = script.IndexOf("cleanup_install_temps() {", StringComparison.Ordinal);
         int trapEnd = script.IndexOf("trap cleanup_install_temps EXIT", StringComparison.Ordinal);
         Assert.True(trapStart >= 0 && trapEnd > trapStart, "Expected cleanup_install_temps definition before EXIT trap.");
         string trapBody = script[trapStart..trapEnd];
         Assert.Contains("local exit_code=$?", trapBody, StringComparison.Ordinal);
         Assert.Contains("if [[ \"${exit_code}\" -ne 0 && \"${BINARY_REPLACED}\" == 1 && \"${RESTORING}\" == 0 && -n \"${BACKUP_DIR}\" ]]; then", trapBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("WAS_ACTIVE", trapBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl restart", trapBody, StringComparison.Ordinal);
         Assert.DoesNotContain("systemctl stop", trapBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("systemctl start", trapBody, StringComparison.Ordinal);
         int trapRestoreBinPos = trapBody.IndexOf("cp -a \"${BACKUP_DIR}/bin\" \"${BIN_PATH}.rollback\" || exit 1", StringComparison.Ordinal);
+        int trapRemoveBinPos = trapBody.IndexOf("rm -f \"${BIN_PATH}\" || exit 1", StringComparison.Ordinal);
+        int trapRestoreCfgPos = trapBody.IndexOf("cp -a \"${BACKUP_DIR}/config\" \"${CONFIG_PATH}\" || exit 1", StringComparison.Ordinal);
+        int trapRemoveCfgPos = trapBody.IndexOf("rm -f \"${CONFIG_PATH}\" || exit 1", StringComparison.Ordinal);
+        int trapRestoreUnitPos = trapBody.IndexOf("cp -a \"${BACKUP_DIR}/unit\" \"${SERVICE_PATH}\" || exit 1", StringComparison.Ordinal);
+        int trapRemoveUnitPos = trapBody.IndexOf("rm -f \"${SERVICE_PATH}\" || exit 1", StringComparison.Ordinal);
         int trapReloadPos = trapBody.IndexOf("systemctl daemon-reload || exit 1", StringComparison.Ordinal);
-        int trapRestartPos = trapBody.IndexOf(
-            $"if [[ -f \"${{BACKUP_DIR}}/bin\" && \"${{WAS_ACTIVE}}\" == 1 ]]; then\n          systemctl restart {AgentInstallLayout.LinuxServiceName}",
-            StringComparison.Ordinal);
         Assert.True(
-            trapRestoreBinPos >= 0 && trapReloadPos > trapRestoreBinPos && trapRestartPos > trapReloadPos,
-            $"Expected restore -> daemon-reload -> conditional restart order in EXIT trap rollback: {trapBody}");
+            trapRestoreBinPos >= 0 && trapRemoveBinPos > trapRestoreBinPos &&
+            trapRestoreCfgPos > trapRemoveBinPos && trapRemoveCfgPos > trapRestoreCfgPos &&
+            trapRestoreUnitPos > trapRemoveCfgPos && trapRemoveUnitPos > trapRestoreUnitPos &&
+            trapReloadPos > trapRemoveUnitPos,
+            $"Expected binary/config/unit restore-or-remove -> daemon-reload order in EXIT trap rollback: {trapBody}");
 
         // Explicit post-restart failure rollback branch still stops the failed new service before restoring
         int explicitRollbackPos = script.IndexOf("if [[ \"${RESTART_OK}\" != 1 ]]; then", StringComparison.Ordinal);
