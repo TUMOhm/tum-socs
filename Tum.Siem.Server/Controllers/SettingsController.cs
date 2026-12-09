@@ -80,6 +80,7 @@ public sealed class SettingsController : ControllerBase
     private readonly ITamperProofLogStorage? _ledgerStorage;
     private readonly ClickHouseStorageOptions? _clickHouseOptions;
     private readonly ITimeSyncStatus? _timeSync;
+    private readonly IClickHouseRetentionSyncPort? _clickHouseRetentionSync;
     private readonly string _settingsFilePath;
 
     public SettingsController(
@@ -89,7 +90,8 @@ public sealed class SettingsController : ControllerBase
         IControlPlaneStore? controlPlaneStore = null,
         ITamperProofLogStorage? ledgerStorage = null,
         IOptions<ClickHouseStorageOptions>? clickHouseOptions = null,
-        ITimeSyncStatus? timeSync = null)
+        ITimeSyncStatus? timeSync = null,
+        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null)
     {
         _tumLogOptions = tumLogOptions ?? throw new ArgumentNullException(nameof(tumLogOptions));
         _siemOptions = siemOptions?.Value ?? throw new ArgumentNullException(nameof(siemOptions));
@@ -98,6 +100,7 @@ public sealed class SettingsController : ControllerBase
         _ledgerStorage = ledgerStorage;
         _clickHouseOptions = clickHouseOptions?.Value;
         _timeSync = timeSync;
+        _clickHouseRetentionSync = clickHouseRetentionSync;
         _settingsFilePath = ResolveSettingsFilePath(_tumLogOptions.StorageDirectory, _siemOptions.StorageDirectory);
     }
 
@@ -524,6 +527,11 @@ public sealed class SettingsController : ControllerBase
                         persisted.PendingShorteningPolicyName = null;
                         PersistSettingsAtomicallyLocked(persisted);
                     }
+                }
+
+                if (resolvedRetention != previousRetention && _clickHouseRetentionSync != null)
+                {
+                    _clickHouseRetentionSync.ApplyRetentionDaysAsync(resolvedRetention).GetAwaiter().GetResult();
                 }
 
                 _logger.LogInformation(

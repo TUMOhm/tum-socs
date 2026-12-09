@@ -211,6 +211,10 @@ public static class DependencyInjection
 
         // 2. Analytics & Query Engines
         services.AddSingleton<IEventQueryEngine, EventQueryEngine>();
+        services.AddSingleton<IClickHouseRetentionSyncPort>(sp => new Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService(
+            sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
+            sp.GetService<ClickHouseSinkAdapter>(),
+            sp.GetService<ILogger<Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService>>()));
         if (clickHouseOptions.IsConfigured)
         {
             // Each tenant queries its own ClickHouse table (full history); the default tenant the configured one.
