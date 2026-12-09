@@ -212,6 +212,10 @@ public sealed class OtlpLogsIngestionTests : IAsyncLifetime
         using var wrongType = new StringContent("{\"resourceLogs\":{}}", Encoding.UTF8, "application/json");
         var wrongResp = await _admin!.PostAsync("/v1/logs", wrongType);
         Assert.Equal(HttpStatusCode.BadRequest, wrongResp.StatusCode);
+
+        using var wrongWrapper = new StringContent("{\"resourceLogs\":[{\"scopeLogs\":[{\"logRecords\":[{\"body\":{\"arrayValue\":5}}]}]}]}", Encoding.UTF8, "application/json");
+        var wrongWrapperResp = await _admin!.PostAsync("/v1/logs", wrongWrapper);
+        Assert.Equal(HttpStatusCode.BadRequest, wrongWrapperResp.StatusCode);
     }
 
     [Fact]

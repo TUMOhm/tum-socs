@@ -496,6 +496,8 @@ public static class OtlpLogsParser
 
     private static bool TryGetPropertyIgnoreCase(JsonElement obj, string name, out JsonElement value)
     {
+        if (obj.ValueKind != JsonValueKind.Object)
+            throw new FormatException("OTLP JSON property lookup requires a JSON object.");
         if (obj.TryGetProperty(name, out value)) return true;
         foreach (var prop in obj.EnumerateObject())
         {
@@ -563,26 +565,133 @@ public static class OtlpLogsParser
         return "[" + string.Join(", ", parts) + "]";
     }
 
+    private const int MaxSerializedValueBytes = 512 * 1024;
+
     private static string ParseProtoKvListValue(ReadOnlySpan<byte> span, int depth)
     {
         if (depth >= MaxNestingDepth) return "[max-depth]";
-        var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        using var ms = new System.IO.MemoryStream();
+        using (var writer = new Utf8JsonWriter(ms))
+        {
+            WriteProtoKvListToJsonWriter(span, writer, depth, ms);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
+    }
+
+    private static void WriteProtoKvListToJsonWriter(ReadOnlySpan<byte> span, Utf8JsonWriter writer, int depth, System.IO.MemoryStream ms)
+    {
+        if (depth >= MaxNestingDepth)
+        {
+            writer.WriteStringValue("[max-depth]");
+            return;
+        }
+
+        var entries = new Dictionary<string, (int Offset, int Length)>(StringComparer.Ordinal);
         int pos = 0;
         while (pos < span.Length)
         {
             var (field, wireType) = ReadTag(span, ref pos);
             if (field == 1 && wireType == 2)
             {
-                var (k, v) = ParseProtoKeyValue(ReadLengthDelimited(span, ref pos), depth + 1);
-                if (!string.IsNullOrEmpty(k))
-                    dict[k] = v;
+                var kvSlice = ReadLengthDelimited(span, ref pos);
+                string key = string.Empty;
+                int valOffset = -1;
+                int valLen = 0;
+                int kvPos = 0;
+                while (kvPos < kvSlice.Length)
+                {
+                    var (f, wt) = ReadTag(kvSlice, ref kvPos);
+                    if (f == 1 && wt == 2)
+                    {
+                        key = Encoding.UTF8.GetString(ReadLengthDelimited(kvSlice, ref kvPos));
+                    }
+                    else if (f == 2 && wt == 2)
+                    {
+                        int len = ReadVarint32(kvSlice, ref kvPos);
+                        if (len < 0 || kvPos + len > kvSlice.Length) throw new FormatException("Truncated protobuf AnyValue.");
+                        valOffset = (kvPos) + (int)System.Runtime.CompilerServices.Unsafe.ByteOffset(ref System.Runtime.InteropServices.MemoryMarshal.GetReference(span), ref System.Runtime.InteropServices.MemoryMarshal.GetReference(kvSlice));
+                        valLen = len;
+                        kvPos += len;
+                    }
+                    else
+                    {
+                        SkipField(kvSlice, ref kvPos, wt, depth + 1);
+                    }
+                }
+                if (!string.IsNullOrEmpty(key) && valOffset >= 0)
+                    entries[key] = (valOffset, valLen);
             }
             else
             {
                 SkipField(span, ref pos, wireType, depth + 1);
             }
         }
-        return WriteDictionaryJson(dict);
+
+        writer.WriteStartObject();
+        foreach (var kv in entries)
+        {
+            writer.WritePropertyName(kv.Key);
+            WriteProtoAnyValueToJsonWriter(span.Slice(kv.Value.Offset, kv.Value.Length), writer, depth + 1, ms);
+            writer.Flush();
+            if (ms.Length > MaxSerializedValueBytes)
+            {
+                throw new ArgumentException($"OTLP serialized kvlist exceeds max {MaxSerializedValueBytes} bytes.");
+            }
+        }
+        writer.WriteEndObject();
+    }
+
+    private static void WriteProtoAnyValueToJsonWriter(ReadOnlySpan<byte> span, Utf8JsonWriter writer, int depth, System.IO.MemoryStream ms)
+    {
+        if (depth >= MaxNestingDepth)
+        {
+            writer.WriteStringValue("[max-depth]");
+            return;
+        }
+        int pos = 0;
+        while (pos < span.Length)
+        {
+            var (field, wireType) = ReadTag(span, ref pos);
+            switch (field)
+            {
+                case 1 when wireType == 2:
+                    writer.WriteStringValue(Encoding.UTF8.GetString(ReadLengthDelimited(span, ref pos)));
+                    return;
+                case 2 when wireType == 0:
+                    writer.WriteBooleanValue(ReadVarint64(span, ref pos) != 0);
+                    return;
+                case 3 when wireType == 0:
+                    writer.WriteNumberValue(unchecked((long)ReadVarint64(span, ref pos)));
+                    return;
+                case 4 when wireType == 1:
+                    writer.WriteNumberValue(BitConverter.Int64BitsToDouble((long)ReadFixed64(span, ref pos)));
+                    return;
+                case 5 when wireType == 2:
+                    var arrSpan = ReadLengthDelimited(span, ref pos);
+                    writer.WriteStartArray();
+                    int aPos = 0;
+                    while (aPos < arrSpan.Length)
+                    {
+                        var (af, awt) = ReadTag(arrSpan, ref aPos);
+                        if (af == 1 && awt == 2)
+                            WriteProtoAnyValueToJsonWriter(ReadLengthDelimited(arrSpan, ref aPos), writer, depth + 1, ms);
+                        else
+                            SkipField(arrSpan, ref aPos, awt, depth + 1);
+                    }
+                    writer.WriteEndArray();
+                    return;
+                case 6 when wireType == 2:
+                    WriteProtoKvListToJsonWriter(ReadLengthDelimited(span, ref pos), writer, depth + 1, ms);
+                    return;
+                case 7 when wireType == 2:
+                    writer.WriteStringValue(Convert.ToBase64String(ReadLengthDelimited(span, ref pos)));
+                    return;
+                default:
+                    SkipField(span, ref pos, wireType, depth + 1);
+                    break;
+            }
+        }
+        writer.WriteStringValue(string.Empty);
     }
 
     private static string WriteDictionaryJson(Dictionary<string, string> dict)
