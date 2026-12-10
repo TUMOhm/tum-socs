@@ -464,6 +464,7 @@ public static class NetFlowParser
         var entries = new List<TumLogEntry>();
         var staged = new Dictionary<ushort, NetFlowTemplate>();
         var updates = new List<NetFlowTemplate>();
+        var accessOrder = new List<(bool IsWrite, ushort TemplateId, NetFlowTemplate? Template)>();
         int offset = headerBytes;
 
         while (offset < messageEnd)
@@ -486,6 +487,7 @@ public static class NetFlowParser
             if (setId == templateSetId || setId == optionsTemplateSetId)
             {
                 bool isOptions = setId == optionsTemplateSetId;
+                int prevUpdates = updates.Count;
                 var templateError = ParseTemplateSet(
                     setPayload,
                     version,
@@ -498,6 +500,11 @@ public static class NetFlowParser
                 {
                     return templateError;
                 }
+
+                for (int u = prevUpdates; u < updates.Count; u++)
+                {
+                    accessOrder.Add((true, updates[u].TemplateId, updates[u]));
+                }
             }
             else if (setId >= MinDataSetId)
             {
@@ -507,6 +514,8 @@ public static class NetFlowParser
                     // Template not yet received or expired: skip this Data Set without failing the whole packet.
                     continue;
                 }
+
+                accessOrder.Add((false, setId, null));
 
                 var dataError = ParseDataSet(
                     setPayload,
@@ -525,9 +534,16 @@ public static class NetFlowParser
             // Reserved FlowSet/Set IDs (< 256) other than template/options are ignored per RFC 3954 / RFC 7011.
         }
 
-        foreach (var update in updates)
+        foreach (var access in accessOrder)
         {
-            templateCache.Set(exporterAddress, version, domainId, update, exporterPort);
+            if (access.IsWrite && access.Template is not null)
+            {
+                templateCache.Set(exporterAddress, version, domainId, access.Template, exporterPort);
+            }
+            else
+            {
+                _ = templateCache.TryGet(exporterAddress, version, domainId, access.TemplateId, out _, exporterPort);
+            }
         }
 
         return new NetFlowParseResult(true, version, entries);
@@ -734,7 +750,7 @@ public static class NetFlowParser
                 var valueSpan = payload.Slice(pos, fieldLen);
                 pos += fieldLen;
 
-                ApplyField(ref flow, field, valueSpan);
+                ApplyField(ref flow, field, valueSpan, isIpfix);
             }
 
             entries.Add(BuildFlowLogEntry(flow, exporterAddress, version, packetTimestamp));
@@ -746,9 +762,28 @@ public static class NetFlowParser
         return null;
     }
 
-    private static void ApplyField(ref FlowRecord flow, NetFlowTemplateField field, ReadOnlySpan<byte> value)
+    private static void ApplyField(ref FlowRecord flow, NetFlowTemplateField field, ReadOnlySpan<byte> value, bool isIpfix)
     {
-        if (field.IsScope) return;
+        if (field.IsScope)
+        {
+            if (!isIpfix)
+            {
+                return;
+            }
+
+            if (field.IsEnterprise)
+            {
+                flow.AddExtraAttribute(
+                    string.Create(CultureInfo.InvariantCulture, $"pen.{field.EnterpriseNumber}.{field.FieldId}"),
+                    FormatEnterpriseValue(value));
+                return;
+            }
+
+            flow.AddExtraAttribute(
+                string.Create(CultureInfo.InvariantCulture, $"ipfix.scope.{field.FieldId}"),
+                FormatEnterpriseValue(value));
+            return;
+        }
 
         if (field.IsEnterprise)
         {

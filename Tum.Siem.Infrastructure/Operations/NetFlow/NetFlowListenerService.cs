@@ -72,7 +72,8 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         // The binder can silently skip old CIDR-keyed dictionary values when binding a list.
         // Reject that shape before an exporter can fall through to the default tenant.
         var configuredSources = configuration?.GetSection($"{NetFlowListenerOptions.SectionName}:TenantSources");
-        if (configuredSources?.GetChildren().Any(entry => entry.Value != null || entry["Cidr"] == null || entry["TenantId"] == null) == true)
+        if (configuredSources?.Value != null ||
+            configuredSources?.GetChildren().Any(entry => entry.Value != null || entry["Cidr"] == null || entry["TenantId"] == null) == true)
         {
             throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources requires a list of {{ Cidr, TenantId }} entries.");
         }
