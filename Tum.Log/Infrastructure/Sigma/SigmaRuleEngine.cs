@@ -28,30 +28,43 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             public Func<TumLogEntry, bool> Evaluator { get; set; } = null!;
             public ulong RequiredFieldsMask { get; set; }
             public int EstimatedCost { get; set; }
+            public SigmaPreFilterFormula PrefilterFormula { get; set; }
         }
 
-        private readonly record struct CompiledExprNode(Expression Expr, int Cost, ulong RequiredMask);
+        private readonly record struct CompiledExprNode(
+            Expression Expr,
+            int Cost,
+            ulong RequiredMask,
+            SigmaPreFilterFormula PrefilterFormula);
 
         private sealed class EngineSnapshot
         {
             public static readonly EngineSnapshot Empty = new(
                 Array.Empty<CompiledSigmaRule>(),
                 SigmaLogsourceIndex<CompiledSigmaRule>.Empty,
-                SigmaLogsourceRoutingConfig.Empty);
+                SigmaLogsourceRoutingConfig.Empty,
+                SigmaKeywordPrefilter.Empty,
+                prefilterEnabled: true);
 
             public EngineSnapshot(
                 CompiledSigmaRule[] rules,
                 SigmaLogsourceIndex<CompiledSigmaRule> index,
-                SigmaLogsourceRoutingConfig routing)
+                SigmaLogsourceRoutingConfig routing,
+                SigmaKeywordPrefilter prefilter,
+                bool prefilterEnabled)
             {
                 Rules = rules;
                 Index = index;
                 Routing = routing;
+                Prefilter = prefilter;
+                PrefilterEnabled = prefilterEnabled;
             }
 
             public CompiledSigmaRule[] Rules { get; }
             public SigmaLogsourceIndex<CompiledSigmaRule> Index { get; }
             public SigmaLogsourceRoutingConfig Routing { get; }
+            public SigmaKeywordPrefilter Prefilter { get; }
+            public bool PrefilterEnabled { get; }
         }
 
         private readonly List<CompiledSigmaRule> _rules = new();
@@ -202,11 +215,31 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 Array.Empty<CompiledSigmaRule>(),
                 r => r.Rule.LogSource,
                 initialRouting);
-            _snapshot = new EngineSnapshot(Array.Empty<CompiledSigmaRule>(), initialIndex, initialRouting);
+            _snapshot = new EngineSnapshot(
+                Array.Empty<CompiledSigmaRule>(),
+                initialIndex,
+                initialRouting,
+                SigmaKeywordPrefilter.Empty,
+                _options.EnableKeywordPrefilter);
         }
 
         /// <summary>Active engine options.</summary>
         public SigmaEngineOptions Options => _options;
+
+        /// <summary>Returns immutable diagnostics for the active snapshot's Aho-Corasick keyword pre-filter.</summary>
+        public SigmaKeywordPrefilterStats GetKeywordPrefilterStats() => _snapshot.Prefilter.Stats;
+
+        /// <summary>
+        /// Enables or disables the Aho-Corasick keyword pre-filter and publishes an atomically rebuilt snapshot.
+        /// </summary>
+        public void SetKeywordPrefilterEnabled(bool enabled)
+        {
+            lock (_lock)
+            {
+                _options.EnableKeywordPrefilter = enabled;
+                RebuildSnapshotsUnderLock();
+            }
+        }
 
         /// <inheritdoc />
         public bool SupportsLogsourceRoutingUpdates => true;
@@ -230,18 +263,30 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var rulesArray = _rules.ToArray();
                 var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, validated);
-                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validated);
+                bool prefilterEnabled = _options.EnableKeywordPrefilter;
+                var prefilter = prefilterEnabled == _snapshot.PrefilterEnabled && _snapshot.Rules.Length == rulesArray.Length
+                    ? _snapshot.Prefilter
+                    : (prefilterEnabled
+                        ? SigmaKeywordPrefilter.Build(rulesArray, static r => r.PrefilterFormula)
+                        : SigmaKeywordPrefilter.Empty);
+                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validated, prefilter, prefilterEnabled);
             }
         }
 
         /// <inheritdoc />
         public void RegisterRule(SigmaRule rule)
         {
+            bool dirty = false;
+            RegisterRuleCore(rule, rebuildSnapshot: true, ref dirty);
+        }
+
+        private void RegisterRuleCore(SigmaRule rule, bool rebuildSnapshot, ref bool dirty)
+        {
             ArgumentNullException.ThrowIfNull(rule);
 
             if (rule.Correlation != null)
             {
-                RegisterCorrelationRule(rule);
+                RegisterCorrelationRuleCore(rule, rebuildSnapshot, ref dirty);
                 return;
             }
 
@@ -252,8 +297,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     lock (_lock)
                     {
-                        _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                        RebuildSnapshotsUnderLock();
+                        int removed = _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
+                        if (removed > 0)
+                        {
+                            dirty = true;
+                            if (rebuildSnapshot)
+                            {
+                                RebuildSnapshotsUnderLock();
+                            }
+                        }
                         _correlations.RefreshSuppression(BuildAliasMapUnderLock());
                     }
                     _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}) because it contains unmapped fields or invalid condition.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
@@ -270,9 +322,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         Rule = rule,
                         Evaluator = compiled.Evaluator,
                         RequiredFieldsMask = compiled.RequiredFieldsMask,
-                        EstimatedCost = compiled.EstimatedCost
+                        EstimatedCost = compiled.EstimatedCost,
+                        PrefilterFormula = compiled.PrefilterFormula
                     });
-                    RebuildSnapshotsUnderLock();
+                    dirty = true;
+                    if (rebuildSnapshot)
+                    {
+                        RebuildSnapshotsUnderLock();
+                    }
                     var aliasMap = BuildAliasMapUnderLock();
                     _correlations.Remove(rule.Id, aliasMap);
                 }
@@ -293,13 +350,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
-        private void RegisterCorrelationRule(SigmaRule rule)
+        private void RegisterCorrelationRuleCore(SigmaRule rule, bool rebuildSnapshot, ref bool dirty)
         {
             string? problem = SigmaCorrelationParser.Validate(rule.Correlation!);
             lock (_lock)
             {
-                _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                RebuildSnapshotsUnderLock();
+                int removed = _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
+                if (removed > 0)
+                {
+                    dirty = true;
+                    if (rebuildSnapshot)
+                    {
+                        RebuildSnapshotsUnderLock();
+                    }
+                }
                 var aliasMap = BuildAliasMapUnderLock();
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
@@ -341,9 +405,23 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public void RegisterRules(IEnumerable<SigmaRule> rules)
         {
             ArgumentNullException.ThrowIfNull(rules);
-            foreach (var rule in rules)
+            bool dirty = false;
+            try
             {
-                RegisterRule(rule);
+                foreach (var rule in rules)
+                {
+                    RegisterRuleCore(rule, rebuildSnapshot: false, ref dirty);
+                }
+            }
+            finally
+            {
+                if (dirty)
+                {
+                    lock (_lock)
+                    {
+                        RebuildSnapshotsUnderLock();
+                    }
+                }
             }
         }
 
@@ -401,74 +479,99 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             var snapshot = _snapshot;
             var allRules = snapshot.Rules;
-            IReadOnlyList<CompiledSigmaRule> candidates;
-
-            if (mode is SigmaEvaluationMode.Linear or SigmaEvaluationMode.ForceAuditLinear)
+            if (allRules.Length == 0)
             {
-                candidates = allRules;
-            }
-            else if (mode == SigmaEvaluationMode.Hybrid && allRules.Length <= _options.HybridLinearThreshold)
-            {
-                candidates = allRules;
-            }
-            else if (SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(entry, out var prod, out var svc, out var cat))
-            {
-                candidates = snapshot.Index.GetCandidates(prod, svc, cat);
-            }
-            else
-            {
-                // Untagged raw logs automatically fall back to Linear so 0 detections are missed.
-                candidates = allRules;
+                return Array.Empty<SigmaMatchResult>();
             }
 
-            ulong presentMask = ComputePresentFieldsMask(entry);
+            bool isLinearMode =
+                mode is SigmaEvaluationMode.Linear or SigmaEvaluationMode.ForceAuditLinear ||
+                (mode == SigmaEvaluationMode.Hybrid && allRules.Length <= _options.HybridLinearThreshold);
+
+            bool usePrefilter =
+                !isLinearMode &&
+                _options.EnableKeywordPrefilter &&
+                snapshot.PrefilterEnabled &&
+                !snapshot.Prefilter.IsEmpty;
+
+            var fields = SigmaEntryFieldSnapshot.Capture(entry);
+            ulong presentMask = fields.PresentMask;
             List<(SigmaRule Rule, SigmaMatchResult Match)>? matchedEntries = null;
             HashSet<string>? matchedIdentifiers = null;
             var aliasMap = _aliasMap;
-            for (int i = 0; i < candidates.Count; i++)
+
+            if (usePrefilter)
             {
-                var item = candidates[i];
-                if (!item.Rule.Enabled)
+                bool hasLogSource = SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(
+                    entry, out var prod, out var svc, out var cat);
+                string? resolvedProd = null;
+                string? resolvedSvc = null;
+                string? resolvedCat = null;
+                if (hasLogSource)
                 {
-                    continue;
+                    snapshot.Index.ResolveNormalizedEntryTags(
+                        prod, svc, cat, out resolvedProd, out resolvedSvc, out resolvedCat);
                 }
 
-                if ((presentMask & item.RequiredFieldsMask) != item.RequiredFieldsMask)
-                {
-                    continue;
-                }
+                int candidateCount = snapshot.Prefilter.FindCandidates(in fields, out int[] candidateBuffer);
+                int[] keywordless = snapshot.Prefilter.KeywordlessRuleIndices;
 
-                try
+                // Two-pointer sorted merge over disjoint ascending rule-index arrays preserves exact
+                // registration order (0..N-1) with zero per-evaluation heap allocations.
+                int ci = 0;
+                int ki = 0;
+                while (ci < candidateCount || ki < keywordless.Length)
                 {
-                    if (item.Evaluator(entry))
+                    int ruleIdx;
+                    if (ci < candidateCount && (ki >= keywordless.Length || candidateBuffer[ci] < keywordless[ki]))
                     {
-                        matchedEntries ??= new List<(SigmaRule Rule, SigmaMatchResult Match)>();
-                        matchedIdentifiers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                        matchedIdentifiers.Add(item.Rule.Id);
-                        // Only a name that resolves to this rule counts; a shadowed or ambiguous name must not feed another rule's correlation.
-                        if (!string.IsNullOrWhiteSpace(item.Rule.Name) &&
-                            aliasMap.TryGetValue(item.Rule.Name!, out string? owner) &&
-                            string.Equals(owner, item.Rule.Id, StringComparison.OrdinalIgnoreCase))
-                        {
-                            matchedIdentifiers.Add(item.Rule.Name!);
-                        }
-
-                        var matchResult = new SigmaMatchResult
-                        {
-                            RuleId = item.Rule.Id,
-                            RuleTitle = item.Rule.Title,
-                            Level = item.Rule.Level,
-                            MitreTechniques = item.Rule.GetMitreTechniques(),
-                            LogId = entry.LogId,
-                            MatchedAtUtc = DateTimeOffset.UtcNow
-                        };
-                        matchedEntries.Add((item.Rule, matchResult));
+                        ruleIdx = candidateBuffer[ci++];
                     }
+                    else
+                    {
+                        ruleIdx = keywordless[ki++];
+                    }
+
+                    if (hasLogSource && !snapshot.Index.IsRuleCompatible(ruleIdx, resolvedProd, resolvedSvc, resolvedCat))
+                    {
+                        continue;
+                    }
+
+                    EvaluateCandidateRule(
+                        allRules[ruleIdx],
+                        entry,
+                        presentMask,
+                        aliasMap,
+                        ref matchedEntries,
+                        ref matchedIdentifiers);
                 }
-                catch (Exception ex)
+            }
+            else
+            {
+                IReadOnlyList<CompiledSigmaRule> candidates;
+                if (isLinearMode)
                 {
-                    _logger.LogWarning(ex, "Error evaluating Sigma rule '{Title}': {Message}", SanitizeForLog(item.Rule.Title), SanitizeForLog(ex.Message));
+                    candidates = allRules;
+                }
+                else if (SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(entry, out var prod, out var svc, out var cat))
+                {
+                    candidates = snapshot.Index.GetCandidates(prod, svc, cat);
+                }
+                else
+                {
+                    // Untagged raw logs automatically fall back to Linear so 0 detections are missed.
+                    candidates = allRules;
+                }
+
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    EvaluateCandidateRule(
+                        candidates[i],
+                        entry,
+                        presentMask,
+                        aliasMap,
+                        ref matchedEntries,
+                        ref matchedIdentifiers);
                 }
             }
 
@@ -492,6 +595,58 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return correlated;
         }
 
+        private void EvaluateCandidateRule(
+            CompiledSigmaRule item,
+            TumLogEntry entry,
+            ulong presentMask,
+            Dictionary<string, string> aliasMap,
+            ref List<(SigmaRule Rule, SigmaMatchResult Match)>? matchedEntries,
+            ref HashSet<string>? matchedIdentifiers)
+        {
+            if (!item.Rule.Enabled)
+            {
+                return;
+            }
+
+            if ((presentMask & item.RequiredFieldsMask) != item.RequiredFieldsMask)
+            {
+                return;
+            }
+
+            try
+            {
+                if (item.Evaluator(entry))
+                {
+                    matchedEntries ??= new List<(SigmaRule Rule, SigmaMatchResult Match)>();
+                    matchedIdentifiers ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    matchedIdentifiers.Add(item.Rule.Id);
+                    // Only a name that resolves to this rule counts; a shadowed or ambiguous name must not feed another rule's correlation.
+                    if (!string.IsNullOrWhiteSpace(item.Rule.Name) &&
+                        aliasMap.TryGetValue(item.Rule.Name!, out string? owner) &&
+                        string.Equals(owner, item.Rule.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedIdentifiers.Add(item.Rule.Name!);
+                    }
+
+                    var matchResult = new SigmaMatchResult
+                    {
+                        RuleId = item.Rule.Id,
+                        RuleTitle = item.Rule.Title,
+                        Level = item.Rule.Level,
+                        MitreTechniques = item.Rule.GetMitreTechniques(),
+                        LogId = entry.LogId,
+                        MatchedAtUtc = DateTimeOffset.UtcNow
+                    };
+                    matchedEntries.Add((item.Rule, matchResult));
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Error evaluating Sigma rule '{Title}': {Message}", SanitizeForLog(item.Rule.Title), SanitizeForLog(ex.Message));
+            }
+        }
+
         /// <inheritdoc />
         public void ClearRules()
         {
@@ -508,7 +663,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var rulesArray = _rules.ToArray();
             var routing = _snapshot.Routing;
             var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, routing);
-            _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, routing);
+            bool prefilterEnabled = _options.EnableKeywordPrefilter;
+            var rebuiltPrefilter = prefilterEnabled
+                ? SigmaKeywordPrefilter.Build(rulesArray, static r => r.PrefilterFormula)
+                : SigmaKeywordPrefilter.Empty;
+            _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, routing, rebuiltPrefilter, prefilterEnabled);
         }
 
         /// <summary>
@@ -581,31 +740,38 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// decided per whole rule: the normalized form can add matches but never suppress one (a normalized `not`
         /// filter can't hide an event the raw rule matches).
         /// </summary>
-        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost) CompileEvasionResistant(SigmaRule rule)
+        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost, SigmaPreFilterFormula PrefilterFormula) CompileEvasionResistant(SigmaRule rule)
         {
-            var raw = CompileRuleExpression(rule, normalized: false);
-            if (raw.Evaluator == null)
-            {
-                return (null, 0UL, 0);
-            }
-
             bool hasContains = rule.Selections?.Values.Any(f => f != null && f.Keys.Any(k => k.Split('|').Skip(1)
                 .Any(m => m.Trim().Equals("contains", StringComparison.OrdinalIgnoreCase)))) == true;
-            var normalizedForm = hasContains ? CompileRuleExpression(rule, normalized: true) : (Evaluator: (Func<TumLogEntry, bool>?)null, RequiredFieldsMask: raw.RequiredFieldsMask, EstimatedCost: raw.EstimatedCost);
+
+            var raw = CompileRuleExpression(rule, normalized: false, extractPrefilter: true, evasionAware: hasContains);
+            if (raw.Evaluator == null)
+            {
+                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
+            }
+
+            var normalizedForm = hasContains
+                ? CompileRuleExpression(rule, normalized: true, extractPrefilter: false, evasionAware: false)
+                : (Evaluator: (Func<TumLogEntry, bool>?)null, RequiredFieldsMask: raw.RequiredFieldsMask, EstimatedCost: raw.EstimatedCost, PrefilterFormula: SigmaPreFilterFormula.Unconstrained);
             if (normalizedForm.Evaluator == null)
             {
                 return raw;
             }
 
             ulong combinedMask = raw.RequiredFieldsMask & normalizedForm.RequiredFieldsMask;
-            return (entry => raw.Evaluator!(entry) || normalizedForm.Evaluator(entry), combinedMask, raw.EstimatedCost);
+            return (entry => raw.Evaluator!(entry) || normalizedForm.Evaluator(entry), combinedMask, raw.EstimatedCost, raw.PrefilterFormula);
         }
 
-        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost) CompileRuleExpression(SigmaRule rule, bool normalized)
+        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost, SigmaPreFilterFormula PrefilterFormula) CompileRuleExpression(
+            SigmaRule rule,
+            bool normalized,
+            bool extractPrefilter,
+            bool evasionAware)
         {
             if (rule.Selections == null || rule.Selections.Count == 0)
             {
-                return (null, 0UL, 0);
+                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
             }
 
             var entryParam = Expression.Parameter(typeof(TumLogEntry), "entry");
@@ -617,7 +783,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 var fieldDict = kvp.Value;
                 if (fieldDict == null || fieldDict.Count == 0)
                 {
-                    return (null, 0UL, 0);
+                    return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                 }
 
                 var fieldExpressions = new List<CompiledExprNode>();
@@ -628,7 +794,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     var values = fieldKvp.Value;
                     if (values == null || values.Count == 0)
                     {
-                        return (null, 0UL, 0);
+                        return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
                     string[] parts = fieldWithModifier.Split('|');
@@ -638,13 +804,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (propExpr == null)
                     {
                         _logger.LogWarning("Unmapped Sigma field '{FieldName}' in rule '{Title}' ({Id}); failing closed.", SanitizeForLog(fieldName), SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
-                        return (null, 0UL, 0);
+                        return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
                     if (!SigmaModifiers.TryParse(parts.Skip(1), out var modifiers, out string? modifierError))
                     {
                         _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(modifierError));
-                        return (null, 0UL, 0);
+                        return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
                     // Each value expands to its variants (windash / base64 forms): any variant matches the value.
@@ -660,7 +826,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                             {
                                 _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id),
                                     SanitizeForLog(valueError ?? $"value '{val}' cannot be compared with field '{fieldName}' using '{fieldWithModifier}'"));
-                                return (null, 0UL, 0);
+                                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                             }
 
                             variantExpressions.Add(variantExpr);
@@ -670,7 +836,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         {
                             _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): value '{Value}' of '{Field}' expands to no comparable form (empty base64offset value, or too many windash positions).",
                                 SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(val), SanitizeForLog(fieldWithModifier));
-                            return (null, 0UL, 0);
+                            return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                         }
 
                         valueExpressions.Add(variantExpressions.Aggregate(Expression.OrElse));
@@ -681,13 +847,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         : valueExpressions.Aggregate(Expression.OrElse);
 
                     int predicateCost = GetPredicateCost(modifiers.Match, normalized) * Math.Max(1, valueExpressions.Count);
-                    ulong fieldMask = GetFieldBitMask(fieldName);
-                    fieldExpressions.Add(new CompiledExprNode(combinedValues, predicateCost, fieldMask));
+                    ulong fieldMask = SigmaFieldBits.GetFieldBitMask(fieldName);
+                    var fieldFormula = extractPrefilter
+                        ? SigmaPreFilterFormula.FromFieldPredicate(fieldName, propExpr.Type, values, modifiers, evasionAware)
+                        : SigmaPreFilterFormula.Unconstrained;
+                    fieldExpressions.Add(new CompiledExprNode(combinedValues, predicateCost, fieldMask, fieldFormula));
                 }
 
                 if (fieldExpressions.Count == 0)
                 {
-                    return (null, 0UL, 0);
+                    return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                 }
 
                 // Condition Cost Ordering: evaluate cheap predicates first (== -> StartsWith/EndsWith -> Cidr -> Contains -> Regex).
@@ -696,23 +865,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 Expression combinedFields = fieldExpressions[0].Expr;
                 int totalCost = fieldExpressions[0].Cost;
                 ulong combinedMask = fieldExpressions[0].RequiredMask;
+                SigmaPreFilterFormula combinedFormula = fieldExpressions[0].PrefilterFormula;
                 for (int f = 1; f < fieldExpressions.Count; f++)
                 {
                     combinedFields = Expression.AndAlso(combinedFields, fieldExpressions[f].Expr);
                     totalCost += fieldExpressions[f].Cost;
                     combinedMask |= fieldExpressions[f].RequiredMask;
+                    combinedFormula = SigmaPreFilterFormula.And(combinedFormula, fieldExpressions[f].PrefilterFormula);
                 }
-                selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask);
+                selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask, combinedFormula);
             }
 
             // Build condition expression tree with parentheses, NOT, AND, OR precedence + cost ordering
             if (!TryBuildConditionExpression(rule.Condition, selectorExpressions, out var conditionNode))
             {
-                return (null, 0UL, 0);
+                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
             }
 
             var lambda = Expression.Lambda<Func<TumLogEntry, bool>>(conditionNode.Expr, entryParam);
-            return (lambda.Compile(), conditionNode.RequiredMask, conditionNode.Cost);
+            return (lambda.Compile(), conditionNode.RequiredMask, conditionNode.Cost, conditionNode.PrefilterFormula);
         }
 
         private static bool TryBuildConditionExpression(
@@ -724,7 +895,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var tokens = TokenizeCondition(normalized);
             if (tokens.Count == 0)
             {
-                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                 return false;
             }
 
@@ -732,7 +903,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             bool ok = TryParseOr(tokens, ref index, selectors, out result);
             if (!ok || index != tokens.Count)
             {
-                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                 return false;
             }
 
@@ -786,7 +957,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 node = new CompiledExprNode(
                     Expression.OrElse(node.Expr, right.Expr),
                     node.Cost + right.Cost,
-                    node.RequiredMask & right.RequiredMask);
+                    node.RequiredMask & right.RequiredMask,
+                    SigmaPreFilterFormula.Or(node.PrefilterFormula, right.PrefilterFormula));
             }
 
             return true;
@@ -822,14 +994,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             Expression combined = factors[0].Expr;
             int cost = factors[0].Cost;
             ulong mask = factors[0].RequiredMask;
+            SigmaPreFilterFormula formula = factors[0].PrefilterFormula;
             for (int i = 1; i < factors.Count; i++)
             {
                 combined = Expression.AndAlso(combined, factors[i].Expr);
                 cost += factors[i].Cost;
                 mask |= factors[i].RequiredMask;
+                formula = SigmaPreFilterFormula.And(formula, factors[i].PrefilterFormula);
             }
 
-            node = new CompiledExprNode(combined, cost, mask);
+            node = new CompiledExprNode(combined, cost, mask, formula);
             return true;
         }
 
@@ -840,10 +1014,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 index++;
                 if (!TryParseNot(tokens, ref index, selectors, out var inner))
                 {
-                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                     return false;
                 }
-                node = new CompiledExprNode(Expression.Not(inner.Expr), inner.Cost, 0UL);
+                node = new CompiledExprNode(
+                    Expression.Not(inner.Expr),
+                    inner.Cost,
+                    0UL,
+                    SigmaPreFilterFormula.Not(inner.PrefilterFormula));
                 return true;
             }
 
@@ -854,7 +1032,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             if (index >= tokens.Count)
             {
-                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                 return false;
             }
 
@@ -869,7 +1047,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 if (index >= tokens.Count || tokens[index] != ")")
                 {
-                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                     return false;
                 }
 
@@ -881,7 +1059,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 token.Equals("and", StringComparison.OrdinalIgnoreCase) ||
                 token.Equals("or", StringComparison.OrdinalIgnoreCase))
             {
-                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
                 return false;
             }
 
@@ -892,7 +1070,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return true;
             }
 
-            node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
+            node = new CompiledExprNode(Expression.Constant(false), 0, 0UL, SigmaPreFilterFormula.Unconstrained);
             return false;
         }
 
@@ -905,68 +1083,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             SigmaMatch.Regex => 5,
             _ => 4
         };
-
-        private static ulong GetFieldBitMask(string fieldName)
-        {
-            if (!SigmaFieldMap.TryResolve(fieldName, out string mapped))
-            {
-                return 0UL;
-            }
-
-            int bit = mapped switch
-            {
-                nameof(TumLogEntry.EventName) => 0,
-                nameof(TumLogEntry.PayloadSanitized) => 1,
-                nameof(TumLogEntry.ClientIp) => 2,
-                nameof(TumLogEntry.RequestPath) => 3,
-                nameof(TumLogEntry.HttpMethod) => 4,
-                nameof(TumLogEntry.StatusCode) => 5,
-                nameof(TumLogEntry.UserId) => 6,
-                nameof(TumLogEntry.Severity) => 7,
-                nameof(TumLogEntry.StandardAction) => 8,
-                nameof(TumLogEntry.ApplicationName) => 9,
-                nameof(TumLogEntry.Environment) => 10,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.ParentImage => 11,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.Image => 12,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationIp => 13,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationPort => 14,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.BytesReceived => 15,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.Hostname => 16,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.ProcessId => 17,
-                _ => -1
-            };
-
-            return bit >= 0 ? (1UL << bit) : 0UL;
-        }
-
-        private static ulong ComputePresentFieldsMask(TumLogEntry entry)
-        {
-            ulong mask = 0UL;
-            if (entry.EventName != null) mask |= 1UL << 0;
-            if (entry.PayloadSanitized != null) mask |= 1UL << 1;
-            if (entry.ClientIp != null) mask |= 1UL << 2;
-            if (entry.RequestPath != null) mask |= 1UL << 3;
-            if (entry.HttpMethod != null) mask |= 1UL << 4;
-            if (entry.StatusCode.HasValue) mask |= 1UL << 5;
-            if (entry.UserId != null) mask |= 1UL << 6;
-            if (entry.Severity != null) mask |= 1UL << 7;
-            if (entry.StandardAction != null) mask |= 1UL << 8;
-            if (entry.ApplicationName != null) mask |= 1UL << 9;
-            if (entry.Environment != null) mask |= 1UL << 10;
-
-            if (entry.Attributes is { Count: > 0 })
-            {
-                if (TumLogAttributes.Get(entry, TumLogAttributes.ParentImage) != null) mask |= 1UL << 11;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.Image) != null) mask |= 1UL << 12;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationIp) != null) mask |= 1UL << 13;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationPort) != null) mask |= 1UL << 14;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.BytesReceived) != null) mask |= 1UL << 15;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.Hostname) != null) mask |= 1UL << 16;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.ProcessId) != null) mask |= 1UL << 17;
-            }
-
-            return mask;
-        }
 
         private static Expression? ResolvePropertyExpression(ParameterExpression entryParam, string fieldName)
         {

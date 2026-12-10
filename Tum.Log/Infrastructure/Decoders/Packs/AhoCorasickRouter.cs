@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Tum.Log.Infrastructure.Text;
 
 namespace Tum.Log.Infrastructure.Decoders.Packs
 {
@@ -18,9 +19,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public static readonly AhoCorasickRouter Empty = new(Array.Empty<CompiledDecoderPack>());
 
         private readonly CompiledDecoderPack[] _packs;
-        private readonly Node[] _nodes;
-        private readonly int[] _rootAscii;
-        private readonly int _outputNodeCount;
+        private readonly AhoCorasickAutomaton<OutputEntry> _automaton;
+
+        [ThreadStatic]
+        private static ScanScratch? _scratch;
 
         private readonly struct OutputEntry
         {
@@ -34,14 +36,78 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
         }
 
-        private sealed class Node
+        private sealed class ScanScratch
         {
-            public readonly Dictionary<char, int> Transitions = new();
-            public int Fail;
-            public int DictLink = -1;
-            public int OutputSlot = -1;
-            public OutputEntry[] Outputs = Array.Empty<OutputEntry>();
-            public List<OutputEntry>? BuildOutputs;
+            public uint Generation;
+            public uint[] OutputGen = Array.Empty<uint>();
+            public uint[] PackGen = Array.Empty<uint>();
+            public uint[] PackMasks = Array.Empty<uint>();
+            public int[] HitIndices = Array.Empty<int>();
+
+            public uint BeginScan(int packCount, int outputNodeCount)
+            {
+                if (OutputGen.Length < outputNodeCount)
+                {
+                    OutputGen = new uint[Math.Max(outputNodeCount, 64)];
+                }
+
+                if (PackGen.Length < packCount)
+                {
+                    int cap = Math.Max(packCount, 64);
+                    PackGen = new uint[cap];
+                    PackMasks = new uint[cap];
+                    HitIndices = new int[cap];
+                }
+
+                Generation++;
+                if (Generation == 0)
+                {
+                    Array.Clear(OutputGen);
+                    Array.Clear(PackGen);
+                    Generation = 1;
+                }
+
+                return Generation;
+            }
+        }
+
+        private struct PackHitVisitor : IAhoCorasickVisitor<OutputEntry>
+        {
+            private readonly uint[] _packGen;
+            private readonly uint[] _packMasks;
+            private readonly int[] _hitIndices;
+            private readonly uint _generation;
+            public int HitCount;
+            public int OutputStateVisits;
+
+            public PackHitVisitor(uint[] packGen, uint[] packMasks, int[] hitIndices, uint generation)
+            {
+                _packGen = packGen;
+                _packMasks = packMasks;
+                _hitIndices = hitIndices;
+                _generation = generation;
+                HitCount = 0;
+                OutputStateVisits = 0;
+            }
+
+            public void OnOutput(ReadOnlySpan<OutputEntry> outputs)
+            {
+                OutputStateVisits++;
+                for (int o = 0; o < outputs.Length; o++)
+                {
+                    int pIdx = outputs[o].PackIndex;
+                    if (_packGen[pIdx] != _generation)
+                    {
+                        _packGen[pIdx] = _generation;
+                        _packMasks[pIdx] = outputs[o].LiteralBit;
+                        _hitIndices[HitCount++] = pIdx;
+                    }
+                    else
+                    {
+                        _packMasks[pIdx] |= outputs[o].LiteralBit;
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -58,87 +124,23 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 .ThenBy(p => p.Id, StringComparer.Ordinal)
                 .ToArray();
 
-            _rootAscii = new int[128];
             if (_packs.Length == 0)
             {
-                _nodes = [new Node()];
+                _automaton = AhoCorasickAutomaton<OutputEntry>.Empty;
                 return;
             }
 
-            var nodes = new List<Node> { new() };
-
-            // 1. Insert every pack's lowercased pre-match literals into the trie.
+            var builder = new AhoCorasickAutomaton<OutputEntry>.Builder(ignoreCase: true);
             for (int packIndex = 0; packIndex < _packs.Length; packIndex++)
             {
                 var pack = _packs[packIndex];
                 for (int litIndex = 0; litIndex < pack.Literals.Count; litIndex++)
                 {
-                    string literal = pack.Literals[litIndex];
-                    int state = 0;
-                    for (int i = 0; i < literal.Length; i++)
-                    {
-                        char c = char.ToLowerInvariant(literal[i]);
-                        if (!nodes[state].Transitions.TryGetValue(c, out int next))
-                        {
-                            next = nodes.Count;
-                            nodes.Add(new Node());
-                            nodes[state].Transitions[c] = next;
-                        }
-                        state = next;
-                    }
-
-                    nodes[state].BuildOutputs ??= new List<OutputEntry>(1);
-                    nodes[state].BuildOutputs!.Add(new OutputEntry(packIndex, 1u << litIndex));
+                    builder.Add(pack.Literals[litIndex], new OutputEntry(packIndex, 1u << litIndex));
                 }
             }
 
-            // 2. Build failure links and dictionary suffix links via BFS without duplicating inherited output lists.
-            var queue = new Queue<int>();
-            foreach (var (ch, nextState) in nodes[0].Transitions)
-            {
-                nodes[nextState].Fail = 0;
-                nodes[nextState].DictLink = -1;
-                if (ch < 128)
-                {
-                    _rootAscii[ch] = nextState;
-                }
-                queue.Enqueue(nextState);
-            }
-
-            while (queue.Count > 0)
-            {
-                int current = queue.Dequeue();
-                foreach (var (ch, target) in nodes[current].Transitions)
-                {
-                    queue.Enqueue(target);
-
-                    int failState = nodes[current].Fail;
-                    while (failState != 0 && !nodes[failState].Transitions.ContainsKey(ch))
-                    {
-                        failState = nodes[failState].Fail;
-                    }
-
-                    int resolvedFail = nodes[failState].Transitions.TryGetValue(ch, out int fNext) ? fNext : 0;
-                    nodes[target].Fail = resolvedFail;
-                    nodes[target].DictLink = nodes[resolvedFail].BuildOutputs is { Count: > 0 }
-                        ? resolvedFail
-                        : nodes[resolvedFail].DictLink;
-                }
-            }
-
-            int outputSlot = 0;
-            for (int i = 0; i < nodes.Count; i++)
-            {
-                if (nodes[i].BuildOutputs is { Count: > 0 } list)
-                {
-                    nodes[i].Outputs = list.ToArray();
-                    nodes[i].OutputSlot = outputSlot++;
-                    nodes[i].BuildOutputs = null;
-                }
-            }
-
-            _outputNodeCount = outputSlot;
-            _nodes = nodes.ToArray();
+            _automaton = builder.Build();
         }
 
         /// <summary>Gets all packs indexed by this router in deterministic <c>(Priority, Id)</c> order.</summary>
@@ -148,7 +150,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public int PackCount => _packs.Length;
 
         /// <summary>Gets the number of unique output-emitting trie states.</summary>
-        internal int OutputNodeCount => _outputNodeCount;
+        internal int OutputNodeCount => _automaton.OutputNodeCount;
 
         /// <summary>
         /// Runs a single O(n) pass over <paramref name="rawLog"/> and returns all candidate packs whose
@@ -160,7 +162,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         internal IReadOnlyList<CompiledDecoderPack> MatchCandidates(string rawLog, out int outputStateVisits)
         {
             outputStateVisits = 0;
-            if (_packs.Length == 0 || string.IsNullOrWhiteSpace(rawLog))
+            if (_packs.Length == 0 || _automaton.IsEmpty || string.IsNullOrWhiteSpace(rawLog))
             {
                 return Array.Empty<CompiledDecoderPack>();
             }
@@ -171,98 +173,32 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return Array.Empty<CompiledDecoderPack>();
             }
 
-            int packCount = _packs.Length;
-            Span<uint> masks = packCount <= 64 ? stackalloc uint[packCount] : new uint[packCount];
-            Span<int> hitIndices = packCount <= 64 ? stackalloc int[packCount] : new int[packCount];
-            int visitedWords = (_outputNodeCount + 63) >> 6;
-            Span<ulong> visitedOutputs = visitedWords <= 64 ? stackalloc ulong[visitedWords] : new ulong[visitedWords];
-            int hitCount = 0;
+            ScanScratch scratch = _scratch ??= new ScanScratch();
+            uint generation = scratch.BeginScan(_packs.Length, _automaton.OutputNodeCount);
 
-            int state = 0;
-            for (int i = 0; i < trimmed.Length; i++)
-            {
-                char c = char.ToLowerInvariant(trimmed[i]);
+            var visitor = new PackHitVisitor(scratch.PackGen, scratch.PackMasks, scratch.HitIndices, generation);
+            _automaton.Scan(trimmed, scratch.OutputGen, generation, ref visitor);
+            outputStateVisits = visitor.OutputStateVisits;
 
-                if (state == 0)
-                {
-                    if (c < 128)
-                    {
-                        state = _rootAscii[c];
-                    }
-                    else if (_nodes[0].Transitions.TryGetValue(c, out int nextNonAscii))
-                    {
-                        state = nextNonAscii;
-                    }
-                }
-                else
-                {
-                    while (state != 0 && !_nodes[state].Transitions.ContainsKey(c))
-                    {
-                        state = _nodes[state].Fail;
-                    }
-
-                    if (state == 0)
-                    {
-                        if (c < 128)
-                        {
-                            state = _rootAscii[c];
-                        }
-                        else if (_nodes[0].Transitions.TryGetValue(c, out int nextNonAscii))
-                        {
-                            state = nextNonAscii;
-                        }
-                    }
-                    else
-                    {
-                        state = _nodes[state].Transitions[c];
-                    }
-                }
-
-                int outState = _nodes[state].OutputSlot >= 0 ? state : _nodes[state].DictLink;
-                while (outState >= 0)
-                {
-                    Node outNode = _nodes[outState];
-                    int slot = outNode.OutputSlot;
-                    ulong bit = 1UL << (slot & 63);
-                    int word = slot >> 6;
-                    if ((visitedOutputs[word] & bit) != 0)
-                    {
-                        // This state and its entire dictionary-suffix chain were already processed in this scan.
-                        break;
-                    }
-
-                    visitedOutputs[word] |= bit;
-                    outputStateVisits++;
-                    OutputEntry[] outputs = outNode.Outputs;
-                    for (int o = 0; o < outputs.Length; o++)
-                    {
-                        int pIdx = outputs[o].PackIndex;
-                        if (masks[pIdx] == 0)
-                        {
-                            hitIndices[hitCount++] = pIdx;
-                        }
-                        masks[pIdx] |= outputs[o].LiteralBit;
-                    }
-
-                    outState = outNode.DictLink;
-                }
-            }
-
+            int hitCount = visitor.HitCount;
             if (hitCount == 0)
             {
                 return Array.Empty<CompiledDecoderPack>();
             }
 
             // Sort hit indices ascending so candidates strictly preserve (Priority, Id) order.
-            Span<int> activeHits = hitIndices.Slice(0, hitCount);
-            activeHits.Sort();
+            Span<int> activeHits = scratch.HitIndices.AsSpan(0, hitCount);
+            if (hitCount > 1)
+            {
+                activeHits.Sort();
+            }
 
             List<CompiledDecoderPack>? candidates = null;
             for (int i = 0; i < hitCount; i++)
             {
                 int pIdx = activeHits[i];
                 CompiledDecoderPack pack = _packs[pIdx];
-                if (pack.MatchesPreCondition(trimmed, masks[pIdx]))
+                if (pack.MatchesPreCondition(trimmed, scratch.PackMasks[pIdx]))
                 {
                     candidates ??= new List<CompiledDecoderPack>(Math.Min(hitCount, 4));
                     candidates.Add(pack);

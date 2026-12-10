@@ -63,6 +63,14 @@ namespace Tum.Trust.Security.Core.Models.Sigma
         public int HybridLinearThreshold { get; set; } = 32;
 
         /// <summary>
+        /// Enables the single-pass Aho-Corasick multi-keyword pre-filter when evaluating in
+        /// <see cref="SigmaEvaluationMode.Hybrid"/> (above <see cref="HybridLinearThreshold"/>) or
+        /// <see cref="SigmaEvaluationMode.Indexed"/> mode. Rules without provably necessary literals
+        /// are always evaluated as candidates so zero detections are missed. Default is <c>true</c>.
+        /// </summary>
+        public bool EnableKeywordPrefilter { get; set; } = true;
+
+        /// <summary>
         /// Hard cap on the number of 1-hop logsource alias entries (cannot be exceeded by runtime edits).
         /// </summary>
         public int MaxLogsourceAliases { get; set; } = DefaultMaxLogsourceAliases;
