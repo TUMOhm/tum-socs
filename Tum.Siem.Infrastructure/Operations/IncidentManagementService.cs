@@ -82,6 +82,11 @@ public sealed class IncidentManagementService : IIncidentManagementService
     private readonly HashSet<string> _escalating = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _breachPending = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _notifyRetryAfter = new(StringComparer.OrdinalIgnoreCase);
+    // Breaches this instance recorded but has not yet stored as notified: what was recorded, so a retry sends the same
+    // alert even if the policy changed since.
+    private readonly Dictionary<string, (string Kinds, IncidentSlaDto Sla)> _recordedBreach = new(StringComparer.OrdinalIgnoreCase);
+    // Alerts a destination accepted whose notified flag is not stored yet: never sent again while the write is retried.
+    private readonly HashSet<string> _deliveredUnstored = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _sealedGate = new();
     private HashSet<string>? _sealedBreachIds;
     private IncidentSlaConfigDto _slaConfig = IncidentSlaConfigDto.CreateDefault();
@@ -1030,6 +1035,11 @@ public sealed class IncidentManagementService : IIncidentManagementService
 
         bool recorded = record.SlaBreachEscalated;
         bool notified = record.SlaBreachNotifiedAtUtc != null;
+        lock (_lock)
+        {
+            notified |= _deliveredUnstored.Contains(incidentId);
+        }
+
         if (_controlPlaneStore != null)
         {
             // Stamp the claim when it is taken: earlier cases in this scan may have used part of the lease already.
@@ -1046,28 +1056,52 @@ public sealed class IncidentManagementService : IIncidentManagementService
         try
         {
             bool retryWaiting;
+            string breachKinds;
             lock (_lock)
             {
                 _breachPending.Add(incidentId);
                 retryWaiting = _notifyRetryAfter.TryGetValue(incidentId, out var retryAfter) && now < retryAfter;
-            }
 
-            string breachKinds;
-            if (sla.ResponseBreached && sla.ResolutionBreached)
-            {
-                breachKinds = "response & resolution";
-            }
-            else
-            {
-                breachKinds = sla.ResponseBreached ? "response" : "resolution";
+                // A retry sends what was recorded; only a breach not yet recorded is classified by the current policy.
+                if (_recordedBreach.TryGetValue(incidentId, out var memo))
+                {
+                    (breachKinds, sla) = memo;
+                }
+                else
+                {
+                    breachKinds = DescribeBreach(sla);
+                }
             }
 
             bool newlyRecorded = !recorded && RecordBreach(record, sla, breachKinds);
             recorded |= newlyRecorded;
+            if (newlyRecorded)
+            {
+                lock (_lock)
+                {
+                    _recordedBreach[incidentId] = (breachKinds, sla);
+                }
+            }
 
             // Store the confirmed ledger record before waiting on delivery, so a cancelled or failed notification
-            // cannot leave it unflagged.
-            bool flagged = newlyRecorded && PersistBreachProgress(incidentId, recorded: true, notified: false, now);
+            // cannot leave it unflagged. A failed write is retried below and on later ticks; it must not hold up
+            // the alert.
+            bool flagged = false;
+            if (newlyRecorded)
+            {
+                try
+                {
+                    flagged = PersistBreachProgress(incidentId, recorded: true, notified: false, now, out bool exists);
+                    if (!exists)
+                    {
+                        return false;   // deleted by another replica: nothing left to alert on
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Could not store the SLA breach flag for incident '{IncidentId}'; it will be retried.", LogText.Sanitize(incidentId));
+                }
+            }
 
             if (!notified && !retryWaiting)
             {
@@ -1077,6 +1111,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     if (notified)
                     {
                         _notifyRetryAfter.Remove(incidentId);
+                        _deliveredUnstored.Add(incidentId);
                     }
                     else
                     {
@@ -1086,7 +1121,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 }
             }
 
-            flagged |= PersistBreachProgress(incidentId, recorded, notified, now);
+            flagged |= PersistBreachProgress(incidentId, recorded, notified, now, out _);
             return flagged && newlyRecorded;
         }
         finally
@@ -1095,14 +1130,29 @@ public sealed class IncidentManagementService : IIncidentManagementService
         }
     }
 
-    /// <summary>Stores the completed breach steps; true when this call set the escalation flag.</summary>
-    private bool PersistBreachProgress(string incidentId, bool recorded, bool notified, DateTimeOffset now)
+    private static string DescribeBreach(IncidentSlaDto sla)
+    {
+        if (sla.ResponseBreached && sla.ResolutionBreached)
+        {
+            return "response & resolution";
+        }
+
+        return sla.ResponseBreached ? "response" : "resolution";
+    }
+
+    /// <summary>
+    /// Stores the completed breach steps; true when this call set the escalation flag. <paramref name="exists"/> is
+    /// false when the case is gone (deleted here or, as the store reports, by another replica).
+    /// </summary>
+    private bool PersistBreachProgress(string incidentId, bool recorded, bool notified, DateTimeOffset now, out bool exists)
     {
         lock (_lock)
         {
             var current = FindIncidentNoLock(incidentId);
+            exists = current != null;
             if (current == null)
             {
+                ForgetBreachNoLock(incidentId);
                 return false;
             }
 
@@ -1126,16 +1176,16 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 if (_controlPlaneStore != null)
                 {
                     // Write only the SLA columns: this cached copy may predate another replica's notes or deletion.
-                    bool exists = _controlPlaneStore.MarkIncidentSlaBreachProgress(
+                    bool stored = _controlPlaneStore.MarkIncidentSlaBreachProgress(
                         incidentId,
                         flag ? now : null,
                         markNotified ? now : null,
                         now);
-                    if (!exists)
+                    if (!stored)
                     {
                         _incidents.Remove(current);
-                        _breachPending.Remove(incidentId);
-                        _notifyRetryAfter.Remove(incidentId);
+                        ForgetBreachNoLock(incidentId);
+                        exists = false;
                         return false;
                     }
 
@@ -1152,8 +1202,23 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 _breachPending.Remove(incidentId);
             }
 
+            if (notified)
+            {
+                // The notified flag is stored now (or already was): nothing about this breach is owed any more.
+                _deliveredUnstored.Remove(incidentId);
+                _recordedBreach.Remove(incidentId);
+            }
+
             return flag;
         }
+    }
+
+    private void ForgetBreachNoLock(string incidentId)
+    {
+        _breachPending.Remove(incidentId);
+        _notifyRetryAfter.Remove(incidentId);
+        _deliveredUnstored.Remove(incidentId);
+        _recordedBreach.Remove(incidentId);
     }
 
     /// <summary>
@@ -1367,7 +1432,8 @@ public sealed class IncidentManagementService : IIncidentManagementService
         }
         else if (IncidentWorkflowRules.IsClosingStatus(toStatus))
         {
-            acknowledgedAtUtc ??= now;
+            // A case closed without a recorded acknowledgement keeps it unknown: the close time is not when it was
+            // acknowledged.
             resolutionReasonCode = canonicalReasonCode;
             resolvedAtUtc = now;
             resolvedBy = actor;

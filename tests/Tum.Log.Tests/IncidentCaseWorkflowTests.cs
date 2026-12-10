@@ -1199,7 +1199,8 @@ public sealed class IncidentCaseWorkflowTests
             var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
             var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
             var store = new InMemoryIncidentStoreHarness();
-            var svc = BreachService(dir, clock, new RecordingNotifier(), ledger, store);
+            var notifier = new RecordingNotifier();
+            var svc = BreachService(dir, clock, notifier, ledger, store);
             string kept = CreateCritical(svc, "Noted elsewhere");
             string deleted = CreateCritical(svc, "Deleted elsewhere");
             clock.Advance(TimeSpan.FromMinutes(16));
@@ -1215,6 +1216,8 @@ public sealed class IncidentCaseWorkflowTests
             Assert.NotNull(row.SlaBreachNotifiedAtUtc);
             Assert.Contains(row.Notes, n => n.NoteId == "n-other");
             Assert.Null(store.Row(deleted));
+            // The progress write proved the case gone, so no alert goes out for it.
+            Assert.Equal([$"Incident SLA breached (response): {kept}"], notifier.Dispatched.Select(a => a.Title));
         }
         finally
         {
@@ -1424,6 +1427,176 @@ public sealed class IncidentCaseWorkflowTests
         finally
         {
             CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_LegacyCaseClosedWithoutAnAcknowledgementKeepsItsResponseUnknown()
+    {
+        string dir = CreateTempDir("inc_sla_legacy_ack");
+        try
+        {
+            var start = new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero);
+            var clock = new FakeTimeProvider(start);
+            var notifier = new RecordingNotifier();
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var store = new InMemoryIncidentStoreHarness();
+            // Contained before acknowledgement times were recorded: when it was acknowledged is not known.
+            store.UpsertIncident(new ControlPlaneIncidentRecord
+            {
+                IncidentId = "legacy-contained",
+                Title = "Legacy",
+                Severity = "Critical",
+                Status = "contained",
+                CreatedAtUtc = start,
+                UpdatedAtUtc = start
+            });
+            var svc = BreachService(dir, clock, notifier, ledger, store);
+
+            clock.Advance(TimeSpan.FromMinutes(20));
+            svc.TransitionIncident("legacy-contained", new TransitionIncidentRequest { TargetStatus = "resolved", ResolutionReasonCode = "remediated" }, "admin");
+
+            var sla = svc.GetIncident("legacy-contained")!.Sla!;
+            Assert.Equal(IncidentSlaStatuses.Unknown, sla.ResponseStatus);
+            Assert.False(sla.ResponseBreached);
+            Assert.Null(sla.ResponseMetAtUtc);
+            Assert.Equal(IncidentSlaStatuses.Met, sla.ResolutionStatus);
+            Assert.Null(store.Row("legacy-contained")!.AcknowledgedAtUtc);
+
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.Empty(notifier.Dispatched);
+            Assert.Equal(0, ledger.Count(Breached));
+
+            // A recorded late acknowledgement of a closed case is still a breach.
+            var late = IncidentSlaCalculator.Evaluate("Critical", "resolved", start, start.AddMinutes(16), start.AddMinutes(20), false, null, IncidentSlaConfigDto.CreateDefault(), start.AddDays(1));
+            Assert.True(late.ResponseBreached);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_NotificationRetryKeepsTheRecordedBreachAfterAPolicyChange()
+    {
+        string dir = CreateTempDir("inc_sla_retry_kind");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier { Delivers = false };
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var svc = BreachService(dir, clock, notifier, ledger);
+            CreateCritical(svc, "Policy changes before the retry");
+            clock.Advance(TimeSpan.FromMinutes(16));
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+
+            var targets = IncidentSlaConfigDto.CreateDefaultTargets();
+            targets["Critical"] = new IncidentSlaTargetDto { ResponseMinutes = 30, ResolutionMinutes = 240 };
+            svc.UpdateSlaConfig(new UpdateIncidentSlaConfigRequest { Targets = targets }, "admin");
+
+            notifier.Delivers = true;
+            clock.Advance(TimeSpan.FromMinutes(5));
+            await svc.EvaluateSlaBreachesAsync();
+
+            Assert.Equal(2, notifier.Dispatched.Count);
+            Assert.Equal(notifier.Dispatched[0].Title, notifier.Dispatched[1].Title);
+            Assert.Equal(notifier.Dispatched[0].Description, notifier.Dispatched[1].Description);
+            Assert.Contains("(response)", notifier.Dispatched[1].Title, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_FailedFlagWriteDoesNotBlockDeliveryAndAcceptedDeliveryIsNotResent()
+    {
+        string dir = CreateTempDir("inc_sla_flag_independent");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier();
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var store = new InMemoryIncidentStoreHarness();
+            var svc = BreachService(dir, clock, notifier, ledger, store);
+            string id = CreateCritical(svc, "Store down, channel up");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            store.FailUpserts = true;
+            await Assert.ThrowsAsync<IOException>(() => svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);   // the alert went out although the flag could not be stored
+
+            store.FailUpserts = false;
+            clock.Advance(TimeSpan.FromMinutes(10));
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);   // the accepted alert is not sent again
+            Assert.True(store.Row(id)!.SlaBreachEscalated);
+            Assert.NotNull(store.Row(id)!.SlaBreachNotifiedAtUtc);
+            Assert.Equal(1, ledger.Count(Breached));
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task ExternalDispatch_CancelledAfterAChannelAcceptedReportsThatDelivery()
+    {
+        string dir = CreateTempDir("inc_sla_partial_dispatch");
+        try
+        {
+            var handler = new StallingHandler("slow.example.com");
+            using var http = new HttpClient(handler);
+            var channels = new AlertChannelManagerService(new TumLogOptions { StorageDirectory = dir }, http);
+            var notifications = new ExternalNotificationService(
+                channels,
+                directHttpClient: http,
+                options: Options.Create(new ExternalNotificationOptions { MaxRetries = 1, InitialBackoffMs = 0, TimeoutSeconds = 60 }));
+            foreach (string host in new[] { "ok.example.com", "slow.example.com" })
+            {
+                var (_, error) = channels.CreateChannel(new CreateAlertChannelRequest { Name = host, Type = "webhook", EndpointUrl = $"https://{host}/soc" });
+                Assert.Null(error);
+            }
+
+            var alert = new AlertNotification { Title = "breach", RiskScore = 90, SeverityBand = RiskSeverityBand.Critical };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            Assert.Equal(1, await notifications.DispatchAsync(TenantIds.Default, alert, deadline.Token));
+            Assert.Equal(["ok.example.com", "slow.example.com"], handler.Hosts);
+
+            // With nothing accepted, a cancelled dispatch still reports the cancellation.
+            handler.StallEverything = true;
+            using var second = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => notifications.DispatchAsync(TenantIds.Default, alert, second.Token));
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    private sealed class StallingHandler(string stalledHost) : HttpMessageHandler
+    {
+        public bool StallEverything { get; set; }
+
+        public List<string> Hosts { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string host = request.RequestUri!.Host;
+            lock (Hosts)
+            {
+                Hosts.Add(host);
+            }
+
+            if (StallEverything || host == stalledHost)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
         }
     }
 

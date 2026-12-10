@@ -326,10 +326,10 @@ public static class IncidentSlaCalculator
         DateTimeOffset resolutionDueUtc = createdUtc.AddMinutes(resolutionMinutes);
 
         bool isClosed = IncidentWorkflowRules.IsClosingStatus(status);
-        // Never substitute the read time for a missing completion time: the outcome stays unknown.
+        // Never substitute another time (the read time, or the close time for a missing acknowledgement) for a
+        // missing completion time: that outcome stays unknown.
         DateTimeOffset? effectiveResolvedUtc = isClosed ? resolvedAtUtc?.ToUniversalTime() : null;
-        DateTimeOffset? effectiveAckUtc = acknowledgedAtUtc?.ToUniversalTime()
-            ?? (!string.Equals(status, "open", StringComparison.OrdinalIgnoreCase) ? effectiveResolvedUtc : null);
+        DateTimeOffset? effectiveAckUtc = acknowledgedAtUtc?.ToUniversalTime();
 
         (string responseStatus, bool responseBreached) = EvaluateClock(
             createdUtc, responseDueUtc, effectiveAckUtc, currentUtc, atRiskPercent, isClosed);

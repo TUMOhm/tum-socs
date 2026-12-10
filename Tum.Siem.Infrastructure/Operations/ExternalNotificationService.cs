@@ -201,29 +201,39 @@ public sealed class ExternalNotificationService : IExternalNotificationService
             .ToList();
 
         int deliveredCount = 0;
-        foreach (var channel in channels)
+        try
         {
-            if (!MatchesChannel(channel, alert))
+            foreach (var channel in channels)
             {
-                continue;
+                if (!MatchesChannel(channel, alert))
+                {
+                    continue;
+                }
+
+                var audit = await DeliverWithRetryAsync(
+                    tid,
+                    channel,
+                    alert,
+                    redactedTitle,
+                    redactedDesc,
+                    redactedRules,
+                    cancellationToken).ConfigureAwait(false);
+
+                RecordAudit(audit);
+                await AppendWormAuditAsync(audit, cancellationToken).ConfigureAwait(false);
+
+                if (audit.Succeeded)
+                {
+                    deliveredCount++;
+                }
             }
-
-            var audit = await DeliverWithRetryAsync(
-                tid,
-                channel,
-                alert,
-                redactedTitle,
-                redactedDesc,
-                redactedRules,
-                cancellationToken).ConfigureAwait(false);
-
-            RecordAudit(audit);
-            await AppendWormAuditAsync(audit, cancellationToken).ConfigureAwait(false);
-
-            if (audit.Succeeded)
-            {
-                deliveredCount++;
-            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && deliveredCount > 0)
+        {
+            // A destination already accepted the alert: report it, so a caller's retry does not send it there again.
+            _logger.LogWarning(
+                "External notification dispatch was cancelled after {Delivered} channel(s) accepted the alert; the remaining channels were not completed.",
+                deliveredCount);
         }
 
         return deliveredCount;
