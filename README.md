@@ -189,4 +189,12 @@ TUM-OpenSIEM uses a clear module-level open-source licensing boundary:
 - **TUM-OpenSIEM Core (`Tum.Siem.*`, `Tum.Siem.Agent`, `Tum.Siem.Web`, `rules/`, `tests/`):** Licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0-or-later)](LICENSE)**.
 - **`Tum.Log` Application SDK (`Tum.Log/`):** Licensed permissively under the **[Apache License 2.0](Tum.Log/LICENSE)** so applications can embed logging & PII boundary guards without copyleft propagation.
 
+### Free Core vs. Commercial Offerings
+
+TUM-OpenSIEM Core (`AGPL-3.0-or-later`) and the `Tum.Log` SDK (`Apache-2.0`) form the free, open-source platform. Organizations that cannot adopt `AGPL-3.0-or-later` or require commercial licensing or enterprise support can contact the maintainers at [`security@tum.trust`](mailto:security@tum.trust) or open a thread in [GitHub Discussions](https://github.com/TUMOhm/tum-socs/discussions).
+
+### Contributor License Agreement
+
+External contributors must sign the [Contributor License Agreement (`CLA.md`)](CLA.md) before a Pull Request can be merged (see [CONTRIBUTING.md](CONTRIBUTING.md#contributor-license-agreement-cla)). The CLA grants the TUM-OpenSIEM Maintainers permission to distribute contributions under both open-source (`AGPL-3.0-or-later` / `Apache-2.0`) and commercial license terms.
+
 Copyright &copy; 2026 **Pasit Boonpanase** and **Patchanon Wongtangton**.

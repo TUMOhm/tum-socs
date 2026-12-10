@@ -20,11 +20,14 @@ TUM-OpenSIEM (`TUMOhm/tum-socs`) bundles, links, or references the following thi
 | `System.IdentityModel.Tokens.Jwt` | `8.1.2` | MIT | JWT creation and signature validation |
 | `Npgsql` | `8.0.6` | PostgreSQL License | PostgreSQL ADO.NET driver |
 | `DuckDB.NET.Data.Full` | `1.5.6.1` | MIT | DuckDB .NET bindings (embeds DuckDB engine) |
+| `AWSSDK.EC2` | `4.1.6` | Apache-2.0 | AWS SDK for .NET EC2 client |
+| `MaxMind.GeoIP2` | `5.2.0` | Apache-2.0 | MaxMind GeoIP2 database reader |
 | `Swashbuckle.AspNetCore` | `6.6.2` | MIT | OpenAPI / Swagger UI generation |
 | `Microsoft.NET.Test.Sdk` | `16.11.0`, `17.12.0` | MIT | Test runner host (test project only) |
 | `xunit` | `2.9.2` | Apache-2.0 | Test framework (test project only) |
 | `xunit.runner.visualstudio` | `2.8.2` | Apache-2.0 | Visual Studio / `dotnet test` adapter (`net8.0` / `net10.0`, test project only) |
 | `xunit.runner.visualstudio` | `2.4.5` | MIT | Legacy `net5.0` test adapter (test project only) |
+| `coverlet.collector` | `6.0.2` | MIT | Code coverage collector (test project only) |
 | `Newtonsoft.Json` | `13.0.3` | MIT | JSON helpers (test project only) |
 
 ---
