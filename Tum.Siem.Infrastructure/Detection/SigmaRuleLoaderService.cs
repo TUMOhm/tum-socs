@@ -106,6 +106,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
         var reportItems = new List<SigmaExternalRuleReportItemDto>();
         var acceptedRules = new List<(SigmaRule Rule, string RawYaml, int ReportIndex)>();
+        SigmaExternalLoadReport? rebuildReport = null;
 
         if (files == null || files.Count == 0)
         {
@@ -202,7 +203,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     }
 
                     // Atomically rebuild the engine (built-in + custom + configured external dir + persisted imported external rules).
-                    (_, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
+                    (rebuildReport, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
                 }
                 catch
                 {
@@ -244,8 +245,38 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
             }
 
-            return FinalizeImportReport(reportItems);
+            return FinalizeImportReport(reportItems, rebuildReport);
         }
+    }
+
+    private const int MaxRoutingAttempts = 3;
+
+    /// <summary>
+    /// Returns the first <paramref name="cap"/> rule files in relative-path order, plus how many more exist, without
+    /// materializing the whole directory.
+    /// </summary>
+    private static (List<(string Label, string FullPath)> Files, int Overflow) SelectExternalRuleFiles(string root, int cap)
+    {
+        var selected = new SortedSet<(string Relative, string FullPath)>(
+            Comparer<(string Relative, string FullPath)>.Create(static (a, b) =>
+            {
+                int order = StringComparer.OrdinalIgnoreCase.Compare(a.Relative, b.Relative);
+                return order != 0 ? order : string.CompareOrdinal(a.Relative, b.Relative);
+            }));
+        int overflow = 0;
+
+        foreach (string file in Directory.EnumerateFiles(root, "*.yml", SearchOption.AllDirectories)
+                     .Concat(Directory.EnumerateFiles(root, "*.yaml", SearchOption.AllDirectories)))
+        {
+            selected.Add((Path.GetRelativePath(root, file), file));
+            if (selected.Count > cap)
+            {
+                selected.Remove(selected.Max);
+                overflow++;
+            }
+        }
+
+        return (selected.Select(f => (f.Relative.Replace('\\', '/'), f.FullPath)).ToList(), overflow);
     }
 
     private sealed class PathRuleIdKeyComparer : IEqualityComparer<(string FullPath, string RuleId)>
@@ -263,7 +294,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     }
 
     private (SigmaExternalLoadReport Report, int TotalLoaded, Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto> OutcomesByPathAndId)
-        RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true)
+        RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true, int routingAttempt = 1)
     {
         var finalRulesById = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         var finalOrder = new List<string>();
@@ -352,29 +383,30 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         string? configuredExternalDir = ResolveExternalRulesDirectory();
 
         var externalSources = new List<(string Label, string FullPath)>();
+        bool scanIncomplete = false;
         if (!string.IsNullOrWhiteSpace(configuredExternalDir))
         {
             if (Directory.Exists(configuredExternalDir))
             {
-                var extFiles = Directory.GetFiles(configuredExternalDir, "*.yml", SearchOption.AllDirectories)
-                    .Concat(Directory.GetFiles(configuredExternalDir, "*.yaml", SearchOption.AllDirectories))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(f => Path.GetRelativePath(configuredExternalDir, f), StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-
-                for (int i = 0; i < extFiles.Length; i++)
+                try
                 {
-                    string rel = Path.GetRelativePath(configuredExternalDir, extFiles[i]).Replace('\\', '/');
-                    if (i >= maxDirFiles)
+                    var (selected, overflow) = SelectExternalRuleFiles(configuredExternalDir, maxDirFiles);
+                    externalSources.AddRange(selected);
+                    if (overflow > 0)
                     {
                         externalReportItems.Add(CreateSkippedReportItem(
-                            rel,
+                            "external rules directory",
                             "DirectoryCapExceeded",
-                            $"External rules directory exceeded maximum allowed file count ({maxDirFiles})."));
-                        continue;
+                            $"External rules directory exceeded maximum allowed file count ({maxDirFiles}); {overflow} file(s) were not loaded."));
                     }
-
-                    externalSources.Add((rel, extFiles[i]));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    scanIncomplete = true;
+                    externalReportItems.Add(CreateSkippedReportItem(
+                        "external rules directory",
+                        "DirectoryUnreadable",
+                        $"External rules directory could not be fully enumerated; already active external rules were kept. {ex.Message}"));
                 }
             }
             else
@@ -442,6 +474,18 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
+        // An incomplete scan must not shrink detection coverage: carry over external rules that are already active.
+        if (scanIncomplete)
+        {
+            foreach (var active in _sigmaEngine.GetRules()
+                         .Where(r => r.Source == "external" && !finalRulesById.ContainsKey(r.Id))
+                         .ToList())
+            {
+                AddOrReplaceRule(active);
+                loadedCount++;
+            }
+        }
+
         // 4. Apply persisted enabled/disabled state overrides from {storageDir}/rule_states.json BEFORE atomic swap
         var savedStates = ReadRuleStatesUnderLock();
         foreach (var kvp in savedStates)
@@ -460,6 +504,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
         // 5. Atomic rebuild across default and all tenant engines (zero empty window for concurrent Evaluate callers)
         _sigmaEngine.ReplaceRules(orderedFinalRules);
+
+        // A routing update can land between validation and the swap; redo the rebuild so the report describes the
+        // placement that was published (bounded, so constant churn cannot hold the reload lock).
+        if (routingAttempt < MaxRoutingAttempts && !ReferenceEquals(routing, _sigmaEngine.GetLogsourceRouting()))
+        {
+            return RebuildAllRulesUnderLock(trigger, overrideLastReport, routingAttempt + 1);
+        }
 
         var activeRulesSnapshot = _sigmaEngine.GetRules();
         var liveRuleIds = new HashSet<string>(activeRulesSnapshot.Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
@@ -497,7 +548,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
-        var report = BuildExternalLoadReport(trigger, configuredExternalDir, externalReportItems, activeRulesSnapshot);
+        var report = BuildExternalLoadReport(trigger, configuredExternalDir, externalReportItems, activeRulesSnapshot, routing);
 
         if (overrideLastReport)
         {
@@ -1631,10 +1682,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
                 string displayPath = $"{archiveName}:{fullName}";
                 string content;
+                long entryBytes;
                 try
                 {
                     using var entryStream = entry.Open();
-                    content = ReadBoundedText(entryStream, maxFileBytes);
+                    content = ReadBoundedText(entryStream, maxFileBytes, out entryBytes);
                 }
                 catch (Exception ex)
                 {
@@ -1645,7 +1697,8 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     return;
                 }
 
-                totalUncompressedBytes += Encoding.UTF8.GetByteCount(content);
+                // Budget the bytes read from the archive: the decoded text has had any BOMs removed.
+                totalUncompressedBytes += entryBytes;
                 if (totalUncompressedBytes > maxZipUncompressedBytes)
                 {
                     reportItems.Add(CreateSkippedReportItem(
@@ -1711,10 +1764,23 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                !string.Equals(combined, syntheticRoot, StringComparison.OrdinalIgnoreCase);
     }
 
-    private SigmaExternalLoadReport FinalizeImportReport(List<SigmaExternalRuleReportItemDto> reportItems)
+    private SigmaExternalLoadReport FinalizeImportReport(
+        List<SigmaExternalRuleReportItemDto> reportItems,
+        SigmaExternalLoadReport? rebuild = null)
     {
         var currentRules = _sigmaEngine.GetRules();
-        var report = BuildExternalLoadReport("import", ResolveExternalRulesDirectory(), reportItems, currentRules);
+        var report = BuildExternalLoadReport(
+            "import",
+            ResolveExternalRulesDirectory(),
+            reportItems,
+            currentRules,
+            _sigmaEngine.GetLogsourceRouting());
+        if (rebuild != null)
+        {
+            // Aggregate counts must use the same routing as the per-rule placements from the rebuild.
+            report = report with { BucketCounts = rebuild.BucketCounts };
+        }
+
         _lastExternalLoadReport = report;
         LogExternalLoadReportSummary(report);
         return report;
@@ -1724,7 +1790,8 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         string trigger,
         string? externalDirectory,
         IReadOnlyList<SigmaExternalRuleReportItemDto> items,
-        IReadOnlyList<SigmaRule> activeEngineRules)
+        IReadOnlyList<SigmaRule> activeEngineRules,
+        SigmaLogsourceRoutingConfig routing)
     {
         int loaded = items.Count(i => string.Equals(i.Status, "loaded", StringComparison.Ordinal));
         int loadedWithWarnings = items.Count(i => string.Equals(i.Status, "loaded-with-warnings", StringComparison.Ordinal));
@@ -1742,7 +1809,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             SkippedCount = skipped,
             ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
             TotalRuleCount = activeEngineRules.Count,
-            BucketCounts = ComputeBucketCounts(activeEngineRules, _sigmaEngine.GetLogsourceRouting()),
+            BucketCounts = ComputeBucketCounts(activeEngineRules, routing),
             KnownLogsource = BuildKnownLogsourceDto(),
             Rules = items
         };
@@ -2102,10 +2169,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     }
 
     private static string ReadBoundedText(Stream stream, long maxBytes)
+        => ReadBoundedText(stream, maxBytes, out _);
+
+    private static string ReadBoundedText(Stream stream, long maxBytes, out long totalRead)
     {
         using var ms = new MemoryStream();
         var buffer = new byte[8192];
-        long totalRead = 0;
+        totalRead = 0;
         int bytesRead;
 
         while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)

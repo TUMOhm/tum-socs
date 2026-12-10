@@ -139,9 +139,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string? service = ResolveAlias(NormalizeTag(logSource?.Service), aliases);
             string? category = ResolveAlias(NormalizeTag(logSource?.Category), aliases);
 
+            // Same decision as Build: an alias that resolves to the built-in product is global too.
             bool isGlobal =
                 (product == null && service == null && category == null) ||
                 string.Equals(normalizedProduct, SigmaLogsourceRoutingConfig.BuiltInGlobalProduct, StringComparison.Ordinal) ||
+                string.Equals(product, SigmaLogsourceRoutingConfig.BuiltInGlobalProduct, StringComparison.Ordinal) ||
                 (product != null && IsConfiguredGlobalProduct(product, routing, aliases));
 
             string bucketKey = isGlobal
@@ -174,7 +176,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         private static string FormatScopedBucketKey(string? product, string? service, string? category)
-            => $"product={product ?? "*"}|service={service ?? "*"}|category={category ?? "*"}";
+            => $"product={EscapeKeyPart(product)}|service={EscapeKeyPart(service)}|category={EscapeKeyPart(category)}";
+
+        // Escaping the delimiter keeps distinct tuples distinct; ordinary tag values are unchanged.
+        private static string EscapeKeyPart(string? value)
+            => value?.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("|", "\\|", StringComparison.Ordinal) ?? "*";
 
         public static SigmaLogsourceIndex<TCompiled> Build(
             IReadOnlyList<TCompiled> rules,

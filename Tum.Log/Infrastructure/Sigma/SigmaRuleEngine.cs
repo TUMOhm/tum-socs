@@ -498,6 +498,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return "temporal correlations must not reference the same rule twice";
             }
 
+            if (problem == null && SigmaCorrelationEngine.HasUnresolvedTemporalReferences(correlation, aliasMap))
+            {
+                return "temporal correlation references a detection rule that is not in the catalog: "
+                    + string.Join(", ", correlation.Rules.Where(r => !aliasMap.ContainsKey(r)));
+            }
+
             return problem;
         }
 
@@ -522,7 +528,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // replay can leave a different pending state than live processing did (a continuous burst shows it).
             // Reset windows first so a deferred re-warmup (e.g. after startup config restore) never double-counts.
             // ponytail: O(ledger) evaluation at start-up; persist correlation state instead if that gets too slow.
-            _correlations.ResetWindows();
+            lock (_lock)
+            {
+                // Evaluate() reads the published snapshot, so the fresh windows must be published before replaying.
+                var current = _snapshot;
+                _snapshot = new EngineSnapshot(
+                    current.Rules,
+                    current.LogsourceIndex,
+                    current.Routing,
+                    current.AliasMap,
+                    _correlations.ResetWindows(current.AliasMap));
+            }
+
             int replayed = 0;
             foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
             {

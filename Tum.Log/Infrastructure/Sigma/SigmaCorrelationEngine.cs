@@ -164,8 +164,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
-        /// <summary>Resets all correlation sliding windows while keeping registered correlation rules intact.</summary>
-        public void ResetWindows()
+        /// <summary>
+        /// Resets all correlation sliding windows while keeping registered correlation rules intact, and returns the
+        /// snapshot over the fresh windows for the caller to publish.
+        /// </summary>
+        public CorrelationSnapshot ResetWindows(IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
             lock (_lock)
             {
@@ -173,6 +176,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     _states[id] = new CorrelationState(_states[id].Rule);
                 }
+
+                return RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
             }
         }
 
@@ -196,6 +201,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Count() != correlation.Rules.Count;
         }
+
+        /// <summary>
+        /// A temporal correlation needs every referenced detection, so with an unresolved reference it can never fire.
+        /// </summary>
+        internal static bool HasUnresolvedTemporalReferences(
+            SigmaCorrelation correlation,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+            => aliasToCanonicalId != null
+                && correlation.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered
+                && !correlation.Rules.All(aliasToCanonicalId.ContainsKey);
 
         private static bool CanPreserveWindow(
             CorrelationState existingState,
@@ -351,13 +366,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 bool hasDup = HasDuplicateResolvedReferences(state.Correlation, aliasToCanonicalId);
                 state.HasDuplicateReferences = hasDup;
-                if (state.Rule.Enabled && !hasDup)
+                if (state.Rule.Enabled && !hasDup && !HasUnresolvedTemporalReferences(state.Correlation, aliasToCanonicalId))
                 {
                     activeStates.Add(state);
                 }
             }
 
-            // An invalid correlation (duplicate references) never fires, so it must not suppress its base rules either.
+            // A correlation that cannot fire (duplicate or unresolved temporal references) must not suppress its base rules.
             foreach (var state in activeStates)
             {
                 foreach (string reference in state.Correlation.Rules)

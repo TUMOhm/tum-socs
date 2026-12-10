@@ -64,6 +64,8 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `UnsupportedFeature` | Keyword-only (fieldless) selectors, aggregation pipe `|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
 | `CompilationFailed` | Rule fails isolated sandbox compilation in `SigmaRuleEngine`. |
 | `PathTraversal` / `ArchiveCapExceeded` / `FileSizeExceeded` | Archive or file violates security or size/count bounds. |
+| `DirectoryCapExceeded` | The configured folder holds more than `ExternalRulesMaxDirectoryFiles` rule files; one entry reports how many were not loaded. |
+| `DirectoryUnreadable` | The configured folder could not be fully enumerated. Startup continues without it; a reload or import keeps the external rules already active. |
 
 ### Non-Fatal Warnings (`loaded-with-warnings`)
 

@@ -414,7 +414,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", $"Detection condition '{cond}' uses aggregation pipe syntax ('|'), which is not supported by the expression engine (use Sigma v2 correlation rules instead).", bucketKey, normProd, normSvc, normCat, warnings);
                 }
 
-                if (Regex.IsMatch(cond, @"\b(1|all|\d+)\s+of\b|\bnear\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+                // 'near' is also a legal selector name; the sandbox compile below rejects any misuse of such a selector.
+                bool usesNearOperator = cond
+                    .Split([' ', '\t', '\r', '\n', '(', ')'], StringSplitOptions.RemoveEmptyEntries)
+                    .Any(t => string.Equals(t, "near", StringComparison.OrdinalIgnoreCase)
+                        && !rule.Selections.Keys.Contains(t, StringComparer.OrdinalIgnoreCase));
+                if (usesNearOperator ||
+                    Regex.IsMatch(cond, @"\b(1|all|\d+)\s+of\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
                 {
                     return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", $"Detection condition '{cond}' uses wildcard/quantifier selector syntax ('of' / 'near'), which is not supported.", bucketKey, normProd, normSvc, normCat, warnings);
                 }
@@ -649,20 +655,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
+        /// <summary>True for <c>.*.*</c>, <c>.+.+</c>, <c>.*.+</c> or <c>.+.*</c> starting at <paramref name="index"/>.</summary>
+        private static bool StartsAdjacentWildcards(string pattern, int index)
+            => index + 3 < pattern.Length
+                && pattern[index] == '.' && pattern[index + 1] is '*' or '+'
+                && pattern[index + 2] == '.' && pattern[index + 3] is '*' or '+';
+
         private static bool TryDetectUnsafeBacktrackingPattern(string pattern, out string? reason)
         {
             reason = null;
 
-            // Reject adjacent unbounded wildcards (e.g., .*.*, .+.+, .*+)
-            if (pattern.Contains(".*.*", StringComparison.Ordinal) ||
-                pattern.Contains(".+.+", StringComparison.Ordinal) ||
-                pattern.Contains(".*.+" , StringComparison.Ordinal) ||
-                pattern.Contains(".+.*", StringComparison.Ordinal))
-            {
-                reason = "adjacent unbounded wildcards can cause polynomial/exponential backtracking.";
-                return true;
-            }
-
+            const string adjacentWildcards = "adjacent unbounded wildcards can cause polynomial/exponential backtracking.";
             bool inCharClass = false;
             var groupHasRepeatingQuantifier = new Stack<bool>();
             var groupHasAlternation = new Stack<bool>();
@@ -673,6 +676,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 if (c == '\\')
                 {
                     i++; // skip escaped char
+                    if (!inCharClass && StartsAdjacentWildcards(pattern, i))
+                    {
+                        reason = adjacentWildcards;
+                        return true;
+                    }
                     continue;
                 }
 
@@ -683,6 +691,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         inCharClass = false;
                     }
                     continue;
+                }
+
+                if (StartsAdjacentWildcards(pattern, i))
+                {
+                    reason = adjacentWildcards;
+                    return true;
                 }
 
                 if (c == '[')
