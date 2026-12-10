@@ -47,6 +47,10 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     private readonly object _reloadLock = new();
     private volatile SigmaExternalLoadReport? _lastExternalLoadReport;
 
+    // IDs the last complete scan loaded from the configured external directory (guarded by _reloadLock). An
+    // incomplete scan reserves them so an imported rule cannot replace a configured rule it never saw.
+    private HashSet<string> _configuredExternalRuleIds = new(StringComparer.OrdinalIgnoreCase);
+
     public SigmaRuleLoaderService(
         ISigmaRuleEngine sigmaEngine,
         IOptions<SiemServerOptions> options,
@@ -417,6 +421,20 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
+        int configuredSourceCount = externalSources.Count;
+        if (scanIncomplete)
+        {
+            // Configured rules stay active through the carry-over below; keep their IDs ahead of imported rules, as a
+            // readable directory would (the import is then reported as IdCollision).
+            foreach (var active in _sigmaEngine.GetRules())
+            {
+                if (active.Source == "external" && _configuredExternalRuleIds.Contains(active.Id))
+                {
+                    seenExternalIds.Add(active.Id);
+                }
+            }
+        }
+
         string importedExternalDir = GetExternalRulesDirectory();
         if (Directory.Exists(importedExternalDir))
         {
@@ -435,9 +453,12 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var outcomesByPathAndId = new Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto>(PathRuleIdKeyComparer.Instance);
         var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
         var routing = _sigmaEngine.GetLogsourceRouting();
+        var configuredAcceptedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int sourceIndex = 0;
 
         foreach (var (label, fullPath) in externalSources)
         {
+            bool fromConfiguredDir = sourceIndex++ < configuredSourceCount;
             string normalizedFullPath = Path.GetFullPath(fullPath);
             string content;
             try
@@ -470,6 +491,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 extRule.Enabled = true;
                 AddOrReplaceRule(extRule);
                 acceptedExternalTracking.Add((reportIndex, normalizedFullPath, extRule));
+                if (fromConfiguredDir)
+                {
+                    configuredAcceptedIds.Add(extRule.Id);
+                }
+
                 loadedCount++;
             }
         }
@@ -510,6 +536,31 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         if (routingAttempt < MaxRoutingAttempts && !ReferenceEquals(routing, _sigmaEngine.GetLogsourceRouting()))
         {
             return RebuildAllRulesUnderLock(trigger, overrideLastReport, routingAttempt + 1);
+        }
+
+        // Retries exhausted while routing kept changing: describe placements with the routing the engine now
+        // publishes, not the value this attempt validated with.
+        var publishedRouting = _sigmaEngine.GetLogsourceRouting();
+        if (!ReferenceEquals(routing, publishedRouting))
+        {
+            routing = publishedRouting;
+            foreach (var (reportIndex, normalizedFullPath, extRule) in acceptedExternalTracking)
+            {
+                if (extRule.Correlation != null)
+                {
+                    continue;
+                }
+
+                var (_, bucketKey, _, _, _) = SigmaLogsourceBucket.Classify(extRule.LogSource, routing);
+                var refreshed = externalReportItems[reportIndex] with { Bucket = bucketKey };
+                externalReportItems[reportIndex] = refreshed;
+                outcomesByPathAndId[(normalizedFullPath, extRule.Id)] = refreshed;
+            }
+        }
+
+        if (!scanIncomplete)
+        {
+            _configuredExternalRuleIds = configuredAcceptedIds;
         }
 
         var activeRulesSnapshot = _sigmaEngine.GetRules();

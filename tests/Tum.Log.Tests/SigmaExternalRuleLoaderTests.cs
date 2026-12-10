@@ -1980,6 +1980,31 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
+    public void WarmUpCorrelations_HoldsLiveEvaluationsUntilTheReplayFinishes()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("gate-base", "gate-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("gate-corr", "event_count", "  condition:\n    gte: 2", "gate-base"))
+        ]);
+
+        Task<IReadOnlyList<SigmaMatchResult>>? live = null;
+        IEnumerable<TumLogEntry> History()
+        {
+            // A live hit arrives while the replay is running, before the replay reaches the historical hit.
+            live = Task.Run(() => engine.Evaluate(Marker("gate-marker")));
+            Assert.False(live.Wait(TimeSpan.FromMilliseconds(300)), "live evaluation must wait for the replay");
+            yield return Marker("gate-marker");
+        }
+
+        Assert.Equal(1, engine.WarmUpCorrelations(History(), DateTimeOffset.UtcNow.AddMinutes(1)));
+
+        Assert.True(live!.Wait(TimeSpan.FromSeconds(10)));
+        Assert.Contains(live.Result, m => m.RuleId == "gate-corr");
+    }
+
+    [Fact]
     public void TemporalCorrelation_WithUnresolvedReference_DoesNotSuppressUntilEveryReferenceExists()
     {
         var engine = new SigmaRuleEngine();
@@ -2133,6 +2158,72 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.Contains(freshEngine.GetRules(), r => r.Id == "lock-base");
     }
 
+    [Fact]
+    public void UnreadableExternalSubdirectory_ImportCannotReplaceAnUnseenConfiguredRule()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_locked_prec");
+        string extDir = Path.Combine(_tempRoot, "ext_locked_prec");
+        string storageDir = Path.Combine(_tempRoot, "storage_locked_prec");
+        string lockedDir = Path.Combine(extDir, "locked");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(lockedDir);
+        File.WriteAllText(Path.Combine(extDir, "configured.yml"), DetectionYaml("prec-ext", "configured-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        using var restore = DenyListing(lockedDir);
+        try
+        {
+            Directory.GetFiles(lockedDir);
+            return; // privileged accounts ignore the permission, so there is nothing to observe
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("prec-ext", "uploaded-marker")));
+        var report = loader.ImportExternalRules([("prec.yml", upload)]);
+
+        var item = Assert.Single(report.Rules, r => r.SourceFile == "prec.yml");
+        Assert.Equal("skipped", item.Status);
+        Assert.Equal("IdCollision", item.SkipCode);
+        Assert.Contains(engine.Evaluate(Marker("configured-marker")), m => m.RuleId == "prec-ext");
+        Assert.DoesNotContain(engine.Evaluate(Marker("uploaded-marker")), m => m.RuleId == "prec-ext");
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "prec-ext.yml")));
+    }
+
+    [Fact]
+    public void Reload_RoutingChangingOnEveryAttempt_ReportsThePublishedPlacement()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_race_all");
+        string extDir = Path.Combine(_tempRoot, "ext_race_all");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "k8s.yml"), DetectionYaml("race-all", "race", "kube_ext"));
+
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_race_all"), builtInDir, extDir);
+        loader.LoadAllRules();
+
+        var aliased = SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            inner.GetLogsourceRoutingLimits());
+        int replaces = 0;
+        engine.BeforeEveryReplace = () => inner.UpdateLogsourceRouting(++replaces % 2 == 1 ? aliased : SigmaLogsourceRoutingConfig.Empty);
+        var raced = loader.ReloadExternalRules();
+        engine.BeforeEveryReplace = null;
+
+        Assert.True(replaces >= 2);
+        var settled = loader.ReloadExternalRules();
+        string published = Assert.Single(settled.Rules).Bucket;
+        Assert.Equal(published, Assert.Single(raced.Rules).Bucket);
+        Assert.Equal(1, raced.BucketCounts[published]);
+    }
+
     private static IDisposable DenyListing(string directory)
     {
         if (OperatingSystem.IsWindows())
@@ -2222,6 +2313,8 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         public Action? BeforeNextReplace { get; set; }
 
+        public Action? BeforeEveryReplace { get; set; }
+
         public bool SupportsLogsourceRoutingUpdates => inner.SupportsLogsourceRoutingUpdates;
         public SigmaLogsourceRoutingConfig GetLogsourceRouting() => inner.GetLogsourceRouting();
         public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config) => inner.UpdateLogsourceRouting(config);
@@ -2231,6 +2324,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
             var hook = BeforeNextReplace;
             BeforeNextReplace = null;
             hook?.Invoke();
+            BeforeEveryReplace?.Invoke();
 
             if (_armed)
             {

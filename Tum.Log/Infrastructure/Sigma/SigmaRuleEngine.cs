@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Threading;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tum.Trust.Security.Core.Interfaces.Logging;
@@ -66,6 +67,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private readonly List<CompiledSigmaRule> _rules = new();
         private volatile EngineSnapshot _snapshot = EngineSnapshot.Empty;
         private readonly object _lock = new();
+
+        // Live evaluations hold the read side; a correlation replay holds the write side, so no live event can land
+        // in the windows half-way through a replay (its match would be lost or the replay would swallow it).
+        private readonly ReaderWriterLockSlim _replayGate = new(LockRecursionPolicy.SupportsRecursion);
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaEngineOptions _options;
         private readonly SigmaLogsourceRoutingLimits _routingLimits;
@@ -528,23 +533,32 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // replay can leave a different pending state than live processing did (a continuous burst shows it).
             // Reset windows first so a deferred re-warmup (e.g. after startup config restore) never double-counts.
             // ponytail: O(ledger) evaluation at start-up; persist correlation state instead if that gets too slow.
-            lock (_lock)
-            {
-                // Evaluate() reads the published snapshot, so the fresh windows must be published before replaying.
-                var current = _snapshot;
-                _snapshot = new EngineSnapshot(
-                    current.Rules,
-                    current.LogsourceIndex,
-                    current.Routing,
-                    current.AliasMap,
-                    _correlations.ResetWindows(current.AliasMap));
-            }
-
+            // Live events wait at the gate until the replay finishes, then see the restored windows.
             int replayed = 0;
-            foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
+            _replayGate.EnterWriteLock();
+            try
             {
-                _ = Evaluate(entry);
-                replayed++;
+                lock (_lock)
+                {
+                    // Evaluate() reads the published snapshot, so the fresh windows must be published before replaying.
+                    var current = _snapshot;
+                    _snapshot = new EngineSnapshot(
+                        current.Rules,
+                        current.LogsourceIndex,
+                        current.Routing,
+                        current.AliasMap,
+                        _correlations.ResetWindows(current.AliasMap));
+                }
+
+                foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
+                {
+                    _ = Evaluate(entry);
+                    replayed++;
+                }
+            }
+            finally
+            {
+                _replayGate.ExitWriteLock();
             }
 
             _logger.LogInformation("Replayed {Count} ledger entries to restore Sigma correlation windows.", replayed);
@@ -575,6 +589,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private IReadOnlyList<SigmaMatchResult> EvaluateWithMode(TumLogEntry entry, SigmaEvaluationMode mode)
         {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
+
+            _replayGate.EnterReadLock();
+            try
+            {
+                return EvaluateUnderGate(entry, mode);
+            }
+            finally
+            {
+                _replayGate.ExitReadLock();
+            }
+        }
+
+        private IReadOnlyList<SigmaMatchResult> EvaluateUnderGate(TumLogEntry entry, SigmaEvaluationMode mode)
+        {
 
             var snapshot = _snapshot;
             var allRules = snapshot.Rules;
