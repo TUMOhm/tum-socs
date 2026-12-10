@@ -189,4 +189,12 @@ TUM-OpenSIEM uses a clear module-level open-source licensing boundary:
 - **TUM-OpenSIEM Core (`Tum.Siem.*`, `Tum.Siem.Agent`, `Tum.Siem.Web`, `rules/`, `tests/`):** Licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0-or-later)](LICENSE)**.
 - **`Tum.Log` Application SDK (`Tum.Log/`):** Licensed permissively under the **[Apache License 2.0](Tum.Log/LICENSE)** so applications can embed logging & PII boundary guards without copyleft propagation.
 
+### Free core and commercial licensing
+
+All project-authored code in this repository is free open-source software under the licenses listed above (`AGPL-3.0-or-later` for the core platform, `Apache-2.0` for `Tum.Log`), and no project-authored feature is paywalled. Bundled third-party code (e.g. the React runtime in the web bundle) stays under its own licenses, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+
+Organizations that cannot accept AGPL-3.0 obligations can ask the maintainers for a separate commercial license; the [Contributor License Agreement](CLA.md) is what enables the maintainers to offer that option. For commercial licensing inquiries, use the maintainer contact addresses in [`SECURITY.md`](SECURITY.md); for general licensing questions, open a [GitHub issue](https://github.com/TUMOhm/tum-socs/issues).
+
+Contributions to this repository are accepted under the CLA; see [`CONTRIBUTING.md`](CONTRIBUTING.md#contributor-license-agreement-cla) for signing details.
+
 Copyright &copy; 2026 **Pasit Boonpanase** and **Patchanon Wongtangton**.
