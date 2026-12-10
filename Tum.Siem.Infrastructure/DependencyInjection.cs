@@ -34,6 +34,7 @@ using Tum.Siem.Infrastructure.Persistence;
 using Tum.Siem.Infrastructure.Extensibility;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Core.Models.Sigma;
 using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
 using Tum.Trust.Security.Infrastructure.Adapters.DuckDB;
 using Tum.Trust.Security.Infrastructure.Analytics;
@@ -208,10 +209,25 @@ public static class DependencyInjection
             sp.GetRequiredService<TamperProofLogChain>(), sp.GetRequiredService<TumLogOptions>(), sp.GetService<ITenantContext>()));
         services.Replace(ServiceDescriptor.Singleton<ITamperProofLogStorage>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.Tenancy.TenantRoutedLedger>()));
 
-        // Shared rule catalog, per-tenant detection and risk state (correlation windows never mix tenants).
+        // Bind and fail-closed validate Sigma engine options (boot-time hard caps and defaults).
+        var sigmaEngineSection = configuration.GetSection(SigmaEngineOptions.SectionName);
+        services.Configure<SigmaEngineOptions>(sigmaEngineSection);
+        var sigmaEngineOptions = sigmaEngineSection.Get<SigmaEngineOptions>() ?? new SigmaEngineOptions();
+        var sigmaRoutingLimits = SigmaLogsourceRoutingLimits.FromOptions(sigmaEngineOptions);
+        _ = SigmaLogsourceRoutingConfig.Create(
+            sigmaEngineOptions.LogsourceAliases,
+            sigmaEngineOptions.GlobalBucketProducts,
+            sigmaRoutingLimits);
+        services.AddSingleton(sigmaEngineOptions);
+
+        // Shared rule catalog and logsource routing config, per-tenant detection and risk state (correlation windows never mix tenants).
         services.Replace(ServiceDescriptor.Singleton<ISigmaRuleEngine>(sp => new Tum.Siem.Infrastructure.Tenancy.TenantSigmaRuleEngine(
-            new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
-            () => new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
+            new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(
+                sigmaEngineOptions,
+                sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
+            () => new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(
+                sigmaEngineOptions,
+                sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
             sp.GetService<ITenantContext>())));
         services.Replace(ServiceDescriptor.Singleton<IDynamicRiskEngine>(sp => Tenanted<IDynamicRiskEngine>(sp,
             new Tum.Trust.Security.Infrastructure.Risk.DynamicRiskEngine(sp.GetService<Tum.Trust.Security.Core.Models.Risk.DynamicRiskOptions>(), sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Risk.DynamicRiskEngine>>()),
@@ -268,6 +284,13 @@ public static class DependencyInjection
             sp.GetRequiredService<IConfiguration>(),
             sp.GetService<IControlPlaneStore>()));
         services.AddSingleton<ISigmaRuleLoaderService, SigmaRuleLoaderService>();
+        services.AddSingleton<ISigmaEngineConfigService>(sp => new SigmaEngineConfigService(
+            sp.GetRequiredService<ISigmaRuleEngine>(),
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<ILogger<SigmaEngineConfigService>>(),
+            sp.GetService<IControlPlaneStore>(),
+            sp.GetRequiredService<ITamperProofLogStorage>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton<IPurpleRuleSynthesisService, PurpleRuleSynthesisService>();
         services.AddSingleton<ISigmaBacktestService, SigmaBacktestService>();
         services.AddSingleton<IDigitalReceiptService, DigitalReceiptService>();

@@ -27,6 +27,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(Dictionary<string, bool>))]
 [JsonSerializable(typeof(Dictionary<string, DateTimeOffset>))]
 [JsonSerializable(typeof(Dictionary<string, double>))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(string[]))]
 // Audit
 [JsonSerializable(typeof(ReceiptLedgerEntry))]
@@ -41,6 +42,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(List<AiThreatAnalyzerService.SanitizedTelemetryEvent>))]
 [JsonSerializable(typeof(List<CanaryTokenDto>))]
 [JsonSerializable(typeof(List<TumLogEntry>))]
+[JsonSerializable(typeof(SigmaEngineConfigService.PersistedSigmaEngineConfig))]
 // Endpoint
 [JsonSerializable(typeof(List<AgentFleetService.PersistedAgentRecord>))]
 [JsonSerializable(typeof(AgentFleetService.BootstrapAgentConfig))]

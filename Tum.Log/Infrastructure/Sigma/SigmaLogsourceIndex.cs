@@ -11,14 +11,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 {
     /// <summary>
     /// Immutable snapshot index partitioning compiled Sigma rules by verified <see cref="SigmaLogSource"/>
-    /// (<c>Product</c>, <c>Service</c>, <c>Category</c>), while routing <c>product: tumlog</c> and untyped
-    /// rules into the always-evaluated Global Bucket so baseline rules are never skipped.
+    /// (<c>Product</c>, <c>Service</c>, <c>Category</c>) after applying the snapshot's 1-hop logsource alias map,
+    /// while routing <c>product: tumlog</c>, configured extra global-bucket products, and untyped rules into
+    /// the always-evaluated Global Bucket so baseline rules are never skipped.
     /// </summary>
     internal sealed class SigmaLogsourceIndex<TCompiled>
     {
+        private static readonly Dictionary<string, string> EmptyAliases = new(StringComparer.Ordinal);
+
         public static readonly SigmaLogsourceIndex<TCompiled> Empty = new(
             Array.Empty<TCompiled>(),
-            Array.Empty<IndexedEntry>());
+            Array.Empty<IndexedEntry>(),
+            EmptyAliases);
 
         internal readonly record struct IndexedEntry(
             TCompiled Rule,
@@ -28,23 +32,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         private readonly TCompiled[] _globalBucket;
         private readonly IndexedEntry[] _scopedRules;
+        private readonly Dictionary<string, string> _aliases;
         private readonly Dictionary<string, TCompiled[]> _byProduct;
         private readonly Dictionary<string, TCompiled[]> _byCategory;
         private readonly Dictionary<string, TCompiled[]> _byService;
 
         private SigmaLogsourceIndex(
             TCompiled[] globalBucket,
-            IndexedEntry[] scopedRules)
+            IndexedEntry[] scopedRules,
+            Dictionary<string, string> aliases)
         {
             _globalBucket = globalBucket;
             _scopedRules = scopedRules;
-            _byProduct = new Dictionary<string, TCompiled[]>(StringComparer.OrdinalIgnoreCase);
-            _byCategory = new Dictionary<string, TCompiled[]>(StringComparer.OrdinalIgnoreCase);
-            _byService = new Dictionary<string, TCompiled[]>(StringComparer.OrdinalIgnoreCase);
+            _aliases = aliases;
+            _byProduct = new Dictionary<string, TCompiled[]>(StringComparer.Ordinal);
+            _byCategory = new Dictionary<string, TCompiled[]>(StringComparer.Ordinal);
+            _byService = new Dictionary<string, TCompiled[]>(StringComparer.Ordinal);
 
-            var prodLists = new Dictionary<string, List<TCompiled>>(StringComparer.OrdinalIgnoreCase);
-            var catLists = new Dictionary<string, List<TCompiled>>(StringComparer.OrdinalIgnoreCase);
-            var svcLists = new Dictionary<string, List<TCompiled>>(StringComparer.OrdinalIgnoreCase);
+            var prodLists = new Dictionary<string, List<TCompiled>>(StringComparer.Ordinal);
+            var catLists = new Dictionary<string, List<TCompiled>>(StringComparer.Ordinal);
+            var svcLists = new Dictionary<string, List<TCompiled>>(StringComparer.Ordinal);
 
             foreach (var item in scopedRules)
             {
@@ -88,11 +95,32 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         public static SigmaLogsourceIndex<TCompiled> Build(
             IReadOnlyList<TCompiled> rules,
-            Func<TCompiled, SigmaLogSource> logSourceSelector)
+            Func<TCompiled, SigmaLogSource> logSourceSelector,
+            SigmaLogsourceRoutingConfig? routing = null)
         {
+            var effectiveRouting = routing ?? SigmaLogsourceRoutingConfig.Empty;
+            var aliases = effectiveRouting.Aliases.Count == 0
+                ? EmptyAliases
+                : new Dictionary<string, string>(effectiveRouting.Aliases, StringComparer.Ordinal);
+
             if (rules.Count == 0)
             {
-                return Empty;
+                return aliases.Count == 0
+                    ? Empty
+                    : new SigmaLogsourceIndex<TCompiled>(Array.Empty<TCompiled>(), Array.Empty<IndexedEntry>(), aliases);
+            }
+
+            var globalProducts = new HashSet<string>(StringComparer.Ordinal)
+            {
+                SigmaLogsourceRoutingConfig.BuiltInGlobalProduct
+            };
+            for (int i = 0; i < effectiveRouting.GlobalBucketProducts.Count; i++)
+            {
+                string? resolvedGlobal = ResolveAlias(NormalizeTag(effectiveRouting.GlobalBucketProducts[i]), aliases);
+                if (resolvedGlobal != null)
+                {
+                    globalProducts.Add(resolvedGlobal);
+                }
             }
 
             var global = new List<TCompiled>();
@@ -102,15 +130,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var compiled = rules[i];
                 var ls = logSourceSelector(compiled);
-                string? product = NormalizeTag(ls?.Product);
-                string? service = NormalizeTag(ls?.Service);
-                string? category = NormalizeTag(ls?.Category);
+                string? product = ResolveAlias(NormalizeTag(ls?.Product), aliases);
+                string? service = ResolveAlias(NormalizeTag(ls?.Service), aliases);
+                string? category = ResolveAlias(NormalizeTag(ls?.Category), aliases);
 
-                // Critical invariant: untyped rules AND `product: tumlog` rules always enter the Global Bucket
-                // so decoder-tagged events never silently skip baseline TUM-OpenSIEM rules.
+                // Critical invariant: untyped rules, `product: tumlog`, and configured extra global-bucket products
+                // always enter the Global Bucket so baseline rules are never skipped.
                 bool isGlobal =
                     (product == null && service == null && category == null) ||
-                    string.Equals(product, "tumlog", StringComparison.OrdinalIgnoreCase);
+                    (product != null && globalProducts.Contains(product));
 
                 if (isGlobal)
                 {
@@ -122,7 +150,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
             }
 
-            return new SigmaLogsourceIndex<TCompiled>(global.ToArray(), scoped.ToArray());
+            return new SigmaLogsourceIndex<TCompiled>(global.ToArray(), scoped.ToArray(), aliases);
         }
 
         /// <summary>
@@ -143,30 +171,35 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         /// <summary>
         /// Returns candidate rules for a tagged entry: Global Bucket + any scoped rule whose non-null
-        /// (Product, Service, Category) dimensions are compatible with the entry's tags.
+        /// (Product, Service, Category) dimensions are compatible with the entry's canonicalized tags
+        /// after applying this snapshot's 1-hop alias map.
         /// </summary>
         public List<TCompiled> GetCandidates(string? product, string? service, string? category)
         {
+            string? resolvedProduct = ResolveAlias(NormalizeTag(product), _aliases);
+            string? resolvedService = ResolveAlias(NormalizeTag(service), _aliases);
+            string? resolvedCategory = ResolveAlias(NormalizeTag(category), _aliases);
+
             var result = new List<TCompiled>(_globalBucket.Length + 16);
             result.AddRange(_globalBucket);
 
             for (int i = 0; i < _scopedRules.Length; i++)
             {
                 var scoped = _scopedRules[i];
-                if (scoped.Product != null && product != null &&
-                    !string.Equals(scoped.Product, product, StringComparison.OrdinalIgnoreCase))
+                if (scoped.Product != null && resolvedProduct != null &&
+                    !string.Equals(scoped.Product, resolvedProduct, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (scoped.Service != null && service != null &&
-                    !string.Equals(scoped.Service, service, StringComparison.OrdinalIgnoreCase))
+                if (scoped.Service != null && resolvedService != null &&
+                    !string.Equals(scoped.Service, resolvedService, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (scoped.Category != null && category != null &&
-                    !string.Equals(scoped.Category, category, StringComparison.OrdinalIgnoreCase))
+                if (scoped.Category != null && resolvedCategory != null &&
+                    !string.Equals(scoped.Category, resolvedCategory, StringComparison.Ordinal))
                 {
                     continue;
                 }
@@ -175,6 +208,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             return result;
+        }
+
+        private static string? ResolveAlias(string? normalizedTag, Dictionary<string, string> aliases)
+        {
+            if (normalizedTag == null || aliases.Count == 0)
+            {
+                return normalizedTag;
+            }
+
+            return aliases.TryGetValue(normalizedTag, out string? canonical) ? canonical : normalizedTag;
         }
 
         private static string? NormalizeTag(string? value)

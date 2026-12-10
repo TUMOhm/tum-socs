@@ -113,9 +113,12 @@ public static class WebApplicationExtensions
             await context.Response.WriteAsync("<h1>TUM-OpenSIEM Core Online</h1><p>Web console bundle not found. Please build frontend or place static assets in wwwroot.</p>");
         });
 
-        // 8. Auto-load Sigma Detection Rules
+        // 8. Restore persisted Sigma engine logsource routing config, then auto-load Sigma Detection Rules
         using (var scope = app.Services.CreateScope())
         {
+            var sigmaConfigService = scope.ServiceProvider.GetRequiredService<ISigmaEngineConfigService>();
+            sigmaConfigService.RestorePersistedConfig();
+
             var ruleLoader = scope.ServiceProvider.GetRequiredService<ISigmaRuleLoaderService>();
             ruleLoader.LoadAllRules();
 
