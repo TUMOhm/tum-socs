@@ -78,10 +78,10 @@ jobs:
       - name: Build Solution (Release Mode)
         run: dotnet build Tum.Socs.sln -c Release
 
-      - name: Run ClickHouse integration tests
+      - name: Run ClickHouse, WORM, Autonomous Hunt, OT Collector & Deployment DDL integration tests
         env:
           TUM_TEST_CLICKHOUSE_ENDPOINT: http://localhost:8123
-        run: dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=ClickHouseIntegration" --verbosity normal
+        run: dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=ClickHouseIntegration" --verbosity normal --blame-hang-timeout 120s
 
   postgres-integration:
     name: PostgreSQL Integration (live server)
@@ -116,12 +116,12 @@ jobs:
       - name: Build Solution (Release Mode)
         run: dotnet build Tum.Socs.sln -c Release
 
-      - name: Run PostgreSQL integration tests
+      - name: Run PostgreSQL control-plane & live server integration tests
         env:
           PG_PW: ${{ format('ci-{0}-{1}', github.run_id, github.run_attempt) }}
         run: |
           export TUM_TEST_POSTGRES_CONN="Host=localhost;Port=5432;Username=tum_it;Password=${PG_PW};Database=tum_it"
-          dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=PostgresIntegration" --verbosity normal
+          dotnet test tests/Tum.Log.Tests/Tum.Log.Tests.csproj -c Release --no-build --filter "Category=PostgresIntegration" --verbosity normal --blame-hang-timeout 120s
 
   docker-compose-smoke:
     name: Docker Compose Smoke (full stack)
@@ -153,6 +153,41 @@ jobs:
           docker compose exec -T tum-siem-appliance sh -c 'ls /app/tum_logs/*.jsonl' || { echo "No ledger files in the volume"; exit 1; }
           docker compose exec -T tum-siem-appliance sh -c "grep -l -- '$SIEM_VERIFY_MARKER' /app/tum_logs/*.jsonl" || { echo "Test event not in the ledger"; exit 1; }
           if docker compose exec -T tum-siem-appliance sh -c "grep -l -- '1100500123451' /app/tum_logs/*.jsonl"; then echo "Raw national ID written to the ledger"; exit 1; fi
+
+      - name: Verify signed WORM checkpoint and generated Compose bundles against live container
+        run: |
+          set -euo pipefail
+          TOKEN="$(curl -fsS -X POST http://127.0.0.1:5200/api/auth/login \
+            -H 'Content-Type: application/json' \
+            -d "{\"username\":\"admin\",\"password\":\"$TUM_ADMIN_PASSWORD\"}" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+
+          # 1. Signed WORM ledger checkpoint creation & verification against the running container
+          CHECKPOINT="$(curl -fsS -X POST http://127.0.0.1:5200/api/audit/ledger-checkpoint \
+            -H "Authorization: Bearer $TOKEN")"
+          VALID="$(printf '%s' "$CHECKPOINT" | curl -fsS -X POST http://127.0.0.1:5200/api/audit/ledger-checkpoint/verify \
+            -H "Authorization: Bearer $TOKEN" \
+            -H 'Content-Type: application/json' \
+            --data-binary @- \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["valid"])')"
+          test "$VALID" = "True"
+
+          # 2. Deployment generator Compose bundles downloaded from live container and validated with docker compose config
+          TMP_DEPLOY="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DEPLOY"' EXIT
+          for SPEC in "0:docker-compose.yml" "1:docker-compose.enterprise.yml"; do
+            TIER="${SPEC%%:*}"
+            FILE="${SPEC#*:}"
+            SUB="$TMP_DEPLOY/tier-$TIER"
+            mkdir -p "$SUB/rules"
+            curl -fsS -X POST http://127.0.0.1:5200/api/deployment/download \
+              -H "Authorization: Bearer $TOKEN" \
+              -H 'Content-Type: application/json' \
+              -d "{\"tier\":$TIER,\"domainName\":\"siem-ci-smoke.example.internal\",\"httpPort\":15200,\"wormRetentionDays\":90}" \
+              -o "$SUB/bundle.zip"
+            python3 -c 'import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$SUB/bundle.zip" "$SUB"
+            docker compose --project-name "ci-deploy-validate-$TIER" -f "$SUB/$FILE" config -q
+          done
 
       - name: Stack logs on failure
         if: failure()
