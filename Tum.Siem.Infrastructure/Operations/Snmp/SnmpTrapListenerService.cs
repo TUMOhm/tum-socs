@@ -104,18 +104,8 @@ public sealed class SnmpTrapListenerService : BackgroundService
         if (_options.UdpPort is { } udpPort)
         {
             var address = IPAddress.Parse(_options.BindAddress);
-            _udp = new UdpClient(new IPEndPoint(address, udpPort));
-            _udp.Client.ReceiveBufferSize = UdpReceiveBufferBytes;
-            int actualRcvBuf = _udp.Client.ReceiveBufferSize;
-            int effectiveRcvBuf = OperatingSystem.IsLinux() ? actualRcvBuf / 2 : actualRcvBuf;
-            UdpEndpoint = (IPEndPoint)_udp.Client.LocalEndPoint!;
-            _logger.LogInformation("SNMP Trap UDP listener bound to {Endpoint} (SO_RCVBUF={ReceiveBufferBytes} bytes).", UdpEndpoint, actualRcvBuf);
-            if (effectiveRcvBuf < UdpReceiveBufferBytes)
-            {
-                _logger.LogWarning(
-                    "SNMP Trap UDP SO_RCVBUF is capped at {Actual} bytes (requested {Requested} bytes); raise net.core.rmem_max on the host if kernel UDP drops occur under bursts.",
-                    effectiveRcvBuf, UdpReceiveBufferBytes);
-            }
+            (_udp, UdpEndpoint) = UdpListenerSupport.BindUdpClient(
+                address, udpPort, UdpReceiveBufferBytes, _logger, "SNMP Trap");
         }
 
         return base.StartAsync(cancellationToken);
@@ -233,116 +223,16 @@ public sealed class SnmpTrapListenerService : BackgroundService
             return Task.CompletedTask;
         }
 
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var socket = _udp.Client;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                var buffer = new byte[65_536];
-                var remoteAddress = new SocketAddress(socket.AddressFamily);
-                var cachedIpBytes = new byte[16];
-                int cachedIpLen = 0;
-                long cachedScopeId = 0;
-                IPAddress cachedPeer = IPAddress.None;
-                int maxDatagramBytes = _options.MaxDatagramBytes;
-
-                while (!stoppingToken.IsCancellationRequested)
-                {
-                    bool ready;
-                    try
-                    {
-                        ready = socket.Poll(100_000, SelectMode.SelectRead);
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return;
-                    }
-                    catch (SocketException) when (stoppingToken.IsCancellationRequested)
-                    {
-                        return;
-                    }
-                    catch (SocketException ex)
-                    {
-                        _logger.LogDebug(ex, "SNMP Trap UDP poll error.");
-                        continue;
-                    }
-
-                    if (!ready)
-                    {
-                        continue;
-                    }
-
-                    do
-                    {
-                        int received;
-                        try
-                        {
-                            received = socket.ReceiveFrom(buffer, SocketFlags.None, remoteAddress);
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            return;
-                        }
-                        catch (SocketException) when (stoppingToken.IsCancellationRequested)
-                        {
-                            return;
-                        }
-                        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
-                        {
-                            remoteAddress = new SocketAddress(socket.AddressFamily);
-                            break;
-                        }
-                        catch (SocketException ex)
-                        {
-                            remoteAddress = new SocketAddress(socket.AddressFamily);
-                            _logger.LogDebug(ex, "SNMP Trap UDP receive error.");
-                            break;
-                        }
-
-                        if (received <= 0)
-                        {
-                            continue;
-                        }
-
-                        if (received > maxDatagramBytes)
-                        {
-                            RecordDrop("oversized datagram");
-                            continue;
-                        }
-
-                        var peer = UdpListenerSupport.ResolvePeerAddress(remoteAddress, cachedIpBytes, ref cachedIpLen, ref cachedScopeId, ref cachedPeer, out int peerPort);
-                        byte[] payload = buffer.AsSpan(0, received).ToArray();
-                        if (!TryEnqueueUdp(payload, peer, peerPort))
-                        {
-                            RecordDrop("queue full");
-                        }
-                    }
-                    while (!stoppingToken.IsCancellationRequested && socket.Available > 0);
-                }
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || stoppingToken.IsCancellationRequested)
-            {
-                // Host shutdown.
-            }
-            catch (Exception ex)
-            {
-                done.TrySetException(ex);
-                return;
-            }
-            finally
-            {
-                done.TrySetResult();
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "tum-snmp-udp-rx",
-            Priority = ThreadPriority.AboveNormal
-        };
-
-        thread.Start();
-        return done.Task;
+        return UdpListenerSupport.RunUdpReceiveLoop(
+            _udp.Client,
+            _options.MaxDatagramBytes,
+            TryEnqueueUdp,
+            RecordDrop,
+            static () => { },
+            _logger,
+            "SNMP Trap",
+            "tum-snmp-udp-rx",
+            stoppingToken);
     }
 
     private async Task ConsumeAsync(CancellationToken drainToken)
@@ -447,7 +337,8 @@ public sealed class SnmpTrapListenerService : BackgroundService
 
                         if (results[r].SealedEntry is { } sealedEntry)
                         {
-                            if (await TryResumeSealedAsync(pipeline, entries[indexes[r]], sealedEntry, peers[indexes[r]], error, drainToken).ConfigureAwait(false))
+                            if (await UdpListenerSupport.TryResumeSealedAsync(
+                                    pipeline, entries[indexes[r]], sealedEntry, peers[indexes[r]], error, _logger, "SNMP trap", drainToken).ConfigureAwait(false))
                             {
                                 Interlocked.Increment(ref _ingestedMessages);
                             }
@@ -473,45 +364,6 @@ public sealed class SnmpTrapListenerService : BackgroundService
                 Interlocked.Add(ref _abortedOnShutdown, pending);
                 throw;
             }
-        }
-    }
-
-    private async Task<bool> TryResumeSealedAsync(
-        IEventIngestionPipeline pipeline,
-        TumLogEntry rawEntry,
-        TumLogEntry sealedEntry,
-        IPAddress peer,
-        Exception initialError,
-        CancellationToken drainToken)
-    {
-        if (drainToken.IsCancellationRequested)
-        {
-            _logger.LogError(
-                initialError,
-                "SNMP trap event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal processing could not finish before shutdown drain.",
-                sealedEntry.LogId,
-                peer);
-            return false;
-        }
-
-        try
-        {
-            await pipeline.ResumeSealedAsync(rawEntry, sealedEntry, drainToken).ConfigureAwait(false);
-            _logger.LogWarning(
-                initialError,
-                "Recovered post-seal processing for sealed SNMP trap event {LogId} from {Peer} via ResumeSealedAsync.",
-                sealedEntry.LogId,
-                peer);
-            return true;
-        }
-        catch (Exception resumeError)
-        {
-            _logger.LogError(
-                resumeError,
-                "SNMP trap event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal resume failed.",
-                sealedEntry.LogId,
-                peer);
-            return false;
         }
     }
 
