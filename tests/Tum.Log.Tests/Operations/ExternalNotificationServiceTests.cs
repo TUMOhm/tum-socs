@@ -404,4 +404,83 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         var body = Assert.IsType<NotificationDeliveryListResponse>(ok.Value);
         Assert.Equal(1, body.TotalCount);
     }
+
+    [Fact]
+    public async Task ValidationAndEdgeCases_CoverSmtpSsrfAndFilterBranches()
+    {
+        var handler = new StubHttpHandler((_, _, _) => new HttpResponseMessage(HttpStatusCode.BadRequest));
+        var mgr = CreateChannelManager(handler, new ExternalNotificationOptions
+        {
+            BlockPrivateIps = true,
+            AllowedHosts = new List<string> { "*.trusted.example" }
+        });
+
+        // Wildcard allowlist match vs non-allowlist reject
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Trusted Wildcard",
+            Type = "webhook",
+            EndpointUrl = "https://hooks.trusted.example/a"
+        }).Channel);
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Untrusted",
+            Type = "webhook",
+            EndpointUrl = "https://other.example/a"
+        }).Error);
+
+        // Short signing secret rejected
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Short Secret",
+            Type = "webhook",
+            EndpointUrl = "https://hooks.trusted.example/b",
+            SigningSecret = "too-short"
+        }).Error);
+
+        // SMTP validation errors (missing host, invalid port, bad from, missing recipients)
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest { Name = "e1", Type = "email" }).Error);
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest { Name = "e2", Type = "email", SmtpHost = "smtp.trusted.example", SmtpPort = 99999 }).Error);
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest { Name = "e3", Type = "email", SmtpHost = "smtp.trusted.example", SmtpFromAddress = "bad" }).Error);
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest { Name = "e4", Type = "email", SmtpHost = "smtp.trusted.example", SmtpFromAddress = "a@b.com" }).Error);
+
+        // Valid SMTP + TestChannelAsync validation
+        var (smtpCh, smtpErr) = mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Valid SMTP",
+            Type = "smtp",
+            SmtpHost = "smtp.trusted.example",
+            SmtpPort = 587,
+            SmtpFromAddress = "siem@b.com",
+            SmtpToAddresses = SocEmailRecipients,
+            RuleTagFilter = SqliRuleTagFilter
+        });
+        Assert.Null(smtpErr);
+        var (smtpTest, _) = await mgr.TestChannelAsync(smtpCh!.Id);
+        Assert.True(smtpTest!.Success);
+
+        // Non-retryable 400 HTTP response + RuleTagFilter mismatch
+        var svc = new ExternalNotificationService(mgr, directHttpClient: new HttpClient(handler), smtpClient: new StubSmtpClient());
+        int delivered = await svc.DispatchAsync("default", new AlertNotification
+        {
+            AlertId = "alt-400",
+            Title = "Test",
+            Description = "Test",
+            RiskScore = 90,
+            SeverityBand = RiskSeverityBand.Critical
+        });
+        Assert.Equal(0, delivered);
+        Assert.Single(svc.GetRecentDeliveries("default"));
+
+        // Private/loopback IPv6/IPv4 helpers
+        Assert.True(Tum.Siem.Infrastructure.OutboundHttpSecurity.IsPrivateOrLoopbackAddress(IPAddress.IPv6Loopback));
+        Assert.True(Tum.Siem.Infrastructure.OutboundHttpSecurity.IsPrivateOrLoopbackAddress(IPAddress.Parse("fc00::1")));
+        Assert.True(Tum.Siem.Infrastructure.OutboundHttpSecurity.IsPrivateOrLoopbackAddress(IPAddress.Parse("100.64.0.1")));
+        Assert.False(Tum.Siem.Infrastructure.OutboundHttpSecurity.IsPrivateOrLoopbackAddress(IPAddress.Parse("8.8.8.8")));
+
+        // SystemNetSmtpDeliveryClient fails closed when useTls is false
+        var realSmtp = new SystemNetSmtpDeliveryClient();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => realSmtp.SendAsync(
+            "smtp.example.com", 25, false, null, null, "a@b.com", SocEmailRecipients, "subj", "body", CancellationToken.None));
+    }
 }
