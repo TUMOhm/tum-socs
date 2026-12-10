@@ -35,6 +35,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         public string Title { get; set; } = string.Empty;
         public string Severity { get; set; } = "Medium";
         public string Status { get; set; } = "open";
+        public string? Category { get; set; }
         public string Description { get; set; } = string.Empty;
         public string? AssignedTo { get; set; }
         public string CreatedBy { get; set; } = "system";
@@ -148,6 +149,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
             Title = title,
             Severity = severity,
             Status = "open",
+            Category = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim(),
             Description = (request.Description ?? string.Empty).Trim(),
             AssignedTo = string.IsNullOrWhiteSpace(request.AssignedTo) ? null : request.AssignedTo.Trim(),
             CreatedBy = string.IsNullOrWhiteSpace(createdBy) ? "system" : createdBy.Trim(),
@@ -254,6 +256,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     Title = record.Title,
                     Severity = nextSeverity,
                     Status = nextStatus,
+                    Category = record.Category,
                     Description = record.Description,
                     AssignedTo = nextAssignedTo,
                     CreatedBy = record.CreatedBy,
@@ -344,6 +347,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
             Title = record.Title,
             Severity = record.Severity,
             Status = record.Status,
+            Category = record.Category,
             Description = record.Description,
             AssignedTo = record.AssignedTo,
             CreatedBy = record.CreatedBy,
@@ -378,6 +382,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 Title = item.Title,
                 Severity = item.Severity,
                 Status = item.Status,
+                Category = string.IsNullOrWhiteSpace(item.Category) ? null : item.Category.Trim(),
                 Description = item.Description ?? string.Empty,
                 AssignedTo = item.AssignedTo,
                 CreatedBy = string.IsNullOrWhiteSpace(item.CreatedBy) ? "system" : item.CreatedBy,
@@ -399,6 +404,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         Title = record.Title,
         Severity = record.Severity,
         Status = record.Status,
+        Category = record.Category,
         Description = record.Description,
         AssignedTo = record.AssignedTo,
         CreatedBy = record.CreatedBy,

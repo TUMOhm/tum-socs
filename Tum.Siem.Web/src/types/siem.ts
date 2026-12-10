@@ -18,6 +18,62 @@ export interface SystemStatus {
   timestampUtc: string;
 }
 
+export interface SelfMonitoringCondition {
+  conditionKey: string;
+  kind: string;
+  category: string;
+  tenantId: string;
+  status: 'healthy' | 'firing' | 'unsupported' | 'error' | string;
+  severity: 'Critical' | 'High' | 'Medium' | 'Low' | 'Info' | string;
+  title: string;
+  detail: string;
+  observedValue?: number | null;
+  thresholdValue?: number | null;
+  unit?: string | null;
+  incidentId?: string | null;
+  firstTriggeredAtUtc?: string | null;
+  lastEvaluatedAtUtc?: string | null;
+  lastResolvedAtUtc?: string | null;
+  isPlatformScope: boolean;
+}
+
+export interface SilentAsset {
+  assetId: string;
+  assetType: 'agent' | 'log_source' | string;
+  displayName: string;
+  tenantId: string;
+  lastSeenUtc?: string | null;
+  silentMinutes?: number | null;
+  thresholdMinutes: number;
+  isExpectedConfigured: boolean;
+  incidentId?: string | null;
+  ipAddress?: string | null;
+}
+
+export interface SelfMonitoringThresholds {
+  checkIntervalSeconds: number;
+  cooldownSeconds: number;
+  diskCriticalThresholdPercent: number;
+  queueSaturationThresholdPercent: number;
+  udpDropDeltaThreshold: number;
+  queueDropDeltaThreshold: number;
+  silentAgentThresholdMinutes: number;
+  silentSourceThresholdMinutes: number;
+  observedSourceLookbackDays: number;
+}
+
+export interface SelfMonitoringSnapshot {
+  overallStatus: 'Healthy' | 'Warning' | 'Critical' | string;
+  tenantId: string;
+  lastEvaluatedAtUtc?: string | null;
+  activeConditionCount: number;
+  silentAgentCount: number;
+  silentLogSourceCount: number;
+  conditions: SelfMonitoringCondition[];
+  silentAssets: SilentAsset[];
+  thresholds: SelfMonitoringThresholds;
+}
+
 export interface ThreatDashboardSummary {
   totalEventsIngested: number;
   currentEventsPerSecond: number;

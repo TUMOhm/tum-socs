@@ -81,6 +81,7 @@ public sealed class SettingsController : ControllerBase
     private readonly ClickHouseStorageOptions? _clickHouseOptions;
     private readonly ITimeSyncStatus? _timeSync;
     private readonly IClickHouseRetentionSyncPort? _clickHouseRetentionSync;
+    private readonly IStorageDiskProbe? _diskProbe;
     private readonly string _settingsFilePath;
 
     public SettingsController(
@@ -91,7 +92,8 @@ public sealed class SettingsController : ControllerBase
         ITamperProofLogStorage? ledgerStorage = null,
         IOptions<ClickHouseStorageOptions>? clickHouseOptions = null,
         ITimeSyncStatus? timeSync = null,
-        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null)
+        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null,
+        IStorageDiskProbe? diskProbe = null)
     {
         _tumLogOptions = tumLogOptions ?? throw new ArgumentNullException(nameof(tumLogOptions));
         _siemOptions = siemOptions?.Value ?? throw new ArgumentNullException(nameof(siemOptions));
@@ -101,6 +103,7 @@ public sealed class SettingsController : ControllerBase
         _clickHouseOptions = clickHouseOptions?.Value;
         _timeSync = timeSync;
         _clickHouseRetentionSync = clickHouseRetentionSync;
+        _diskProbe = diskProbe;
         _settingsFilePath = ResolveSettingsFilePath(_tumLogOptions.StorageDirectory, _siemOptions.StorageDirectory);
     }
 
@@ -660,6 +663,19 @@ public sealed class SettingsController : ControllerBase
     {
         try
         {
+            if (_diskProbe != null)
+            {
+                var reading = _diskProbe.ReadWormDiskUsageAsync().GetAwaiter().GetResult();
+                if (!reading.Supported || !reading.UsedPercent.HasValue)
+                {
+                    return (null, null, null);
+                }
+
+                double usedPctFromProbe = reading.UsedPercent.Value;
+                string? alertFromProbe = FormatWatermarkAlert(usedPctFromProbe);
+                return (usedPctFromProbe, alertFromProbe, reading.EstimatedDaysRemaining);
+            }
+
             string? dir = Path.GetDirectoryName(_settingsFilePath);
             if (string.IsNullOrWhiteSpace(dir)) return (null, null, null);
             string fullDir = Path.GetFullPath(dir);
@@ -667,11 +683,7 @@ public sealed class SettingsController : ControllerBase
             if (drive == null || !drive.IsReady || drive.TotalSize <= 0) return (null, null, null);
 
             double usedPct = Math.Round((double)(drive.TotalSize - drive.AvailableFreeSpace) / drive.TotalSize * 100.0, 1);
-            string? alert = usedPct >= 85.0
-                ? $"CRITICAL: Storage volume usage at {usedPct:F1}% (>= 85%). WORM files will not be silently evicted; expand storage."
-                : (usedPct >= 75.0
-                    ? $"WARNING: Storage volume usage at {usedPct:F1}% (>= 75%). Plan capacity expansion."
-                    : null);
+            string? alert = FormatWatermarkAlert(usedPct);
 
             double? estDays = null;
             if (Directory.Exists(fullDir))
@@ -695,6 +707,13 @@ public sealed class SettingsController : ControllerBase
             return (null, null, null);
         }
     }
+
+    private static string? FormatWatermarkAlert(double usedPct) =>
+        usedPct >= 85.0
+            ? $"CRITICAL: Storage volume usage at {usedPct:F1}% (>= 85%). WORM files will not be silently evicted; expand storage."
+            : (usedPct >= 75.0
+                ? $"WARNING: Storage volume usage at {usedPct:F1}% (>= 75%). Plan capacity expansion."
+                : null);
 
     private static DriveInfo? ResolveDriveForPath(string fullPath)
     {

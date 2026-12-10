@@ -113,6 +113,12 @@ public sealed class SyslogListenerService : BackgroundService
     /// <summary>UDP messages discarded because the queue was full or the datagram was oversized.</summary>
     public long DroppedMessages => Interlocked.Read(ref _droppedMessages);
 
+    /// <summary>Current number of syslog messages buffered awaiting ingestion.</summary>
+    public int QueueDepth => _queue.Reader.Count;
+
+    /// <summary>Configured maximum capacity of the syslog receive queue.</summary>
+    public int QueueCapacity => Math.Max(1, _options.QueueCapacity);
+
     /// <summary>Messages handed to the ingestion pipeline and processed cleanly (including post-seal resumes).</summary>
     public long IngestedMessages => Interlocked.Read(ref _ingestedMessages);
 
