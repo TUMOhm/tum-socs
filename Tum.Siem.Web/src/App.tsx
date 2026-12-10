@@ -2,16 +2,19 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { registerUiExtensions } from '@tum-ui-extensions';
 import { fetchSystemCapabilities, type SystemCapabilities } from './api/capabilitiesApi';
 import {
+  bootstrapUiExtensions,
   findEnabledUiExtensionByPath,
   getEnabledUiExtensions,
   hasRegisteredUiExtensionPath,
   resolveActiveExtension,
+  resolvePopStateTarget,
   type UiExtensionModule,
 } from './extensions/extensionRegistry';
+import { ExtensionSlotView } from './components/extensions/ExtensionSlotView';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
@@ -86,37 +89,8 @@ export interface ScanResultData {
   scannedAtUtc: string;
 }
 
-try {
-  registerUiExtensions();
-} catch (err) {
-  console.error('UI extension bootstrap failed:', err);
-}
+bootstrapUiExtensions(registerUiExtensions);
 const DEFAULT_CAPABILITIES: SystemCapabilities = { edition: 'oss', features: [], licensedOrganization: null };
-
-interface ExtensionErrorBoundaryProps {
-  moduleName: string;
-  children: React.ReactNode;
-}
-
-class ExtensionErrorBoundary extends React.Component<ExtensionErrorBoundaryProps, { error: Error | null }> {
-  state: { error: Error | null } = { error: null };
-
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="p-6 rounded-[3px] border border-[var(--state-critical-border)] bg-[var(--state-critical-tint)] text-xs text-[var(--state-critical)] space-y-1">
-          <div className="font-semibold">Extension module failed: {this.props.moduleName}</div>
-          <div className="font-mono break-all">{this.state.error.message}</div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 
 function computeObservedRiskIndex(summary: ThreatDashboardSummary): number {
   const weightedAlerts =
@@ -361,13 +335,9 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     const handlePopState = () => {
-      const matched = findEnabledUiExtensionByPath(capabilities, window.location.pathname);
-      if (matched) {
-        setActiveExtensionId(matched.id);
-      } else {
-        setActiveExtensionId(null);
-        setActiveTab(parseTabFromPath(window.location.pathname));
-      }
+      const { extensionId } = resolvePopStateTarget(capabilities, window.location.pathname);
+      setActiveExtensionId(extensionId);
+      if (!extensionId) setActiveTab(parseTabFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -790,17 +760,7 @@ export const App: React.FC = () => {
               </div>
             </section>
           ) : activeExtension ? (
-            activeExtension.render ? (
-              <ExtensionErrorBoundary key={activeExtension.id} moduleName={activeExtension.navLabel}>
-                <Suspense fallback={<div className="p-6 text-xs text-[var(--ink-muted)]">Loading module...</div>}>
-                  {activeExtension.render({ lang, user })}
-                </Suspense>
-              </ExtensionErrorBoundary>
-            ) : (
-              <div className="p-6 rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--ink-secondary)]">
-                Module unavailable: no renderer registered for {activeExtension.navLabel}.
-              </div>
-            )
+            <ExtensionSlotView extension={activeExtension} lang={lang} user={user} />
           ) : (
             <>
               {activeTab === 'radar' && (

@@ -86,3 +86,21 @@ export function formatEditionBadge(edition?: string | null): string | null {
   if (!edition || edition === 'oss') return null;
   return edition.toUpperCase();
 }
+
+export function bootstrapUiExtensions(registerFn: () => void, onError: (err: unknown) => void = console.error): boolean {
+  try {
+    registerFn();
+    return true;
+  } catch (err) {
+    onError(err);
+    return false;
+  }
+}
+
+export function resolvePopStateTarget(
+  capabilities: SystemCapabilities,
+  pathname: string,
+): { extensionId: string | null } {
+  const matched = findEnabledUiExtensionByPath(capabilities, pathname);
+  return { extensionId: matched ? matched.id : null };
+}

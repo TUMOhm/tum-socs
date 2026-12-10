@@ -5,6 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  bootstrapUiExtensions,
   createUiExtensionRegistry,
   findEnabledUiExtensionByPath,
   formatEditionBadge,
@@ -12,6 +13,7 @@ import {
   hasRegisteredUiExtensionPath,
   registerUiExtension,
   resolveActiveExtension,
+  resolvePopStateTarget,
 } from '../../Tum.Siem.Web/src/extensions/extensionRegistry.ts';
 import { registerUiExtensions } from '../../Tum.Siem.Web/src/extensions/defaultExtensions.ts';
 
@@ -76,5 +78,13 @@ describe('extensionRegistry', () => {
     assert.equal(formatEditionBadge('oss'), null);
     assert.equal(formatEditionBadge(undefined), null);
     assert.equal(formatEditionBadge('enterprise'), 'ENTERPRISE');
+    assert.deepEqual(resolvePopStateTarget(enabledCaps, '/commercial/test-route'), { extensionId: 'ext-default-gated' });
+    assert.deepEqual(resolvePopStateTarget(enabledCaps, '/radar'), { extensionId: null });
+
+    let captured: unknown = null;
+    assert.equal(bootstrapUiExtensions(() => {}, (e) => { captured = e; }), true);
+    assert.equal(captured, null);
+    assert.equal(bootstrapUiExtensions(() => { throw new Error('boom'); }, (e) => { captured = e; }), false);
+    assert.ok(captured instanceof Error);
   });
 });
