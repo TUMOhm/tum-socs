@@ -21,6 +21,7 @@ using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Application.Ports.System;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Audit;
 using Tum.Siem.Infrastructure.Dashboard;
 using Tum.Siem.Infrastructure.Detection;
@@ -363,17 +364,40 @@ public static class DependencyInjection
                     schema: Tum.Siem.Infrastructure.Tenancy.TenantStores.SchemaName(tenant));
         string TenantDir(string tenant) => Tum.Siem.Infrastructure.Tenancy.TenantRoutedLedger.TenantDirectory(storageDirectory, tenant);
 
+        services.Configure<ExternalNotificationOptions>(configuration.GetSection(ExternalNotificationOptions.SectionName));
+        services.AddHttpClient(AlertChannelManagerService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+            {
+                var opts = sp.GetService<IOptions<ExternalNotificationOptions>>()?.Value ?? new ExternalNotificationOptions();
+                return OutboundHttpSecurity.CreateSsrfProtectedHandler((host, ip) =>
+                {
+                    if (OutboundHttpSecurity.IsHostAllowlisted(host, opts.AllowedHosts))
+                    {
+                        return true;
+                    }
+
+                    if (opts.AllowedHosts.Count > 0)
+                    {
+                        return false;
+                    }
+
+                    return !opts.BlockPrivateIps || !OutboundHttpSecurity.IsPrivateOrLoopbackAddress(ip);
+                });
+            });
+
         services.AddSingleton<IAlertChannelManagerService>(sp => Tenanted<IAlertChannelManagerService>(sp,
             new AlertChannelManagerService(
                 sp.GetRequiredService<TumLogOptions>(),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
-                sp.GetService<IControlPlaneStore>()),
+                sp.GetService<IControlPlaneStore>(),
+                sp.GetService<IOptions<ExternalNotificationOptions>>()),
             tenant => new AlertChannelManagerService(
                 sp.GetRequiredService<TumLogOptions>().WithStorageDirectory(TenantDir(tenant)),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
-                TenantStore(sp, tenant))));
+                TenantStore(sp, tenant),
+                sp.GetService<IOptions<ExternalNotificationOptions>>())));
         // Shared release manifest provider: caches a successful load forever and retries failed loads at most once per 60s.
         services.AddSingleton(sp => new AgentReleaseManifestProvider(
             () => AgentReleaseManifest.Load(
@@ -555,6 +579,16 @@ public static class DependencyInjection
         }
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
+        services.TryAddSingleton<ISmtpDeliveryClient, SystemNetSmtpDeliveryClient>();
+        services.AddSingleton<IExternalNotificationService>(sp => new ExternalNotificationService(
+            sp.GetRequiredService<IAlertChannelManagerService>(),
+            sp.GetRequiredService<IHttpClientFactory>(),
+            directHttpClient: null,
+            sp.GetService<ISmtpDeliveryClient>(),
+            sp.GetService<ITamperProofLogStorage>(),
+            sp.GetService<IOptions<ExternalNotificationOptions>>(),
+            sp.GetRequiredService<ILogger<ExternalNotificationService>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton<SensorSilenceMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<SensorSilenceMonitor>());
         if (services.LastOrDefault(d => d.ServiceType == typeof(IAlertDispatcher)) is { } dispatcher)
@@ -564,9 +598,15 @@ public static class DependencyInjection
                 (IAlertDispatcher)(dispatcher.ImplementationInstance
                     ?? dispatcher.ImplementationFactory?.Invoke(sp)
                     ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!))));
-            // SOAR playbooks react to every alert after it went out through the shield.
+            // SOAR playbooks react to every alert after it went out through the shield;
+            // ExternalNotificationDispatcher routes redacted alerts to configured Slack/Teams/Webhook/Email channels.
             services.AddSingleton<IAlertDispatcher>(sp => new SoarTriggerDispatcher(
-                sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<SoarPlaybookService>(), sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()));
+                new ExternalNotificationDispatcher(
+                    sp.GetRequiredService<AlertStormShield>(),
+                    sp.GetRequiredService<IExternalNotificationService>(),
+                    sp.GetService<ITenantContext>()),
+                sp.GetRequiredService<SoarPlaybookService>(),
+                sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()));
             services.AddHostedService(sp => new AlertStormFlusher(
                 sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<ILogger<AlertStormFlusher>>()));
         }

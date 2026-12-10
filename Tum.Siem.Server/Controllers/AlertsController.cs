@@ -9,9 +9,11 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Domain.Entities.Operations;
 
 namespace Tum.Siem.Server.Controllers;
 
@@ -25,10 +27,17 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class AlertsController : ControllerBase
 {
     private readonly IAlertChannelManagerService _channelManager;
+    private readonly IExternalNotificationService? _externalNotifications;
+    private readonly ITenantContext? _tenantContext;
 
-    public AlertsController(IAlertChannelManagerService channelManager)
+    public AlertsController(
+        IAlertChannelManagerService channelManager,
+        IExternalNotificationService? externalNotifications = null,
+        ITenantContext? tenantContext = null)
     {
         _channelManager = channelManager ?? throw new ArgumentNullException(nameof(channelManager));
+        _externalNotifications = externalNotifications;
+        _tenantContext = tenantContext;
     }
 
     /// <summary>
@@ -178,5 +187,31 @@ public sealed class AlertsController : ControllerBase
         }
 
         return Ok(result);
+    }
+
+    /// <summary>
+    /// Lists recent external notification delivery audit records for the current tenant.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.AlertsRead)]
+    [HttpGet("deliveries")]
+    [ProducesResponseType(typeof(NotificationDeliveryListResponse), StatusCodes.Status200OK)]
+    public IActionResult GetRecentDeliveries([FromQuery] int limit = 100)
+    {
+        if (_externalNotifications == null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "External Notification Service Unavailable",
+                Detail = "External notification service is not configured.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+
+        var deliveries = _externalNotifications.GetRecentDeliveries(_tenantContext?.TenantId ?? TenantIds.Default, limit);
+        return Ok(new NotificationDeliveryListResponse
+        {
+            Deliveries = deliveries,
+            TotalCount = deliveries.Count
+        });
     }
 }
