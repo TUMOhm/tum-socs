@@ -1776,6 +1776,204 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, broken.Status);
     }
 
+    [Fact]
+    public async Task Offline_Snapshot_Judges_A_Bom_Like_Tail_After_The_Last_Record()
+    {
+        var (ledgerDir, newest, _) = await FixedNameLedgerAsync("bom-tail-ledger", 2);
+        await using (var fs = new FileStream(newest, FileMode.Append, FileAccess.Write))
+        {
+            fs.Write([0xEF, 0xBB, 0xBF]); // malformed bytes, not a record, after the newline of the last one
+        }
+
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir);
+
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, result.Status);
+        Assert.Equal(2, result.EntriesVerified);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Keeps_The_Unstable_Verdict_When_A_Rolled_Back_File_Grows_Again()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("shrink-regrow-ledger", 3);
+        string half = lines[2][..(lines[2].Length / 2)];
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + lines[1] + "\n" + half);
+
+        // The batch is rolled back after its torn tail was seen, then the writer appends past the old end.
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            afterTailCheck: () => File.WriteAllText(newest, lines[0] + "\n"),
+            afterPendingTailCheck: () => File.WriteAllText(newest, string.Concat(lines.Select(l => l + "\n")) + lines[0] + "\n"));
+
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable, result.Status);
+    }
+
+    [Fact]
+    public async Task Local_Diagnostics_Report_An_Snmp_V3_User_The_Binder_Drops()
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "snmp-v3-dropped"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:SnmpTrap:UdpPort"] = "50162",
+                ["Siem:SnmpTrap:V3Users:0:Username"] = "ok-user",
+                ["Siem:SnmpTrap:V3Users:1:Username"] = "bad-user",
+                ["Siem:SnmpTrap:V3Users:1:AuthProtocol"] = "not-a-protocol"
+            }));
+
+        var ports = report.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Fail, ports.Status);
+        Assert.Contains("V3Users", ports.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("not-a-protocol", ports.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Local_Diagnostics_Report_Syslog_Tls_As_Unverified_When_The_Syslog_Settings_Cannot_Be_Read()
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "syslog-tls-unreadable"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Syslog:UdpPort"] = "not-a-port",
+                ["Siem:Syslog:TlsPort"] = "6514",
+                ["Siem:Syslog:TlsCertificatePath"] = Path.Combine(_tempRoot, "syslog.pem")
+            }));
+
+        var tls = report.Checks.Single(c => c.Id == "tls.syslog");
+        Assert.Equal(DiagnosticStatus.Warn, tls.Status);
+        Assert.Contains("unverified", tls.Message, StringComparison.Ordinal);
+
+        // Settings that bind and enable no TLS still read as disabled.
+        var plain = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "syslog-tls-off"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Syslog:UdpPort"] = "50514"
+            }));
+        Assert.Equal(DiagnosticStatus.Skipped, plain.Checks.Single(c => c.Id == "tls.syslog").Status);
+    }
+
+    [Theory]
+    [InlineData(42L, 100L, DiagnosticStatus.Fail)]   // exactly 58% used: at the fail threshold
+    [InlineData(43L, 100L, DiagnosticStatus.Warn)]   // 57% used
+    [InlineData(51L, 100L, DiagnosticStatus.Pass)]   // 49% used
+    public async Task ClickHouse_Disk_Threshold_Is_Inclusive_At_The_Exact_Percentage(long freeBytes, long totalBytes, string expected)
+    {
+        var handler = new StubHttpHandler(req =>
+        {
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            if (sql.Contains("system.disks", StringComparison.Ordinal))
+            {
+                return TextResponse($"{{\"name\":\"default\",\"path\":\"/var/lib/clickhouse/\",\"free_space\":\"{freeBytes}\",\"total_space\":\"{totalBytes}\"}}\n");
+            }
+
+            return TextResponse("{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE x ENGINE = ReplacingMergeTree() TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE\"}\n");
+        });
+
+        var checks = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = 90 },
+            new DiagnosticsOptions { ClickHouseDiskWarnPercent = 50.0, ClickHouseDiskFailPercent = 58.0 },
+            () => new HttpClient(handler)).RunAsync(CancellationToken.None);
+
+        Assert.Equal(expected, checks.Single(c => c.Id == "clickhouse.disk").Status);
+    }
+
+    [Fact]
+    public async Task Syslog_Crl_Warns_When_Sender_Trust_Has_No_Crl_Even_If_Another_Crl_Passes()
+    {
+        using var ca = new TestCa("Syslog NoCrl CA");
+        string caPath = WriteFile("nocrl-ca.pem", ca.ExportPem());
+        using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
+        string certPath = WriteFile("nocrl-cert.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile("nocrl-cert.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string extraCrl = WriteFile("nocrl-extra.crl", new string(PemEncoding.Write("X509 CRL", ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(72)))));
+
+        async Task<DiagnosticCheckResult> Run(string? clientCa, string? extra)
+        {
+            var checks = await new TlsCertificateDiagnosticsChecker(
+                new DiagnosticsOptions
+                {
+                    ExpectedHostName = "syslog.local",
+                    CustomCaBundlePath = caPath,
+                    CrlPathsOrUrls = extra == null ? new List<string>() : new List<string> { extra }
+                },
+                new SiemServerOptions(),
+                syslogOptions: new SyslogListenerOptions
+                {
+                    TlsPort = 6514,
+                    TlsCertificatePath = certPath,
+                    TlsCertificateKeyPath = keyPath,
+                    TlsClientCaPath = clientCa
+                }).RunAsync(CancellationToken.None);
+            return checks.Single(c => c.Id == "tls.crl");
+        }
+
+        var none = await Run(caPath, null);
+        Assert.Equal(DiagnosticStatus.Warn, none.Status);
+        Assert.Contains("TlsClientCrlPath", none.Message, StringComparison.Ordinal);
+
+        var unrelated = await Run(caPath, extraCrl);
+        Assert.Equal(DiagnosticStatus.Warn, unrelated.Status);
+        Assert.Contains("TlsClientCrlPath", unrelated.Message, StringComparison.Ordinal);
+
+        // No sender trust and no CRL target: nothing to check.
+        Assert.Equal(DiagnosticStatus.Skipped, (await Run(null, null)).Status);
+        Assert.Equal(DiagnosticStatus.Pass, (await Run(null, extraCrl)).Status);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("http://siem.example.test")]
+    public async Task Diagnose_Rejects_A_Certificate_Pin_Without_A_Remote_Https_Target(string? url)
+    {
+        bool ranLocally = false;
+        int requests = 0;
+        using var client = new HttpClient(new StubHttpHandler(_ =>
+        {
+            requests++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var stderr = new StringWriter();
+
+        int exit = await DiagnoseCommand.RunAsync(
+            ["--cert-sha256", new string('a', 64)],
+            new StringWriter(),
+            stderr,
+            localRunner: _ =>
+            {
+                ranLocally = true;
+                return Task.FromResult(new DiagnosticsReport());
+            },
+            remoteHttpClient: client,
+            getEnvironmentVariable: name => name == DiagnoseCommand.UrlEnvVar ? url : null);
+
+        Assert.Equal(2, exit);
+        Assert.False(ranLocally);
+        Assert.Equal(0, requests);
+        Assert.Contains("https://", stderr.ToString(), StringComparison.Ordinal);
+
+        // An HTTPS target from the environment is accepted with the pin.
+        int remoteExit = await DiagnoseCommand.RunAsync(
+            ["--cert-sha256", new string('a', 64)],
+            new StringWriter(),
+            new StringWriter(),
+            localRunner: _ =>
+            {
+                ranLocally = true;
+                return Task.FromResult(new DiagnosticsReport());
+            },
+            remoteHttpClient: client,
+            getEnvironmentVariable: name => name == DiagnoseCommand.UrlEnvVar ? "https://siem.example.test" : null);
+        Assert.NotEqual(2, remoteExit);
+        Assert.False(ranLocally);
+    }
+
     // =========================================================================
     // Test Helpers & Doubles (Strictly inside tests/)
     // =========================================================================

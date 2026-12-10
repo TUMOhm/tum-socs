@@ -447,6 +447,16 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     /// <summary>Why the Syslog or SNMP listener settings could not be bound (offline CLI only); reported as a failed port check.</summary>
     internal string? ListenerConfigurationError { get; init; }
 
+    /// <summary>
+    /// The Syslog settings could not be bound, so no Syslog options were passed: the Syslog TLS check reports itself as
+    /// unverified instead of reading their absence as a disabled listener.
+    /// </summary>
+    internal bool SyslogConfigurationUnreadable
+    {
+        get => _tlsChecker.SyslogConfigurationUnreadable;
+        init => _tlsChecker.SyslogConfigurationUnreadable = value;
+    }
+
     /// <summary>Why <c>Siem:Diagnostics</c> could not be bound; the checks run with default thresholds and this is reported as a failed check.</summary>
     internal string? DiagnosticsConfigurationError { get; init; }
 

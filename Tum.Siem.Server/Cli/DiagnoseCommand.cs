@@ -123,6 +123,18 @@ public static class DiagnoseCommand
             }
         }
 
+        // A pin or CA authenticates a remote HTTPS appliance. Without one, a local run (or an http:// URL that never uses
+        // them) could exit 0 although the peer the caller meant to check was never checked.
+        if ((pinnedSha256 != null || !string.IsNullOrWhiteSpace(caCertPath)) &&
+            (string.IsNullOrWhiteSpace(remoteUrl) ||
+             !Uri.TryCreate(remoteUrl.Trim(), UriKind.Absolute, out var trustTarget) ||
+             trustTarget.Scheme != Uri.UriSchemeHttps))
+        {
+            await stderr.WriteLineAsync(
+                $"--cert-sha256 and --ca-cert authenticate a remote appliance: set --url or {UrlEnvVar} to an https:// URL.").ConfigureAwait(false);
+            return 2;
+        }
+
         DiagnosticsReport report;
         if (!string.IsNullOrWhiteSpace(remoteUrl))
         {

@@ -715,15 +715,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
 
         // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
-        // read, and afterTailCheck once an unterminated tail has been found not to grow yet, so tests can change the files
-        // mid-scan.
+        // read, afterTailCheck once an unterminated tail has been found not to grow yet, and afterPendingTailCheck once that
+        // tail has been judged, so tests can change the files mid-scan.
         internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
             string storageDirectory,
             byte[]? hmacKey,
             Action? afterFrontier,
             CancellationToken cancellationToken,
             Action? beforeTailRead = null,
-            Action? afterTailCheck = null)
+            Action? afterTailCheck = null,
+            Action? afterPendingTailCheck = null)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -751,6 +752,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             // still being written. It is judged only after the complete lines, once it is known whether the file grew.
             (string Path, long Start, long End)? pendingTail = null;
 
+            // The chain state before the newest file, so a rollback seen only at the pending-tail check is judged like one
+            // seen during the scan.
+            LedgerScanCursor? newestBefore = null;
+
             // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
             // captured length may have included it.
             bool NewestFileShrank()
@@ -768,7 +773,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
                 fs.Seek(scanStart, SeekOrigin.Begin);
-                using var reader = new StreamReader(new LengthLimitedStream(fs, scanEnd - scanStart), Encoding.UTF8);
+                var limited = new LengthLimitedStream(fs, scanEnd - scanStart);
+                // As in the live verifier: only a file's first bytes can be a BOM. Resumed mid-file, "EF BB BF" must reach
+                // the parser and fail it instead of being skipped as a preamble.
+                using var reader = scanStart == 0
+                    ? new StreamReader(limited, Encoding.UTF8)
+                    : new StreamReader(limited, ResumedUtf8, detectEncodingFromByteOrderMarks: false);
                 string? line;
                 while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
                 {
@@ -860,12 +870,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
+                var before = newest ? cursor.ChainStateCopy() : null;
+                newestBefore = before ?? newestBefore;
                 if (scanEnd <= 0)
                 {
                     continue;
                 }
 
-                var before = newest ? cursor.ChainStateCopy() : null;
                 if (await ScanFileAsync(cursor, path, scanEnd).ConfigureAwait(false))
                 {
                     continue;
@@ -879,6 +890,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (pendingTail is { } tail && File.Exists(tail.Path))
             {
                 long tailLength = new FileInfo(tail.Path).Length;
+                if (tailLength < tail.End)
+                {
+                    // Cut back: the verdict is decided now, before a later append could grow the file past the old end and
+                    // read as a live writer.
+                    return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                }
+
                 if (tailLength > tail.End)
                 {
                     // The writer finished (or extended) the record: only the complete prefix was verified.
@@ -894,10 +912,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
                     }
 
+                    if (afterLength < tail.End)
+                    {
+                        return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                    }
+
                     liveWriterObserved |= afterLength > tail.End;
                 }
 
-                // A tail that shrank is left to the checks below (no verdict for the newest file).
+                afterPendingTailCheck?.Invoke();
             }
 
             // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.

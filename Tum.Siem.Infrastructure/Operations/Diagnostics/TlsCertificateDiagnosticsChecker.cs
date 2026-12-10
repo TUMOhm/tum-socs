@@ -41,6 +41,12 @@ public sealed class TlsCertificateDiagnosticsChecker
     private readonly Func<HttpClient>? _crlHttpClientFactory;
     private readonly TimeProvider _timeProvider;
 
+    /// <summary>The Syslog settings exist but could not be read: their absence here does not mean TLS is disabled.</summary>
+    internal bool SyslogConfigurationUnreadable { get; set; }
+
+    private bool SyslogTlsConfigured => _syslogOptions != null &&
+        (_syslogOptions.TlsPort.HasValue || !string.IsNullOrWhiteSpace(_syslogOptions.TlsCertificatePath));
+
     public TlsCertificateDiagnosticsChecker(
         DiagnosticsOptions diagnosticsOptions,
         SiemServerOptions siemOptions,
@@ -104,9 +110,19 @@ public sealed class TlsCertificateDiagnosticsChecker
         }
 
         // 2. Syslog mTLS certificate (RFC 5425, port 6514)
-        bool syslogTlsConfigured = _syslogOptions != null &&
-            (_syslogOptions.TlsPort.HasValue || !string.IsNullOrWhiteSpace(_syslogOptions.TlsCertificatePath));
-        if (!syslogTlsConfigured)
+        if (SyslogConfigurationUnreadable && _syslogOptions == null)
+        {
+            results.Add(new DiagnosticCheckResult
+            {
+                Id = "tls.syslog",
+                Name = "Syslog mTLS Certificate (6514)",
+                Category = CategoryName,
+                Status = DiagnosticStatus.Warn,
+                Message = "Syslog TLS is unverified: the Syslog settings cannot be read, so whether its listener is enabled is unknown.",
+                Remediation = "Fix the invalid value under Siem:Syslog (see listeners.ports), then re-run diagnostics."
+            });
+        }
+        else if (!SyslogTlsConfigured)
         {
             results.Add(new DiagnosticCheckResult
             {
@@ -402,6 +418,13 @@ public sealed class TlsCertificateDiagnosticsChecker
             }
         }
 
+        // Syslog mutual TLS without a CRL never checks sender revocation (the listener does no online checks).
+        bool syslogTrustWithoutCrl = SyslogTlsConfigured &&
+            !string.IsNullOrWhiteSpace(_syslogOptions!.TlsClientCaPath) &&
+            string.IsNullOrWhiteSpace(_syslogOptions.TlsClientCrlPath);
+        const string SyslogNoCrlIssue = "Syslog mutual TLS trusts the senders' CA (TlsClientCaPath) but no TlsClientCrlPath is set, so revoked sender certificates are accepted";
+        const string SyslogNoCrlRemediation = "Set Siem:Syslog:TlsClientCrlPath to a current CRL for every client-issuing CA in Siem:Syslog:TlsClientCaPath.";
+
         if (targets.Count == 0)
         {
             sw.Stop();
@@ -410,8 +433,9 @@ public sealed class TlsCertificateDiagnosticsChecker
                 Id = "tls.crl",
                 Name = "TLS Certificate Revocation List (CRL)",
                 Category = CategoryName,
-                Status = DiagnosticStatus.Skipped,
-                Message = "No CRL path or URL is configured; CRL check skipped.",
+                Status = syslogTrustWithoutCrl ? DiagnosticStatus.Warn : DiagnosticStatus.Skipped,
+                Message = syslogTrustWithoutCrl ? SyslogNoCrlIssue + "." : "No CRL path or URL is configured; CRL check skipped.",
+                Remediation = syslogTrustWithoutCrl ? SyslogNoCrlRemediation : null,
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
             };
         }
@@ -424,6 +448,13 @@ public sealed class TlsCertificateDiagnosticsChecker
         int unverifiedSignatureCrls = 0;
         var issues = new List<string>();
         var remediations = new List<string>();
+        if (syslogTrustWithoutCrl)
+        {
+            // An unrelated CRL that passes says nothing about Syslog sender revocation.
+            hasWarn = true;
+            issues.Add(SyslogNoCrlIssue);
+            remediations.Add(SyslogNoCrlRemediation);
+        }
 
         foreach (var (location, isSyslogCrl) in targets)
         {

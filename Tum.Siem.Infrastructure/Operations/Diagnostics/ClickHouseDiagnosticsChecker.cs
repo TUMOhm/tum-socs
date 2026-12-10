@@ -254,10 +254,11 @@ public sealed partial class ClickHouseDiagnosticsChecker
             }
 
             // Thresholds apply to the exact usage; UsedPercent is rounded for display only (89.96% must not read as 90%).
-            double usedExact = worst.UsedFraction * 100.0;
-            string status = usedExact >= failPct
+            // Decimal, not binary floating point: 58 of 100 bytes used is exactly 58%, not 57.99999999999999%.
+            decimal usedExact = worst.UsedPercentExact;
+            string status = usedExact >= (decimal)failPct
                 ? DiagnosticStatus.Fail
-                : usedExact >= warnPct
+                : usedExact >= (decimal)warnPct
                     ? DiagnosticStatus.Warn
                     : DiagnosticStatus.Pass;
 
@@ -624,6 +625,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
         public long UsedSpace => Math.Max(0, TotalSpace - FreeSpace);
         public double UsedFraction => TotalSpace > 0 ? (double)UsedSpace / TotalSpace : 0.0;
         public double UsedPercent => Math.Round(UsedFraction * 100.0, 1);
+        public decimal UsedPercentExact => TotalSpace > 0 ? (decimal)UsedSpace * 100m / TotalSpace : 0m;
     }
 
     private static List<DiskRow> ParseDiskRows(string jsonEachRow)

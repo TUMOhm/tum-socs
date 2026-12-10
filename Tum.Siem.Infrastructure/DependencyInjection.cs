@@ -640,6 +640,14 @@ public static class DependencyInjection
             listenerBindingErrors.Add($"a value under {SnmpTrapListenerOptions.SectionName} has the wrong type and cannot be read");
         }
 
+        // The binder skips a collection element it cannot convert (V3Users:0:AuthProtocol=bogus) without throwing: the
+        // listener would then reject that user's traps as unknown. Report it; the readable users stay bound.
+        int configuredV3Users = snmpSection.GetSection(nameof(SnmpTrapListenerOptions.V3Users)).GetChildren().Count();
+        if (snmpBindable && snmpBound.V3Users.Count < configuredV3Users)
+        {
+            listenerBindingErrors.Add($"an entry under {SnmpTrapListenerOptions.SectionName}:{nameof(SnmpTrapListenerOptions.V3Users)} has a value of the wrong type and cannot be read");
+        }
+
         if (snmpBound.IsEnabled)
         {
             services.AddSingleton<SnmpTrapListenerService>();
@@ -699,7 +707,8 @@ public static class DependencyInjection
                 ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
                 ClickHouseConfigurationError = clickHouseBindingError,
                 ListenerConfigurationError = listenerBindingErrors.Count > 0 ? string.Join("; ", listenerBindingErrors) : null,
-                DiagnosticsConfigurationError = diagnosticsBindingError
+                DiagnosticsConfigurationError = diagnosticsBindingError,
+                SyslogConfigurationUnreadable = !syslogBindable
             };
         });
 
