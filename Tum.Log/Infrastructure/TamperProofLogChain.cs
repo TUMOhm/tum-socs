@@ -819,6 +819,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private void LoadPersistedLedgerFromDisk()
         {
             var files = GetLedgerFilesInOrder().ToList();
+            bool anchorKeyedSeen = false;
             if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
             {
                 _startupCorruptionDetected = true;
@@ -831,7 +832,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         out string startPrev,
                         out string startMerkle,
                         out long startCount,
-                        out _))
+                        out anchorKeyedSeen))
                 {
                     _lastBlockHash = startPrev;
                     _currentMerkleRoot = startMerkle;
@@ -843,6 +844,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
 
+            if (_startupCorruptionDetected)
+            {
+                // The head would otherwise stay at genesis (or a guess): a new entry could not link to the purged history.
+                _appendBlockedReason =
+                    "The retention purge anchor cannot be verified or does not match the surviving ledger segments (wrong or missing LedgerHmacKey, or tampering); refusing to append.";
+            }
+
             if (files.Count == 0)
             {
                 return;
@@ -850,7 +858,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
             bool sealable = !_startupCorruptionDetected;
-            bool sealKeyedSeen = false;
+            bool sealKeyedSeen = anchorKeyedSeen;
             int startIndex = 0;
             for (int i = files.Count - 1; i >= 0; i--)
             {
@@ -859,6 +867,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     _lastBlockHash = checkpoint.LastBlockHash;
                     _currentMerkleRoot = checkpoint.CurrentMerkleRoot;
                     _totalEntryCount = checkpoint.TotalEntryCount;
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files[i], checkpoint);
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
 
@@ -970,7 +979,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     out string prevHash,
                     out string merkleRoot,
                     out long totalCount,
-                    out _))
+                    out bool sealKeyedSeen))
             {
                 return 0;
             }
@@ -1003,6 +1012,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     prevHash = cp.LastBlockHash;
                     merkleRoot = cp.CurrentMerkleRoot;
                     totalCount = cp.TotalEntryCount;
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files[i], cp);
                     startIndex = i + 1;
                     break;
                 }
@@ -1010,7 +1020,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             int written = 0;
             bool sealable = true;
-            bool sealKeyedSeen = false;
             for (int i = startIndex; i <= lastCompletedIndex; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1155,6 +1164,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string checkpointPath = GetCheckpointPath(ledgerFilePath);
             string tempPath = checkpointPath + ".tmp";
 
+            // Only seal a file that has never been sealed. An existing checkpoint that no longer matches is the record
+            // of what the file held (for example before its last whole records were lost): keep it so the
+            // discrepancy stays visible to verification, archiving and purge instead of sealing over it.
+            if (File.Exists(checkpointPath))
+            {
+                return false;
+            }
+
             try
             {
                 using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -1173,12 +1190,46 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     fs.Flush(flushToDisk: true);
                 }
 
-                File.Move(tempPath, checkpointPath, overwrite: true);
+                File.Move(tempPath, checkpointPath, overwrite: false);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: a stale temp file is never read as a checkpoint.
+                }
+
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Whether the history a checkpoint seals already contains keyed (v3) entries, so sealing resumed from it must
+        /// still reject an unkeyed entry. A sealed prefix never downgrades, so its last entry decides. Checkpoints do
+        /// not record this, so it fails toward keyed when that entry cannot be read or does not match the checkpoint
+        /// (which only keeps later unkeyed entries unsealed).
+        /// </summary>
+        private static bool CheckpointedPrefixIsKeyed(string ledgerFilePath, LedgerCheckpointData checkpoint)
+        {
+            try
+            {
+                var tail = ReadLastEntriesFromFile(ledgerFilePath, 1);
+                if (tail.Count == 0)
+                {
+                    return checkpoint.TotalEntryCount > 0;
+                }
+
+                return tail[0].HashVersion == KeyedHashVersion
+                    || !string.Equals(tail[0].TamperProofHash, checkpoint.LastBlockHash, StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return true;
             }
         }
 

@@ -75,17 +75,17 @@ The core binary implements the **local / NFS directory target** (`DirectoryWormA
 
 ---
 
-## 4. Admin API Endpoints (Admin-Only RBAC)
+## 4. Admin API Endpoints (Permission-Based RBAC)
 
-All endpoints live under `/api/worm/archive`, require authentication (`401 Unauthorized` otherwise), and enforce strict Admin-only RBAC (`403 Forbidden` for `SocAnalyst` and `ComplianceAuditor`).
+All endpoints live under `/api/worm/archive`, require authentication (`401 Unauthorized` otherwise), and authorize by permission, not by role name: each route requires the permission listed below (`403 Forbidden` otherwise). With the default role permissions only `Admin` holds `compliance:write` and `infra:operate`, so `SocAnalyst` and `ComplianceAuditor` receive `403`; an administrator who grants either permission to another user also grants access to the matching routes.
 
 | Method & Route | Required Permission | Purpose |
 | :--- | :--- | :--- |
-| `GET /api/worm/archive/status` | `compliance:write` (Admin only) | Returns archive configuration, retention settings, and recent archive summaries. |
-| `GET /api/worm/archive/list` | `compliance:write` (Admin only) | Lists verified archive bundles for the caller's tenant. |
-| `POST /api/worm/archive/run` | `compliance:write` (Admin only) | Triggers a manual copy-only archive run (`{ "archiveAfterDays": 30, "includeAlreadyArchived": false }`). Returns `503` if `ArchiveDirectory` is unconfigured. |
-| `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin only) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`. |
-| `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin only) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` with `refusedUnarchivedSegments` if `RequireArchiveBeforePurge=true` and any expired segment is unarchived. |
+| `GET /api/worm/archive/status` | `compliance:write` (Admin by default) | Returns archive configuration, retention settings, and recent archive summaries. |
+| `GET /api/worm/archive/list` | `compliance:write` (Admin by default) | Lists manifest-validated bundle summaries for the caller's tenant (manifest schema and SHA-256 checked; segment files are not read). Run a DR drill to verify a bundle's contents. Guarded purge separately re-hashes the archived segment bytes. |
+| `POST /api/worm/archive/run` | `compliance:write` (Admin by default) | Triggers a manual copy-only archive run (`{ "archiveAfterDays": 30, "includeAlreadyArchived": false }`). Returns `503` if `ArchiveDirectory` is unconfigured. |
+| `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin by default) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`. |
+| `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin by default) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` with `refusedUnarchivedSegments` if `RequireArchiveBeforePurge=true` and any expired segment is unarchived. |
 
 ---
 

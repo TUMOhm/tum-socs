@@ -405,7 +405,8 @@ public sealed class WormArchiveService : IWormArchiveService
             throw new InvalidOperationException($"Archive directory for tenant '{tenantId}' is a link that leaves the configured archive root.");
         }
 
-        return new DirectoryWormArchiveTarget(tenantRoot);
+        // For a tenant, the configured root is the durable base: a retry re-commits 'tenants' and the tenant's own entry.
+        return new DirectoryWormArchiveTarget(tenantRoot, durableBase: tenantId == TenantIds.Default ? null : configuredRoot);
     }
 
     private string ResolveDrDrillRootDirectory(string tenantId)
