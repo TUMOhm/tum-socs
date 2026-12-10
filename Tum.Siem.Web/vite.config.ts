@@ -15,6 +15,9 @@ export default defineConfig({
   resolve: {
     alias: {
       '@tum-ui-extensions': uiExtensionsEntry,
+      '@tum-siem-core': resolve(import.meta.dirname, 'src'),
+      react: resolve(import.meta.dirname, 'node_modules/react'),
+      'react/jsx-runtime': resolve(import.meta.dirname, 'node_modules/react/jsx-runtime'),
     },
   },
   server: {
