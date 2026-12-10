@@ -472,6 +472,16 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         UPDATE security_incidents SET sla_breach_claimed_at_utc = NULL WHERE incident_id = @incident_id;
         """;
 
+    // Touches only the SLA progress columns: it never rewrites notes or histories and never recreates a deleted row.
+    private const string SqlMarkIncidentSlaBreachProgress = """
+        UPDATE security_incidents SET
+            sla_breach_escalated = sla_breach_escalated OR (@escalated_at_utc IS NOT NULL),
+            sla_breach_escalated_at_utc = COALESCE(sla_breach_escalated_at_utc, @escalated_at_utc),
+            sla_breach_notified_at_utc = COALESCE(sla_breach_notified_at_utc, @notified_at_utc),
+            updated_at_utc = GREATEST(updated_at_utc, @updated_at_utc)
+        WHERE incident_id = @incident_id;
+        """;
+
     private const string SqlDeleteIncident = """
         DELETE FROM security_incidents
         WHERE incident_id = @incident_id OR LOWER(external_id) = LOWER(@external_id);
@@ -1325,6 +1335,30 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             using var cmd = CreateCommand(SqlReleaseIncidentSlaBreachClaim, conn);
             cmd.Parameters.Add(new NpgsqlParameter("incident_id", NpgsqlDbType.Uuid) { Value = ToDeterministicUuid(trimmed) });
             return cmd.ExecuteNonQuery();
+        });
+    }
+
+    public bool MarkIncidentSlaBreachProgress(
+        string incidentId,
+        DateTimeOffset? escalatedAtUtc,
+        DateTimeOffset? notifiedAtUtc,
+        DateTimeOffset updatedAtUtc)
+    {
+        string trimmed = incidentId.Trim();
+        return ExecuteFailClosed("MarkIncidentSlaBreachProgress", conn =>
+        {
+            using var cmd = CreateCommand(SqlMarkIncidentSlaBreachProgress, conn);
+            cmd.Parameters.Add(new NpgsqlParameter("incident_id", NpgsqlDbType.Uuid) { Value = ToDeterministicUuid(trimmed) });
+            cmd.Parameters.Add(new NpgsqlParameter("escalated_at_utc", NpgsqlDbType.TimestampTz)
+            {
+                Value = escalatedAtUtc.HasValue ? escalatedAtUtc.Value.ToUniversalTime() : DBNull.Value
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("notified_at_utc", NpgsqlDbType.TimestampTz)
+            {
+                Value = notifiedAtUtc.HasValue ? notifiedAtUtc.Value.ToUniversalTime() : DBNull.Value
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = updatedAtUtc.ToUniversalTime() });
+            return cmd.ExecuteNonQuery() > 0;
         });
     }
 

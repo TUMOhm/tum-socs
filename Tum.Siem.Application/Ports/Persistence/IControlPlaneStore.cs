@@ -82,4 +82,15 @@ public interface IControlPlaneStore
     IncidentSlaBreachClaim? ClaimIncidentSlaBreach(string incidentId, DateTimeOffset nowUtc, TimeSpan lease) => new(false, false);
 
     void ReleaseIncidentSlaBreachClaim(string incidentId) { }
+
+    /// <summary>
+    /// Records SLA breach progress on the stored row only: the escalation and notification marks are set when given
+    /// and never cleared, no other column changes, and a deleted row is not recreated. Returns false when the row no
+    /// longer exists.
+    /// </summary>
+    bool MarkIncidentSlaBreachProgress(
+        string incidentId,
+        DateTimeOffset? escalatedAtUtc,
+        DateTimeOffset? notifiedAtUtc,
+        DateTimeOffset updatedAtUtc) => throw new NotSupportedException("This store cannot record SLA breach progress.");
 }

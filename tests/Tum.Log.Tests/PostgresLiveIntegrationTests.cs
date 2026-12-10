@@ -200,6 +200,34 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Incident_Sla_Progress_Write_Touches_Only_Sla_Columns_And_Never_Recreates_A_Row()
+    {
+        if (!Enabled) return;
+        string id = "it-sla-mark-" + _suffix;
+        var at = Now;
+        var note = new IncidentNoteDto { NoteId = "n1", Author = "analyst", Content = "kept", CreatedAtUtc = at };
+        _store!.UpsertIncident(new ControlPlaneIncidentRecord
+        {
+            IncidentId = id, Title = "SLA mark", Severity = "Critical", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at, Notes = [note]
+        });
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, at, null, at.AddMinutes(1)));
+        var row = _store.LoadIncidents().Single(i => i.IncidentId == id);
+        Assert.True(row.SlaBreachEscalated);
+        Assert.Null(row.SlaBreachNotifiedAtUtc);
+        Assert.Single(row.Notes);
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, null, at.AddMinutes(2), at.AddMinutes(2)));
+        row = _store.LoadIncidents().Single(i => i.IncidentId == id);
+        Assert.True(row.SlaBreachEscalated);
+        Assert.Equal(at.AddMinutes(2), row.SlaBreachNotifiedAtUtc);
+
+        Assert.True(_store.DeleteIncident(id));
+        Assert.False(_store.MarkIncidentSlaBreachProgress(id, at, at, at));
+        Assert.DoesNotContain(_store.LoadIncidents(), i => i.IncidentId == id);
+    }
+
+    [Fact]
     public async Task A_Tenant_Schema_Holds_Its_Own_Rows_And_Tenant_Ids_Round_Trip()
     {
         if (!Enabled) return;

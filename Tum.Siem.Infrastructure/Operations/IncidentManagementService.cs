@@ -87,6 +87,12 @@ public sealed class IncidentManagementService : IIncidentManagementService
     private IncidentSlaConfigDto _slaConfig = IncidentSlaConfigDto.CreateDefault();
     private bool _storeLoaded;
 
+    /// <summary>
+    /// How long one breach notification may run. It stays below the claim lease, so another replica cannot take over
+    /// the claim and send the same escalation while this holder is still delivering it.
+    /// </summary>
+    internal TimeSpan NotifyDeadline { get; set; } = BreachClaimLease - TimeSpan.FromMinutes(1);
+
     public IncidentManagementService(
         IOptions<SiemServerOptions> options,
         ILogger<IncidentManagementService> logger,
@@ -950,10 +956,10 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     continue;
                 }
 
-                // A breach already being delivered stays pending even if the case is closed in the meantime.
+                // A breach already being delivered stays pending even if the case is closed in the meantime. A closed
+                // case is a breach only by its recorded completion times; without them its outcome is unknown.
                 if (record.SlaBreachEscalated || _breachPending.Contains(record.IncidentId) ||
-                    (!IncidentWorkflowRules.IsClosingStatus(record.Status) &&
-                     EvaluateSla(record, now).Status == IncidentSlaStatuses.Breached))
+                    EvaluateSla(record, now).Status == IncidentSlaStatuses.Breached)
                 {
                     candidates.Add(record.IncidentId);
                 }
@@ -1026,7 +1032,8 @@ public sealed class IncidentManagementService : IIncidentManagementService
         bool notified = record.SlaBreachNotifiedAtUtc != null;
         if (_controlPlaneStore != null)
         {
-            var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, now, BreachClaimLease);
+            // Stamp the claim when it is taken: earlier cases in this scan may have used part of the lease already.
+            var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, _timeProvider.GetUtcNow(), BreachClaimLease);
             if (claim == null)
             {
                 return false;
@@ -1058,6 +1065,10 @@ public sealed class IncidentManagementService : IIncidentManagementService
             bool newlyRecorded = !recorded && RecordBreach(record, sla, breachKinds);
             recorded |= newlyRecorded;
 
+            // Store the confirmed ledger record before waiting on delivery, so a cancelled or failed notification
+            // cannot leave it unflagged.
+            bool flagged = newlyRecorded && PersistBreachProgress(incidentId, recorded: true, notified: false, now);
+
             if (!notified && !retryWaiting)
             {
                 notified = await NotifyBreachAsync(record, sla, breachKinds, now, cancellationToken).ConfigureAwait(false);
@@ -1069,12 +1080,14 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     }
                     else
                     {
-                        _notifyRetryAfter[incidentId] = now + NotifyRetryDelay;
+                        // Count the delay from the failure: the dispatch itself can outlast it.
+                        _notifyRetryAfter[incidentId] = _timeProvider.GetUtcNow() + NotifyRetryDelay;
                     }
                 }
             }
 
-            return PersistBreachProgress(incidentId, recorded, notified, now) && newlyRecorded;
+            flagged |= PersistBreachProgress(incidentId, recorded, notified, now);
+            return flagged && newlyRecorded;
         }
         finally
         {
@@ -1110,7 +1123,28 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 }
 
                 updated.UpdatedAtUtc = now;
-                PersistReplacementNoLock(current, updated);
+                if (_controlPlaneStore != null)
+                {
+                    // Write only the SLA columns: this cached copy may predate another replica's notes or deletion.
+                    bool exists = _controlPlaneStore.MarkIncidentSlaBreachProgress(
+                        incidentId,
+                        flag ? now : null,
+                        markNotified ? now : null,
+                        now);
+                    if (!exists)
+                    {
+                        _incidents.Remove(current);
+                        _breachPending.Remove(incidentId);
+                        _notifyRetryAfter.Remove(incidentId);
+                        return false;
+                    }
+
+                    _incidents[_incidents.IndexOf(current)] = updated;
+                }
+                else
+                {
+                    PersistReplacementNoLock(current, updated);
+                }
             }
 
             if (recorded)
@@ -1146,9 +1180,16 @@ public sealed class IncidentManagementService : IIncidentManagementService
         string logId = $"sla-breach-{record.IncidentId}";
         lock (_sealedGate)
         {
+            if (_sealedBreachIds?.Contains(logId) == true)
+            {
+                return true;
+            }
+
+            // The cache only proves presence. Before appending, read the ledger again: another writer holding a
+            // later claim may have sealed this breach after the cache was filled.
             try
             {
-                _sealedBreachIds ??= _ledger.ReadSealedEntries()
+                _sealedBreachIds = _ledger.ReadSealedEntries()
                     .Where(e => e.EventName == BreachEventName)
                     .Select(e => e.LogId)
                     .ToHashSet(StringComparer.Ordinal);
@@ -1191,6 +1232,9 @@ public sealed class IncidentManagementService : IIncidentManagementService
             return true;
         }
 
+        // Stop before the claim lease can lapse; an undelivered alert is retried by whoever claims it next.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(NotifyDeadline);
         try
         {
             return await _slaNotifier(new AlertNotification
@@ -1203,7 +1247,12 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 ClientIp = record.SourceIp ?? "0.0.0.0",
                 ApplicationName = "TUM-SIEM-INCIDENTS",
                 StandardAction = $"INCIDENT_SLA_BREACH:{record.IncidentId}"
-            }, cancellationToken).ConfigureAwait(false);
+            }, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning("Alert dispatch for SLA breach on incident '{IncidentId}' ran past its deadline; it will be retried.", LogText.Sanitize(record.IncidentId));
+            return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
