@@ -23,11 +23,15 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public const string Hostname = "Hostname";
         public const string ParentProcessId = "ParentProcessId";
         public const string ProcessId = "ProcessId";
+        public const string LogSourceProduct = "logsource.product";
+        public const string LogSourceService = "logsource.service";
+        public const string LogSourceCategory = "logsource.category";
 
         /// <summary>The keys detection and query read: kept first, and under this spelling, whatever the source wrote.</summary>
         public static readonly IReadOnlyList<string> WellKnown = new[]
         {
-            ParentImage, Image, DestinationIp, DestinationPort, BytesReceived, SourcePort, Protocol, Hostname, ParentProcessId, ProcessId
+            ParentImage, Image, DestinationIp, DestinationPort, BytesReceived, SourcePort, Protocol, Hostname, ParentProcessId, ProcessId,
+            LogSourceProduct, LogSourceService, LogSourceCategory
         };
 
         /// <summary>At most this many attributes are kept per entry; the rest are dropped.</summary>

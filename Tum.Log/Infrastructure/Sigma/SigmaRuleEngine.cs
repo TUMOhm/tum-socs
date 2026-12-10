@@ -26,12 +26,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             public SigmaRule Rule { get; set; } = null!;
             public Func<TumLogEntry, bool> Evaluator { get; set; } = null!;
+            public ulong RequiredFieldsMask { get; set; }
+            public int EstimatedCost { get; set; }
         }
+
+        private readonly record struct CompiledExprNode(Expression Expr, int Cost, ulong RequiredMask);
 
         private readonly List<CompiledSigmaRule> _rules = new();
         private volatile CompiledSigmaRule[] _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
+        private volatile SigmaLogsourceIndex<CompiledSigmaRule> _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Empty;
         private readonly object _lock = new();
         private readonly ILogger<SigmaRuleEngine> _logger;
+        private readonly SigmaEngineOptions _options;
         private readonly SigmaCorrelationEngine _correlations = new();
         private volatile Dictionary<string, string> _aliasMap = new(StringComparer.OrdinalIgnoreCase);
 
@@ -89,7 +95,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     string.Equals(r.Rule.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
                 if (removed > 0)
                 {
-                    _rulesSnapshot = _rules.ToArray();
+                    RebuildSnapshotsUnderLock();
                 }
                 var aliasMap = BuildAliasMapUnderLock();
                 if (_correlations.Remove(trimmedId, aliasMap))
@@ -149,13 +155,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         /// <summary>
-        /// Initializes a new instance of the <see cref="SigmaRuleEngine"/> class.
+        /// Initializes a new instance of the <see cref="SigmaRuleEngine"/> class with default Hybrid options.
         /// </summary>
         /// <param name="logger">Optional logger instance.</param>
         public SigmaRuleEngine(ILogger<SigmaRuleEngine>? logger = null)
+            : this(new SigmaEngineOptions(), logger)
         {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="SigmaRuleEngine"/> class with explicit engine options.
+        /// </summary>
+        public SigmaRuleEngine(SigmaEngineOptions options, ILogger<SigmaRuleEngine>? logger = null)
+        {
+            _options = options ?? throw new ArgumentNullException(nameof(options));
             _logger = logger ?? NullLogger<SigmaRuleEngine>.Instance;
         }
+
+        /// <summary>Active engine options.</summary>
+        public SigmaEngineOptions Options => _options;
 
         /// <inheritdoc />
         public void RegisterRule(SigmaRule rule)
@@ -170,13 +188,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             try
             {
-                var evaluator = CompileEvasionResistant(rule);
-                if (evaluator == null)
+                var compiled = CompileEvasionResistant(rule);
+                if (compiled.Evaluator == null)
                 {
                     lock (_lock)
                     {
                         _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                        _rulesSnapshot = _rules.ToArray();
+                        RebuildSnapshotsUnderLock();
                         _correlations.RefreshSuppression(BuildAliasMapUnderLock());
                     }
                     _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}) because it contains unmapped fields or invalid condition.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
@@ -188,8 +206,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     collidesWith = FindIdentifierCollisionUnderLock(rule);
                     _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                    _rules.Add(new CompiledSigmaRule { Rule = rule, Evaluator = evaluator });
-                    _rulesSnapshot = _rules.ToArray();
+                    _rules.Add(new CompiledSigmaRule
+                    {
+                        Rule = rule,
+                        Evaluator = compiled.Evaluator,
+                        RequiredFieldsMask = compiled.RequiredFieldsMask,
+                        EstimatedCost = compiled.EstimatedCost
+                    });
+                    RebuildSnapshotsUnderLock();
                     var aliasMap = BuildAliasMapUnderLock();
                     _correlations.Remove(rule.Id, aliasMap);
                 }
@@ -292,21 +316,62 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry)
         {
+            var effectiveMode = _options.ForceAuditLinear
+                ? SigmaEvaluationMode.ForceAuditLinear
+                : _options.Mode;
+            return EvaluateWithMode(entry, effectiveMode);
+        }
+
+        /// <summary>
+        /// Evaluates all enabled rules linearly (used by ForceAuditLinear and A/B equivalence verification).
+        /// </summary>
+        public IReadOnlyList<SigmaMatchResult> EvaluateLinear(TumLogEntry entry)
+            => EvaluateWithMode(entry, SigmaEvaluationMode.Linear);
+
+        /// <summary>
+        /// Evaluates using LogsourceIndex (+ Global/tumlog bucket) for tagged entries, or linear fallback for untagged entries.
+        /// </summary>
+        public IReadOnlyList<SigmaMatchResult> EvaluateIndexed(TumLogEntry entry)
+            => EvaluateWithMode(entry, SigmaEvaluationMode.Indexed);
+
+        private IReadOnlyList<SigmaMatchResult> EvaluateWithMode(TumLogEntry entry, SigmaEvaluationMode mode)
+        {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
 
-            // Every enabled rule is tested using the lock-free snapshot (rebuilt on register/remove/clear).
-            // A category prefilter guessed from the entry (event name keywords) silently skipped rules once more
-            // than 25 were loaded: a missed detection, not an optimization.
-            // ponytail: linear in rule count; index on a real field (e.g. logsource) if thousands of rules load.
-            var candidates = _rulesSnapshot;
+            var allRules = _rulesSnapshot;
+            IReadOnlyList<CompiledSigmaRule> candidates;
 
+            if (mode is SigmaEvaluationMode.Linear or SigmaEvaluationMode.ForceAuditLinear)
+            {
+                candidates = allRules;
+            }
+            else if (mode == SigmaEvaluationMode.Hybrid && allRules.Length <= _options.HybridLinearThreshold)
+            {
+                candidates = allRules;
+            }
+            else if (SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(entry, out var prod, out var svc, out var cat))
+            {
+                candidates = _logsourceIndex.GetCandidates(prod, svc, cat);
+            }
+            else
+            {
+                // Untagged raw logs automatically fall back to Linear so 0 detections are missed.
+                candidates = allRules;
+            }
+
+            ulong presentMask = ComputePresentFieldsMask(entry);
             List<(SigmaRule Rule, SigmaMatchResult Match)>? matchedEntries = null;
             HashSet<string>? matchedIdentifiers = null;
             var aliasMap = _aliasMap;
-            for (int i = 0; i < candidates.Length; i++)
+            for (int i = 0; i < candidates.Count; i++)
             {
                 var item = candidates[i];
                 if (!item.Rule.Enabled)
+                {
+                    continue;
+                }
+
+                if ((presentMask & item.RequiredFieldsMask) != item.RequiredFieldsMask)
                 {
                     continue;
                 }
@@ -371,9 +436,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.Clear();
-                _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
+                RebuildSnapshotsUnderLock();
                 _correlations.Clear();
             }
+        }
+
+        private void RebuildSnapshotsUnderLock()
+        {
+            var snapshot = _rules.ToArray();
+            _rulesSnapshot = snapshot;
+            _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshot, r => r.Rule.LogSource);
         }
 
         /// <summary>
@@ -446,24 +518,35 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// decided per whole rule: the normalized form can add matches but never suppress one (a normalized `not`
         /// filter can't hide an event the raw rule matches).
         /// </summary>
-        private Func<TumLogEntry, bool>? CompileEvasionResistant(SigmaRule rule)
+        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost) CompileEvasionResistant(SigmaRule rule)
         {
             var raw = CompileRuleExpression(rule, normalized: false);
+            if (raw.Evaluator == null)
+            {
+                return (null, 0UL, 0);
+            }
+
             bool hasContains = rule.Selections?.Values.Any(f => f != null && f.Keys.Any(k => k.Split('|').Skip(1)
                 .Any(m => m.Trim().Equals("contains", StringComparison.OrdinalIgnoreCase)))) == true;
-            var normalizedForm = raw != null && hasContains ? CompileRuleExpression(rule, normalized: true) : null;
-            return normalizedForm == null ? raw : entry => raw!(entry) || normalizedForm(entry);
+            var normalizedForm = hasContains ? CompileRuleExpression(rule, normalized: true) : (Evaluator: (Func<TumLogEntry, bool>?)null, RequiredFieldsMask: raw.RequiredFieldsMask, EstimatedCost: raw.EstimatedCost);
+            if (normalizedForm.Evaluator == null)
+            {
+                return raw;
+            }
+
+            ulong combinedMask = raw.RequiredFieldsMask & normalizedForm.RequiredFieldsMask;
+            return (entry => raw.Evaluator!(entry) || normalizedForm.Evaluator(entry), combinedMask, raw.EstimatedCost);
         }
 
-        private Func<TumLogEntry, bool>? CompileRuleExpression(SigmaRule rule, bool normalized)
+        private (Func<TumLogEntry, bool>? Evaluator, ulong RequiredFieldsMask, int EstimatedCost) CompileRuleExpression(SigmaRule rule, bool normalized)
         {
             if (rule.Selections == null || rule.Selections.Count == 0)
             {
-                return null;
+                return (null, 0UL, 0);
             }
 
             var entryParam = Expression.Parameter(typeof(TumLogEntry), "entry");
-            var selectorExpressions = new Dictionary<string, Expression>(StringComparer.OrdinalIgnoreCase);
+            var selectorExpressions = new Dictionary<string, CompiledExprNode>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var kvp in rule.Selections)
             {
@@ -471,10 +554,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 var fieldDict = kvp.Value;
                 if (fieldDict == null || fieldDict.Count == 0)
                 {
-                    return null;
+                    return (null, 0UL, 0);
                 }
 
-                var fieldExpressions = new List<Expression>();
+                var fieldExpressions = new List<CompiledExprNode>();
 
                 foreach (var fieldKvp in fieldDict)
                 {
@@ -482,7 +565,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     var values = fieldKvp.Value;
                     if (values == null || values.Count == 0)
                     {
-                        return null;
+                        return (null, 0UL, 0);
                     }
 
                     string[] parts = fieldWithModifier.Split('|');
@@ -492,13 +575,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (propExpr == null)
                     {
                         _logger.LogWarning("Unmapped Sigma field '{FieldName}' in rule '{Title}' ({Id}); failing closed.", SanitizeForLog(fieldName), SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
-                        return null;
+                        return (null, 0UL, 0);
                     }
 
                     if (!SigmaModifiers.TryParse(parts.Skip(1), out var modifiers, out string? modifierError))
                     {
                         _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(modifierError));
-                        return null;
+                        return (null, 0UL, 0);
                     }
 
                     // Each value expands to its variants (windash / base64 forms): any variant matches the value.
@@ -514,7 +597,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                             {
                                 _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id),
                                     SanitizeForLog(valueError ?? $"value '{val}' cannot be compared with field '{fieldName}' using '{fieldWithModifier}'"));
-                                return null;
+                                return (null, 0UL, 0);
                             }
 
                             variantExpressions.Add(variantExpr);
@@ -524,50 +607,61 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         {
                             _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): value '{Value}' of '{Field}' expands to no comparable form (empty base64offset value, or too many windash positions).",
                                 SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(val), SanitizeForLog(fieldWithModifier));
-                            return null;
+                            return (null, 0UL, 0);
                         }
 
                         valueExpressions.Add(variantExpressions.Aggregate(Expression.OrElse));
                     }
 
-                    fieldExpressions.Add(modifiers.All
+                    var combinedValues = modifiers.All
                         ? valueExpressions.Aggregate(Expression.AndAlso)
-                        : valueExpressions.Aggregate(Expression.OrElse));
+                        : valueExpressions.Aggregate(Expression.OrElse);
+
+                    int predicateCost = GetPredicateCost(modifiers.Match, normalized) * Math.Max(1, valueExpressions.Count);
+                    ulong fieldMask = GetFieldBitMask(fieldName);
+                    fieldExpressions.Add(new CompiledExprNode(combinedValues, predicateCost, fieldMask));
                 }
 
                 if (fieldExpressions.Count == 0)
                 {
-                    return null;
+                    return (null, 0UL, 0);
                 }
 
-                Expression combinedFields = fieldExpressions[0];
+                // Condition Cost Ordering: evaluate cheap predicates first (== -> StartsWith/EndsWith -> Cidr -> Contains -> Regex).
+                fieldExpressions.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+
+                Expression combinedFields = fieldExpressions[0].Expr;
+                int totalCost = fieldExpressions[0].Cost;
+                ulong combinedMask = fieldExpressions[0].RequiredMask;
                 for (int f = 1; f < fieldExpressions.Count; f++)
                 {
-                    combinedFields = Expression.AndAlso(combinedFields, fieldExpressions[f]);
+                    combinedFields = Expression.AndAlso(combinedFields, fieldExpressions[f].Expr);
+                    totalCost += fieldExpressions[f].Cost;
+                    combinedMask |= fieldExpressions[f].RequiredMask;
                 }
-                selectorExpressions[selectorName] = combinedFields;
+                selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask);
             }
 
-            // Build condition expression tree with parentheses, NOT, AND, OR precedence
-            if (!TryBuildConditionExpression(rule.Condition, selectorExpressions, out var conditionExpr))
+            // Build condition expression tree with parentheses, NOT, AND, OR precedence + cost ordering
+            if (!TryBuildConditionExpression(rule.Condition, selectorExpressions, out var conditionNode))
             {
-                return null;
+                return (null, 0UL, 0);
             }
 
-            var lambda = Expression.Lambda<Func<TumLogEntry, bool>>(conditionExpr, entryParam);
-            return lambda.Compile();
+            var lambda = Expression.Lambda<Func<TumLogEntry, bool>>(conditionNode.Expr, entryParam);
+            return (lambda.Compile(), conditionNode.RequiredMask, conditionNode.Cost);
         }
 
         private static bool TryBuildConditionExpression(
             string condition,
-            Dictionary<string, Expression> selectors,
-            out Expression result)
+            Dictionary<string, CompiledExprNode> selectors,
+            out CompiledExprNode result)
         {
             string normalized = string.IsNullOrWhiteSpace(condition) ? "selection" : condition.Trim();
             var tokens = TokenizeCondition(normalized);
             if (tokens.Count == 0)
             {
-                result = Expression.Constant(false);
+                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                 return false;
             }
 
@@ -575,7 +669,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             bool ok = TryParseOr(tokens, ref index, selectors, out result);
             if (!ok || index != tokens.Count)
             {
-                result = Expression.Constant(false);
+                result = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                 return false;
             }
 
@@ -612,9 +706,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return tokens;
         }
 
-        private static bool TryParseOr(List<string> tokens, ref int index, Dictionary<string, Expression> selectors, out Expression expr)
+        private static bool TryParseOr(List<string> tokens, ref int index, Dictionary<string, CompiledExprNode> selectors, out CompiledExprNode node)
         {
-            if (!TryParseAnd(tokens, ref index, selectors, out expr))
+            if (!TryParseAnd(tokens, ref index, selectors, out node))
             {
                 return false;
             }
@@ -626,54 +720,78 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     return false;
                 }
-                expr = Expression.OrElse(expr, right);
+                node = new CompiledExprNode(
+                    Expression.OrElse(node.Expr, right.Expr),
+                    node.Cost + right.Cost,
+                    node.RequiredMask & right.RequiredMask);
             }
 
             return true;
         }
 
-        private static bool TryParseAnd(List<string> tokens, ref int index, Dictionary<string, Expression> selectors, out Expression expr)
+        private static bool TryParseAnd(List<string> tokens, ref int index, Dictionary<string, CompiledExprNode> selectors, out CompiledExprNode node)
         {
-            if (!TryParseNot(tokens, ref index, selectors, out expr))
+            if (!TryParseNot(tokens, ref index, selectors, out var first))
             {
+                node = first;
                 return false;
             }
 
+            if (index >= tokens.Count || !tokens[index].Equals("and", StringComparison.OrdinalIgnoreCase))
+            {
+                node = first;
+                return true;
+            }
+
+            var factors = new List<CompiledExprNode> { first };
             while (index < tokens.Count && tokens[index].Equals("and", StringComparison.OrdinalIgnoreCase))
             {
                 index++;
                 if (!TryParseNot(tokens, ref index, selectors, out var right))
                 {
+                    node = right;
                     return false;
                 }
-                expr = Expression.AndAlso(expr, right);
+                factors.Add(right);
             }
 
+            factors.Sort((a, b) => a.Cost.CompareTo(b.Cost));
+            Expression combined = factors[0].Expr;
+            int cost = factors[0].Cost;
+            ulong mask = factors[0].RequiredMask;
+            for (int i = 1; i < factors.Count; i++)
+            {
+                combined = Expression.AndAlso(combined, factors[i].Expr);
+                cost += factors[i].Cost;
+                mask |= factors[i].RequiredMask;
+            }
+
+            node = new CompiledExprNode(combined, cost, mask);
             return true;
         }
 
-        private static bool TryParseNot(List<string> tokens, ref int index, Dictionary<string, Expression> selectors, out Expression expr)
+        private static bool TryParseNot(List<string> tokens, ref int index, Dictionary<string, CompiledExprNode> selectors, out CompiledExprNode node)
         {
             if (index < tokens.Count && tokens[index].Equals("not", StringComparison.OrdinalIgnoreCase))
             {
                 index++;
                 if (!TryParseNot(tokens, ref index, selectors, out var inner))
                 {
-                    expr = Expression.Constant(false);
+                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                     return false;
                 }
-                expr = Expression.Not(inner);
+                node = new CompiledExprNode(Expression.Not(inner.Expr), inner.Cost, 0UL);
                 return true;
             }
 
-            return TryParsePrimary(tokens, ref index, selectors, out expr);
+            return TryParsePrimary(tokens, ref index, selectors, out node);
         }
 
-        private static bool TryParsePrimary(List<string> tokens, ref int index, Dictionary<string, Expression> selectors, out Expression expr)
+        private static bool TryParsePrimary(List<string> tokens, ref int index, Dictionary<string, CompiledExprNode> selectors, out CompiledExprNode node)
         {
             if (index >= tokens.Count)
             {
-                expr = Expression.Constant(false);
+                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                 return false;
             }
 
@@ -681,14 +799,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             if (token == "(")
             {
                 index++;
-                if (!TryParseOr(tokens, ref index, selectors, out expr))
+                if (!TryParseOr(tokens, ref index, selectors, out node))
                 {
                     return false;
                 }
 
                 if (index >= tokens.Count || tokens[index] != ")")
                 {
-                    expr = Expression.Constant(false);
+                    node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                     return false;
                 }
 
@@ -700,19 +818,91 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 token.Equals("and", StringComparison.OrdinalIgnoreCase) ||
                 token.Equals("or", StringComparison.OrdinalIgnoreCase))
             {
-                expr = Expression.Constant(false);
+                node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
                 return false;
             }
 
             index++;
-            if (selectors.TryGetValue(token, out var selExpr))
+            if (selectors.TryGetValue(token, out var selNode))
             {
-                expr = selExpr;
+                node = selNode;
                 return true;
             }
 
-            expr = Expression.Constant(false);
+            node = new CompiledExprNode(Expression.Constant(false), 0, 0UL);
             return false;
+        }
+
+        private static int GetPredicateCost(SigmaMatch matchKind, bool normalized) => matchKind switch
+        {
+            SigmaMatch.Exact => 1,
+            SigmaMatch.StartsWith or SigmaMatch.EndsWith => 2,
+            SigmaMatch.Cidr => 3,
+            SigmaMatch.Contains => normalized ? 5 : 4,
+            SigmaMatch.Regex => 5,
+            _ => 4
+        };
+
+        private static ulong GetFieldBitMask(string fieldName)
+        {
+            if (!SigmaFieldMap.TryResolve(fieldName, out string mapped))
+            {
+                return 0UL;
+            }
+
+            int bit = mapped switch
+            {
+                nameof(TumLogEntry.EventName) => 0,
+                nameof(TumLogEntry.PayloadSanitized) => 1,
+                nameof(TumLogEntry.ClientIp) => 2,
+                nameof(TumLogEntry.RequestPath) => 3,
+                nameof(TumLogEntry.HttpMethod) => 4,
+                nameof(TumLogEntry.StatusCode) => 5,
+                nameof(TumLogEntry.UserId) => 6,
+                nameof(TumLogEntry.Severity) => 7,
+                nameof(TumLogEntry.StandardAction) => 8,
+                nameof(TumLogEntry.ApplicationName) => 9,
+                nameof(TumLogEntry.Environment) => 10,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.ParentImage => 11,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.Image => 12,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationIp => 13,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationPort => 14,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.BytesReceived => 15,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.Hostname => 16,
+                SigmaFieldMap.AttributePrefix + TumLogAttributes.ProcessId => 17,
+                _ => -1
+            };
+
+            return bit >= 0 ? (1UL << bit) : 0UL;
+        }
+
+        private static ulong ComputePresentFieldsMask(TumLogEntry entry)
+        {
+            ulong mask = 0UL;
+            if (entry.EventName != null) mask |= 1UL << 0;
+            if (entry.PayloadSanitized != null) mask |= 1UL << 1;
+            if (entry.ClientIp != null) mask |= 1UL << 2;
+            if (entry.RequestPath != null) mask |= 1UL << 3;
+            if (entry.HttpMethod != null) mask |= 1UL << 4;
+            if (entry.StatusCode.HasValue) mask |= 1UL << 5;
+            if (entry.UserId != null) mask |= 1UL << 6;
+            if (entry.Severity != null) mask |= 1UL << 7;
+            if (entry.StandardAction != null) mask |= 1UL << 8;
+            if (entry.ApplicationName != null) mask |= 1UL << 9;
+            if (entry.Environment != null) mask |= 1UL << 10;
+
+            if (entry.Attributes is { Count: > 0 })
+            {
+                if (TumLogAttributes.Get(entry, TumLogAttributes.ParentImage) != null) mask |= 1UL << 11;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.Image) != null) mask |= 1UL << 12;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationIp) != null) mask |= 1UL << 13;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationPort) != null) mask |= 1UL << 14;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.BytesReceived) != null) mask |= 1UL << 15;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.Hostname) != null) mask |= 1UL << 16;
+                if (TumLogAttributes.Get(entry, TumLogAttributes.ProcessId) != null) mask |= 1UL << 17;
+            }
+
+            return mask;
         }
 
         private static Expression? ResolvePropertyExpression(ParameterExpression entryParam, string fieldName)
