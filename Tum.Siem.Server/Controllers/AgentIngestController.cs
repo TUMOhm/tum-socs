@@ -382,6 +382,8 @@ public sealed class AgentIngestController : ControllerBase
         AppendMetadataField(payloadBuilder, "fileHashBefore", submitted.FileHashBefore);
         AppendMetadataField(payloadBuilder, "fileHashAfter", submitted.FileHashAfter);
 
+        var nativeAttributes = BuildNativeLogSourceAttributes(eventName, submitted.SourcePath, isFimEvent);
+
         return new TumLogEntry
         {
             TimestampUtc = submitted.TimestampUtc ?? DateTimeOffset.UtcNow,
@@ -392,8 +394,65 @@ public sealed class AgentIngestController : ControllerBase
             ClientIp = clientIp,
             RequestPath = string.IsNullOrWhiteSpace(submitted.SourcePath) ? null : submitted.SourcePath.Trim(),
             StandardAction = isFimEvent ? "FILE.INTEGRITY" : "ENDPOINT.TELEMETRY",
-            PayloadSanitized = payloadBuilder.ToString()
+            PayloadSanitized = payloadBuilder.ToString(),
+            Attributes = nativeAttributes
         };
+    }
+
+    private static Dictionary<string, string>? BuildNativeLogSourceAttributes(
+        string eventName,
+        string? sourcePath,
+        bool isFimEvent)
+    {
+        var attrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (isFimEvent)
+        {
+            TumLogAttributes.SetLogSource(attrs, "tumlog", "fim", "file_modification");
+        }
+        else if (eventName.StartsWith("SysmonEvent_", StringComparison.OrdinalIgnoreCase))
+        {
+            string? cat = eventName switch
+            {
+                _ when eventName.StartsWith("SysmonEvent_1_", StringComparison.OrdinalIgnoreCase) => "process_creation",
+                _ when eventName.StartsWith("SysmonEvent_3_", StringComparison.OrdinalIgnoreCase) => "network_connection",
+                _ when eventName.StartsWith("SysmonEvent_10_", StringComparison.OrdinalIgnoreCase) => "process_access",
+                _ when eventName.StartsWith("SysmonEvent_11_", StringComparison.OrdinalIgnoreCase) => "file_event",
+                _ when eventName.StartsWith("SysmonEvent_12_", StringComparison.OrdinalIgnoreCase)
+                    || eventName.StartsWith("SysmonEvent_13_", StringComparison.OrdinalIgnoreCase)
+                    || eventName.StartsWith("SysmonEvent_14_", StringComparison.OrdinalIgnoreCase) => "registry_event",
+                _ => null
+            };
+            TumLogAttributes.SetLogSource(attrs, "windows", "sysmon", cat);
+        }
+        else if (eventName.StartsWith("WindowsEvent_", StringComparison.OrdinalIgnoreCase))
+        {
+            string[] parts = eventName.Split('_');
+            string service = parts.Length >= 2 ? parts[1] : "windows";
+            string? cat = parts.Length >= 3 && parts[2] == "4688" ? "process_creation" : null;
+            TumLogAttributes.SetLogSource(attrs, "windows", service, cat);
+        }
+        else if (eventName.StartsWith("Journald_", StringComparison.OrdinalIgnoreCase))
+        {
+            string unit = eventName.Length > 9 ? eventName[9..] : string.Empty;
+            string? cat = unit.Contains("ssh", StringComparison.OrdinalIgnoreCase) || unit.Contains("sudo", StringComparison.OrdinalIgnoreCase)
+                ? "authentication"
+                : null;
+            TumLogAttributes.SetLogSource(attrs, "linux", "systemd-journald", cat);
+        }
+        else if (!string.IsNullOrWhiteSpace(sourcePath))
+        {
+            if (sourcePath.StartsWith("winevt://", StringComparison.OrdinalIgnoreCase))
+            {
+                TumLogAttributes.SetLogSource(attrs, "windows", sourcePath[9..], null);
+            }
+            else if (sourcePath.StartsWith("journald://", StringComparison.OrdinalIgnoreCase))
+            {
+                TumLogAttributes.SetLogSource(attrs, "linux", "systemd-journald", null);
+            }
+        }
+
+        return TumLogAttributes.Normalize(attrs);
     }
 
     private static void AppendMetadataField(StringBuilder sb, string key, string? value)

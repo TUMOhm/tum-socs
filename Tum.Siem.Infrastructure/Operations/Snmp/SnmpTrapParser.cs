@@ -210,6 +210,7 @@ public static class SnmpTrapParser
         attributes["snmp_generic_trap"] = genericTrap.ToString(CultureInfo.InvariantCulture);
         attributes["snmp_specific_trap"] = specificTrap.ToString(CultureInfo.InvariantCulture);
         AppendVarBindAttributes(attributes, varBinds);
+        TumLogAttributes.SetLogSource(attributes, "tumlog", "snmp-trap", "network");
 
         bool isAuthFailure = genericTrap == 4;
         var entry = new TumLogEntry
@@ -520,6 +521,7 @@ public static class SnmpTrapParser
             securityLevel: securityLevel,
             peerPort: peerPort);
         AppendVarBindAttributes(attributes, varBinds);
+        TumLogAttributes.SetLogSource(attributes, "tumlog", "snmp-trap", "network");
 
         var entry = new TumLogEntry
         {

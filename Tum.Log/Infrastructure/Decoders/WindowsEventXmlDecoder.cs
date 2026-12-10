@@ -476,6 +476,17 @@ namespace Tum.Log.Infrastructure.Decoders
                 Success = true,
                 DecoderName = Name,
                 Format = "Windows-EventXml",
+                LogSourceProduct = "windows",
+                LogSourceService = string.IsNullOrWhiteSpace(channel) ? "security" : channel.Trim().ToLowerInvariant(),
+                LogSourceCategory = eventId switch
+                {
+                    1 or 4688 => "process_creation",
+                    3 => "network_connection",
+                    10 => "process_access",
+                    11 => "file_event",
+                    12 or 13 or 14 => "registry_event",
+                    _ => null
+                },
                 EventName = eventName,
                 StandardAction = standardAction,
                 Category = category,
