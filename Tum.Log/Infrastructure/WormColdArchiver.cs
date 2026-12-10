@@ -47,6 +47,28 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             _flushDirectory = flushDirectory ?? DirectoryDurability.Flush;
         }
 
+        /// <summary>
+        /// Creates the archive root (for example a new tenant's <c>tenants/acme</c>) and commits every directory it
+        /// had to create to its parent, top-down: a new name is durable only once its parent is flushed.
+        /// </summary>
+        private void CreateRootDirectoryDurably()
+        {
+            var missing = new Stack<string>();
+            for (string? dir = _rootDirectory; !string.IsNullOrEmpty(dir) && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
+            {
+                missing.Push(dir);
+            }
+
+            Directory.CreateDirectory(_rootDirectory);
+            while (missing.TryPop(out string? created))
+            {
+                if (Path.GetDirectoryName(created) is { Length: > 0 } parent)
+                {
+                    _flushDirectory(parent);
+                }
+            }
+        }
+
         public string TargetKind => "directory";
         public string TargetLocation => _rootDirectory;
 
@@ -206,7 +228,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 throw new ArgumentException($"Invalid archive identifier '{archiveId}'.", nameof(archiveId));
             }
 
-            Directory.CreateDirectory(_rootDirectory);
+            CreateRootDirectoryDurably();
             string bundleDir = ResolveContainedPath(_rootDirectory, archiveId);
             if (Directory.Exists(bundleDir))
             {
@@ -386,6 +408,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                             // Readable now is not enough to delete the live copy: the entries must survive a crash.
                             _flushDirectory(bundleDir);
                             _flushDirectory(_rootDirectory);
+                            if (Path.GetDirectoryName(_rootDirectory) is { Length: > 0 } rootParent)
+                            {
+                                _flushDirectory(rootParent); // the root's own name, e.g. a tenant root
+                            }
+
                             return true;
                         }
                         catch (IOException)

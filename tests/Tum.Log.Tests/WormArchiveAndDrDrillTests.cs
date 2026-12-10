@@ -1787,6 +1787,59 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task First_Archive_Of_A_New_Tenant_Root_Commits_Each_Created_Directory_To_Its_Parent()
+    {
+        string ledgerDir = SubDir("tenantroot_ledger");
+        string baseDir = SubDir("tenantroot_archive");
+        string tenantsDir = Path.Combine(baseDir, "tenants");
+        string tenantRoot = Path.Combine(tenantsDir, "acme");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 3);
+        var flushed = new List<string>();
+        var target = new DirectoryWormArchiveTarget(tenantRoot, dir => flushed.Add(Path.GetFullPath(dir)));
+
+        var run = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: today);
+
+        Assert.True(run.Succeeded, run.Message);
+        int baseFlush = flushed.IndexOf(Path.GetFullPath(baseDir));
+        int tenantsFlush = flushed.IndexOf(Path.GetFullPath(tenantsDir));
+        Assert.True(baseFlush >= 0 && tenantsFlush > baseFlush, string.Join(" | ", flushed));
+
+        // The purge guard re-commits the root's own name before trusting the bundle.
+        flushed.Clear();
+        var segment = run.Manifest!.Segments[0];
+        Assert.True(await target.IsSegmentArchivedAsync(segment.FileName, segment.SizeBytes, segment.Sha256));
+        Assert.Contains(Path.GetFullPath(tenantsDir), flushed);
+    }
+
+    [Fact]
+    public async Task Purge_Commits_Each_Anchor_Before_Deleting_Its_Segment_And_Stops_When_That_Is_Unconfirmed()
+    {
+        string ledgerDir = SubDir("anchorflush_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-120), today], entriesPerDay: 2);
+        var segmentPresentAtFlush = new List<(bool First, bool Second)>();
+        var purger = new WormRetentionPurger(flushDirectory: _ =>
+            segmentPresentAtFlush.Add((File.Exists(files[0]), File.Exists(files[1]))));
+
+        var result = await purger.PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today);
+
+        Assert.True(result.Succeeded, result.Message);
+        // anchor 1 (segment 1 present), deletion 1, anchor 2 (segment 2 present), deletion 2.
+        Assert.Equal([(true, true), (false, true), (false, true), (false, false)], segmentPresentAtFlush);
+
+        string failingDir = SubDir("anchorflush_fail_ledger");
+        var failingFiles = await SeedMultiDayLedgerAsync(failingDir, [today.AddDays(-120), today], entriesPerDay: 2);
+        var failing = new WormRetentionPurger(flushDirectory: _ => throw new IOException("flush failed"));
+
+        var stopped = await failing.PurgeExpiredSegmentsAsync(failingDir, 90, utcToday: today);
+
+        Assert.False(stopped.Succeeded);
+        Assert.Empty(stopped.PurgedSegments);
+        Assert.True(File.Exists(failingFiles[0]));
+    }
+
     [Theory]
     [InlineData("negative-count")]
     [InlineData("total-mismatch")]

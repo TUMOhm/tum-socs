@@ -137,10 +137,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     public sealed class WormRetentionPurger
     {
         private readonly byte[]? _hmacKey;
+        private readonly Action<string> _flushDirectory;
 
-        public WormRetentionPurger(byte[]? hmacKey = null)
+        /// <param name="hmacKey">Ledger HMAC key, if the ledger is keyed.</param>
+        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush"/>.</param>
+        public WormRetentionPurger(byte[]? hmacKey = null, Action<string>? flushDirectory = null)
         {
             _hmacKey = hmacKey != null ? (byte[])hmacKey.Clone() : null;
+            _flushDirectory = flushDirectory ?? DirectoryDurability.Flush;
         }
 
         public async Task<WormRetentionPurgeResult> PurgeExpiredSegmentsAsync(
@@ -331,6 +335,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         // Persist trusted boundary BEFORE unlinking the segment file.
                         await WormRetentionAnchorStore.WriteAnchorAtomicallyAsync(fullDir, anchor, cancellationToken).ConfigureAwait(false);
 
+                        // The renamed anchor is durable only once the ledger directory is flushed; an unconfirmed
+                        // flush throws and stops the purge before this segment is deleted.
+                        _flushDirectory(fullDir);
                         File.Delete(filePath);
                         result.PurgedSegments.Add(fileName);
                         onSegmentPurged?.Invoke(fileName);
@@ -353,6 +360,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                             result.Errors.Add($"Purged segment '{fileName}' but failed to remove checkpoint sidecar: {cpEx.Message}");
                             break;
                         }
+
+                        // Commit the deletions before the next anchor moves the boundary further.
+                        _flushDirectory(fullDir);
                     }
                     else
                     {
