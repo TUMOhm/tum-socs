@@ -20,6 +20,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private readonly CompiledDecoderPack[] _packs;
         private readonly Node[] _nodes;
         private readonly int[] _rootAscii;
+        private readonly int _outputNodeCount;
 
         private readonly struct OutputEntry
         {
@@ -37,6 +38,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         {
             public readonly Dictionary<char, int> Transitions = new();
             public int Fail;
+            public int DictLink = -1;
+            public int OutputSlot = -1;
             public OutputEntry[] Outputs = Array.Empty<OutputEntry>();
             public List<OutputEntry>? BuildOutputs;
         }
@@ -89,11 +92,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 }
             }
 
-            // 2. Build failure links and propagate suffix outputs via BFS.
+            // 2. Build failure links and dictionary suffix links via BFS without duplicating inherited output lists.
             var queue = new Queue<int>();
             foreach (var (ch, nextState) in nodes[0].Transitions)
             {
                 nodes[nextState].Fail = 0;
+                nodes[nextState].DictLink = -1;
                 if (ch < 128)
                 {
                     _rootAscii[ch] = nextState;
@@ -116,24 +120,24 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                     int resolvedFail = nodes[failState].Transitions.TryGetValue(ch, out int fNext) ? fNext : 0;
                     nodes[target].Fail = resolvedFail;
-
-                    if (nodes[resolvedFail].BuildOutputs is { Count: > 0 } inherited)
-                    {
-                        nodes[target].BuildOutputs ??= new List<OutputEntry>(inherited.Count);
-                        nodes[target].BuildOutputs!.AddRange(inherited);
-                    }
+                    nodes[target].DictLink = nodes[resolvedFail].BuildOutputs is { Count: > 0 }
+                        ? resolvedFail
+                        : nodes[resolvedFail].DictLink;
                 }
             }
 
+            int outputSlot = 0;
             for (int i = 0; i < nodes.Count; i++)
             {
                 if (nodes[i].BuildOutputs is { Count: > 0 } list)
                 {
                     nodes[i].Outputs = list.ToArray();
+                    nodes[i].OutputSlot = outputSlot++;
                     nodes[i].BuildOutputs = null;
                 }
             }
 
+            _outputNodeCount = outputSlot;
             _nodes = nodes.ToArray();
         }
 
@@ -163,6 +167,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             int packCount = _packs.Length;
             Span<uint> masks = packCount <= 64 ? stackalloc uint[packCount] : new uint[packCount];
             Span<int> hitIndices = packCount <= 64 ? stackalloc int[packCount] : new int[packCount];
+            int visitedWords = (_outputNodeCount + 63) >> 6;
+            Span<ulong> visitedOutputs = visitedWords <= 64 ? stackalloc ulong[visitedWords] : new ulong[visitedWords];
             int hitCount = 0;
 
             int state = 0;
@@ -205,15 +211,32 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
                 }
 
-                OutputEntry[] outputs = _nodes[state].Outputs;
-                for (int o = 0; o < outputs.Length; o++)
+                int outState = _nodes[state].OutputSlot >= 0 ? state : _nodes[state].DictLink;
+                while (outState >= 0)
                 {
-                    int pIdx = outputs[o].PackIndex;
-                    if (masks[pIdx] == 0)
+                    Node outNode = _nodes[outState];
+                    int slot = outNode.OutputSlot;
+                    ulong bit = 1UL << (slot & 63);
+                    int word = slot >> 6;
+                    if ((visitedOutputs[word] & bit) != 0)
                     {
-                        hitIndices[hitCount++] = pIdx;
+                        // This state and its entire dictionary-suffix chain were already processed in this scan.
+                        break;
                     }
-                    masks[pIdx] |= outputs[o].LiteralBit;
+
+                    visitedOutputs[word] |= bit;
+                    OutputEntry[] outputs = outNode.Outputs;
+                    for (int o = 0; o < outputs.Length; o++)
+                    {
+                        int pIdx = outputs[o].PackIndex;
+                        if (masks[pIdx] == 0)
+                        {
+                            hitIndices[hitCount++] = pIdx;
+                        }
+                        masks[pIdx] |= outputs[o].LiteralBit;
+                    }
+
+                    outState = outNode.DictLink;
                 }
             }
 

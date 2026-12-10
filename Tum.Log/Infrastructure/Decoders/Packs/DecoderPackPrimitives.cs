@@ -406,6 +406,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return true;
             }
 
+            if (_trimFields && _delimiter != ' ')
+            {
+                int peek = pos;
+                while (peek < len && span[peek] == ' ')
+                {
+                    peek++;
+                }
+                if (peek < len && span[peek] == _quote)
+                {
+                    pos = peek;
+                }
+            }
+
             if (span[pos] == _quote)
             {
                 pos++; // opening quote
@@ -487,11 +500,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
     /// </summary>
     internal sealed class JsonPackPrimitive : IDecoderPackPrimitive
     {
-        private readonly string[] _priorityPaths;
+        private readonly string[][] _priorityPathGroups;
 
-        public JsonPackPrimitive(string[] priorityPaths)
+        public JsonPackPrimitive(string[][] priorityPathGroups)
         {
-            _priorityPaths = priorityPaths;
+            _priorityPathGroups = priorityPathGroups;
         }
 
         public DecoderPackPrimitive Kind => DecoderPackPrimitive.Json;
@@ -504,7 +517,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 fields,
                 DecoderPackLimits.MaxExtractedFields,
                 DecoderPackLimits.MaxJsonFlattenDepth,
-                _priorityPaths))
+                _priorityPathGroups))
             {
                 return false;
             }

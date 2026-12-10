@@ -152,7 +152,7 @@ namespace Tum.Log.Infrastructure.Decoders
             }
 
             // 2. Standard ordered evaluation across built-in decoders and Aho-Corasick candidate packs
-            var decodedResult = TryDecodeOrdered(trimmed, skipSyslog: syslogAttempted, packSnapshot);
+            var decodedResult = TryDecodeOrdered(rawLog, trimmed, skipSyslog: syslogAttempted, packSnapshot);
             if (decodedResult is not null)
             {
                 return decodedResult;
@@ -181,7 +181,7 @@ namespace Tum.Log.Infrastructure.Decoders
             return decoded.ToTumLogEntry(sourceHint);
         }
 
-        private DecodedLogResult? TryDecodeOrdered(string trimmed, bool skipSyslog, DecoderPackSnapshot? packSnapshot)
+        private DecodedLogResult? TryDecodeOrdered(string rawLog, string trimmed, bool skipSyslog, DecoderPackSnapshot? packSnapshot)
         {
             IReadOnlyList<CompiledDecoderPack> candidates = packSnapshot is { Router.PackCount: > 0 }
                 ? packSnapshot.Router.MatchCandidates(trimmed)
@@ -233,7 +233,7 @@ namespace Tum.Log.Infrastructure.Decoders
                 else
                 {
                     var pack = candidates[packIdx++];
-                    if (pack.TryDecode(trimmed, out var decoded) && decoded is not null)
+                    if (pack.TryDecode(rawLog, out var decoded) && decoded is not null)
                     {
                         return decoded;
                     }

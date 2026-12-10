@@ -90,7 +90,7 @@ public sealed class DecoderPackService : IDecoderPackService
             };
         }
 
-        if (!compiled.TryDecode(trimmedSample, out var decoded) || decoded is null)
+        if (!compiled.TryDecode(sampleLine, out var decoded) || decoded is null)
         {
             return new ValidateDecoderPackResult
             {

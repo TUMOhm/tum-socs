@@ -56,7 +56,7 @@ public sealed class DecoderPackWatcherHostedService : IHostedService, IDisposabl
             _watcher = new FileSystemWatcher(resolvedDir)
             {
                 IncludeSubdirectories = true,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.CreationTime
             };
 
             _watcher.Changed += OnFileEvent;
@@ -84,7 +84,7 @@ public sealed class DecoderPackWatcherHostedService : IHostedService, IDisposabl
 
     private void OnFileEvent(object sender, FileSystemEventArgs e)
     {
-        if (IsPackExtension(e.FullPath))
+        if (ShouldTriggerReload(e.ChangeType, e.FullPath))
         {
             ScheduleReload();
         }
@@ -92,10 +92,43 @@ public sealed class DecoderPackWatcherHostedService : IHostedService, IDisposabl
 
     private void OnRenamedEvent(object sender, RenamedEventArgs e)
     {
-        if (IsPackExtension(e.FullPath) || IsPackExtension(e.OldFullPath))
+        if (ShouldTriggerReload(e.ChangeType, e.FullPath, e.OldFullPath))
         {
             ScheduleReload();
         }
+    }
+
+    internal static bool ShouldTriggerReload(WatcherChangeTypes changeType, string? fullPath, string? oldFullPath = null)
+    {
+        if (IsPackExtension(fullPath) || IsPackExtension(oldFullPath))
+        {
+            return true;
+        }
+
+        // Structural directory changes (moves, renames, removals) do not emit per-file events on Linux.
+        // Schedule reconciliation when a directory is created/renamed or when a removed path no longer exists.
+        if (changeType == WatcherChangeTypes.Deleted)
+        {
+            return !string.IsNullOrWhiteSpace(fullPath);
+        }
+
+        if (changeType == WatcherChangeTypes.Created)
+        {
+            return !string.IsNullOrWhiteSpace(fullPath) && Directory.Exists(fullPath);
+        }
+
+        if (changeType == WatcherChangeTypes.Renamed)
+        {
+            if (string.IsNullOrWhiteSpace(fullPath))
+            {
+                return !string.IsNullOrWhiteSpace(oldFullPath);
+            }
+
+            // Confirmed non-pack file renamed to another non-pack file stays filtered; directories or vanished paths reload.
+            return Directory.Exists(fullPath) || !File.Exists(fullPath);
+        }
+
+        return false;
     }
 
     private void OnWatcherError(object sender, ErrorEventArgs e)

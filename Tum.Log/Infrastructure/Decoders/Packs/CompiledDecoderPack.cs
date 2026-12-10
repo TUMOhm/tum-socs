@@ -227,8 +227,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
+            string extractInput = _primitive.Kind == DecoderPackPrimitive.Delimited
+                ? rawLog.Trim('\r', '\n')
+                : trimmed;
+
             var rawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (!_primitive.TryExtract(trimmed, rawFields, out DecodedLogResult? baseResult))
+            if (!_primitive.TryExtract(extractInput, rawFields, out DecodedLogResult? baseResult))
             {
                 return false;
             }
@@ -301,6 +305,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     if (outputFields.Count >= DecoderPackLimits.MaxExtractedFields)
                     {
                         break;
+                    }
+
+                    if (k.AsSpan().Trim().StartsWith("logsource.", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
                     }
 
                     if (!string.IsNullOrWhiteSpace(v) && !outputFields.ContainsKey(k))
@@ -556,7 +565,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             var normalizedMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
-            var priorityJsonPaths = new List<string>();
+            var priorityJsonPathGroups = new List<string[]>();
             foreach (var (targetKey, sources) in def.Mappings.Normalized)
             {
                 var cleanSources = new List<string>();
@@ -566,13 +575,14 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     if (!string.IsNullOrEmpty(st))
                     {
                         cleanSources.Add(st);
-                        priorityJsonPaths.Add(st);
                     }
                 }
 
                 if (cleanSources.Count > 0)
                 {
-                    normalizedMap[targetKey.ToLowerInvariant()] = cleanSources.ToArray();
+                    string[] group = cleanSources.ToArray();
+                    normalizedMap[targetKey.ToLowerInvariant()] = group;
+                    priorityJsonPathGroups.Add(group);
                 }
             }
 
@@ -607,18 +617,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     if (!string.IsNullOrEmpty(st))
                     {
                         cleanSources.Add(st);
-                        priorityJsonPaths.Add(st);
                     }
                 }
 
                 if (cleanSources.Count > 0)
                 {
-                    attributeMap[trimmedAttr] = cleanSources.ToArray();
+                    string[] group = cleanSources.ToArray();
+                    attributeMap[trimmedAttr] = group;
+                    priorityJsonPathGroups.Add(group);
                 }
             }
 
             // 5. Primitive compilation & validation
-            IDecoderPackPrimitive? primitive = CompilePrimitive(def.Parse, priorityJsonPaths.ToArray(), source, packId, errors);
+            IDecoderPackPrimitive? primitive = CompilePrimitive(def.Parse, priorityJsonPathGroups.ToArray(), source, packId, errors);
 
             if (errors.Count > 0 || logSource is null || primitive is null || packId is null)
             {
@@ -720,7 +731,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
         private static IDecoderPackPrimitive? CompilePrimitive(
             DecoderPackParseDefinition parse,
-            string[] priorityJsonPaths,
+            string[][] priorityJsonPathGroups,
             string source,
             string? packId,
             List<DecoderPackValidationError> errors)
@@ -860,7 +871,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 }
 
                 case "json":
-                    return new JsonPackPrimitive(priorityJsonPaths);
+                    return new JsonPackPrimitive(priorityJsonPathGroups);
 
                 case "regex":
                 {

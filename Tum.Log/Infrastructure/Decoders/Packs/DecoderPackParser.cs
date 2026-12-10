@@ -69,7 +69,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
-            if (content.IndexOf('\0') >= 0)
+            if (content.Contains('\0'))
             {
                 errors.Add(new DecoderPackValidationError(source, null, "INVALID_ENCODING", "Decoder pack content contains NUL characters."));
                 return false;
@@ -183,7 +183,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 definition = def;
                 return true;
             }
-            catch (JsonException ex)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
                 errors.Add(new DecoderPackValidationError(source, null, "INVALID_JSON", $"Invalid JSON syntax: {ex.Message}"));
                 return false;

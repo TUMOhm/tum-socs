@@ -118,7 +118,7 @@ namespace Tum.Log.Infrastructure.Decoders
             Dictionary<string, string> target,
             int maxKeys,
             int maxDepth,
-            IReadOnlyList<string>? priorityPaths = null)
+            IReadOnlyList<string[]>? priorityPathGroups = null)
         {
             if (string.IsNullOrEmpty(trimmedJson) || trimmedJson.Length < 2 || trimmedJson[0] != '{' || trimmedJson[^1] != '}')
             {
@@ -133,15 +133,26 @@ namespace Tum.Log.Infrastructure.Decoders
                     return false;
                 }
 
-                // Extract explicitly mapped dotted paths first so wide JSON payloads cannot evict them.
-                if (priorityPaths is { Count: > 0 })
+                // Extract at most one usable source path per mapped destination so fallback aliases
+                // cannot exhaust the field budget before other destinations or unmapped flattening.
+                if (priorityPathGroups is { Count: > 0 })
                 {
-                    for (int i = 0; i < priorityPaths.Count && target.Count < maxKeys; i++)
+                    for (int g = 0; g < priorityPathGroups.Count && target.Count < maxKeys; g++)
                     {
-                        string path = priorityPaths[i];
-                        if (TryResolveDottedPath(doc.RootElement, path, out string? resolved) && !string.IsNullOrWhiteSpace(resolved))
+                        string[] group = priorityPathGroups[g];
+                        for (int i = 0; i < group.Length; i++)
                         {
-                            target[path] = resolved;
+                            string path = group[i];
+                            if (target.ContainsKey(path))
+                            {
+                                break;
+                            }
+
+                            if (TryResolveDottedPath(doc.RootElement, path, out string? resolved) && !string.IsNullOrWhiteSpace(resolved))
+                            {
+                                target[path] = resolved;
+                                break;
+                            }
                         }
                     }
                 }
@@ -149,8 +160,9 @@ namespace Tum.Log.Infrastructure.Decoders
                 FlattenObject(doc.RootElement, prefix: string.Empty, depth: 0, maxKeys, maxDepth, target);
                 return target.Count > 0;
             }
-            catch (JsonException)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
+                target.Clear();
                 return false;
             }
         }

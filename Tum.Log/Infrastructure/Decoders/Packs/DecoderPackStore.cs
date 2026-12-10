@@ -233,7 +233,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
-            if (configuredDirectory.IndexOf('\0') >= 0)
+            if (configuredDirectory.Contains('\0'))
             {
                 error = new DecoderPackValidationError("<directory>", null, "PATH_TRAVERSAL", "Configured decoder packs directory contains invalid NUL characters.");
                 return false;

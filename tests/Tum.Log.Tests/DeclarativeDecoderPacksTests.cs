@@ -18,11 +18,15 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Tum.Log.Core.Models.Decoders;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Log.Infrastructure.Decoders.Packs;
 using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Ingestion;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Server.Controllers;
 using Tum.Siem.Server.Extensions;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -884,5 +888,367 @@ public sealed class DeclarativeDecoderPacksTests
                 try { Directory.Delete(testDir, true); } catch { }
             }
         }
+    }
+
+    // =========================================================================
+    // 8. CodeRabbit Review Finding Regression Tests
+    // =========================================================================
+
+    [Fact]
+    public void ReviewFix_JsonFallbackAliases_DoNotExhaustFieldBudget()
+    {
+        var aliasList = string.Join(", ", Enumerable.Range(0, 64).Select(i => $"\"m{i}\""));
+        string packJson = $$"""
+            {
+              "id": "json-fallback-budget",
+              "version": "1.0.0",
+              "vendor": "BudgetVendor",
+              "logsource": { "product": "budget", "service": "api" },
+              "match": { "literals": ["\"m0\""] },
+              "parse": { "primitive": "json" },
+              "mappings": {
+                "keep_unmapped": true,
+                "message": [{{aliasList}}],
+                "client_ip": "client.ip"
+              }
+            }
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(packJson, "budget.json", out var pack, out var errors), string.Join("; ", errors));
+        Assert.NotNull(pack);
+
+        var payloadParts = Enumerable.Range(0, 64).Select(i => $"\"m{i}\":\"val{i}\"").ToList();
+        payloadParts.Add("\"client\":{\"ip\":\"198.51.100.42\"}");
+        payloadParts.Add("\"extra\":\"kept\"");
+        string logLine = "{" + string.Join(",", payloadParts) + "}";
+
+        Assert.True(pack!.TryDecode(logLine, out var decoded));
+        Assert.NotNull(decoded);
+        Assert.Equal("val0", decoded!.Message);
+        Assert.Equal("198.51.100.42", decoded.ClientIp);
+    }
+
+    [Fact]
+    public void ReviewFix_JsonUnpairedSurrogate_ReturnsDecodeMissAndPipelineFallsThrough()
+    {
+        const string packJson = """
+            {
+              "id": "json-surrogate-test",
+              "version": "1.0.0",
+              "vendor": "UnicodeVendor",
+              "logsource": { "product": "uni", "service": "app" },
+              "match": { "literals": ["\"tag\":\"surv\""] },
+              "parse": { "primitive": "json" },
+              "mappings": {
+                "message": "msg"
+              }
+            }
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(packJson, "uni.json", out var pack, out var errors), string.Join("; ", errors));
+        var store = new DecoderPackStore();
+        store.SwapPacks([pack!]);
+        var pipeline = LogDecoderPipeline.CreateDefault(store);
+        var genericJson = new GenericJsonDecoder();
+
+        string badMapped = "{\"tag\":\"surv\",\"msg\":\"\\uD800\"}";
+        string badUnmapped = "{\"tag\":\"surv\",\"msg\":\"ok\",\"other\":\"\\uDC00\"}";
+        string badKey = "{\"tag\":\"surv\",\"\\uD800\":\"x\"}";
+        string validSurrogatePair = "{\"tag\":\"surv\",\"msg\":\"hi \\uD83D\\uDE00\"}";
+
+        Assert.False(pack!.TryDecode(badMapped, out _));
+        Assert.False(pack.TryDecode(badUnmapped, out _));
+        Assert.False(pack.TryDecode(badKey, out _));
+
+        Assert.False(genericJson.TryDecode(badMapped, out _));
+        Assert.False(genericJson.TryDecode(badUnmapped, out _));
+        Assert.False(genericJson.TryDecode(badKey, out _));
+
+        var fallback = pipeline.Decode(badMapped);
+        Assert.False(fallback.Success);
+        Assert.Equal("RawFallback", fallback.DecoderName);
+
+        // Valid surrogate pair must still decode cleanly
+        Assert.True(pack.TryDecode(validSurrogatePair, out var good));
+        Assert.NotNull(good);
+        Assert.Equal("hi \U0001F600", good!.Message);
+    }
+
+    [Fact]
+    public void ReviewFix_AhoCorasickRouter_RepeatedStateHits_ProcessesEachStateAtMostOnce()
+    {
+        // Build 256 packs each with 16 overlapping literals ("a", "aa", ..., "a"*16)
+        var packs = new List<CompiledDecoderPack>(DecoderPackLimits.MaxPacksPerDirectory);
+        string literalsYaml = string.Join("\n", Enumerable.Range(1, DecoderPackLimits.MaxLiteralsPerPack).Select(len => $"    - \"{new string('a', len)}\""));
+        for (int i = 0; i < DecoderPackLimits.MaxPacksPerDirectory; i++)
+        {
+            string yaml = $$"""
+                id: overlap-{{i:D3}}
+                version: "1.0.0"
+                vendor: PerfVendor
+                priority: {{50 + (i % 10)}}
+                logsource:
+                  product: perf
+                  service: svc
+                match:
+                  literals:
+                {{literalsYaml}}
+                  condition: all
+                parse:
+                  primitive: kv
+                """;
+            Assert.True(CompiledDecoderPack.TryCompile(yaml, $"p{i}.yml", out var p, out var errs), string.Join("; ", errs));
+            packs.Add(p!);
+        }
+
+        var router = new AhoCorasickRouter(packs);
+        string repeatedLine = new string('a', LogDecoderPipeline.MaxRawLogLength);
+
+        // Warm-up once
+        var first = router.MatchCandidates(repeatedLine);
+        Assert.Equal(DecoderPackLimits.MaxPacksPerDirectory, first.Count);
+        for (int i = 1; i < first.Count; i++)
+        {
+            int cmp = first[i - 1].Priority.CompareTo(first[i].Priority);
+            if (cmp == 0) cmp = string.Compare(first[i - 1].Id, first[i].Id, StringComparison.Ordinal);
+            Assert.True(cmp < 0, "Candidate order must strictly preserve (Priority, Id).");
+        }
+
+        // 5 full 32KB scans must stay well under 250ms (without dedup, 5 * 134M output visits takes >1s)
+        var sw = Stopwatch.StartNew();
+        for (int run = 0; run < 5; run++)
+        {
+            var hits = router.MatchCandidates(repeatedLine);
+            Assert.Equal(DecoderPackLimits.MaxPacksPerDirectory, hits.Count);
+        }
+        sw.Stop();
+        Assert.True(sw.ElapsedMilliseconds < 250, $"Repeated state outputs took {sw.ElapsedMilliseconds}ms for 5x32KB scans.");
+    }
+
+    [Fact]
+    public void ReviewFix_DelimitedTsv_PreservesLeadingAndTrailingEmptyColumns()
+    {
+        const string tsvPackYaml = """
+            id: strict-tsv-pack
+            version: "1.0.0"
+            vendor: TsvVendor
+            priority: 30
+            logsource:
+              product: tsvvendor
+              service: exporter
+            match:
+              literals:
+                - "TSVREC"
+            parse:
+              primitive: delimited
+              delimiter: "\t"
+              strict_columns: true
+              headers:
+                - col1
+                - col2
+                - col3
+            mappings:
+              keep_unmapped: true
+              client_ip: col2
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(tsvPackYaml, "tsv.yml", out var pack, out var errors), string.Join("; ", errors));
+        var store = new DecoderPackStore();
+        store.SwapPacks([pack!]);
+        var pipeline = LogDecoderPipeline.CreateDefault(store);
+        var service = new DecoderPackService(store);
+
+        // 1. Trailing empty column: 2 populated + 1 empty final column -> valid 3-column TSV
+        string trailingEmpty = "TSVREC\t198.51.100.7\t";
+        Assert.True(pack!.TryDecode(trailingEmpty, out var d1));
+        Assert.Equal("198.51.100.7", d1!.ClientIp);
+
+        var p1 = pipeline.Decode(trailingEmpty);
+        Assert.True(p1.Success);
+        Assert.Equal("Pack:strict-tsv-pack", p1.DecoderName);
+        Assert.Equal("198.51.100.7", p1.ClientIp);
+
+        var v1 = service.ValidateAndTest(tsvPackYaml, trailingEmpty);
+        Assert.True(v1.Valid && v1.SampleMatched && v1.SampleDecoded, v1.FailureReason ?? string.Empty);
+        Assert.Equal("198.51.100.7", v1.ClientIp);
+
+        // 2. Leading empty column: empty col1 + populated col2 + col3 -> valid 3-column TSV
+        string leadingEmpty = "\t198.51.100.8\tTSVREC";
+        Assert.True(pack.TryDecode(leadingEmpty, out var d2));
+        Assert.Equal("198.51.100.8", d2!.ClientIp);
+
+        var p2 = pipeline.Decode(leadingEmpty);
+        Assert.True(p2.Success);
+        Assert.Equal("198.51.100.8", p2.ClientIp);
+
+        var v2 = service.ValidateAndTest(tsvPackYaml, leadingEmpty);
+        Assert.True(v2.Valid && v2.SampleMatched && v2.SampleDecoded, v2.FailureReason ?? string.Empty);
+
+        // 3. Trailing CRLF after trailing empty column still works
+        string trailingCrlf = "TSVREC\t198.51.100.9\t\r\n";
+        Assert.True(pack.TryDecode(trailingCrlf, out var d3));
+        Assert.Equal("198.51.100.9", d3!.ClientIp);
+
+        // 4. Strictly 2 columns (missing second tab) must still fail closed
+        Assert.False(pack.TryDecode("TSVREC\t198.51.100.7", out _));
+    }
+
+    [Fact]
+    public void ReviewFix_KeepUnmapped_CannotOverrideValidatedLogSourceTags()
+    {
+        const string jsonPack = """
+            {
+              "id": "logsource-protected-json",
+              "version": "1.0.0",
+              "vendor": "SecVendor",
+              "logsource": {
+                "product": "trusted_prod",
+                "service": "trusted_svc",
+                "category": "trusted_cat"
+              },
+              "match": { "literals": ["\"tag\":\"sec\""] },
+              "parse": { "primitive": "json" },
+              "mappings": {
+                "keep_unmapped": true,
+                "client_ip": "ip"
+              }
+            }
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(jsonPack, "ls.json", out var pack, out var errors), string.Join("; ", errors));
+        string malicious = """{"tag":"sec","ip":"10.0.0.5","logsource.product":"evil","logsource.service":"spoof","logsource.category":"bypass"," logsource.product ":"evil2","benign":"ok"}""";
+
+        Assert.True(pack!.TryDecode(malicious, out var decoded));
+        Assert.NotNull(decoded);
+        Assert.Equal("ok", decoded!.ExtractedFields["benign"]);
+        Assert.DoesNotContain(decoded.ExtractedFields.Keys, k => k.Trim().StartsWith("logsource.", StringComparison.OrdinalIgnoreCase));
+
+        var entry = decoded.ToTumLogEntry();
+        Assert.Equal("trusted_prod", TumLogAttributes.Get(entry, TumLogAttributes.LogSourceProduct));
+        Assert.Equal("trusted_svc", TumLogAttributes.Get(entry, TumLogAttributes.LogSourceService));
+        Assert.Equal("trusted_cat", TumLogAttributes.Get(entry, TumLogAttributes.LogSourceCategory));
+        Assert.Equal("ok", TumLogAttributes.Get(entry, "benign"));
+    }
+
+    [Fact]
+    public void ReviewFix_JsonPackUnpairedSurrogate_ReturnsInvalidJsonAndDoesNotAbortReload()
+    {
+        string badJsonPack = """
+            {
+              "id": "bad-unicode-pack",
+              "version": "1.0.0",
+              "vendor": "UniVendor",
+              "description": "\uD800",
+              "logsource": { "product": "uni", "service": "svc" },
+              "match": { "literals": ["HELLO"] },
+              "parse": { "primitive": "kv" }
+            }
+            """;
+
+        Assert.False(CompiledDecoderPack.TryCompile(badJsonPack, "bad-uni.json", out var badPack, out var badErrors));
+        Assert.Null(badPack);
+        Assert.Contains(badErrors, e => e.Code == "INVALID_JSON");
+
+        // Valid surrogate pair must still be accepted
+        string goodJsonPack = """
+            {
+              "id": "good-unicode-pack",
+              "version": "1.0.0",
+              "vendor": "UniVendor",
+              "description": "Emoji \uD83D\uDE00 pack",
+              "logsource": { "product": "uni", "service": "svc" },
+              "match": { "literals": ["HELLO"] },
+              "parse": { "primitive": "kv" }
+            }
+            """;
+        Assert.True(CompiledDecoderPack.TryCompile(goodJsonPack, "good-uni.json", out var goodPack, out var goodErrors), string.Join("; ", goodErrors));
+        Assert.Equal("Emoji \U0001F600 pack", goodPack!.Description);
+
+        // Reload must NOT abort on bad-uni.json and must still load valid packs
+        string tempDir = Path.Combine(Path.GetTempPath(), "packs_unicode_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            File.WriteAllText(Path.Combine(tempDir, "01-bad.json"), badJsonPack, Encoding.UTF8);
+            File.WriteAllText(Path.Combine(tempDir, "02-good.yml"), SampleFirewallKvYaml, Encoding.UTF8);
+
+            var store = new DecoderPackStore(tempDir, tempDir);
+            var snap = store.Reload();
+            Assert.Equal("loaded", snap.DirectoryStatus);
+            Assert.Single(snap.Packs);
+            Assert.Equal("acme-edge-fw-kv", snap.Packs[0].Id);
+            Assert.Contains(snap.Errors, e => e.Source == "01-bad.json" && e.Code == "INVALID_JSON");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir))
+            {
+                try { Directory.Delete(tempDir, true); } catch { }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ReviewFix_WatcherHostedService_ReloadsWhenPopulatedSubdirectoryIsMovedOut()
+    {
+        string rootDir = Path.Combine(Path.GetTempPath(), "packs_watch_move_" + Guid.NewGuid().ToString("N"));
+        string packsDir = Path.Combine(rootDir, "packs");
+        string subDir = Path.Combine(packsDir, "vendor_sub");
+        string outsideDir = Path.Combine(rootDir, "outside_sub");
+        Directory.CreateDirectory(subDir);
+        File.WriteAllText(Path.Combine(subDir, "acme.yml"), SampleFirewallKvYaml, Encoding.UTF8);
+
+        var store = new DecoderPackStore(packsDir, rootDir);
+        var initial = store.Reload();
+        Assert.Single(initial.Packs);
+
+        var options = Options.Create(new DecoderPacksOptions
+        {
+            Directory = packsDir,
+            EnableHotReload = true,
+            ReloadDebounceMs = 50
+        });
+
+        using var watcher = new DecoderPackWatcherHostedService(store, options, NullLogger<DecoderPackWatcherHostedService>.Instance);
+        try
+        {
+            await watcher.StartAsync(CancellationToken.None);
+
+            // Move populated subdirectory out of watched tree
+            Directory.Move(subDir, outsideDir);
+
+            bool unloaded = await WaitUntilAsync(() => store.CurrentSnapshot.Packs.Count == 0 && store.CurrentSnapshot.Generation > initial.Generation, TimeSpan.FromSeconds(5));
+            Assert.True(unloaded, $"Expected watcher to unload packs after subdirectory move-out; still loaded: {store.CurrentSnapshot.Packs.Count}, gen={store.CurrentSnapshot.Generation}");
+
+            long afterRemoveGen = store.CurrentSnapshot.Generation;
+
+            // Move populated subdirectory back into watched tree
+            Directory.Move(outsideDir, subDir);
+
+            bool reloaded = await WaitUntilAsync(() => store.CurrentSnapshot.Packs.Count == 1 && store.CurrentSnapshot.Generation > afterRemoveGen, TimeSpan.FromSeconds(5));
+            Assert.True(reloaded, $"Expected watcher to reload packs after subdirectory move-in; loaded: {store.CurrentSnapshot.Packs.Count}, gen={store.CurrentSnapshot.Generation}");
+        }
+        finally
+        {
+            await watcher.StopAsync(CancellationToken.None);
+            if (Directory.Exists(rootDir))
+            {
+                try { Directory.Delete(rootDir, true); } catch { }
+            }
+        }
+    }
+
+    private static async Task<bool> WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (predicate())
+            {
+                return true;
+            }
+            await Task.Delay(50);
+        }
+        return predicate();
     }
 }
