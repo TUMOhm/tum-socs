@@ -515,8 +515,14 @@ public sealed class V201StorageQaTests : IDisposable
         var first = await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromMilliseconds(20));
         Assert.Equal(LedgerIntegrityVerdict.VerificationUnavailable, first);
 
-        // Wait for deterministic stall entry before releasing it; recovery deadline is sized for loaded CI runners
-        await storage.StallEntered.WaitAsync(TimeSpan.FromSeconds(10));
+        // Re-trigger scans until the stub enters the stall (in case thread-pool starvation cancels Task.Run); recovery deadline is sized for loaded CI runners
+        var stallDeadline = DateTime.UtcNow.AddSeconds(10);
+        while (!storage.StallEntered.IsCompleted && DateTime.UtcNow < stallDeadline)
+        {
+            await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromMilliseconds(20));
+            await Task.WhenAny(storage.StallEntered, Task.Delay(25));
+        }
+        Assert.True(storage.StallEntered.IsCompleted, "first verification scan never entered the stall");
         storage.ShouldStall = false;
         var deadline = DateTime.UtcNow.AddSeconds(15);
         LedgerIntegrityVerdict second = LedgerIntegrityVerdict.VerificationUnavailable;
