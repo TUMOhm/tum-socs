@@ -28,7 +28,11 @@ export interface UiExtensionRegistry {
 }
 
 function normalizeRoutePath(pathname: string): string {
-  return pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  let end = pathname.length;
+  while (end > 0 && pathname[end - 1] === '/') {
+    end -= 1;
+  }
+  return pathname.slice(0, end).toLowerCase() || '/';
 }
 
 export function createUiExtensionRegistry(): UiExtensionRegistry {
