@@ -478,10 +478,15 @@ public static class SnmpTrapParser
         IPAddress peer,
         int peerPort)
     {
-        if (!pdu.TryReadInt32(out _) ||
-            !pdu.TryReadInt32(out _) ||
-            !pdu.TryReadInt32(out int errorIndex) ||
-            errorIndex < 0)
+        for (int i = 0; i < 2; i++)
+        {
+            if (!pdu.TryReadInt32(out _))
+            {
+                return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
+            }
+        }
+
+        if (!pdu.TryReadInt32(out int errorIndex) || errorIndex < 0)
         {
             return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
         }
