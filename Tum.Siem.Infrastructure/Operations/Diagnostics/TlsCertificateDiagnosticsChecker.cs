@@ -93,7 +93,10 @@ public sealed class TlsCertificateDiagnosticsChecker
                     cert.CertificatePath,
                     cert.KeyPath,
                     cert.Password,
-                    cert.ExpectedHostName ?? defaultExpectedHost,
+                    // Siem:Diagnostics:ExpectedHostName overrides the listening URL's host, as documented.
+                    string.IsNullOrWhiteSpace(_diagnosticsOptions.ExpectedHostName)
+                        ? cert.ExpectedHostName ?? defaultExpectedHost
+                        : defaultExpectedHost,
                     _diagnosticsOptions.CustomCaBundlePath,
                     requirePrivateKey: true,
                     requireServerAuthEku: true));
@@ -549,6 +552,22 @@ public sealed class TlsCertificateDiagnosticsChecker
                     }
 
                     deadlines.AddRange(inUse.Values.Select(c => c.NextUpdate));
+
+                    // With a CRL configured the listener rejects every client whose issuer has no CRL of its own, so a
+                    // trusted CA missing from the file is reported rather than read as "all current". A warning, not a
+                    // failure: a CA that only issues intermediates never needs one here.
+                    if (isSyslogCrl && roots is { Count: > 0 })
+                    {
+                        foreach (var trusted in roots)
+                        {
+                            if (!inUse.ContainsKey(ClientCertificateTrust.KeyId(trusted)))
+                            {
+                                hasWarn = true;
+                                issues.Add($"Syslog CRL '{displayLocation}' has no CRL for trusted CA '{trusted.Subject}'; the listener rejects clients that CA issues");
+                                remediations.Add("Add a current CRL for every client-issuing CA in Siem:Syslog:TlsClientCaPath to the Syslog CRL file.");
+                            }
+                        }
+                    }
                     foreach (DateTimeOffset? nextUpdate in deadlines)
                     {
                         if (nextUpdate is { } next)

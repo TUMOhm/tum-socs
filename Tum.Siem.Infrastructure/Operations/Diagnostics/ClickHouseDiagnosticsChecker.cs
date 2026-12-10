@@ -32,12 +32,13 @@ public sealed partial class ClickHouseDiagnosticsChecker
         TimeSpan.FromMilliseconds(100));
 
     /// <summary>
-    /// A whole deletion rule whose interval can be checked: <c>column + N days [DELETE]</c> or
-    /// <c>toDateTime(column) + N days [DELETE]</c> (the writer's form). Any other start point, such as
-    /// <c>toStartOfMonth(column)</c>, shifts when a row expires, so its interval alone proves nothing.
+    /// A whole deletion rule whose interval can be checked: <c>timestamp + N days [DELETE]</c> or
+    /// <c>toDateTime(timestamp) + N days [DELETE]</c> (the writers' form). Any other start point, such as
+    /// <c>toStartOfMonth(timestamp)</c> or another column like <c>ingested_at</c>, changes when a row expires, so its
+    /// interval alone proves nothing.
     /// </summary>
     private static readonly Regex DayDeleteRuleRegex = new(
-        @"^(?:`?[A-Za-z_][A-Za-z0-9_]*`?|toDateTime\(\s*`?[A-Za-z_][A-Za-z0-9_]*`?\s*\))\s*\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
+        @"^(?:`?(?-i:timestamp)`?|toDateTime\(\s*`?(?-i:timestamp)`?\s*\))\s*\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
@@ -246,15 +247,17 @@ public sealed partial class ClickHouseDiagnosticsChecker
             DiskRow worst = disks[0];
             foreach (var d in disks)
             {
-                if (d.UsedPercent > worst.UsedPercent)
+                if (d.UsedFraction > worst.UsedFraction)
                 {
                     worst = d;
                 }
             }
 
-            string status = worst.UsedPercent >= failPct
+            // Thresholds apply to the exact usage; UsedPercent is rounded for display only (89.96% must not read as 90%).
+            double usedExact = worst.UsedFraction * 100.0;
+            string status = usedExact >= failPct
                 ? DiagnosticStatus.Fail
-                : worst.UsedPercent >= warnPct
+                : usedExact >= warnPct
                     ? DiagnosticStatus.Warn
                     : DiagnosticStatus.Pass;
 
@@ -619,7 +622,8 @@ public sealed partial class ClickHouseDiagnosticsChecker
     private sealed record DiskRow(string Name, string Path, long FreeSpace, long TotalSpace)
     {
         public long UsedSpace => Math.Max(0, TotalSpace - FreeSpace);
-        public double UsedPercent => TotalSpace > 0 ? Math.Round((double)UsedSpace / TotalSpace * 100.0, 1) : 0.0;
+        public double UsedFraction => TotalSpace > 0 ? (double)UsedSpace / TotalSpace : 0.0;
+        public double UsedPercent => Math.Round(UsedFraction * 100.0, 1);
     }
 
     private static List<DiskRow> ParseDiskRows(string jsonEachRow)

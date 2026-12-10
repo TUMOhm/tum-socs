@@ -255,6 +255,19 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         checks.Add(await wormTask.ConfigureAwait(false));
         checks.Add(await pgTask.ConfigureAwait(false));
         checks.Add(listenersResult);
+        if (DiagnosticsConfigurationError != null)
+        {
+            checks.Add(new DiagnosticCheckResult
+            {
+                Id = "diagnostics.config",
+                Name = "Diagnostics Configuration",
+                Category = "diagnostics",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Diagnostics configuration invalid: {DiagnosticsConfigurationError}. The other checks ran with default thresholds and timeouts.",
+                Remediation = $"Correct the values under {DiagnosticsOptions.SectionName} (numbers for thresholds, timeouts and ports).",
+                DurationMs = 0
+            });
+        }
 
         totalSw.Stop();
 
@@ -430,6 +443,12 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         get => _clickHouseChecker.ConfigurationError;
         init => _clickHouseChecker.ConfigurationError = value;
     }
+
+    /// <summary>Why the Syslog or SNMP listener settings could not be bound (offline CLI only); reported as a failed port check.</summary>
+    internal string? ListenerConfigurationError { get; init; }
+
+    /// <summary>Why <c>Siem:Diagnostics</c> could not be bound; the checks run with default thresholds and this is reported as a failed check.</summary>
+    internal string? DiagnosticsConfigurationError { get; init; }
 
     /// <summary>Offline ledger scan. Replaceable so tests can stall it.</summary>
     internal Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> OfflineSnapshotVerifier { get; init; }
@@ -645,6 +664,10 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         }
     }
 
+    // The server maps POST /v1/logs regardless of Siem:Diagnostics:OtlpEnabled, which only turns this check off: never
+    // report the endpoint as disabled while it still accepts authorized ingestion.
+    private const string OtlpCheckDisabled = "unverified (check disabled; POST /v1/logs is still served)";
+
     private DiagnosticCheckResult CheckListenerPorts(bool offlineMode)
     {
         var sw = Stopwatch.StartNew();
@@ -655,6 +678,22 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         if (offlineMode)
         {
             details["mode"] = "offline_cli";
+        }
+
+        if (ListenerConfigurationError != null)
+        {
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "listeners.ports",
+                Name = "Ingestion & API Listener Ports",
+                Category = "listeners",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Listener configuration invalid: {ListenerConfigurationError}. The server would refuse to start with these settings.",
+                Remediation = "Correct the listener settings (ports must be numbers) under Siem:Syslog and Siem:SnmpTrap.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
         }
 
         // Syslog UDP (e.g. 514 / 5514)
@@ -787,7 +826,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             }
             else
             {
-                details["otlp"] = "disabled";
+                details["otlp"] = OtlpCheckDisabled;
             }
         }
         else if (httpConfigured.Count > 0)
@@ -818,7 +857,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             }
             else
             {
-                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : OtlpCheckDisabled;
             }
         }
         else
@@ -839,7 +878,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             }
             else
             {
-                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : OtlpCheckDisabled;
             }
         }
 
@@ -893,9 +932,10 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
 
     private string ResolveLedgerDirectory()
     {
+        // Unchanged, as the WORM writer uses it: on Linux a trailing space is part of the directory name.
         string raw = !string.IsNullOrWhiteSpace(_tumLogOptions.StorageDirectory)
-            ? _tumLogOptions.StorageDirectory.Trim()
-            : (!string.IsNullOrWhiteSpace(_siemOptions.StorageDirectory) ? _siemOptions.StorageDirectory.Trim() : "tum_logs");
+            ? _tumLogOptions.StorageDirectory
+            : (!string.IsNullOrWhiteSpace(_siemOptions.StorageDirectory) ? _siemOptions.StorageDirectory : "tum_logs");
 
         return Path.IsPathRooted(raw) ? raw : Path.Combine(AppContext.BaseDirectory, raw);
     }

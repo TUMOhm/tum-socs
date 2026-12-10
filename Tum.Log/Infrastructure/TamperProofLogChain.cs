@@ -714,14 +714,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken = default)
             => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
 
-        // afterFrontier runs once the file lengths are captured, and beforeTailRead just before the newest file's tail is
-        // read, so tests can change the files mid-scan.
+        // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
+        // read, and afterTailCheck once an unterminated tail has been found not to grow yet, so tests can change the files
+        // mid-scan.
         internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
             string storageDirectory,
             byte[]? hmacKey,
             Action? afterFrontier,
             CancellationToken cancellationToken,
-            Action? beforeTailRead = null)
+            Action? beforeTailRead = null,
+            Action? afterTailCheck = null)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -745,6 +747,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             var cursor = new LedgerScanCursor(intact: true);
             bool liveWriterObserved = false;
 
+            // An unterminated record at the newest file's captured end that had not grown when checked: possibly an append
+            // still being written. It is judged only after the complete lines, once it is known whether the file grew.
+            (string Path, long Start, long End)? pendingTail = null;
+
             // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
             // captured length may have included it.
             bool NewestFileShrank()
@@ -758,10 +764,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return newest.Exists && newest.Length < frontier[^1].Length;
             }
 
-            async Task<bool> ScanFileAsync(LedgerScanCursor scan, string path, long scanEnd)
+            async Task<bool> ScanFileAsync(LedgerScanCursor scan, string path, long scanEnd, long scanStart = 0)
             {
                 var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                using var reader = new StreamReader(new LengthLimitedStream(fs, scanEnd), Encoding.UTF8);
+                fs.Seek(scanStart, SeekOrigin.Begin);
+                using var reader = new StreamReader(new LengthLimitedStream(fs, scanEnd - scanStart), Encoding.UTF8);
                 string? line;
                 while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
                 {
@@ -841,8 +848,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         {
                             // A live writer was mid-append at the snapshot boundary; verify up to the last complete line.
                             liveWriterObserved = true;
-                            scanEnd = lastNewline;
                         }
+                        else
+                        {
+                            // Not grown yet is not proof the record is finished: the writer may still complete it.
+                            pendingTail = (path, lastNewline, length);
+                        }
+
+                        scanEnd = lastNewline;
+                        afterTailCheck?.Invoke();
                     }
                 }
 
@@ -860,6 +874,30 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return before == null || !NewestFileShrank()
                     ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount)
                     : await RolledBackVerdictAsync(before, path, scanEnd).ConfigureAwait(false);
+            }
+
+            if (pendingTail is { } tail && File.Exists(tail.Path))
+            {
+                long tailLength = new FileInfo(tail.Path).Length;
+                if (tailLength > tail.End)
+                {
+                    // The writer finished (or extended) the record: only the complete prefix was verified.
+                    liveWriterObserved = true;
+                }
+                else if (tailLength == tail.End &&
+                         !await ScanFileAsync(cursor, tail.Path, tail.End, tail.Start).ConfigureAwait(false))
+                {
+                    // A stable tail is the file's real end and must verify like any record, unless it grew meanwhile.
+                    long afterLength = new FileInfo(tail.Path).Length;
+                    if (afterLength == tail.End)
+                    {
+                        return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                    }
+
+                    liveWriterObserved |= afterLength > tail.End;
+                }
+
+                // A tail that shrank is left to the checks below (no verdict for the newest file).
             }
 
             // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.

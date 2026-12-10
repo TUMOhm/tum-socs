@@ -152,6 +152,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     [Theory]
     [InlineData(15_000_000_000L, 100_000_000_000L, DiagnosticStatus.Warn)] // 85% used -> warn (>= 80%)
     [InlineData(5_000_000_000L, 100_000_000_000L, DiagnosticStatus.Fail)]  // 95% used -> fail (>= 90%)
+    [InlineData(1_004L, 10_000L, DiagnosticStatus.Warn)]                   // 89.96% used, shown as 90.0% -> still warn
     public async Task ClickHouse_Disk_Watermarks_Trigger_Warn_And_Fail(long freeBytes, long totalBytes, string expectedStatus)
     {
         var handler = new StubHttpHandler(req =>
@@ -1582,6 +1583,200 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     // =========================================================================
+    // Review regressions (round 6)
+    // =========================================================================
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Diagnose_Rejects_An_Explicitly_Empty_Certificate_Fingerprint(string pin)
+    {
+        int requests = 0;
+        using var client = new HttpClient(new StubHttpHandler(_ =>
+        {
+            requests++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var stderr = new StringWriter();
+
+        int exit = await DiagnoseCommand.RunAsync(
+            ["--url", "https://siem.example.test", "--cert-sha256", pin],
+            new StringWriter(),
+            stderr,
+            remoteHttpClient: client,
+            getEnvironmentVariable: _ => null);
+
+        Assert.Equal(2, exit);
+        Assert.Equal(0, requests);
+        Assert.Contains("--cert-sha256", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Worm_Ledger_Check_Uses_The_Storage_Directory_Exactly_As_Configured()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Win32 path normalization drops trailing spaces; Linux keeps them as part of the name
+        }
+
+        string ledgerDir = Path.Combine(_tempRoot, "ledger-trailing ");
+        Directory.CreateDirectory(ledgerDir);
+
+        var report = await BuildDiagnosticsService(ledgerDir).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+
+        Assert.Equal("true", report.Checks.Single(c => c.Id == "worm.ledger").Details!["directoryExists"]);
+    }
+
+    [Fact]
+    public async Task Tls_Explicit_Expected_Host_Overrides_The_Endpoint_Url_Host()
+    {
+        using var ca = new TestCa("Override Host CA");
+        string caPath = WriteFile("override-ca.pem", ca.ExportPem());
+        using var leaf = ca.IssueServerCert("siem.example.test", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.example.test"]);
+        string certPath = WriteFile("override.pem", leaf.ExportCertificatePem());
+        string keyPath = WriteFile("override.key", leaf.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.example.test", CustomCaBundlePath = caPath },
+            new SiemServerOptions(),
+            syslogOptions: null,
+            httpListenerInfo: new StubHttpListenerInfo(
+                bound: ["https://localhost:8443"],
+                configured: ["https://localhost:8443"],
+                certs: [new ConfiguredTlsCertificateInfo("default", certPath, keyPath, null, "localhost")])).RunAsync(CancellationToken.None);
+
+        var https = checks.Single(c => c.Id == "tls.https");
+        Assert.Equal("true", https.Details!["sanMatch"]);
+        Assert.Equal(DiagnosticStatus.Pass, https.Status);
+    }
+
+    [Fact]
+    public async Task Syslog_Crl_Reports_A_Trusted_Issuer_That_Has_No_Crl()
+    {
+        using var serverCa = new TestCa("Syslog Gap Server CA");
+        using var senderA = new TestCa("Syslog Gap Sender A");
+        using var senderB = new TestCa("Syslog Gap Sender B");
+        string serverCaPath = WriteFile("crlgap-server-ca.pem", serverCa.ExportPem());
+        string senderBundle = WriteFile("crlgap-senders.pem", senderA.ExportPem() + "\n" + senderB.ExportPem());
+        using var cert = serverCa.IssueServerCert("siem.syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.syslog.local"]);
+        string certPath = WriteFile("crlgap-server.pem", cert.ExportCertificatePem());
+        string keyPath = WriteFile("crlgap-server.key", cert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string crlA = new string(PemEncoding.Write("X509 CRL", senderA.CreateCrl(DateTimeOffset.UtcNow.AddHours(72))));
+        string crlB = new string(PemEncoding.Write("X509 CRL", senderB.CreateCrl(DateTimeOffset.UtcNow.AddHours(72))));
+
+        async Task<DiagnosticCheckResult> Run(string crlPem)
+        {
+            string crlPath = WriteFile("crlgap-" + Guid.NewGuid().ToString("N")[..6] + ".crl", crlPem);
+            var checks = await new TlsCertificateDiagnosticsChecker(
+                new DiagnosticsOptions { ExpectedHostName = "siem.syslog.local", CustomCaBundlePath = serverCaPath },
+                new SiemServerOptions(),
+                syslogOptions: new SyslogListenerOptions
+                {
+                    TlsPort = 6514,
+                    TlsCertificatePath = certPath,
+                    TlsCertificateKeyPath = keyPath,
+                    TlsClientCaPath = senderBundle,
+                    TlsClientCrlPath = crlPath
+                }).RunAsync(CancellationToken.None);
+            return checks.Single(c => c.Id == "tls.crl");
+        }
+
+        var onlyA = await Run(crlA);
+        Assert.Equal(DiagnosticStatus.Warn, onlyA.Status);
+        Assert.Contains("Syslog Gap Sender B", onlyA.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Syslog Gap Sender A'", onlyA.Message, StringComparison.Ordinal);
+
+        Assert.Equal(DiagnosticStatus.Pass, (await Run(crlA + "\n" + crlB)).Status);
+    }
+
+    [Fact]
+    public async Task Listener_Ports_Never_Report_Otlp_As_Disabled_While_The_Route_Is_Served()
+    {
+        string ledgerDir = Path.Combine(_tempRoot, "otlp-check-ledger");
+        Directory.CreateDirectory(ledgerDir);
+        var svc = BuildDiagnosticsService(
+            ledgerDir,
+            diagnosticsOptions: new DiagnosticsOptions { OtlpEnabled = false },
+            httpListenerInfo: new StubHttpListenerInfo(bound: ["http://127.0.0.1:5200"], configured: ["http://127.0.0.1:5200"]));
+
+        var ports = (await svc.RunDiagnosticsAsync()).Checks.Single(c => c.Id == "listeners.ports");
+
+        Assert.NotEqual("disabled", ports.Details!["otlp"]);
+        Assert.StartsWith("unverified", ports.Details["otlp"], StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Siem:Syslog:UdpPort")]
+    [InlineData("Siem:SnmpTrap:UdpPort")]
+    public async Task Local_Diagnostics_Report_An_Unbindable_Listener_Port_On_The_Port_Check(string key)
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "unbindable-" + key.Replace(':', '-')),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                [key] = "not-a-port"
+            }));
+
+        var ports = report.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Fail, ports.Status);
+        Assert.Contains("configuration invalid", ports.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("not-a-port", ports.Message, StringComparison.Ordinal);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+    }
+
+    [Fact]
+    public async Task Local_Diagnostics_Report_An_Unbindable_Diagnostics_Option_And_Still_Run_The_Checks()
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "unbindable-diagnostics"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Diagnostics:ProbeTimeoutSeconds"] = "not-a-number"
+            }));
+
+        var config = report.Checks.Single(c => c.Id == "diagnostics.config");
+        Assert.Equal(DiagnosticStatus.Fail, config.Status);
+        Assert.DoesNotContain("not-a-number", config.Message, StringComparison.Ordinal);
+        Assert.Equal(DiagnosticStatus.Fail, report.OverallStatus);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+        Assert.Contains(report.Checks, c => c.Id == "listeners.ports");
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Does_Not_Report_An_Append_Finished_During_The_Scan_As_Tampering()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("finishing-append-ledger", 3);
+        string half = lines[2][..(lines[2].Length / 2)];
+        string prefix = lines[0] + "\n" + lines[1] + "\n";
+        await File.WriteAllTextAsync(newest, prefix + half);
+
+        // The writer completes the record after the verifier saw an unterminated tail that had not grown yet.
+        var finished = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            afterTailCheck: () => File.AppendAllText(newest, lines[2][half.Length..] + "\n"));
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter, finished.Status);
+        Assert.Equal(2, finished.EntriesVerified);
+
+        // A torn tail that stays put is the file's real end and is still judged.
+        await File.WriteAllTextAsync(newest, prefix + half);
+        var stable = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, stable.Status);
+        Assert.Equal(2, stable.EntriesVerified);
+
+        // A complete prefix with a forged record stays a hard failure even while the tail is still being written.
+        string forged = lines[1].Replace("\"e1\"", "\"x1\"", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + forged + "\n" + half);
+        var broken = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            afterTailCheck: () => File.AppendAllText(newest, lines[2][half.Length..] + "\n"));
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, broken.Status);
+    }
+
+    // =========================================================================
     // Test Helpers & Doubles (Strictly inside tests/)
     // =========================================================================
 
@@ -1846,8 +2041,12 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     [Theory]
-    [InlineData("ORDER BY t TTL toDateTime(t) + toIntervalDay(90) SETTINGS index_granularity = 8192", true, 90)]
-    [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 30 DAY TO VOLUME 'cold', toDateTime(t) + INTERVAL 90 DAY DELETE", true, 90)]
+    [InlineData("ORDER BY timestamp TTL toDateTime(timestamp) + toIntervalDay(90) SETTINGS index_granularity = 8192", true, 90)]
+    [InlineData("ORDER BY timestamp TTL toDateTime(timestamp) + INTERVAL 30 DAY TO VOLUME 'cold', toDateTime(timestamp) + INTERVAL 90 DAY DELETE", true, 90)]
+    [InlineData("ORDER BY timestamp TTL `timestamp` + toIntervalDay(90)", true, 90)]
+    [InlineData("ORDER BY timestamp TTL ingested_at + INTERVAL 90 DAY DELETE", false, null)]
+    [InlineData("ORDER BY timestamp TTL toDateTime(ingested_at) + toIntervalDay(90)", false, null)]
+    [InlineData("ORDER BY timestamp TTL Timestamp + toIntervalDay(90)", false, null)]
     [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 90 DAY TO DISK 'cold'", true, null)]
     [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 7 DAY RECOMPRESS CODEC(ZSTD(9))", true, null)]
     [InlineData("(a String TTL t + INTERVAL 1 DAY, t DateTime) ORDER BY t COMMENT 'TTL 5'", true, null)]

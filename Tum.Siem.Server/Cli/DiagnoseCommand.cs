@@ -113,8 +113,9 @@ public static class DiagnoseCommand
         }
 
         byte[]? pinnedSha256 = null;
-        if (!string.IsNullOrWhiteSpace(certSha256Raw))
+        if (certSha256Raw != null)
         {
+            // Present but empty (e.g. --cert-sha256 "$UNSET") is a usage error, never a silently skipped pin.
             if (!TryParseSha256Fingerprint(certSha256Raw, out pinnedSha256))
             {
                 await stderr.WriteLineAsync("Invalid --cert-sha256 value. Expected 64 hexadecimal characters (32-byte SHA-256 fingerprint).").ConfigureAwait(false);

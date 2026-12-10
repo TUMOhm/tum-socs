@@ -603,7 +603,22 @@ public static class DependencyInjection
         // 5. Syslog receiver (registered ONLY when Siem:Syslog:UdpPort and/or TcpPort is configured)
         var syslogSection = configuration.GetSection(SyslogListenerOptions.SectionName);
         services.Configure<SyslogListenerOptions>(syslogSection);
-        if ((syslogSection.Get<SyslogListenerOptions>() ?? new SyslogListenerOptions()).IsEnabled)
+        // Like ClickHouse above: a value the binder cannot convert (UdpPort=abc) fails the serving host here, but offline
+        // diagnostics reports it on listeners.ports instead of exiting without a report.
+        var listenerBindingErrors = new List<string>(2);
+        SyslogListenerOptions syslogBound;
+        try
+        {
+            syslogBound = syslogSection.Get<SyslogListenerOptions>() ?? new SyslogListenerOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            syslogBound = new SyslogListenerOptions();
+            listenerBindingErrors.Add($"a value under {SyslogListenerOptions.SectionName} has the wrong type and cannot be read");
+        }
+
+        bool syslogBindable = listenerBindingErrors.Count == 0;
+        if (syslogBound.IsEnabled)
         {
             services.AddSingleton<SyslogListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SyslogListenerService>());
@@ -612,7 +627,20 @@ public static class DependencyInjection
         // 5.5 SNMP Trap receiver (registered ONLY when Siem:SnmpTrap:UdpPort is configured)
         var snmpSection = configuration.GetSection(SnmpTrapListenerOptions.SectionName);
         services.Configure<SnmpTrapListenerOptions>(snmpSection);
-        if ((snmpSection.Get<SnmpTrapListenerOptions>() ?? new SnmpTrapListenerOptions()).IsEnabled)
+        SnmpTrapListenerOptions snmpBound;
+        bool snmpBindable = true;
+        try
+        {
+            snmpBound = snmpSection.Get<SnmpTrapListenerOptions>() ?? new SnmpTrapListenerOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            snmpBound = new SnmpTrapListenerOptions();
+            snmpBindable = false;
+            listenerBindingErrors.Add($"a value under {SnmpTrapListenerOptions.SectionName} has the wrong type and cannot be read");
+        }
+
+        if (snmpBound.IsEnabled)
         {
             services.AddSingleton<SnmpTrapListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SnmpTrapListenerService>());
@@ -626,33 +654,53 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         // Defer ITamperProofLogStorage resolution via factory so offline CLI diagnostics never construct
         // TamperProofLogChain (which would create a missing storage directory before checking it).
-        services.AddSingleton<IApplianceDiagnosticsService>(sp => new ApplianceDiagnosticsService(
-            () => sp.GetRequiredService<ITamperProofLogStorage>(),
-            sp.GetRequiredService<CachedLedgerIntegrityVerifier>(),
-            sp.GetRequiredService<TumLogOptions>(),
-            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            // Re-binding the section through IOptions would throw the same binder error the offline check must report.
-            clickHouseBindingError != null
-                ? Options.Create(clickHouseOptions)
-                : sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
-            sp.GetRequiredService<IOptions<DiagnosticsOptions>>(),
-            sp.GetRequiredService<IConfiguration>(),
-            sp.GetRequiredService<IHttpClientFactory>(),
-            controlPlaneStore: null,
-            sp.GetService<IOptions<SyslogListenerOptions>>(),
-            // Offline, nothing is bound: constructing a listener only parses its settings, and a bad CIDR would throw
-            // before any check runs. The offline port check works from the options alone.
-            offlineDiagnostics ? null : sp.GetService<SyslogListenerService>(),
-            sp.GetService<IOptions<SnmpTrapListenerOptions>>(),
-            offlineDiagnostics ? null : sp.GetService<SnmpTrapListenerService>(),
-            sp.GetService<IHttpListenerInfoProvider>(),
-            sp.GetService<ITenantContext>(),
-            sp.GetService<TimeProvider>(),
-            sp.GetService<ILogger<ApplianceDiagnosticsService>>())
+        services.AddSingleton<IApplianceDiagnosticsService>(sp =>
         {
-            // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
-            ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
-            ClickHouseConfigurationError = clickHouseBindingError
+            // A malformed Siem:Diagnostics value (ProbeTimeoutSeconds=abc) must not stop every check, offline or on the
+            // live API: run with the default thresholds and report the configuration error as a failed check.
+            DiagnosticsOptions diagnosticsOptions;
+            string? diagnosticsBindingError = null;
+            try
+            {
+                diagnosticsOptions = sp.GetRequiredService<IOptions<DiagnosticsOptions>>().Value;
+            }
+            catch (InvalidOperationException)
+            {
+                diagnosticsOptions = new DiagnosticsOptions();
+                diagnosticsBindingError = $"a value under {DiagnosticsOptions.SectionName} has the wrong type and cannot be read";
+            }
+
+            return new ApplianceDiagnosticsService(
+                () => sp.GetRequiredService<ITamperProofLogStorage>(),
+                sp.GetRequiredService<CachedLedgerIntegrityVerifier>(),
+                sp.GetRequiredService<TumLogOptions>(),
+                sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+                // Re-binding the section through IOptions would throw the same binder error the offline check must report.
+                clickHouseBindingError != null
+                    ? Options.Create(clickHouseOptions)
+                    : sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
+                Options.Create(diagnosticsOptions),
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetRequiredService<IHttpClientFactory>(),
+                controlPlaneStore: null,
+                // Reading an unbindable section through IOptions would throw the same binder error.
+                syslogBindable ? sp.GetService<IOptions<SyslogListenerOptions>>() : null,
+                // Offline, nothing is bound: constructing a listener only parses its settings, and a bad CIDR would throw
+                // before any check runs. The offline port check works from the options alone.
+                offlineDiagnostics ? null : sp.GetService<SyslogListenerService>(),
+                snmpBindable ? sp.GetService<IOptions<SnmpTrapListenerOptions>>() : null,
+                offlineDiagnostics ? null : sp.GetService<SnmpTrapListenerService>(),
+                sp.GetService<IHttpListenerInfoProvider>(),
+                sp.GetService<ITenantContext>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<ApplianceDiagnosticsService>>())
+            {
+                // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
+                ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
+                ClickHouseConfigurationError = clickHouseBindingError,
+                ListenerConfigurationError = listenerBindingErrors.Count > 0 ? string.Join("; ", listenerBindingErrors) : null,
+                DiagnosticsConfigurationError = diagnosticsBindingError
+            };
         });
 
         // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)

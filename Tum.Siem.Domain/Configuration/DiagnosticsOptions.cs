@@ -58,7 +58,10 @@ public sealed class DiagnosticsOptions
     /// <summary>Optional CRL file paths or HTTP(S) URLs to verify alongside <c>Siem:Syslog:TlsClientCrlPath</c>.</summary>
     public List<string> CrlPathsOrUrls { get; set; } = new();
 
-    /// <summary>Whether OTLP HTTP log ingestion (<c>POST /v1/logs</c>) is enabled on the HTTP/HTTPS listener (default true).</summary>
+    /// <summary>
+    /// Whether diagnostics checks OTLP HTTP log ingestion (<c>POST /v1/logs</c>) on the HTTP/HTTPS listener (default true).
+    /// Only the check: the route stays mapped either way, so <c>false</c> reports OTLP as unverified, never as disabled.
+    /// </summary>
     public bool OtlpEnabled { get; set; } = true;
 
     /// <summary>Optional dedicated OTLP port when OTLP is bound separately from the main HTTP/HTTPS port.</summary>
