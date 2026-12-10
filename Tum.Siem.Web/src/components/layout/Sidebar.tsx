@@ -25,7 +25,7 @@ import {
   Layers,
   X,
 } from 'lucide-react';
-import type { UiExtensionModule } from '../../extensions/extensionRegistry';
+import { formatEditionBadge, type UiExtensionModule } from '../../extensions/extensionRegistry';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
@@ -184,9 +184,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)] truncate">
             {t.brandName}
           </span>
-          {edition && edition !== 'oss' && (
+          {formatEditionBadge(edition) && (
             <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded-[2px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] shrink-0">
-              {edition}
+              {formatEditionBadge(edition)}
             </span>
           )}
         </div>

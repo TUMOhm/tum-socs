@@ -7,8 +7,10 @@ import assert from 'node:assert/strict';
 import {
   createUiExtensionRegistry,
   findEnabledUiExtensionByPath,
+  formatEditionBadge,
   getEnabledUiExtensions,
   registerUiExtension,
+  resolveActiveExtension,
 } from './extensionRegistry.ts';
 import { registerUiExtensions } from './defaultExtensions.ts';
 
@@ -64,5 +66,11 @@ describe('extensionRegistry', () => {
       'ext-default-gated',
     );
     assert.equal(findEnabledUiExtensionByPath(enabledCaps, '/'), undefined);
+    assert.equal(resolveActiveExtension(enabledCaps, 'ext-default-gated')?.id, 'ext-default-gated');
+    assert.equal(resolveActiveExtension(enabledCaps, null), null);
+    assert.equal(resolveActiveExtension({ edition: 'oss', features: [] }, 'ext-default-gated'), null);
+    assert.equal(formatEditionBadge('oss'), null);
+    assert.equal(formatEditionBadge(undefined), null);
+    assert.equal(formatEditionBadge('enterprise'), 'ENTERPRISE');
   });
 });

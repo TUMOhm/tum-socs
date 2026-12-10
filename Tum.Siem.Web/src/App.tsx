@@ -8,6 +8,7 @@ import { fetchSystemCapabilities, type SystemCapabilities } from './api/capabili
 import {
   findEnabledUiExtensionByPath,
   getEnabledUiExtensions,
+  resolveActiveExtension,
   type UiExtensionModule,
 } from './extensions/extensionRegistry';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
@@ -162,8 +163,8 @@ export const App: React.FC = () => {
     [capabilities, user],
   );
   const activeExtension = useMemo(
-    () => (user && activeExtensionId ? enabledExtensions.find((e) => e.id === activeExtensionId) ?? null : null),
-    [activeExtensionId, enabledExtensions, user],
+    () => (user ? resolveActiveExtension(capabilities, activeExtensionId) : null),
+    [activeExtensionId, capabilities, user],
   );
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
   const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);

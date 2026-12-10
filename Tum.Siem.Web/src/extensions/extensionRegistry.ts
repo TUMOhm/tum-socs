@@ -60,3 +60,16 @@ export function findEnabledUiExtensionByPath(
     (m) => m.routePath.replace(/\/+$/, '').toLowerCase() === normalized,
   );
 }
+
+export function resolveActiveExtension(
+  capabilities: SystemCapabilities,
+  activeExtensionId: string | null,
+): UiExtensionModule | null {
+  if (!activeExtensionId) return null;
+  return getEnabledUiExtensions(capabilities).find((m) => m.id === activeExtensionId) ?? null;
+}
+
+export function formatEditionBadge(edition?: string | null): string | null {
+  if (!edition || edition === 'oss') return null;
+  return edition.toUpperCase();
+}
