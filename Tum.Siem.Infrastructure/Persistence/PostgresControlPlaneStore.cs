@@ -172,6 +172,15 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS created_by VARCHAR(64) NOT NULL DEFAULT 'system';
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS source_ip VARCHAR(64);
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS notes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS assigned_tier VARCHAR(16);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolution_reason_code VARCHAR(64);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS acknowledged_at_utc TIMESTAMPTZ;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolved_at_utc TIMESTAMPTZ;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(64);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS sla_breach_escalated BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS sla_breach_escalated_at_utc TIMESTAMPTZ;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS assignment_history_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS transition_history_json JSONB NOT NULL DEFAULT '[]'::jsonb;
         CREATE INDEX IF NOT EXISTS idx_incidents_status ON security_incidents (status, created_at_utc DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_security_incidents_external_id ON security_incidents (external_id) WHERE external_id IS NOT NULL;
         """
@@ -383,7 +392,10 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
     private const string SqlSelectIncidents = """
         SELECT COALESCE(external_id, incident_id::text) AS resolved_id,
                title, severity, status, description, assigned_to, created_by, source_ip,
-               related_log_ids::text, mitre_tags::text, notes_json::text, created_at_utc, updated_at_utc
+               related_log_ids::text, mitre_tags::text, notes_json::text, created_at_utc, updated_at_utc,
+               assigned_tier, resolution_reason_code, acknowledged_at_utc, resolved_at_utc, resolved_by,
+               sla_breach_escalated, sla_breach_escalated_at_utc,
+               assignment_history_json::text, transition_history_json::text
         FROM security_incidents
         ORDER BY updated_at_utc DESC;
         """;
@@ -391,11 +403,15 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
     private const string SqlUpsertIncident = """
         INSERT INTO security_incidents (
             incident_id, external_id, title, severity, status, description, assigned_to, created_by,
-            source_ip, related_log_ids, mitre_tags, notes, notes_json, created_at_utc, updated_at_utc
+            source_ip, related_log_ids, mitre_tags, notes, notes_json, created_at_utc, updated_at_utc,
+            assigned_tier, resolution_reason_code, acknowledged_at_utc, resolved_at_utc, resolved_by,
+            sla_breach_escalated, sla_breach_escalated_at_utc, assignment_history_json, transition_history_json
         )
         VALUES (
             @incident_id, @external_id, @title, @severity, @status, @description, @assigned_to, @created_by,
-            @source_ip, @related_log_ids, @mitre_tags, @notes, @notes_json, @created_at_utc, @updated_at_utc
+            @source_ip, @related_log_ids, @mitre_tags, @notes, @notes_json, @created_at_utc, @updated_at_utc,
+            @assigned_tier, @resolution_reason_code, @acknowledged_at_utc, @resolved_at_utc, @resolved_by,
+            @sla_breach_escalated, @sla_breach_escalated_at_utc, @assignment_history_json, @transition_history_json
         )
         ON CONFLICT (incident_id) DO UPDATE SET
             external_id = EXCLUDED.external_id,
@@ -410,7 +426,16 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             mitre_tags = EXCLUDED.mitre_tags,
             notes = EXCLUDED.notes,
             notes_json = EXCLUDED.notes_json,
-            updated_at_utc = EXCLUDED.updated_at_utc;
+            updated_at_utc = EXCLUDED.updated_at_utc,
+            assigned_tier = EXCLUDED.assigned_tier,
+            resolution_reason_code = EXCLUDED.resolution_reason_code,
+            acknowledged_at_utc = EXCLUDED.acknowledged_at_utc,
+            resolved_at_utc = EXCLUDED.resolved_at_utc,
+            resolved_by = EXCLUDED.resolved_by,
+            sla_breach_escalated = EXCLUDED.sla_breach_escalated,
+            sla_breach_escalated_at_utc = EXCLUDED.sla_breach_escalated_at_utc,
+            assignment_history_json = EXCLUDED.assignment_history_json,
+            transition_history_json = EXCLUDED.transition_history_json;
         """;
 
     private const string SqlDeleteIncident = """
@@ -1123,7 +1148,16 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
                     MitreTechniques = DeserializeStringList(reader.IsDBNull(9) ? null : reader.GetString(9)),
                     Notes = DeserializeNotesList(reader.IsDBNull(10) ? null : reader.GetString(10)),
                     CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(11),
-                    UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(12)
+                    UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(12),
+                    AssignedTier = reader.IsDBNull(13) ? null : reader.GetString(13),
+                    ResolutionReasonCode = reader.IsDBNull(14) ? null : reader.GetString(14),
+                    AcknowledgedAtUtc = reader.IsDBNull(15) ? null : reader.GetFieldValue<DateTimeOffset>(15),
+                    ResolvedAtUtc = reader.IsDBNull(16) ? null : reader.GetFieldValue<DateTimeOffset>(16),
+                    ResolvedBy = reader.IsDBNull(17) ? null : reader.GetString(17),
+                    SlaBreachEscalated = !reader.IsDBNull(18) && reader.GetBoolean(18),
+                    SlaBreachEscalatedAtUtc = reader.IsDBNull(19) ? null : reader.GetFieldValue<DateTimeOffset>(19),
+                    AssignmentHistory = DeserializeAssignmentHistory(reader.IsDBNull(20) ? null : reader.GetString(20)),
+                    TransitionHistory = DeserializeTransitionHistory(reader.IsDBNull(21) ? null : reader.GetString(21))
                 });
             }
 
@@ -1177,6 +1211,39 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             });
             cmd.Parameters.Add(new NpgsqlParameter("created_at_utc", NpgsqlDbType.TimestampTz) { Value = incident.CreatedAtUtc.ToUniversalTime() });
             cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = incident.UpdatedAtUtc.ToUniversalTime() });
+            cmd.Parameters.Add(new NpgsqlParameter("assigned_tier", NpgsqlDbType.Varchar)
+            {
+                Value = string.IsNullOrWhiteSpace(incident.AssignedTier) ? DBNull.Value : Truncate(incident.AssignedTier.Trim(), 16)
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("resolution_reason_code", NpgsqlDbType.Varchar)
+            {
+                Value = string.IsNullOrWhiteSpace(incident.ResolutionReasonCode) ? DBNull.Value : Truncate(incident.ResolutionReasonCode.Trim(), 64)
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("acknowledged_at_utc", NpgsqlDbType.TimestampTz)
+            {
+                Value = incident.AcknowledgedAtUtc.HasValue ? incident.AcknowledgedAtUtc.Value.ToUniversalTime() : DBNull.Value
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("resolved_at_utc", NpgsqlDbType.TimestampTz)
+            {
+                Value = incident.ResolvedAtUtc.HasValue ? incident.ResolvedAtUtc.Value.ToUniversalTime() : DBNull.Value
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("resolved_by", NpgsqlDbType.Varchar)
+            {
+                Value = string.IsNullOrWhiteSpace(incident.ResolvedBy) ? DBNull.Value : Truncate(incident.ResolvedBy.Trim(), 64)
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("sla_breach_escalated", NpgsqlDbType.Boolean) { Value = incident.SlaBreachEscalated });
+            cmd.Parameters.Add(new NpgsqlParameter("sla_breach_escalated_at_utc", NpgsqlDbType.TimestampTz)
+            {
+                Value = incident.SlaBreachEscalatedAtUtc.HasValue ? incident.SlaBreachEscalatedAtUtc.Value.ToUniversalTime() : DBNull.Value
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("assignment_history_json", NpgsqlDbType.Jsonb)
+            {
+                Value = AotJson.Serialize(incident.AssignmentHistory ?? Array.Empty<IncidentAssignmentAuditDto>(), JsonOptions)
+            });
+            cmd.Parameters.Add(new NpgsqlParameter("transition_history_json", NpgsqlDbType.Jsonb)
+            {
+                Value = AotJson.Serialize(incident.TransitionHistory ?? Array.Empty<IncidentTransitionAuditDto>(), JsonOptions)
+            });
             cmd.ExecuteNonQuery();
             return 0;
         });
@@ -1388,6 +1455,40 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         catch (JsonException)
         {
             return Array.Empty<IncidentNoteDto>();
+        }
+    }
+
+    private static IReadOnlyList<IncidentAssignmentAuditDto> DeserializeAssignmentHistory(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return Array.Empty<IncidentAssignmentAuditDto>();
+        }
+
+        try
+        {
+            return AotJson.Deserialize<List<IncidentAssignmentAuditDto>>(json, JsonOptions) ?? new List<IncidentAssignmentAuditDto>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<IncidentAssignmentAuditDto>();
+        }
+    }
+
+    private static IReadOnlyList<IncidentTransitionAuditDto> DeserializeTransitionHistory(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return Array.Empty<IncidentTransitionAuditDto>();
+        }
+
+        try
+        {
+            return AotJson.Deserialize<List<IncidentTransitionAuditDto>>(json, JsonOptions) ?? new List<IncidentTransitionAuditDto>();
+        }
+        catch (JsonException)
+        {
+            return Array.Empty<IncidentTransitionAuditDto>();
         }
     }
 

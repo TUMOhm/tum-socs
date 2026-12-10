@@ -121,11 +121,20 @@ public sealed record ControlPlaneIncidentRecord
     public string Status { get; init; } = "open";
     public string Description { get; init; } = string.Empty;
     public string? AssignedTo { get; init; }
+    public string? AssignedTier { get; init; }
     public string CreatedBy { get; init; } = "system";
     public string? SourceIp { get; init; }
+    public string? ResolutionReasonCode { get; init; }
+    public DateTimeOffset? AcknowledgedAtUtc { get; init; }
+    public DateTimeOffset? ResolvedAtUtc { get; init; }
+    public string? ResolvedBy { get; init; }
+    public bool SlaBreachEscalated { get; init; }
+    public DateTimeOffset? SlaBreachEscalatedAtUtc { get; init; }
     public IReadOnlyList<string> RelatedLogIds { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
     public IReadOnlyList<IncidentNoteDto> Notes { get; init; } = Array.Empty<IncidentNoteDto>();
+    public IReadOnlyList<IncidentAssignmentAuditDto> AssignmentHistory { get; init; } = Array.Empty<IncidentAssignmentAuditDto>();
+    public IReadOnlyList<IncidentTransitionAuditDto> TransitionHistory { get; init; } = Array.Empty<IncidentTransitionAuditDto>();
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }

@@ -391,17 +391,40 @@ public static class DependencyInjection
                 sp.GetService<ITenantContext>(),
                 manifest.Get);
         });
-        services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
-            new IncidentManagementService(
+        var incidentTenantRegistry = new System.Collections.Concurrent.ConcurrentDictionary<string, IIncidentManagementService>(StringComparer.Ordinal);
+        services.AddSingleton<IIncidentManagementService>(sp =>
+        {
+            var defaultIncidents = new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
                 sp.GetRequiredService<ILogger<IncidentManagementService>>(),
                 sp.GetService<TimeProvider>(),
-                sp.GetService<IControlPlaneStore>()),
-            tenant => new IncidentManagementService(
-                Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
-                sp.GetRequiredService<ILogger<IncidentManagementService>>(),
-                sp.GetService<TimeProvider>(),
-                TenantStore(sp, tenant))));
+                sp.GetService<IControlPlaneStore>(),
+                sp.GetService<IAlertDispatcher>(),
+                sp.GetService<ITamperProofLogStorage>());
+            incidentTenantRegistry[Tum.Siem.Domain.Entities.Identity.TenantIds.Default] = defaultIncidents;
+
+            return Tenanted<IIncidentManagementService>(sp,
+                defaultIncidents,
+                tenant =>
+                {
+                    var svc = new IncidentManagementService(
+                        Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
+                        sp.GetRequiredService<ILogger<IncidentManagementService>>(),
+                        sp.GetService<TimeProvider>(),
+                        TenantStore(sp, tenant),
+                        sp.GetService<IAlertDispatcher>(),
+                        sp.GetService<ITamperProofLogStorage>());
+                    incidentTenantRegistry[tenant] = svc;
+                    return svc;
+                });
+        });
+        services.AddHostedService(sp => new IncidentSlaMonitor(
+            () =>
+            {
+                _ = sp.GetRequiredService<IIncidentManagementService>();
+                return incidentTenantRegistry.Select(kvp => (kvp.Key, kvp.Value)).ToArray();
+            },
+            sp.GetRequiredService<ILogger<IncidentSlaMonitor>>()));
         // AI provider configuration and analysis history per tenant (a tenant brings its own model/endpoint).
         services.AddSingleton<IAiThreatAnalyzerService>(sp => Tenanted<IAiThreatAnalyzerService>(sp,
             new AiThreatAnalyzerService(
