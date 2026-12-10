@@ -4,16 +4,24 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createUiExtensionRegistry } from './extensionRegistry.ts';
+import {
+  createUiExtensionRegistry,
+  findEnabledUiExtensionByPath,
+  getEnabledUiExtensions,
+  registerUiExtension,
+} from './extensionRegistry.ts';
+import { registerUiExtensions } from './defaultExtensions.ts';
 
 describe('extensionRegistry', () => {
-  it('filters modules by enabled capabilities', () => {
+  it('filters modules by enabled capabilities and deduplicates ids', () => {
     const registry = createUiExtensionRegistry();
-    registry.register({
+    const mod = {
       id: 'ext-core',
       navLabel: 'Core Ext',
       routePath: '/ext/core',
-    });
+    };
+    registry.register(mod);
+    registry.register(mod);
     registry.register({
       id: 'ext-gated',
       requiredFeature: 'custom_feature',
@@ -32,5 +40,29 @@ describe('extensionRegistry', () => {
       enabled.map((m) => m.id),
       ['ext-core', 'ext-gated'],
     );
+  });
+
+  it('registers into default registry and matches enabled extensions by normalized path', () => {
+    registerUiExtensions();
+    registerUiExtension({
+      id: 'ext-default-gated',
+      requiredFeature: 'tier_feature',
+      navLabel: 'Default Gated',
+      routePath: '/commercial/test-route',
+    });
+
+    assert.equal(getEnabledUiExtensions({ edition: 'oss', features: [] }).length, 0);
+    assert.equal(
+      findEnabledUiExtensionByPath({ edition: 'oss', features: [] }, '/commercial/test-route'),
+      undefined,
+    );
+
+    const enabledCaps = { edition: 'pro', features: ['tier_feature'] };
+    assert.equal(getEnabledUiExtensions(enabledCaps).length, 1);
+    assert.equal(
+      findEnabledUiExtensionByPath(enabledCaps, '/Commercial/Test-Route/')?.id,
+      'ext-default-gated',
+    );
+    assert.equal(findEnabledUiExtensionByPath(enabledCaps, '/'), undefined);
   });
 });
