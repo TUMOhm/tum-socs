@@ -32,12 +32,34 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         private readonly record struct CompiledExprNode(Expression Expr, int Cost, ulong RequiredMask);
 
+        private sealed class EngineSnapshot
+        {
+            public static readonly EngineSnapshot Empty = new(
+                Array.Empty<CompiledSigmaRule>(),
+                SigmaLogsourceIndex<CompiledSigmaRule>.Empty,
+                SigmaLogsourceRoutingConfig.Empty);
+
+            public EngineSnapshot(
+                CompiledSigmaRule[] rules,
+                SigmaLogsourceIndex<CompiledSigmaRule> index,
+                SigmaLogsourceRoutingConfig routing)
+            {
+                Rules = rules;
+                Index = index;
+                Routing = routing;
+            }
+
+            public CompiledSigmaRule[] Rules { get; }
+            public SigmaLogsourceIndex<CompiledSigmaRule> Index { get; }
+            public SigmaLogsourceRoutingConfig Routing { get; }
+        }
+
         private readonly List<CompiledSigmaRule> _rules = new();
-        private volatile CompiledSigmaRule[] _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
-        private volatile SigmaLogsourceIndex<CompiledSigmaRule> _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Empty;
+        private volatile EngineSnapshot _snapshot = EngineSnapshot.Empty;
         private readonly object _lock = new();
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaEngineOptions _options;
+        private readonly SigmaLogsourceRoutingLimits _routingLimits;
         private readonly SigmaCorrelationEngine _correlations = new();
         private volatile Dictionary<string, string> _aliasMap = new(StringComparer.OrdinalIgnoreCase);
 
@@ -165,15 +187,52 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         /// <summary>
         /// Initializes a new instance of the <see cref="SigmaRuleEngine"/> class with explicit engine options.
+        /// Validates boot-time hard caps and initial logsource routing defaults fail-closed.
         /// </summary>
         public SigmaRuleEngine(SigmaEngineOptions options, ILogger<SigmaRuleEngine>? logger = null)
         {
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _logger = logger ?? NullLogger<SigmaRuleEngine>.Instance;
+            _routingLimits = SigmaLogsourceRoutingLimits.FromOptions(_options);
+            var initialRouting = SigmaLogsourceRoutingConfig.Create(
+                _options.LogsourceAliases,
+                _options.GlobalBucketProducts,
+                _routingLimits);
+            var initialIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(
+                Array.Empty<CompiledSigmaRule>(),
+                r => r.Rule.LogSource,
+                initialRouting);
+            _snapshot = new EngineSnapshot(Array.Empty<CompiledSigmaRule>(), initialIndex, initialRouting);
         }
 
         /// <summary>Active engine options.</summary>
         public SigmaEngineOptions Options => _options;
+
+        /// <inheritdoc />
+        public bool SupportsLogsourceRoutingUpdates => true;
+
+        /// <inheritdoc />
+        public SigmaLogsourceRoutingConfig GetLogsourceRouting() => _snapshot.Routing;
+
+        /// <inheritdoc />
+        public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => _routingLimits;
+
+        /// <inheritdoc />
+        public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
+        {
+            ArgumentNullException.ThrowIfNull(config);
+            var validated = SigmaLogsourceRoutingConfig.Create(
+                config.Aliases,
+                config.GlobalBucketProducts,
+                _routingLimits);
+
+            lock (_lock)
+            {
+                var rulesArray = _rules.ToArray();
+                var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, validated);
+                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validated);
+            }
+        }
 
         /// <inheritdoc />
         public void RegisterRule(SigmaRule rule)
@@ -240,7 +299,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                _rulesSnapshot = _rules.ToArray();
+                RebuildSnapshotsUnderLock();
                 var aliasMap = BuildAliasMapUnderLock();
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
@@ -301,7 +360,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // Replay the whole retained history in append order (the order live processing saw), not sorted by time
             // and not cut to a horizon: a threshold group's reset phase depends on every earlier match, so any shorter
             // replay can leave a different pending state than live processing did (a continuous burst shows it).
+            // Reset windows first so a deferred re-warmup (e.g. after startup config restore) never double-counts.
             // ponytail: O(ledger) evaluation at start-up; persist correlation state instead if that gets too slow.
+            _correlations.ResetWindows();
             int replayed = 0;
             foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
             {
@@ -338,7 +399,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
 
-            var allRules = _rulesSnapshot;
+            var snapshot = _snapshot;
+            var allRules = snapshot.Rules;
             IReadOnlyList<CompiledSigmaRule> candidates;
 
             if (mode is SigmaEvaluationMode.Linear or SigmaEvaluationMode.ForceAuditLinear)
@@ -351,7 +413,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
             else if (SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(entry, out var prod, out var svc, out var cat))
             {
-                candidates = _logsourceIndex.GetCandidates(prod, svc, cat);
+                candidates = snapshot.Index.GetCandidates(prod, svc, cat);
             }
             else
             {
@@ -443,9 +505,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         private void RebuildSnapshotsUnderLock()
         {
-            var snapshot = _rules.ToArray();
-            _rulesSnapshot = snapshot;
-            _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshot, r => r.Rule.LogSource);
+            var rulesArray = _rules.ToArray();
+            var routing = _snapshot.Routing;
+            var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, routing);
+            _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, routing);
         }
 
         /// <summary>

@@ -119,13 +119,26 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         CREATE TABLE IF NOT EXISTS alert_channels (
             channel_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             name            VARCHAR(128) NOT NULL,
-            channel_type    VARCHAR(32) NOT NULL CHECK (channel_type IN ('discord', 'slack', 'webhook', 'email')),
+            channel_type    VARCHAR(32) NOT NULL CHECK (channel_type IN ('discord', 'slack', 'teams', 'webhook', 'email')),
             endpoint_url    TEXT NOT NULL,
             min_severity    VARCHAR(32) NOT NULL DEFAULT 'high',
             enabled         BOOLEAN NOT NULL DEFAULT TRUE,
             created_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'alert_channels_channel_type_check'
+                  AND conrelid = 'alert_channels'::regclass
+                  AND pg_get_constraintdef(oid) NOT LIKE '%teams%'
+            ) THEN
+                ALTER TABLE alert_channels DROP CONSTRAINT alert_channels_channel_type_check;
+                ALTER TABLE alert_channels ADD CONSTRAINT alert_channels_channel_type_check
+                    CHECK (channel_type IN ('discord', 'slack', 'teams', 'webhook', 'email'));
+            END IF;
+        END $$;
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS external_id VARCHAR(64);
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS min_risk_score INT NOT NULL DEFAULT 70;
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS last_tested_at_utc TIMESTAMPTZ;
@@ -244,6 +257,10 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             setting_value = EXCLUDED.setting_value,
             updated_by = EXCLUDED.updated_by,
             updated_at_utc = EXCLUDED.updated_at_utc;
+        """;
+
+    private const string SqlDeleteSetting = """
+        DELETE FROM system_settings WHERE setting_key = @setting_key;
         """;
 
     private const string SqlSelectAiConfig = """
@@ -720,6 +737,21 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = updatedAtUtc.ToUniversalTime() });
             cmd.ExecuteNonQuery();
             return 0;
+        });
+    }
+
+    public bool DeleteSettingJson(string settingKey)
+    {
+        if (string.IsNullOrWhiteSpace(settingKey))
+        {
+            return false;
+        }
+
+        return ExecuteFailClosed("DeleteSettingJson", conn =>
+        {
+            using var cmd = CreateCommand(SqlDeleteSetting, conn);
+            cmd.Parameters.Add(new NpgsqlParameter("setting_key", NpgsqlDbType.Varchar) { Value = Truncate(settingKey.Trim(), 96) });
+            return cmd.ExecuteNonQuery() > 0;
         });
     }
 

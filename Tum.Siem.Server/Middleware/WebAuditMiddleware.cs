@@ -477,6 +477,11 @@ public sealed class WebAuditMiddleware
             return ($"{method} RBAC user account {(targetUser ?? "directory")}", targetUser != null ? $"user:{targetUser}" : "users");
         }
 
+        if (path.StartsWith("/api/sigma/engine/config", StringComparison.OrdinalIgnoreCase))
+        {
+            return ($"{(method == "GET" ? "Inspected" : "Updated")} Sigma engine logsource routing configuration", "sigma:engine-config");
+        }
+
         if (path.StartsWith("/api/sigma", StringComparison.OrdinalIgnoreCase))
         {
             return ($"{(method == "GET" ? "Inspected" : "Modified")} Sigma detection rules", "sigma:rules");

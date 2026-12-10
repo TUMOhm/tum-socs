@@ -45,6 +45,7 @@ internal static class ServerAotJson
 [JsonSerializable(typeof(SettingsController.PersistedSystemSettings))]
 [JsonSerializable(typeof(ProblemDetails))]
 [JsonSerializable(typeof(RegisterAiSuggestedRuleRequest))]
+[JsonSerializable(typeof(SigmaEngineConfigExportDto))]
 [JsonSerializable(typeof(TelemetryExportResponse))]
 [JsonSerializable(typeof(string))]   // ProblemDetails extension values (traceId)
 internal sealed partial class SiemServerJsonContext : JsonSerializerContext
