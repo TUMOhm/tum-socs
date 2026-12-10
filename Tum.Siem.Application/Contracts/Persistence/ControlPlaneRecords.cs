@@ -130,6 +130,7 @@ public sealed record ControlPlaneIncidentRecord
     public string? ResolvedBy { get; init; }
     public bool SlaBreachEscalated { get; init; }
     public DateTimeOffset? SlaBreachEscalatedAtUtc { get; init; }
+    public DateTimeOffset? SlaBreachNotifiedAtUtc { get; init; }
     public IReadOnlyList<string> RelatedLogIds { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
     public IReadOnlyList<IncidentNoteDto> Notes { get; init; } = Array.Empty<IncidentNoteDto>();
@@ -138,3 +139,6 @@ public sealed record ControlPlaneIncidentRecord
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
+
+/// <summary>SLA breach steps already recorded in the shared store when a writer claimed the breach.</summary>
+public sealed record IncidentSlaBreachClaim(bool Escalated, bool Notified);

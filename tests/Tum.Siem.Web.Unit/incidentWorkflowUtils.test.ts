@@ -5,6 +5,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  createLatestGuard,
   formatDurationCompact,
   formatLifecycleStatusLabel,
   formatReasonCodeLabel,
@@ -66,4 +67,19 @@ describe('incidentWorkflowUtils', () => {
     assert.equal(formatReasonCodeLabel('remediated', 'en'), 'Remediated / Threat Contained');
     assert.equal(formatReasonCodeLabel('custom_org_reason', 'en'), 'custom_org_reason');
   });
+});
+
+it('only the newest list request may apply its response', () => {
+  const guard = createLatestGuard();
+  const slowL1 = guard.begin();
+  const fastL2 = guard.begin();
+  assert.equal(fastL2(), true);
+  assert.equal(slowL1(), false);
+  guard.invalidate();
+  assert.equal(fastL2(), false);
+});
+
+it('a closed case with unknown completion times is not shown as met or ok', () => {
+  assert.equal(formatSlaStatusLabel('unknown', 'en'), 'SLA Unknown');
+  assert.equal(getSlaStampClass('unknown'), '');
 });

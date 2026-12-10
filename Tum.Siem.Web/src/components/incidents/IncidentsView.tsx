@@ -45,6 +45,7 @@ import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { buildIncidentDraftFromEntries } from '../explorer/explorerState';
 import {
+  createLatestGuard,
   formatLifecycleStatusLabel,
   formatReasonCodeLabel,
   formatSlaStatusLabel,
@@ -270,7 +271,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       ? assigneeFilterInput.trim() || undefined
       : undefined;
 
+  const [listRequests] = useState(createLatestGuard);
+
   const loadIncidents = useCallback(async () => {
+    const isLatest = listRequests.begin();
     setLoading(true);
     setError(null);
     try {
@@ -280,6 +284,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         tier: tierFilter === 'all' ? undefined : tierFilter,
         assignee: effectiveAssigneeFilter,
       });
+      if (!isLatest()) return;
       setData(res);
       setSummaryCounts({
         open: res.openCount,
@@ -290,18 +295,28 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         slaAtRisk: res.slaAtRiskCount,
       });
     } catch (err) {
+      if (!isLatest()) return;
       setError(err instanceof Error ? err.message : 'Unable to load incidents');
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
-  }, [statusFilter, slaFilter, tierFilter, effectiveAssigneeFilter]);
+  }, [listRequests, statusFilter, slaFilter, tierFilter, effectiveAssigneeFilter]);
+
+  // A mutation can outlive the filters it started under: reload with the ones on screen now.
+  const latestLoad = useRef(loadIncidents);
+  useEffect(() => {
+    latestLoad.current = loadIncidents;
+  }, [loadIncidents]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadIncidents();
     }, 0);
-    return () => clearTimeout(timer);
-  }, [loadIncidents]);
+    return () => {
+      clearTimeout(timer);
+      listRequests.invalidate();
+    };
+  }, [listRequests, loadIncidents]);
 
   const loadSlaConfig = useCallback(async () => {
     if (!canReadSla) return;
@@ -340,7 +355,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setSlaConfig(saved);
       setSlaReasonCodesInput(saved.resolutionReasonCodes.join(', '));
       setNotice({ type: 'success', text: dict.incidentsSlaPolicySaved });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -448,7 +463,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'success',
         text: fmt(dict.incidentsIncidentCaseCreated, { title: created.title }),
       });
-      await loadIncidents();
+      await latestLoad.current();
       if (created.incidentId) {
         setExpandedId(created.incidentId);
         setDraftAssignee((prev) => ({ ...prev, [created.incidentId]: created.assignee }));
@@ -477,7 +492,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'success',
         text: fmt(dict.incidentsAssignmentUpdated, { incidentId: inc.incidentId }),
       });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -506,7 +521,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'success',
         text: fmt(dict.incidentsAssignmentUpdated, { incidentId: inc.incidentId }),
       });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -538,7 +553,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
           status: formatLifecycleStatusLabel(targetStatus, lang),
         }),
       });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -558,7 +573,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'success',
         text: fmt(dict.incidentsNoteAdded, { incidentId: inc.incidentId }),
       });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -581,7 +596,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         type: 'success',
         text: fmt(dict.incidentsIncidentDeleted, { incidentId: inc.incidentId }),
       });
-      await loadIncidents();
+      await latestLoad.current();
     } catch (err) {
       setNotice({
         type: 'error',

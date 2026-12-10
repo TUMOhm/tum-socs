@@ -1077,6 +1077,7 @@
   "incidentsSlaAtRisk": "At Risk",
   "incidentsSlaBreached": "Breached",
   "incidentsSlaMet": "SLA Met",
+  "incidentsSlaUnknown": "SLA Unknown",
   "incidentsSlaRemaining": "{time} left",
   "incidentsSlaOverdue": "{time} overdue",
   "incidentsSlaDueNow": "Due now",

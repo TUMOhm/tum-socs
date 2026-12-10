@@ -1077,6 +1077,7 @@
   "incidentsSlaAtRisk": "ใกล้เกินกำหนด",
   "incidentsSlaBreached": "เกินกำหนด SLA",
   "incidentsSlaMet": "ตรงตาม SLA",
+  "incidentsSlaUnknown": "ไม่ทราบผล SLA",
   "incidentsSlaRemaining": "เหลือ {time}",
   "incidentsSlaOverdue": "เกิน {time}",
   "incidentsSlaDueNow": "ครบกำหนดตอนนี้",

@@ -38,13 +38,13 @@ public interface IIncidentManagementService
     /// while enforcing lifecycle transitions and resolution reason rules.
     /// Returns <c>null</c> if the incident does not exist.
     /// </summary>
-    SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor);
+    SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor, bool selfAssignOnly = false);
 
     /// <summary>
     /// Assigns or reassigns an incident to an analyst user and/or tier queue (L1/L2/L3), recording an audit entry.
     /// Returns <c>null</c> if the incident does not exist.
     /// </summary>
-    SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor);
+    SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor, bool selfAssignOnly = false);
 
     /// <summary>
     /// Transitions an incident through the enforced lifecycle state machine.

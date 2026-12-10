@@ -44,6 +44,9 @@ public static class IncidentSlaStatuses
     public const string Breached = "breached";
     public const string Met = "met";
 
+    /// <summary>A closed case with no recorded completion time (closed before SLA tracking).</summary>
+    public const string Unknown = "unknown";
+
     public static bool TryNormalizeFilter(string? value, out string normalized)
     {
         if (!string.IsNullOrWhiteSpace(value))
@@ -150,6 +153,12 @@ public static partial class IncidentWorkflowRules
 
     public static bool IsValidReasonCodeFormat(string? code)
         => !string.IsNullOrWhiteSpace(code) && ReasonCodePattern().IsMatch(code.Trim().ToLowerInvariant());
+}
+
+/// <summary>The caller's assignment authority does not cover the case as it stands at commit time.</summary>
+public sealed class IncidentAssignmentDeniedException : Exception
+{
+    public IncidentAssignmentDeniedException(string message) : base(message) { }
 }
 
 /// <summary>
@@ -317,14 +326,15 @@ public static class IncidentSlaCalculator
         DateTimeOffset resolutionDueUtc = createdUtc.AddMinutes(resolutionMinutes);
 
         bool isClosed = IncidentWorkflowRules.IsClosingStatus(status);
-        DateTimeOffset? effectiveResolvedUtc = isClosed ? (resolvedAtUtc ?? currentUtc).ToUniversalTime() : null;
+        // Never substitute the read time for a missing completion time: the outcome stays unknown.
+        DateTimeOffset? effectiveResolvedUtc = isClosed ? resolvedAtUtc?.ToUniversalTime() : null;
         DateTimeOffset? effectiveAckUtc = acknowledgedAtUtc?.ToUniversalTime()
             ?? (!string.Equals(status, "open", StringComparison.OrdinalIgnoreCase) ? effectiveResolvedUtc : null);
 
         (string responseStatus, bool responseBreached) = EvaluateClock(
-            createdUtc, responseDueUtc, effectiveAckUtc, currentUtc, atRiskPercent);
+            createdUtc, responseDueUtc, effectiveAckUtc, currentUtc, atRiskPercent, isClosed);
         (string resolutionStatus, bool resolutionBreached) = EvaluateClock(
-            createdUtc, resolutionDueUtc, effectiveResolvedUtc, currentUtc, atRiskPercent);
+            createdUtc, resolutionDueUtc, effectiveResolvedUtc, currentUtc, atRiskPercent, isClosed);
 
         string activePhase;
         long remainingSeconds;
@@ -348,6 +358,10 @@ public static class IncidentSlaCalculator
         if (responseBreached || resolutionBreached)
         {
             overallStatus = IncidentSlaStatuses.Breached;
+        }
+        else if (responseStatus == IncidentSlaStatuses.Unknown || resolutionStatus == IncidentSlaStatuses.Unknown)
+        {
+            overallStatus = IncidentSlaStatuses.Unknown;
         }
         else if (!isClosed &&
                  (string.Equals(responseStatus, IncidentSlaStatuses.AtRisk, StringComparison.Ordinal) ||
@@ -386,12 +400,18 @@ public static class IncidentSlaCalculator
         DateTimeOffset dueUtc,
         DateTimeOffset? metAtUtc,
         DateTimeOffset nowUtc,
-        int atRiskPercent)
+        int atRiskPercent,
+        bool isClosed)
     {
         if (metAtUtc.HasValue)
         {
             bool metLate = metAtUtc.Value > dueUtc;
             return (metLate ? IncidentSlaStatuses.Breached : IncidentSlaStatuses.Met, metLate);
+        }
+
+        if (isClosed)
+        {
+            return (IncidentSlaStatuses.Unknown, false);
         }
 
         if (nowUtc > dueUtc)

@@ -287,6 +287,11 @@ jobs:
           npm ci --ignore-scripts
           ./node_modules/.bin/playwright install --with-deps chromium
 
+      - name: Build Web Console From This Commit
+        # Like the container image: test the UI built from source, not the committed bundle in the published artifact.
+        working-directory: Tum.Siem.Web
+        run: npm run build
+
       - name: Run Playwright Smoke Suite Against Live Server
         env:
           ASPNETCORE_ENVIRONMENT: Production
@@ -302,7 +307,7 @@ jobs:
           export TUM_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
           export TUM_ANALYST_PASSWORD="$E2E_ANALYST_PASSWORD"
           export Siem__StorageDirectory="$STORAGE_DIR"
-          dotnet artifacts/server/Tum.Siem.Server.dll --urls http://localhost:5200 --webroot "$PWD/artifacts/server/wwwroot" > /tmp/siem-e2e.log 2>&1 &
+          dotnet artifacts/server/Tum.Siem.Server.dll --urls http://localhost:5200 --webroot "$PWD/Tum.Siem.Server/wwwroot" > /tmp/siem-e2e.log 2>&1 &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$STORAGE_DIR"' EXIT
           for _ in $(seq 1 30); do

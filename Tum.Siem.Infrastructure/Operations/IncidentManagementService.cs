@@ -33,6 +33,9 @@ public sealed class IncidentManagementService : IIncidentManagementService
     private const string IncidentsFileName = "incidents.json";
     private const string SlaConfigFileName = "incident_sla_config.json";
     internal const string SlaConfigSettingKey = "incident.sla.config";
+    private const string BreachEventName = "INCIDENT.SLA_BREACHED";
+    private static readonly TimeSpan BreachClaimLease = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan NotifyRetryDelay = TimeSpan.FromMinutes(5);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -57,6 +60,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         public string? ResolvedBy { get; set; }
         public bool SlaBreachEscalated { get; set; }
         public DateTimeOffset? SlaBreachEscalatedAtUtc { get; set; }
+        public DateTimeOffset? SlaBreachNotifiedAtUtc { get; set; }
         public List<string> RelatedLogIds { get; set; } = new();
         public List<string> MitreTechniques { get; set; } = new();
         public List<IncidentNoteDto> Notes { get; set; } = new();
@@ -71,11 +75,15 @@ public sealed class IncidentManagementService : IIncidentManagementService
     private readonly ILogger<IncidentManagementService> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly IControlPlaneStore? _controlPlaneStore;
-    private readonly IAlertDispatcher? _alertDispatcher;
+    private readonly Func<AlertNotification, CancellationToken, Task<bool>>? _slaNotifier;
     private readonly ITamperProofLogStorage? _ledger;
     private readonly object _lock = new();
     private readonly List<PersistedIncidentRecord> _incidents = new();
     private readonly HashSet<string> _escalating = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _breachPending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _notifyRetryAfter = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _sealedGate = new();
+    private HashSet<string>? _sealedBreachIds;
     private IncidentSlaConfigDto _slaConfig = IncidentSlaConfigDto.CreateDefault();
     private bool _storeLoaded;
 
@@ -84,7 +92,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         ILogger<IncidentManagementService> logger,
         TimeProvider? timeProvider = null,
         IControlPlaneStore? controlPlaneStore = null,
-        IAlertDispatcher? alertDispatcher = null,
+        Func<AlertNotification, CancellationToken, Task<bool>>? slaNotifier = null,
         ITamperProofLogStorage? ledger = null)
     {
         var opts = options?.Value ?? new SiemServerOptions();
@@ -97,7 +105,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _controlPlaneStore = controlPlaneStore;
-        _alertDispatcher = alertDispatcher;
+        _slaNotifier = slaNotifier;
         _ledger = ledger;
 
         if (_controlPlaneStore == null)
@@ -355,7 +363,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         return dto;
     }
 
-    public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor)
+    public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor, bool selfAssignOnly = false)
     {
         if (string.IsNullOrWhiteSpace(incidentId))
         {
@@ -430,6 +438,11 @@ public sealed class IncidentManagementService : IIncidentManagementService
             DateTimeOffset? nextAckUtc = record.AcknowledgedAtUtc;
             DateTimeOffset? nextResolvedUtc = record.ResolvedAtUtc;
             string? nextResolvedBy = record.ResolvedBy;
+
+            if (selfAssignOnly && (request.AssignedTo != null || tierSpecified))
+            {
+                EnsureSelfAssignment(record, nextAssignedTo, nextAssignedTier, safeActor);
+            }
 
             bool statusChanged = !string.Equals(nextStatus, record.Status, StringComparison.OrdinalIgnoreCase);
             if (statusChanged)
@@ -535,7 +548,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         return dto;
     }
 
-    public SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor)
+    public SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor, bool selfAssignOnly = false)
     {
         if (string.IsNullOrWhiteSpace(incidentId))
         {
@@ -585,6 +598,19 @@ public sealed class IncidentManagementService : IIncidentManagementService
             DateTimeOffset now = _timeProvider.GetUtcNow();
             string? nextAssignee = assigneeRequested ? nextAssigneeInput : record.AssignedTo;
             string? nextTier = tierRequested ? nextTierInput : record.AssignedTier;
+
+            if (selfAssignOnly)
+            {
+                // An analyst may only take an unassigned case (or keep their own), never one claimed meanwhile.
+                if (!string.IsNullOrWhiteSpace(record.AssignedTo) &&
+                    !string.Equals(record.AssignedTo, safeActor, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new IncidentAssignmentDeniedException(
+                        "Reassigning an incident currently owned by another analyst requires administrator or SOC lead permission.");
+                }
+
+                EnsureSelfAssignment(record, nextAssignee, nextTier, safeActor);
+            }
 
             bool changed =
                 !string.Equals(record.AssignedTo, nextAssignee, StringComparison.OrdinalIgnoreCase) ||
@@ -912,112 +938,278 @@ public sealed class IncidentManagementService : IIncidentManagementService
     public async Task<int> EvaluateSlaBreachesAsync(CancellationToken cancellationToken = default)
     {
         DateTimeOffset now = _timeProvider.GetUtcNow();
-        var candidates = new List<(string IncidentId, string Title, string Severity, string? AssignedTo, string? AssignedTier, string? SourceIp, IncidentSlaDto Sla)>();
+        var candidates = new List<string>();
 
         lock (_lock)
         {
             EnsureStoreLoadedNoLock();
             foreach (var record in _incidents)
             {
-                if (record.SlaBreachEscalated || _escalating.Contains(record.IncidentId))
+                if (record.SlaBreachEscalated && record.SlaBreachNotifiedAtUtc != null)
                 {
                     continue;
                 }
 
-                if (IncidentWorkflowRules.IsClosingStatus(record.Status))
+                // A breach already being delivered stays pending even if the case is closed in the meantime.
+                if (record.SlaBreachEscalated || _breachPending.Contains(record.IncidentId) ||
+                    (!IncidentWorkflowRules.IsClosingStatus(record.Status) &&
+                     EvaluateSla(record, now).Status == IncidentSlaStatuses.Breached))
                 {
-                    continue;
-                }
-
-                var sla = IncidentSlaCalculator.Evaluate(
-                    record.Severity,
-                    record.Status,
-                    record.CreatedAtUtc,
-                    record.AcknowledgedAtUtc,
-                    record.ResolvedAtUtc,
-                    record.SlaBreachEscalated,
-                    record.SlaBreachEscalatedAtUtc,
-                    _slaConfig,
-                    now);
-
-                if (string.Equals(sla.Status, IncidentSlaStatuses.Breached, StringComparison.Ordinal))
-                {
-                    _escalating.Add(record.IncidentId);
-                    candidates.Add((record.IncidentId, record.Title, record.Severity, record.AssignedTo, record.AssignedTier, record.SourceIp, sla));
+                    candidates.Add(record.IncidentId);
                 }
             }
         }
 
         int escalatedCount = 0;
-        foreach (var item in candidates)
+        foreach (string incidentId in candidates)
         {
+            // Reserve only when processing starts, so an aborted tick leaves nothing else reserved.
+            lock (_lock)
+            {
+                if (!_escalating.Add(incidentId))
+                {
+                    continue;
+                }
+            }
+
             try
             {
-                string breachKinds = item.Sla.ResponseBreached && item.Sla.ResolutionBreached
-                    ? "response & resolution"
-                    : item.Sla.ResponseBreached ? "response" : "resolution";
-
-                _logger.LogWarning(
-                    "Incident SLA breached ({BreachKinds}): '{IncidentId}' ({Severity}) assignee={Assignee} tier={Tier} responseDue={ResponseDue:O} resolutionDue={ResolutionDue:O}",
-                    breachKinds,
-                    LogText.Sanitize(item.IncidentId),
-                    LogText.Sanitize(item.Severity),
-                    LogText.Sanitize(item.AssignedTo ?? "(unassigned)"),
-                    LogText.Sanitize(item.AssignedTier ?? "(none)"),
-                    item.Sla.ResponseDueUtc,
-                    item.Sla.ResolutionDueUtc);
-
-                AuditWorkflowEvent(
-                    "INCIDENT.SLA_BREACHED",
-                    "sla-monitor",
-                    $"incident={LogText.Sanitize(item.IncidentId)} severity={item.Severity} breach={breachKinds} responseDue={item.Sla.ResponseDueUtc:O} resolutionDue={item.Sla.ResolutionDueUtc:O}");
-
-                if (_alertDispatcher != null)
+                if (await EscalateBreachAsync(incidentId, now, cancellationToken).ConfigureAwait(false))
                 {
-                    try
-                    {
-                        await _alertDispatcher.DispatchAlertAsync(new AlertNotification
-                        {
-                            Title = $"Incident SLA breached ({breachKinds}): {item.IncidentId}",
-                            Description = $"Incident '{LogText.Sanitize(item.Title)}' ({item.Severity}) breached its {breachKinds} SLA target (response due {item.Sla.ResponseDueUtc:u}, resolution due {item.Sla.ResolutionDueUtc:u}).",
-                            SeverityBand = MapSeverityToBand(item.Severity),
-                            RiskScore = MapSeverityToRiskScore(item.Severity),
-                            TimestampUtc = now,
-                            ClientIp = item.SourceIp ?? "0.0.0.0",
-                            ApplicationName = "TUM-SIEM-INCIDENTS",
-                            StandardAction = $"INCIDENT_SLA_BREACH:{item.IncidentId}"
-                        }, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        _logger.LogWarning(ex, "Alert dispatch for SLA breach on incident '{IncidentId}' failed; breach flag still persisted.", LogText.Sanitize(item.IncidentId));
-                    }
-                }
-
-                lock (_lock)
-                {
-                    var current = FindIncidentNoLock(item.IncidentId);
-                    if (current != null && !current.SlaBreachEscalated)
-                    {
-                        var updated = CloneRecord(current);
-                        updated.SlaBreachEscalated = true;
-                        updated.SlaBreachEscalatedAtUtc = now;
-                        updated.UpdatedAtUtc = now;
-                        PersistReplacementNoLock(current, updated);
-                        escalatedCount++;
-                    }
+                    escalatedCount++;
                 }
             }
             finally
             {
                 lock (_lock)
                 {
-                    _escalating.Remove(item.IncidentId);
+                    _escalating.Remove(incidentId);
                 }
             }
         }
 
         return escalatedCount;
+    }
+
+    private IncidentSlaDto EvaluateSla(PersistedIncidentRecord record, DateTimeOffset now) => IncidentSlaCalculator.Evaluate(
+        record.Severity,
+        record.Status,
+        record.CreatedAtUtc,
+        record.AcknowledgedAtUtc,
+        record.ResolvedAtUtc,
+        record.SlaBreachEscalated,
+        record.SlaBreachEscalatedAtUtc,
+        _slaConfig,
+        now);
+
+    /// <summary>
+    /// Runs the pending steps of one breach (WORM record, then notification). Each step is persisted on its own
+    /// success and retried otherwise. Returns true when the breach was newly recorded and flagged.
+    /// </summary>
+    private async Task<bool> EscalateBreachAsync(string incidentId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        PersistedIncidentRecord record;
+        IncidentSlaDto sla;
+        lock (_lock)
+        {
+            var found = FindIncidentNoLock(incidentId);
+            if (found == null || (found.SlaBreachEscalated && found.SlaBreachNotifiedAtUtc != null))
+            {
+                return false;
+            }
+
+            record = found;
+            sla = EvaluateSla(record, now);
+        }
+
+        bool recorded = record.SlaBreachEscalated;
+        bool notified = record.SlaBreachNotifiedAtUtc != null;
+        if (_controlPlaneStore != null)
+        {
+            var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, now, BreachClaimLease);
+            if (claim == null)
+            {
+                return false;
+            }
+
+            recorded |= claim.Escalated;
+            notified |= claim.Notified;
+        }
+
+        try
+        {
+            bool retryWaiting;
+            lock (_lock)
+            {
+                _breachPending.Add(incidentId);
+                retryWaiting = _notifyRetryAfter.TryGetValue(incidentId, out var retryAfter) && now < retryAfter;
+            }
+
+            string breachKinds;
+            if (sla.ResponseBreached && sla.ResolutionBreached)
+            {
+                breachKinds = "response & resolution";
+            }
+            else
+            {
+                breachKinds = sla.ResponseBreached ? "response" : "resolution";
+            }
+
+            bool newlyRecorded = !recorded && RecordBreach(record, sla, breachKinds);
+            recorded |= newlyRecorded;
+
+            if (!notified && !retryWaiting)
+            {
+                notified = await NotifyBreachAsync(record, sla, breachKinds, now, cancellationToken).ConfigureAwait(false);
+                lock (_lock)
+                {
+                    if (notified)
+                    {
+                        _notifyRetryAfter.Remove(incidentId);
+                    }
+                    else
+                    {
+                        _notifyRetryAfter[incidentId] = now + NotifyRetryDelay;
+                    }
+                }
+            }
+
+            return PersistBreachProgress(incidentId, recorded, notified, now) && newlyRecorded;
+        }
+        finally
+        {
+            _controlPlaneStore?.ReleaseIncidentSlaBreachClaim(incidentId);
+        }
+    }
+
+    /// <summary>Stores the completed breach steps; true when this call set the escalation flag.</summary>
+    private bool PersistBreachProgress(string incidentId, bool recorded, bool notified, DateTimeOffset now)
+    {
+        lock (_lock)
+        {
+            var current = FindIncidentNoLock(incidentId);
+            if (current == null)
+            {
+                return false;
+            }
+
+            bool flag = recorded && !current.SlaBreachEscalated;
+            bool markNotified = notified && current.SlaBreachNotifiedAtUtc == null;
+            if (flag || markNotified)
+            {
+                var updated = CloneRecord(current);
+                if (flag)
+                {
+                    updated.SlaBreachEscalated = true;
+                    updated.SlaBreachEscalatedAtUtc = now;
+                }
+
+                if (markNotified)
+                {
+                    updated.SlaBreachNotifiedAtUtc = now;
+                }
+
+                updated.UpdatedAtUtc = now;
+                PersistReplacementNoLock(current, updated);
+            }
+
+            if (recorded)
+            {
+                _breachPending.Remove(incidentId);
+            }
+
+            return flag;
+        }
+    }
+
+    /// <summary>
+    /// Appends the breach to the WORM ledger once per incident: the entry id is derived from the incident, so a
+    /// retry after a failed flag write (even after a restart) finds the sealed entry instead of appending again.
+    /// </summary>
+    private bool RecordBreach(PersistedIncidentRecord record, IncidentSlaDto sla, string breachKinds)
+    {
+        _logger.LogWarning(
+            "Incident SLA breached ({BreachKinds}): '{IncidentId}' ({Severity}) assignee={Assignee} tier={Tier} responseDue={ResponseDue:O} resolutionDue={ResolutionDue:O}",
+            breachKinds,
+            LogText.Sanitize(record.IncidentId),
+            LogText.Sanitize(record.Severity),
+            LogText.Sanitize(record.AssignedTo ?? "(unassigned)"),
+            LogText.Sanitize(record.AssignedTier ?? "(none)"),
+            sla.ResponseDueUtc,
+            sla.ResolutionDueUtc);
+
+        if (_ledger == null)
+        {
+            return true;
+        }
+
+        string logId = $"sla-breach-{record.IncidentId}";
+        lock (_sealedGate)
+        {
+            try
+            {
+                _sealedBreachIds ??= _ledger.ReadSealedEntries()
+                    .Where(e => e.EventName == BreachEventName)
+                    .Select(e => e.LogId)
+                    .ToHashSet(StringComparer.Ordinal);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Could not read the WORM ledger; the SLA breach record stays pending.");
+                return false;
+            }
+
+            if (_sealedBreachIds.Contains(logId))
+            {
+                return true;
+            }
+
+            bool appended = AuditWorkflowEvent(
+                BreachEventName,
+                "sla-monitor",
+                $"incident={LogText.Sanitize(record.IncidentId)} severity={record.Severity} breach={breachKinds} responseDue={sla.ResponseDueUtc:O} resolutionDue={sla.ResolutionDueUtc:O}",
+                logId);
+            if (appended)
+            {
+                _sealedBreachIds.Add(logId);
+            }
+
+            return appended;
+        }
+    }
+
+    /// <summary>True when nothing more needs sending; false keeps the notification pending for a later tick.</summary>
+    private async Task<bool> NotifyBreachAsync(
+        PersistedIncidentRecord record,
+        IncidentSlaDto sla,
+        string breachKinds,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (_slaNotifier == null)
+        {
+            return true;
+        }
+
+        try
+        {
+            return await _slaNotifier(new AlertNotification
+            {
+                Title = $"Incident SLA breached ({breachKinds}): {record.IncidentId}",
+                Description = $"Incident '{LogText.Sanitize(record.Title)}' ({record.Severity}) breached its {breachKinds} SLA target (response due {sla.ResponseDueUtc:u}, resolution due {sla.ResolutionDueUtc:u}).",
+                SeverityBand = MapSeverityToBand(record.Severity),
+                RiskScore = MapSeverityToRiskScore(record.Severity),
+                TimestampUtc = now,
+                ClientIp = record.SourceIp ?? "0.0.0.0",
+                ApplicationName = "TUM-SIEM-INCIDENTS",
+                StandardAction = $"INCIDENT_SLA_BREACH:{record.IncidentId}"
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Alert dispatch for SLA breach on incident '{IncidentId}' failed; it will be retried.", LogText.Sanitize(record.IncidentId));
+            return false;
+        }
     }
 
     public bool DeleteIncident(string incidentId)
@@ -1050,6 +1242,20 @@ public sealed class IncidentManagementService : IIncidentManagementService
 
             _logger.LogInformation("Deleted security incident '{IncidentId}'.", LogText.Sanitize(existing.IncidentId));
             return true;
+        }
+    }
+
+    private static void EnsureSelfAssignment(PersistedIncidentRecord record, string? nextAssignee, string? nextTier, string actor)
+    {
+        if (!string.Equals(record.AssignedTier, nextTier, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new IncidentAssignmentDeniedException("Changing assignment tier queues requires administrator or SOC lead permission.");
+        }
+
+        if (!string.Equals(record.AssignedTo, nextAssignee, StringComparison.OrdinalIgnoreCase) &&
+            !(string.IsNullOrWhiteSpace(record.AssignedTo) && string.Equals(nextAssignee, actor, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new IncidentAssignmentDeniedException("Reassigning incidents to or from other analysts requires administrator or SOC lead permission.");
         }
     }
 
@@ -1198,6 +1404,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         ResolvedBy = record.ResolvedBy,
         SlaBreachEscalated = record.SlaBreachEscalated,
         SlaBreachEscalatedAtUtc = record.SlaBreachEscalatedAtUtc,
+        SlaBreachNotifiedAtUtc = record.SlaBreachNotifiedAtUtc,
         RelatedLogIds = new List<string>(record.RelatedLogIds),
         MitreTechniques = new List<string>(record.MitreTechniques),
         Notes = new List<IncidentNoteDto>(record.Notes),
@@ -1306,6 +1513,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 ResolvedBy = item.ResolvedBy,
                 SlaBreachEscalated = item.SlaBreachEscalated,
                 SlaBreachEscalatedAtUtc = item.SlaBreachEscalatedAtUtc,
+                SlaBreachNotifiedAtUtc = item.SlaBreachNotifiedAtUtc,
                 RelatedLogIds = item.RelatedLogIds?.ToList() ?? new List<string>(),
                 MitreTechniques = item.MitreTechniques?.ToList() ?? new List<string>(),
                 Notes = item.Notes?.ToList() ?? new List<IncidentNoteDto>(),
@@ -1353,6 +1561,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         ResolvedBy = record.ResolvedBy,
         SlaBreachEscalated = record.SlaBreachEscalated,
         SlaBreachEscalatedAtUtc = record.SlaBreachEscalatedAtUtc,
+        SlaBreachNotifiedAtUtc = record.SlaBreachNotifiedAtUtc,
         RelatedLogIds = record.RelatedLogIds.ToList().AsReadOnly(),
         MitreTechniques = record.MitreTechniques.ToList().AsReadOnly(),
         Notes = record.Notes.ToList().AsReadOnly(),
@@ -1443,11 +1652,11 @@ public sealed class IncidentManagementService : IIncidentManagementService
         File.Move(tempPath, _slaConfigFilePath, overwrite: true);
     }
 
-    private void AuditWorkflowEvent(string eventName, string actor, string payload)
+    private bool AuditWorkflowEvent(string eventName, string actor, string payload, string? logId = null)
     {
         if (_ledger == null)
         {
-            return;
+            return true;
         }
 
         try
@@ -1457,17 +1666,24 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 EventName = eventName,
                 StandardAction = eventName,
                 Category = LogCategory.AuditTrail,
-                Severity = eventName == "INCIDENT.SLA_BREACHED" ? "Warning" : "Information",
+                Severity = eventName == BreachEventName ? "Warning" : "Information",
                 ApplicationName = "TUM-SIEM-INCIDENTS",
                 UserId = actor,
                 TimestampUtc = _timeProvider.GetUtcNow(),
                 PayloadSanitized = payload
             };
+            if (logId != null)
+            {
+                entry.LogId = logId;
+            }
+
             _ledger.AppendEntryAsync(entry, CancellationToken.None).GetAwaiter().GetResult();
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Incident workflow audit record '{EventName}' could not be written to WORM ledger.", eventName);
+            return false;
         }
     }
 
@@ -1507,6 +1723,24 @@ public sealed class IncidentSlaMonitor : BackgroundService
         _interval = interval ?? TimeSpan.FromSeconds(30);
     }
 
+    /// <summary>
+    /// The default tenant plus every tenant with state on disk, so SLA checks resume after a restart without
+    /// waiting for that tenant's first request.
+    /// </summary>
+    public static IReadOnlyList<string> PersistedTenantIds(string storageDirectory)
+    {
+        var tenants = new List<string> { TenantIds.Default };
+        string root = Path.Combine(storageDirectory, "tenants");
+        if (Directory.Exists(root))
+        {
+            tenants.AddRange(Directory.GetDirectories(root)
+                .Select(dir => Path.GetFileName(dir))
+                .Where(id => TenantIds.IsValid(id) && id != TenantIds.Default));
+        }
+
+        return tenants;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(_interval);
@@ -1514,7 +1748,18 @@ public sealed class IncidentSlaMonitor : BackgroundService
         {
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
-                foreach (var (tenantId, service) in _tenantServices())
+                (string TenantId, IIncidentManagementService Service)[] targets;
+                try
+                {
+                    targets = _tenantServices().ToArray();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Incident SLA tenant discovery failed; retrying at the next tick.");
+                    continue;
+                }
+
+                foreach (var (tenantId, service) in targets)
                 {
                     try
                     {

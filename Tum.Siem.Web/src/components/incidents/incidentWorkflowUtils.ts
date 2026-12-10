@@ -27,6 +27,7 @@ export function formatDurationCompact(totalSeconds: number): string {
 export function formatSlaTimeLabel(sla: IncidentSlaInfo, lang: Language): string {
   const dict = tr(lang);
   if (sla.activePhase === 'completed') {
+    if (sla.status === 'unknown') return dict.incidentsSlaUnknown;
     return sla.status === 'breached' ? dict.incidentsSlaBreached : dict.incidentsSlaMet;
   }
   if (sla.remainingSeconds < 0) {
@@ -47,6 +48,8 @@ export function formatSlaStatusLabel(status: string, lang: Language): string {
       return dict.incidentsSlaAtRisk;
     case 'met':
       return dict.incidentsSlaMet;
+    case 'unknown':
+      return dict.incidentsSlaUnknown;
     default:
       return dict.incidentsSlaOk;
   }
@@ -103,4 +106,18 @@ export function formatReasonCodeLabel(code: string, lang: Language): string {
     default:
       return code;
   }
+}
+
+/** Tracks the newest request, so a slower, older response cannot overwrite what the current filters returned. */
+export function createLatestGuard() {
+  let current = 0;
+  return {
+    begin(): () => boolean {
+      const id = ++current;
+      return () => id === current;
+    },
+    invalidate(): void {
+      current += 1;
+    },
+  };
 }

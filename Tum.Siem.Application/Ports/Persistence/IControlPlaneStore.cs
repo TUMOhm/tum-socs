@@ -73,4 +73,13 @@ public interface IControlPlaneStore
     IReadOnlyList<ControlPlaneIncidentRecord> LoadIncidents();
     void UpsertIncident(ControlPlaneIncidentRecord incident);
     bool DeleteIncident(string incidentId);
+
+    /// <summary>
+    /// Atomically claims the pending SLA breach steps of one incident, so replicas sharing a store do not both emit
+    /// them. Returns null when another writer holds an unexpired claim or nothing is pending. The default is for
+    /// single-writer stores.
+    /// </summary>
+    IncidentSlaBreachClaim? ClaimIncidentSlaBreach(string incidentId, DateTimeOffset nowUtc, TimeSpan lease) => new(false, false);
+
+    void ReleaseIncidentSlaBreachClaim(string incidentId) { }
 }

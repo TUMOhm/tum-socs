@@ -252,7 +252,7 @@ public sealed class IncidentsController : ControllerBase
 
         try
         {
-            var updated = _incidents.AssignIncident(incidentId, request, actor);
+            var updated = _incidents.AssignIncident(incidentId, request, actor, selfAssignOnly: !canReassignOthers);
             if (updated == null)
             {
                 return NotFound(new ProblemDetails
@@ -264,6 +264,10 @@ public sealed class IncidentsController : ControllerBase
             }
 
             return Ok(updated);
+        }
+        catch (IncidentAssignmentDeniedException ex)
+        {
+            return ForbiddenProblem(ex.Message);
         }
         catch (ArgumentException ex)
         {
@@ -459,7 +463,7 @@ public sealed class IncidentsController : ControllerBase
 
         try
         {
-            var updated = _incidents.UpdateIncident(incidentId, request, actor);
+            var updated = _incidents.UpdateIncident(incidentId, request, actor, selfAssignOnly: !HasAdminOrLeadIncidentPermission());
             if (updated == null)
             {
                 return NotFound(new ProblemDetails
@@ -471,6 +475,10 @@ public sealed class IncidentsController : ControllerBase
             }
 
             return Ok(updated);
+        }
+        catch (IncidentAssignmentDeniedException ex)
+        {
+            return ForbiddenProblem(ex.Message);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
