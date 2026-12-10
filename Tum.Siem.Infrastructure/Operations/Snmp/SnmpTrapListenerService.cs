@@ -373,7 +373,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                 var entries = new List<TumLogEntry>(batch.Count);
                 var peers = new List<IPAddress>(batch.Count);
 
-                var parsed = new SnmpParseResult[batch.Count];
+                var parsed = new SnmpDeferredParseResult[batch.Count];
                 if (batch.Count >= ParallelDecodeThreshold && DecodeParallelism > 1)
                 {
                     Parallel.For(0, batch.Count, new ParallelOptions
@@ -383,7 +383,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                     }, i =>
                     {
                         var item = batch[i];
-                        parsed[i] = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
+                        parsed[i] = SnmpTrapParser.TryParseDeferredTimeliness(item.Payload, item.Peer, item.PeerPort, _options);
                     });
                 }
                 else
@@ -392,13 +392,21 @@ public sealed class SnmpTrapListenerService : BackgroundService
                     {
                         drainToken.ThrowIfCancellationRequested();
                         var item = batch[i];
-                        parsed[i] = SnmpTrapParser.TryParse(item.Payload, item.Peer, item.PeerPort, _options);
+                        parsed[i] = SnmpTrapParser.TryParseDeferredTimeliness(item.Payload, item.Peer, item.PeerPort, _options);
                     }
                 }
 
                 for (int i = 0; i < batch.Count; i++)
                 {
-                    if (parsed[i].Success && parsed[i].Entry is { } entry)
+                    SnmpParseResult itemResult = parsed[i].Result;
+                    if (itemResult.Success &&
+                        parsed[i].Timeliness is { } timeliness &&
+                        !SnmpTrapParser.CheckAndUpdateUsmTimeliness(_options, timeliness.EngineId, timeliness.EngineBoots, timeliness.EngineTime))
+                    {
+                        itemResult = SnmpParseResult.Fail("SNMPv3 message outside USM time window.");
+                    }
+
+                    if (itemResult.Success && itemResult.Entry is { } entry)
                     {
                         entries.Add(entry);
                         peers.Add(batch[i].Peer);
@@ -406,7 +414,7 @@ public sealed class SnmpTrapListenerService : BackgroundService
                     else
                     {
                         pending--;
-                        RecordRejection(batch[i].Peer, parsed[i].RejectionReason);
+                        RecordRejection(batch[i].Peer, itemResult.RejectionReason);
                     }
                 }
 

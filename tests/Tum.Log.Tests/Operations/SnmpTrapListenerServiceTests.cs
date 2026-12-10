@@ -561,6 +561,66 @@ public sealed class SnmpTrapListenerServiceTests
         }
     }
 
+    [Fact]
+    public async Task ParallelDecodeBatch_PreservesReceiveOrderForUsmTimeliness()
+    {
+        var user = new SnmpV3UserOptions
+        {
+            Username = "batch-order-user",
+            SecurityLevel = SnmpV3SecurityLevel.AuthNoPriv,
+            AuthProtocol = SnmpV3AuthProtocol.HmacSha256,
+            AuthPassphrase = "auth-password-1234"
+        };
+        byte[] engineId = [0x80, 0x00, 0x00, 0x09, 0x01, 0x05];
+
+        var ingested = new ConcurrentBag<(string? Tenant, TumLogEntry Entry)>();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var services = new ServiceCollection();
+        services.AddSingleton<IEventIngestionPipeline>(new BlockingTestPipeline(gate.Task, ingested));
+        await using var provider = services.BuildServiceProvider();
+        var scopeFactory = provider.GetRequiredService<IServiceScopeFactory>();
+
+        var opts = Options.Create(new SnmpTrapListenerOptions
+        {
+            UdpPort = 0,
+            BindAddress = "127.0.0.1",
+            QueueCapacity = 128,
+            V3Users = { user }
+        });
+
+        using var listener = new SnmpTrapListenerService(opts, scopeFactory, NullLogger<SnmpTrapListenerService>.Instance);
+        await listener.StartAsync(CancellationToken.None);
+
+        // Send 32+ packets in one queued batch: first half at boots=5, second half at boots=6.
+        // Release the pipeline gate only after all packets are queued so Parallel.For runs on the batch.
+        const int totalPackets = 40;
+        using (var udp = new UdpClient())
+        {
+            for (int i = 0; i < totalPackets; i++)
+            {
+                int boots = i < 20 ? 5 : 6;
+                int time = 100 + i;
+                byte[] packet = SnmpTrapParserTests.BuildV3Packet(user, authFlag: true, privFlag: false, engineId, boots, time, "1.3.6.1.6.3.1.1.5.1");
+                await udp.SendAsync(packet, listener.UdpEndpoint!);
+            }
+
+            await Task.Delay(150);
+        }
+
+        gate.TrySetResult();
+
+        var ingestDeadline = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < ingestDeadline && listener.IngestedMessages < totalPackets)
+        {
+            await Task.Delay(20);
+        }
+
+        await listener.StopAsync(CancellationToken.None);
+
+        Assert.Equal(totalPackets, listener.IngestedMessages);
+        Assert.Equal(0, listener.RejectedMessages);
+    }
+
     private sealed class FaultingScopeFactory : IServiceScopeFactory
     {
         public IServiceScope CreateScope() => throw new InvalidOperationException("Simulated DI scope failure");

@@ -22,6 +22,10 @@ public readonly record struct SnmpParseResult(bool Success, TumLogEntry? Entry, 
     public static SnmpParseResult Fail(string reason) => new(false, null, reason);
 }
 
+internal readonly record struct SnmpUsmTimelinessInfo(byte[] EngineId, int EngineBoots, int EngineTime);
+
+internal readonly record struct SnmpDeferredParseResult(SnmpParseResult Result, SnmpUsmTimelinessInfo? Timeliness);
+
 /// <summary>
 /// Stateless ASN.1 BER decoder for SNMPv1, SNMPv2c, and SNMPv3 (USM HMAC-SHA256 / HMAC-SHA1 + AES-128-CFB)
 /// trap and inform datagrams. Uses <see cref="AsnReader"/> with zero reflection and strict bounds.
@@ -67,18 +71,33 @@ public static class SnmpTrapParser
         IPAddress peer,
         int peerPort,
         SnmpTrapListenerOptions options)
+        => TryParseCore(datagram, peer, peerPort, options, deferTimeliness: false).Result;
+
+    internal static SnmpDeferredParseResult TryParseDeferredTimeliness(
+        ReadOnlyMemory<byte> datagram,
+        IPAddress peer,
+        int peerPort,
+        SnmpTrapListenerOptions options)
+        => TryParseCore(datagram, peer, peerPort, options, deferTimeliness: true);
+
+    private static SnmpDeferredParseResult TryParseCore(
+        ReadOnlyMemory<byte> datagram,
+        IPAddress peer,
+        int peerPort,
+        SnmpTrapListenerOptions options,
+        bool deferTimeliness)
     {
         ArgumentNullException.ThrowIfNull(peer);
         ArgumentNullException.ThrowIfNull(options);
 
         if (datagram.IsEmpty)
         {
-            return SnmpParseResult.Fail("Empty datagram.");
+            return new SnmpDeferredParseResult(SnmpParseResult.Fail("Empty datagram."), null);
         }
 
         if (datagram.Length > options.MaxDatagramBytes)
         {
-            return SnmpParseResult.Fail("Datagram exceeds MaxDatagramBytes.");
+            return new SnmpDeferredParseResult(SnmpParseResult.Fail("Datagram exceeds MaxDatagramBytes."), null);
         }
 
         try
@@ -87,29 +106,29 @@ public static class SnmpTrapParser
             var message = root.ReadSequence();
             if (root.HasData)
             {
-                return SnmpParseResult.Fail("Trailing data after SNMP message.");
+                return new SnmpDeferredParseResult(SnmpParseResult.Fail("Trailing data after SNMP message."), null);
             }
 
             if (!message.TryReadInt32(out int version))
             {
-                return SnmpParseResult.Fail("Invalid SNMP version.");
+                return new SnmpDeferredParseResult(SnmpParseResult.Fail("Invalid SNMP version."), null);
             }
 
             return version switch
             {
-                0 => ParseV1(message, peer, peerPort, options),
-                1 => ParseV2c(message, peer, peerPort, options),
-                3 => ParseV3(datagram, message, peer, peerPort, options),
-                _ => SnmpParseResult.Fail($"Unsupported SNMP version {version}.")
+                0 => new SnmpDeferredParseResult(ParseV1(message, peer, peerPort, options), null),
+                1 => new SnmpDeferredParseResult(ParseV2c(message, peer, peerPort, options), null),
+                3 => ParseV3(datagram, message, peer, peerPort, options, deferTimeliness),
+                _ => new SnmpDeferredParseResult(SnmpParseResult.Fail($"Unsupported SNMP version {version}."), null)
             };
         }
         catch (AsnContentException)
         {
-            return SnmpParseResult.Fail("Malformed ASN.1 BER encoding.");
+            return new SnmpDeferredParseResult(SnmpParseResult.Fail("Malformed ASN.1 BER encoding."), null);
         }
         catch (CryptographicException)
         {
-            return SnmpParseResult.Fail("SNMPv3 cryptographic failure.");
+            return new SnmpDeferredParseResult(SnmpParseResult.Fail("SNMPv3 cryptographic failure."), null);
         }
     }
 
@@ -155,6 +174,11 @@ public static class SnmpTrapParser
         if (!pdu.TryReadInt32(out int genericTrap) || !pdu.TryReadInt32(out int specificTrap))
         {
             return SnmpParseResult.Fail("Invalid generic-trap or specific-trap.");
+        }
+
+        if (genericTrap is < 0 or > 6)
+        {
+            return SnmpParseResult.Fail("Invalid SNMPv1 generic-trap value.");
         }
 
         if (!pdu.TryReadUInt32(out uint timeTicks, TagTimeTicks))
@@ -237,13 +261,28 @@ public static class SnmpTrapParser
         return BuildV2Entry(pdu, depth: 2, versionLabel: "SNMPv2c", versionNum: "2c", isInform, authenticatedUser: null, securityLevel: null, peer, peerPort);
     }
 
-    private static SnmpParseResult ParseV3(
+    private static SnmpDeferredParseResult ParseV3(
         ReadOnlyMemory<byte> datagram,
         AsnReader message,
         IPAddress peer,
         int peerPort,
-        SnmpTrapListenerOptions options)
+        SnmpTrapListenerOptions options,
+        bool deferTimeliness)
     {
+        SnmpParseResult result = ParseV3Core(datagram, message, peer, peerPort, options, deferTimeliness, out SnmpUsmTimelinessInfo? timeliness);
+        return new SnmpDeferredParseResult(result, result.Success ? timeliness : null);
+    }
+
+    private static SnmpParseResult ParseV3Core(
+        ReadOnlyMemory<byte> datagram,
+        AsnReader message,
+        IPAddress peer,
+        int peerPort,
+        SnmpTrapListenerOptions options,
+        bool deferTimeliness,
+        out SnmpUsmTimelinessInfo? deferredTimeliness)
+    {
+        deferredTimeliness = null;
         var header = message.ReadSequence();
         if (!header.TryReadInt32(out int msgId) || msgId < 0 ||
             !header.TryReadInt32(out int msgMaxSize) || msgMaxSize < 484)
@@ -322,7 +361,16 @@ public static class SnmpTrapParser
                 return SnmpParseResult.Fail("SNMPv3 HMAC verification failed.");
             }
 
-            if (!CheckAndUpdateUsmTimeliness(options, engineId.Span, engineBoots, engineTime))
+            if (deferTimeliness)
+            {
+                if (engineBoots == int.MaxValue)
+                {
+                    return SnmpParseResult.Fail("SNMPv3 message outside USM time window.");
+                }
+
+                deferredTimeliness = new SnmpUsmTimelinessInfo(engineId.ToArray(), engineBoots, engineTime);
+            }
+            else if (!CheckAndUpdateUsmTimeliness(options, engineId.Span, engineBoots, engineTime))
             {
                 return SnmpParseResult.Fail("SNMPv3 message outside USM time window.");
             }
@@ -370,7 +418,7 @@ public static class SnmpTrapParser
                 return SnmpParseResult.Fail("Trailing data in decrypted ScopedPDU.");
             }
 
-            if (!privFlag && message.HasData)
+            if (message.HasData)
             {
                 return SnmpParseResult.Fail("Trailing data after ScopedPDU.");
             }
@@ -430,12 +478,12 @@ public static class SnmpTrapParser
         IPAddress peer,
         int peerPort)
     {
-        for (int i = 0; i < 3; i++)
+        if (!pdu.TryReadInt32(out _) ||
+            !pdu.TryReadInt32(out _) ||
+            !pdu.TryReadInt32(out int errorIndex) ||
+            errorIndex < 0)
         {
-            if (!pdu.TryReadInt32(out _))
-            {
-                return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
-            }
+            return SnmpParseResult.Fail("Invalid SNMPv2/v3 PDU header.");
         }
 
         if (!TryReadVarBindList(pdu, depth + 1, out var varBinds, out string? vbError))
@@ -832,11 +880,12 @@ public static class SnmpTrapParser
         return hasher.GetHashAndReset();
     }
 
-    private static bool CheckAndUpdateUsmTimeliness(
+    internal static bool CheckAndUpdateUsmTimeliness(
         SnmpTrapListenerOptions options,
         ReadOnlySpan<byte> engineId,
         int engineBoots,
-        int engineTime)
+        int engineTime,
+        long? nowSecondsOverride = null)
     {
         if (engineBoots == int.MaxValue)
         {
@@ -844,7 +893,7 @@ public static class SnmpTrapParser
         }
 
         var table = TimelinessTables.GetOrCreateValue(options);
-        long nowSeconds = Stopwatch.GetTimestamp() / Stopwatch.Frequency;
+        long nowSeconds = nowSecondsOverride ?? (Stopwatch.GetTimestamp() / Stopwatch.Frequency);
         return table.CheckAndUpdate(Convert.ToHexString(engineId), engineBoots, engineTime, nowSeconds);
     }
 
@@ -909,15 +958,7 @@ public static class SnmpTrapParser
             {
                 if (_engines.TryGetValue(engineKey, out var state))
                 {
-                    long elapsed = Math.Max(0, nowSeconds - state.RecordedAtSeconds);
-                    long projectedTime = state.Time + elapsed;
-
                     if (msgBoots < state.Boots)
-                    {
-                        return false;
-                    }
-
-                    if (msgBoots == state.Boots && msgTime < projectedTime - UsmTimeWindowSeconds)
                     {
                         return false;
                     }
@@ -925,6 +966,15 @@ public static class SnmpTrapParser
                     if (msgBoots > state.Boots || (msgBoots == state.Boots && msgTime > state.Time))
                     {
                         _engines[engineKey] = (msgBoots, msgTime, nowSeconds);
+                        return true;
+                    }
+
+                    long elapsed = Math.Max(0, nowSeconds - state.RecordedAtSeconds);
+                    long projectedTime = state.Time + elapsed;
+
+                    if (msgBoots == state.Boots && msgTime < projectedTime - UsmTimeWindowSeconds)
+                    {
+                        return false;
                     }
 
                     return true;

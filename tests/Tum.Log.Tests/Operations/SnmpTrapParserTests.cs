@@ -604,6 +604,143 @@ public sealed class SnmpTrapParserTests
     }
 
     [Fact]
+    public void Parse_SnmpV3_PrivWithoutAuth_ReturnsExpectedRejectionReason()
+    {
+        var v3BadFlags = new AsnWriter(AsnEncodingRules.BER);
+        using (v3BadFlags.PushSequence())
+        {
+            v3BadFlags.WriteInteger(3);
+            using (v3BadFlags.PushSequence())
+            {
+                v3BadFlags.WriteInteger(1);
+                v3BadFlags.WriteInteger(65507);
+                v3BadFlags.WriteOctetString([0x02]);
+                v3BadFlags.WriteInteger(3);
+            }
+            v3BadFlags.WriteOctetString(Array.Empty<byte>());
+            v3BadFlags.WriteOctetString(Array.Empty<byte>());
+        }
+
+        var result = SnmpTrapParser.TryParse(v3BadFlags.Encode(), Peer, 162, new SnmpTrapListenerOptions());
+        Assert.False(result.Success);
+        Assert.Equal("Invalid SNMPv3 msgFlags: priv without auth.", result.RejectionReason);
+    }
+
+    [Fact]
+    public void CheckAndUpdateUsmTimeliness_RefreshesForwardSampleBeforeStaleTimeCheck()
+    {
+        var opts = new SnmpTrapListenerOptions();
+        byte[] engineId = [0x80, 0x00, 0x00, 0x09, 0x01, 0x03];
+
+        Assert.True(SnmpTrapParser.CheckAndUpdateUsmTimeliness(opts, engineId, engineBoots: 5, engineTime: 1000, nowSecondsOverride: 0));
+        Assert.True(SnmpTrapParser.CheckAndUpdateUsmTimeliness(opts, engineId, engineBoots: 5, engineTime: 1200, nowSecondsOverride: 400));
+        Assert.False(SnmpTrapParser.CheckAndUpdateUsmTimeliness(opts, engineId, engineBoots: 5, engineTime: 1040, nowSecondsOverride: 400));
+        Assert.True(SnmpTrapParser.CheckAndUpdateUsmTimeliness(opts, engineId, engineBoots: 5, engineTime: 1205, nowSecondsOverride: 405));
+    }
+
+    [Fact]
+    public void Parse_SnmpV2c_RejectsNegativeErrorIndex()
+    {
+        var writer = new AsnWriter(AsnEncodingRules.BER);
+        using (writer.PushSequence())
+        {
+            writer.WriteInteger(1);
+            writer.WriteOctetString("public"u8);
+            using (writer.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 7, true)))
+            {
+                writer.WriteInteger(-1);
+                writer.WriteInteger(0);
+                writer.WriteInteger(-1);
+                using (writer.PushSequence())
+                {
+                    using (writer.PushSequence())
+                    {
+                        writer.WriteObjectIdentifier("1.3.6.1.2.1.1.3.0");
+                        writer.WriteInteger(100, new Asn1Tag(TagClass.Application, 3));
+                    }
+                    using (writer.PushSequence())
+                    {
+                        writer.WriteObjectIdentifier("1.3.6.1.6.3.1.1.4.1.0");
+                        writer.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1");
+                    }
+                }
+            }
+        }
+
+        var result = SnmpTrapParser.TryParse(writer.Encode(), Peer, 162, new SnmpTrapListenerOptions { AllowAnyCommunity = true });
+        Assert.False(result.Success);
+        Assert.Equal("Invalid SNMPv2/v3 PDU header.", result.RejectionReason);
+    }
+
+    [Fact]
+    public void Parse_SnmpV3_AuthPriv_RejectsTrailingOuterMessageField()
+    {
+        var user = new SnmpV3UserOptions
+        {
+            Username = "priv-trailing",
+            SecurityLevel = SnmpV3SecurityLevel.AuthPriv,
+            AuthProtocol = SnmpV3AuthProtocol.HmacSha256,
+            AuthPassphrase = "auth-password-1234",
+            PrivProtocol = SnmpV3PrivProtocol.Aes128,
+            PrivPassphrase = "priv-password-1234"
+        };
+        var opts = new SnmpTrapListenerOptions { V3Users = { user } };
+        byte[] engineId = [0x80, 0x00, 0x00, 0x09, 0x01, 0x04];
+        byte[] valid = BuildV3Packet(user, authFlag: true, privFlag: true, engineId, 1, 100, "1.3.6.1.6.3.1.1.5.1");
+
+        // Re-encode outer SEQUENCE with an extra NULL field after encryptedPDU, then re-sign HMAC.
+        var root = new AsnReader(valid, AsnEncodingRules.BER);
+        var msg = root.ReadSequence();
+        int version = (int)msg.ReadInteger();
+        byte[] globalData = msg.ReadEncodedValue().ToArray();
+        byte[] usmBytes = msg.ReadOctetString();
+        byte[] encryptedPdu = msg.ReadOctetString();
+
+        byte[] EncodeWithTrailing(byte[] authBytes)
+        {
+            var usmReader = new AsnReader(usmBytes, AsnEncodingRules.BER);
+            var usmSeq = usmReader.ReadSequence();
+            byte[] eId = usmSeq.ReadOctetString();
+            int boots = (int)usmSeq.ReadInteger();
+            int time = (int)usmSeq.ReadInteger();
+            byte[] uName = usmSeq.ReadOctetString();
+            _ = usmSeq.ReadOctetString();
+            byte[] privP = usmSeq.ReadOctetString();
+
+            var usmW = new AsnWriter(AsnEncodingRules.BER);
+            using (usmW.PushSequence())
+            {
+                usmW.WriteOctetString(eId);
+                usmW.WriteInteger(boots);
+                usmW.WriteInteger(time);
+                usmW.WriteOctetString(uName);
+                usmW.WriteOctetString(authBytes);
+                usmW.WriteOctetString(privP);
+            }
+
+            var w = new AsnWriter(AsnEncodingRules.BER);
+            using (w.PushSequence())
+            {
+                w.WriteInteger(version);
+                w.WriteEncodedValue(globalData);
+                w.WriteOctetString(usmW.Encode());
+                w.WriteOctetString(encryptedPdu);
+                w.WriteNull();
+            }
+            return w.Encode();
+        }
+
+        byte[] unsigned = EncodeWithTrailing(new byte[24]);
+        byte[] authKey = SnmpTrapParser.LocalizeKey(user.AuthPassphrase, engineId, HashAlgorithmName.SHA256);
+        byte[] mac = HMACSHA256.HashData(authKey, unsigned)[..24];
+        byte[] signedWithTrailing = EncodeWithTrailing(mac);
+
+        var result = SnmpTrapParser.TryParse(signedWithTrailing, Peer, 162, opts);
+        Assert.False(result.Success);
+        Assert.Equal("Trailing data after ScopedPDU.", result.RejectionReason);
+    }
+
+    [Fact]
     public void Parse_SnmpV3_NoAuthNoPriv_Succeeds_When_Configured()
     {
         var user = new SnmpV3UserOptions
@@ -748,6 +885,7 @@ public sealed class SnmpTrapParserTests
                 w.WriteInteger(-1);
                 w.WriteInteger(0);
                 w.WriteInteger(10, new Asn1Tag(TagClass.Application, 3));
+                using (w.PushSequence()) { }
             }
         }),
         ["V1InvalidTimeStamp"] = () => BuildV1Raw("public", w =>
@@ -1037,7 +1175,7 @@ public sealed class SnmpTrapParserTests
             : SHA1.HashData(combined);
     }
 
-    private static byte[] BuildV3Packet(
+    internal static byte[] BuildV3Packet(
         SnmpV3UserOptions user,
         bool authFlag,
         bool privFlag,
