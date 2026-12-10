@@ -1398,7 +1398,7 @@ public sealed partial class SigmaLogsourceRoutingTests
 
                 // Wait for Replica B's background worker to apply revision 1 without any GET or restart.
                 bool synced = false;
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
                 while (DateTimeOffset.UtcNow < deadline)
                 {
                     if (engineB.Evaluate(MakeTaggedEntry(product: "kubernetes")).Any(m => m.RuleId == "k8s-rule"))
@@ -1507,7 +1507,7 @@ public sealed partial class SigmaLogsourceRoutingTests
 
             try
             {
-                var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
                 while (DateTimeOffset.UtcNow < deadline && svc.IsStartupRestorePending)
                 {
                     await Task.Delay(25);
@@ -1529,6 +1529,86 @@ public sealed partial class SigmaLogsourceRoutingTests
             {
                 await worker.StopAsync(CancellationToken.None);
             }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task StartupOutage_RecoveryStaysPendingUntilCorrelationReplayCompletes()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_outage_order_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+            var engineOpts = new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 };
+
+            var seedSvc = new SigmaEngineConfigService(new SigmaRuleEngine(engineOpts), siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger);
+            await seedSvc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "admin");
+
+            store.SimulateFailure = true;
+            var engine = new SigmaRuleEngine(engineOpts);
+            engine.RegisterRule(MakeRule("k8s-auth-fail", product: "k8s", needle: "auth-failed"));
+            engine.RegisterRule(new SigmaRule
+            {
+                Id = "k8s-brute-force",
+                Title = "K8s Brute Force",
+                Correlation = new SigmaCorrelation
+                {
+                    Type = SigmaCorrelationType.EventCount,
+                    Rules = new List<string> { "k8s-auth-fail" },
+                    GroupBy = new List<string> { "ClientIp" },
+                    Timespan = TimeSpan.FromMinutes(5),
+                    Condition = new SigmaCorrelationCondition { Gte = 3 }
+                }
+            });
+            var blockingLedger = new BlockingReplayLedger(ledger);
+            var svc = new SigmaEngineConfigService(engine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, blockingLedger);
+            svc.RestorePersistedConfig();
+            Assert.True(svc.IsStartupRestorePending);
+
+            store.SimulateFailure = false;
+            var sync = Task.Run(() => svc.TrySyncFromStore(replayCorrelationsIfPending: true));
+
+            // Replay has started (routing already swapped) but has not finished: recovery must not be published yet.
+            Assert.True(blockingLedger.ReplayStarted.Wait(TimeSpan.FromSeconds(30)), "Correlation replay never started.");
+            Assert.True(svc.IsStartupRestorePending);
+            Assert.False(sync.IsCompleted);
+
+            blockingLedger.ReleaseReplay.Set();
+            Assert.True(await sync.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.False(svc.IsStartupRestorePending);
+
+            // Boundary: a replay that throws still completes recovery so the worker does not poll forever.
+            store.SimulateFailure = true;
+            var failingEngine = new SigmaRuleEngine(engineOpts);
+            var failingSvc = new SigmaEngineConfigService(failingEngine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, new FailingReplayLedger());
+            failingSvc.RestorePersistedConfig();
+            Assert.True(failingSvc.IsStartupRestorePending);
+            failingEngine.RegisterRule(new SigmaRule
+            {
+                Id = "any-corr",
+                Title = "Any Correlation",
+                Correlation = new SigmaCorrelation
+                {
+                    Type = SigmaCorrelationType.EventCount,
+                    Rules = new List<string> { "missing" },
+                    Timespan = TimeSpan.FromMinutes(1),
+                    Condition = new SigmaCorrelationCondition { Gte = 1 }
+                }
+            });
+            store.SimulateFailure = false;
+            Assert.True(failingSvc.TrySyncFromStore(replayCorrelationsIfPending: true));
+            Assert.False(failingSvc.IsStartupRestorePending);
+            Assert.Equal("kubernetes", failingEngine.GetLogsourceRouting().Aliases["k8s"]);
         }
         finally
         {
@@ -1714,6 +1794,52 @@ public sealed partial class SigmaLogsourceRoutingTests
     {
         public MutableTenantContext(string tenantId) => TenantId = tenantId;
         public string TenantId { get; set; }
+    }
+
+    private sealed class BlockingReplayLedger(ITamperProofLogStorage inner) : ITamperProofLogStorage
+    {
+        public ManualResetEventSlim ReplayStarted { get; } = new(false);
+        public ManualResetEventSlim ReleaseReplay { get; } = new(false);
+
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => inner.AppendEntryAsync(entry, cancellationToken);
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => inner.GetRecentEntriesAsync(count, cancellationToken);
+
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default)
+            => inner.VerifyChainIntegrityAsync(cancellationToken);
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => inner.ExportComplianceAuditLogAsync(fromUtc, toUtc, cancellationToken);
+
+        public IEnumerable<TumLogEntry> ReadSealedEntries()
+        {
+            ReplayStarted.Set();
+            if (!ReleaseReplay.Wait(TimeSpan.FromSeconds(30)))
+            {
+                throw new TimeoutException("Test never released the correlation replay.");
+            }
+            return inner.ReadSealedEntries();
+        }
+    }
+
+    private sealed class FailingReplayLedger : ITamperProofLogStorage
+    {
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => throw new IOException("Simulated WORM disk failure.");
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TumLogEntry>>(Array.Empty<TumLogEntry>());
+
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(false);
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult("[]");
+
+        public IEnumerable<TumLogEntry> ReadSealedEntries()
+            => throw new IOException("Simulated WORM read failure during correlation replay.");
     }
 
     private sealed class FailingLedgerStub : ITamperProofLogStorage

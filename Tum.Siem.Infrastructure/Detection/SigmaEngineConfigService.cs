@@ -416,21 +416,30 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _lastAppliedRawJson = json;
         _lastAppliedUpdatedAtUtc = storeUpdatedAt;
         _restored = true;
-        _pendingStartupRestore = false;
 
-        if (wasStartupRestorePending && allowCorrelationReplay && _ledgerStorage != null)
+        // Publish recovery completion only after the correlation windows are rebuilt: IsStartupRestorePending is
+        // read without the gate, so clearing it before the replay would let callers observe "recovered" while the
+        // windows still hold boot-routing state (and the replay's reset would then drop anything evaluated meanwhile).
+        try
         {
-            try
+            if (wasStartupRestorePending && allowCorrelationReplay && _ledgerStorage != null)
             {
-                int replayed = _sigmaEngine.WarmUpCorrelations(_ledgerStorage.ReadSealedEntries(), _timeProvider.GetUtcNow());
-                _logger.LogInformation(
-                    "Recovered deferred startup Sigma logsource routing and rebuilt correlation windows from {ReplayedCount} sealed ledger entries.",
-                    replayed);
+                try
+                {
+                    int replayed = _sigmaEngine.WarmUpCorrelations(_ledgerStorage.ReadSealedEntries(), _timeProvider.GetUtcNow());
+                    _logger.LogInformation(
+                        "Recovered deferred startup Sigma logsource routing and rebuilt correlation windows from {ReplayedCount} sealed ledger entries.",
+                        replayed);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Restored Sigma logsource routing after startup outage, but correlation re-warmup encountered an error.");
+                }
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Restored Sigma logsource routing after startup outage, but correlation re-warmup encountered an error.");
-            }
+        }
+        finally
+        {
+            _pendingStartupRestore = false;
         }
 
         _logger.LogInformation(
