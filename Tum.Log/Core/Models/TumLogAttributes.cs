@@ -34,6 +34,29 @@ namespace Tum.Trust.Security.Core.Models.Logging
             LogSourceProduct, LogSourceService, LogSourceCategory
         };
 
+        /// <summary>
+        /// Sets canonical lowercase <c>logsource.*</c> tags on <paramref name="attributes"/>.
+        /// </summary>
+        public static void SetLogSource(
+            IDictionary<string, string> attributes,
+            string? product,
+            string? service,
+            string? category)
+        {
+            if (attributes == null) return;
+            SetNormalizedTag(attributes, LogSourceProduct, product);
+            SetNormalizedTag(attributes, LogSourceService, service);
+            SetNormalizedTag(attributes, LogSourceCategory, category);
+        }
+
+        private static void SetNormalizedTag(IDictionary<string, string> attributes, string key, string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return;
+            string trimmed = value.Trim();
+            if (trimmed == "*") return;
+            attributes[key] = trimmed.ToLowerInvariant();
+        }
+
         /// <summary>At most this many attributes are kept per entry; the rest are dropped.</summary>
         public const int MaxCount = 64;
 
