@@ -5,7 +5,10 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using Microsoft.Extensions.Logging;
+using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Trust.Security.Core.Models.Logging;
 
 namespace Tum.Siem.Infrastructure.Operations;
 
@@ -121,6 +124,198 @@ internal static class UdpListenerSupport
         cachedScopeId = scopeId;
         cachedPeer = addrSpan.Length == 16 ? new IPAddress(addrSpan, scopeId) : new IPAddress(addrSpan);
         return cachedPeer;
+    }
+
+    public static (UdpClient Client, IPEndPoint Endpoint) BindUdpClient(
+        IPAddress bindAddress,
+        int port,
+        int receiveBufferBytes,
+        ILogger logger,
+        string protocolName)
+    {
+        var udp = new UdpClient(new IPEndPoint(bindAddress, port));
+        udp.Client.ReceiveBufferSize = receiveBufferBytes;
+        int actualRcvBuf = udp.Client.ReceiveBufferSize;
+        int effectiveRcvBuf = OperatingSystem.IsLinux() ? actualRcvBuf / 2 : actualRcvBuf;
+        var endpoint = (IPEndPoint)udp.Client.LocalEndPoint!;
+        logger.LogInformation("{Protocol} UDP listener bound to {Endpoint} (SO_RCVBUF={ReceiveBufferBytes} bytes).", protocolName, endpoint, actualRcvBuf);
+        if (effectiveRcvBuf < receiveBufferBytes)
+        {
+            logger.LogWarning(
+                "{Protocol} UDP SO_RCVBUF is capped at {Actual} bytes (requested {Requested} bytes); raise net.core.rmem_max on the host if kernel UDP drops occur under bursts.",
+                protocolName, effectiveRcvBuf, receiveBufferBytes);
+        }
+
+        return (udp, endpoint);
+    }
+
+    public static Task RunUdpReceiveLoop(
+        Socket socket,
+        int maxDatagramBytes,
+        Func<byte[], IPAddress, int, bool> tryEnqueue,
+        Action<string> onDrop,
+        Action onPacketReceived,
+        ILogger logger,
+        string protocolName,
+        string threadName,
+        CancellationToken stoppingToken)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var buffer = new byte[65_536];
+                var remoteAddress = new SocketAddress(socket.AddressFamily);
+                var cachedIpBytes = new byte[16];
+                int cachedIpLen = -1;
+                long cachedScopeId = -1;
+                IPAddress cachedPeer = IPAddress.None;
+
+                while (!stoppingToken.IsCancellationRequested)
+                {
+                    bool ready;
+                    try
+                    {
+                        ready = socket.Poll(100_000, SelectMode.SelectRead);
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        return;
+                    }
+                    catch (SocketException ex) when (stoppingToken.IsCancellationRequested)
+                    {
+                        _ = ex;
+                        return;
+                    }
+                    catch (SocketException ex)
+                    {
+                        logger.LogDebug(ex, "{Protocol} UDP poll error.", protocolName);
+                        continue;
+                    }
+
+                    if (!ready)
+                    {
+                        continue;
+                    }
+
+                    do
+                    {
+                        int received;
+                        try
+                        {
+                            received = socket.ReceiveFrom(buffer, SocketFlags.None, remoteAddress);
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                            return;
+                        }
+                        catch (SocketException ex) when (stoppingToken.IsCancellationRequested)
+                        {
+                            _ = ex;
+                            return;
+                        }
+                        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
+                        {
+                            remoteAddress = new SocketAddress(socket.AddressFamily);
+                            break;
+                        }
+                        catch (SocketException ex)
+                        {
+                            remoteAddress = new SocketAddress(socket.AddressFamily);
+                            logger.LogDebug(ex, "{Protocol} UDP receive error.", protocolName);
+                            break;
+                        }
+
+                        if (received <= 0)
+                        {
+                            continue;
+                        }
+
+                        onPacketReceived();
+
+                        if (received > maxDatagramBytes)
+                        {
+                            onDrop("oversized datagram");
+                            continue;
+                        }
+
+                        var peer = ResolvePeerAddress(remoteAddress, cachedIpBytes, ref cachedIpLen, ref cachedScopeId, ref cachedPeer, out int peerPort);
+                        byte[] payload = buffer.AsSpan(0, received).ToArray();
+                        if (!tryEnqueue(payload, peer, peerPort))
+                        {
+                            onDrop("queue full");
+                        }
+                    }
+                    while (!stoppingToken.IsCancellationRequested && socket.Available > 0);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || stoppingToken.IsCancellationRequested)
+            {
+                // Host shutdown.
+            }
+            catch (Exception ex)
+            {
+                done.TrySetException(ex);
+                return;
+            }
+            finally
+            {
+                done.TrySetResult();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = threadName,
+            Priority = ThreadPriority.AboveNormal
+        };
+
+        thread.Start();
+        return done.Task;
+    }
+
+    public static async Task<bool> TryResumeSealedAsync(
+        IEventIngestionPipeline pipeline,
+        TumLogEntry rawEntry,
+        TumLogEntry sealedEntry,
+        IPAddress peer,
+        Exception initialError,
+        ILogger logger,
+        string protocolName,
+        CancellationToken drainToken)
+    {
+        if (drainToken.IsCancellationRequested)
+        {
+            logger.LogError(
+                initialError,
+                "{Protocol} event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal processing could not finish before shutdown drain.",
+                protocolName,
+                sealedEntry.LogId,
+                peer);
+            return false;
+        }
+
+        try
+        {
+            await pipeline.ResumeSealedAsync(rawEntry, sealedEntry, drainToken).ConfigureAwait(false);
+            logger.LogWarning(
+                initialError,
+                "Recovered post-seal processing for sealed {Protocol} event {LogId} from {Peer} via ResumeSealedAsync.",
+                protocolName,
+                sealedEntry.LogId,
+                peer);
+            return true;
+        }
+        catch (Exception resumeError)
+        {
+            logger.LogError(
+                resumeError,
+                "{Protocol} event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal resume failed.",
+                protocolName,
+                sealedEntry.LogId,
+                peer);
+            return false;
+        }
     }
 }
 
