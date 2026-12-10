@@ -184,6 +184,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS created_by VARCHAR(64) NOT NULL DEFAULT 'system';
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS source_ip VARCHAR(64);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS category VARCHAR(64);
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS notes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
         CREATE INDEX IF NOT EXISTS idx_incidents_status ON security_incidents (status, created_at_utc DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_security_incidents_external_id ON security_incidents (external_id) WHERE external_id IS NOT NULL;
@@ -400,18 +401,18 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
     private const string SqlSelectIncidents = """
         SELECT COALESCE(external_id, incident_id::text) AS resolved_id,
                title, severity, status, description, assigned_to, created_by, source_ip,
-               related_log_ids::text, mitre_tags::text, notes_json::text, created_at_utc, updated_at_utc
+               related_log_ids::text, mitre_tags::text, notes_json::text, created_at_utc, updated_at_utc, category
         FROM security_incidents
         ORDER BY updated_at_utc DESC;
         """;
 
     private const string SqlUpsertIncident = """
         INSERT INTO security_incidents (
-            incident_id, external_id, title, severity, status, description, assigned_to, created_by,
+            incident_id, external_id, title, severity, status, category, description, assigned_to, created_by,
             source_ip, related_log_ids, mitre_tags, notes, notes_json, created_at_utc, updated_at_utc
         )
         VALUES (
-            @incident_id, @external_id, @title, @severity, @status, @description, @assigned_to, @created_by,
+            @incident_id, @external_id, @title, @severity, @status, @category, @description, @assigned_to, @created_by,
             @source_ip, @related_log_ids, @mitre_tags, @notes, @notes_json, @created_at_utc, @updated_at_utc
         )
         ON CONFLICT (incident_id) DO UPDATE SET
@@ -419,6 +420,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             title = EXCLUDED.title,
             severity = EXCLUDED.severity,
             status = EXCLUDED.status,
+            category = EXCLUDED.category,
             description = EXCLUDED.description,
             assigned_to = EXCLUDED.assigned_to,
             created_by = EXCLUDED.created_by,
@@ -1155,7 +1157,8 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
                     MitreTechniques = DeserializeStringList(reader.IsDBNull(9) ? null : reader.GetString(9)),
                     Notes = DeserializeNotesList(reader.IsDBNull(10) ? null : reader.GetString(10)),
                     CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(11),
-                    UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(12)
+                    UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(12),
+                    Category = reader.FieldCount > 13 && !reader.IsDBNull(13) ? reader.GetString(13) : null
                 });
             }
 
@@ -1181,6 +1184,10 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             cmd.Parameters.Add(new NpgsqlParameter("title", NpgsqlDbType.Varchar) { Value = Truncate(incident.Title.Trim(), 256) });
             cmd.Parameters.Add(new NpgsqlParameter("severity", NpgsqlDbType.Varchar) { Value = Truncate(incident.Severity.Trim(), 32) });
             cmd.Parameters.Add(new NpgsqlParameter("status", NpgsqlDbType.Varchar) { Value = NormalizeIncidentStatus(incident.Status) });
+            cmd.Parameters.Add(new NpgsqlParameter("category", NpgsqlDbType.Varchar)
+            {
+                Value = string.IsNullOrWhiteSpace(incident.Category) ? DBNull.Value : Truncate(incident.Category.Trim(), 64)
+            });
             cmd.Parameters.Add(new NpgsqlParameter("description", NpgsqlDbType.Text) { Value = incident.Description ?? string.Empty });
             cmd.Parameters.Add(new NpgsqlParameter("assigned_to", NpgsqlDbType.Varchar)
             {

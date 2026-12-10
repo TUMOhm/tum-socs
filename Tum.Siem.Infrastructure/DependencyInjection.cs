@@ -629,6 +629,35 @@ public static class DependencyInjection
             sp.GetService<TimeProvider>()));
         services.AddSingleton<SensorSilenceMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<SensorSilenceMonitor>());
+
+        // Continuous background SIEM self-monitoring (UDP kernel drops, queue saturation, WORM/ClickHouse disk, silent assets)
+        services.Configure<SelfMonitoringOptions>(configuration.GetSection(SelfMonitoringOptions.SectionName));
+        services.TryAddSingleton<ILogSourceActivityTracker, LogSourceActivityTracker>();
+        services.TryAddSingleton<IUdpKernelDropProbe>(_ => new LinuxProcUdpKernelDropProbe());
+        services.TryAddSingleton<IIngestionQueueProbe>(sp => new PipelineIngestionQueueProbe(
+            sp.GetService<ITumRingBufferIngestor>(),
+            sp.GetService<SyslogListenerService>(),
+            sp.GetService<SnmpTrapListenerService>(),
+            sp.GetService<ClickHouseOtTelemetryStore>(),
+            sp.GetService<NetFlowListenerService>()));
+        services.TryAddSingleton<IStorageDiskProbe>(sp => new StorageDiskWatermarkProbe(
+            sp.GetService<TumLogOptions>(),
+            sp.GetService<IOptions<SiemServerOptions>>(),
+            sp.GetService<IOptions<ClickHouseStorageOptions>>(),
+            sp.GetService<ClickHouseSinkAdapter>(),
+            sp.GetService<ILogger<StorageDiskWatermarkProbe>>()));
+        services.TryAddSingleton<ISelfMonitoringService>(sp => new SelfMonitoringService(
+            sp.GetRequiredService<IOptions<SelfMonitoringOptions>>(),
+            sp.GetRequiredService<IUdpKernelDropProbe>(),
+            sp.GetRequiredService<IIngestionQueueProbe>(),
+            sp.GetRequiredService<IStorageDiskProbe>(),
+            sp.GetRequiredService<IAgentFleetService>(),
+            sp.GetRequiredService<ILogSourceActivityTracker>(),
+            sp.GetRequiredService<IIncidentManagementService>(),
+            sp.GetService<IAlertDispatcher>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<SelfMonitoringService>>()));
+        services.AddHostedService<SelfMonitoringBackgroundService>();
         if (services.LastOrDefault(d => d.ServiceType == typeof(IAlertDispatcher)) is { } dispatcher)
         {
             services.Remove(dispatcher);

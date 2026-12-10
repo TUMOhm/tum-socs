@@ -93,6 +93,12 @@ public sealed class ClickHouseOtTelemetryStore : BackgroundService, IOtTelemetry
     /// <inheritdoc />
     public long DroppedSamples => Interlocked.Read(ref _dropped);
 
+    /// <summary>Current number of OT telemetry samples buffered awaiting ClickHouse insertion.</summary>
+    public int QueueDepth => _buffer.Reader.Count;
+
+    /// <summary>Maximum number of OT telemetry samples the in-memory buffer holds.</summary>
+    public int QueueCapacity => Capacity;
+
     /// <inheritdoc />
     public bool TryAppend(TumLogEntry sample)
     {
