@@ -28,6 +28,7 @@ using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
 using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Infrastructure.Operations.NetFlow;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Infrastructure.Persistence;
 using Tum.Siem.Infrastructure.Extensibility;
@@ -532,6 +533,17 @@ public static class DependencyInjection
             services.Configure<SyslogListenerOptions>(syslogSection);
             services.AddSingleton<SyslogListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SyslogListenerService>());
+        }
+
+        // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
+        var netFlowSection = configuration.GetSection(NetFlowListenerOptions.SectionName);
+        var netFlowOptions = netFlowSection.Get<NetFlowListenerOptions>() ?? new NetFlowListenerOptions();
+        if (netFlowOptions.IsEnabled)
+        {
+            netFlowOptions.Validate();
+            services.Configure<NetFlowListenerOptions>(netFlowSection);
+            services.AddSingleton<NetFlowListenerService>();
+            services.AddHostedService(sp => sp.GetRequiredService<NetFlowListenerService>());
         }
 
         // Clock integrity for WORM timestamps: poll Siem:NtpServerHost (disable with Siem:NtpCheckEnabled=false).
