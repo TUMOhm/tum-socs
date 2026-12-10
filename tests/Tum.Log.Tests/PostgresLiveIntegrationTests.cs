@@ -205,6 +205,8 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
         string dir2 = Path.Combine(Path.GetTempPath(), "pg_srv_2_" + _suffix);
         Directory.CreateDirectory(dir1);
         Directory.CreateDirectory(dir2);
+        string uniqueAdminUser = "pg_it_admin_" + _suffix;
+        const string uniqueAdminPass = "PgLiveAdmin!2026";
         string? createdIncidentId = null;
 
         async Task<WebApplication> StartServerAsync(string storageDir)
@@ -217,7 +219,11 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
                 ["Siem:RulesDirectory"] = "nonexistent_rules_pg_it",
                 ["ConnectionStrings:AppDatabase"] = Connection!,
                 ["Auth:SigningKey"] = "pg-live-server-signing-key-32-bytes-minimum!!!!!",
-                ["Auth:AdminPassword"] = "PgLiveAdmin!2026"
+                ["Auth:Users:0:Username"] = uniqueAdminUser,
+                ["Auth:Users:0:Password"] = uniqueAdminPass,
+                ["Auth:Users:0:FullName"] = "PostgreSQL Integration Admin",
+                ["Auth:Users:0:Role"] = AdminUserRoles.Administrator,
+                ["Auth:Users:0:Department"] = "QA"
             });
             builder.Services.AddSiemInfrastructure(builder.Configuration);
             builder.Services.AddMvcCore().AddApplicationPart(typeof(IncidentsController).Assembly);
@@ -239,8 +245,9 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
                 Assert.True(status!.ControlPlaneHealthy);
                 Assert.Contains("PostgreSQL", status.ControlPlaneBackend, StringComparison.OrdinalIgnoreCase);
 
-                var login1 = await (await http1.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = "admin", Password = "PgLiveAdmin!2026" }))
-                    .Content.ReadFromJsonAsync<LoginResponse>();
+                var loginResp1 = await http1.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = uniqueAdminUser, Password = uniqueAdminPass });
+                loginResp1.EnsureSuccessStatusCode();
+                var login1 = await loginResp1.Content.ReadFromJsonAsync<LoginResponse>();
                 http1.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login1!.Token);
 
                 var createResp = await http1.PostAsJsonAsync("/api/incidents", new CreateIncidentRequest
@@ -271,8 +278,9 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
             try
             {
                 using var http2 = new HttpClient { BaseAddress = new Uri(app2.Urls.First()) };
-                var login2 = await (await http2.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = "admin", Password = "PgLiveAdmin!2026" }))
-                    .Content.ReadFromJsonAsync<LoginResponse>();
+                var loginResp2 = await http2.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = uniqueAdminUser, Password = uniqueAdminPass });
+                loginResp2.EnsureSuccessStatusCode();
+                var login2 = await loginResp2.Content.ReadFromJsonAsync<LoginResponse>();
                 http2.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login2!.Token);
 
                 var list = await http2.GetFromJsonAsync<IncidentListResponse>("/api/incidents");
@@ -297,6 +305,7 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
                 try { _store?.DeleteIncident(createdIncidentId); } catch { }
             }
 
+            try { _store?.DeleteUser(uniqueAdminUser); } catch { }
             try { Directory.Delete(dir1, recursive: true); } catch { }
             try { Directory.Delete(dir2, recursive: true); } catch { }
         }

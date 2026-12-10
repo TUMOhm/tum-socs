@@ -75,6 +75,8 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["ConnectionStrings:AppDatabase"] = "",
+            ["Siem:Storage:ClickHouse:Endpoint"] = "",
             ["Siem:StorageDirectory"] = _storageDir,
             ["Siem:RulesDirectory"] = RepoPath("rules"),
             ["Auth:SigningKey"] = "live-api-proof-signing-key-32-bytes-minimum!!!!!",
@@ -331,8 +333,8 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
         var created = await createResp.Content.ReadFromJsonAsync<SecurityIncidentDto>();
         Assert.Equal("open", created!.Status);
 
-        // Transition open -> investigating -> contained -> resolved
-        foreach (string nextStatus in new[] { "investigating", "contained", "resolved" })
+        // Transition open -> investigating -> contained -> resolved -> false_positive
+        foreach (string nextStatus in new[] { "investigating", "contained", "resolved", "false_positive" })
         {
             var patchResp = await _adminClient!.PatchAsJsonAsync($"/api/incidents/{created.IncidentId}", new UpdateIncidentRequest
             {
@@ -456,7 +458,7 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.BadRequest, shortBg.StatusCode);
 
-        // 5. Valid break-glass returns raw event and writes WORM audit record first
+        // 5. Valid break-glass returns raw event and writes WORM audit record
         var validBg = await _adminClient!.PostAsJsonAsync("/api/residency/break-glass", new ResidencyBreakGlassRequest
         {
             Query = "user:residency-rare",
@@ -466,6 +468,7 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
         var bgResult = await validBg.Content.ReadFromJsonAsync<ResidencyBreakGlassResponse>();
         Assert.Equal(1, bgResult!.Returned);
         Assert.False(string.IsNullOrWhiteSpace(bgResult.AuditLogId));
+        Assert.Contains(storage.ReadSealedEntries(), e => e.LogId == bgResult.AuditLogId);
     }
 
     [Fact]
@@ -565,6 +568,8 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["ConnectionStrings:AppDatabase"] = "",
+                ["Siem:Storage:ClickHouse:Endpoint"] = "",
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_ntp",
                 ["Auth:SigningKey"] = "ntp-live-proof-signing-key-32-bytes-minimum!!!!!",

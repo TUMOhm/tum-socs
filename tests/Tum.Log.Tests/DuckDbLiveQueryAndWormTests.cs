@@ -54,6 +54,8 @@ public sealed class DuckDbLiveQueryAndWormTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["ConnectionStrings:AppDatabase"] = "",
+            ["Siem:Storage:ClickHouse:Endpoint"] = "",
             ["Siem:StorageDirectory"] = _storageDir,
             ["Siem:RulesDirectory"] = "nonexistent_rules_duckdb_live",
             ["Siem:Storage:DuckDb:DatabasePath"] = "analytics/siem_live.duckdb",
@@ -110,30 +112,32 @@ public sealed class DuckDbLiveQueryAndWormTests : IAsyncLifetime
             receipts.Add(body);
         }
 
-        // 2. Verify on-disk WORM chain integrity BEFORE replication
+        // 2. Verify on-disk WORM chain integrity BEFORE replication and capture exact sealed ledger hashes & Merkle roots
         var storage = _app!.Services.GetRequiredService<ITamperProofLogStorage>();
         Assert.True(await storage.VerifyChainIntegrityAsync());
-
-        // 3. Replicate sealed WORM ledger entries into the real DuckDB database
-        var replicator = Assert.Single(_app.Services.GetServices<ColumnarLedgerReplicator>(), r => r.SinkType == StorageSinkType.DuckDbEmbedded);
-        int replicatedTotal = 0;
-        for (int i = 0; i < 5; i++)
+        var sealedById = storage.ReadSealedEntries().ToDictionary(e => e.LogId, StringComparer.Ordinal);
+        foreach (var r in receipts)
         {
-            int batch = await replicator.ReplicateBatchAsync();
-            replicatedTotal += batch;
-            if (batch == 0 && replicatedTotal >= receipts.Count)
-            {
-                break;
-            }
+            Assert.True(sealedById.TryGetValue(r.LogId, out var sealedEntry), $"Missing sealed ledger entry {r.LogId}.");
+            Assert.Equal(r.TamperProofHash, sealedEntry!.TamperProofHash);
+            Assert.False(string.IsNullOrWhiteSpace(sealedEntry.MerkleRoot));
         }
 
-        Assert.True(replicatedTotal >= receipts.Count, $"Expected at least {receipts.Count} replicated rows, got {replicatedTotal}.");
+        // 3. Drain any pending sealed WORM ledger entries into the real DuckDB database.
+        // The hosted ColumnarReplicationService shares this singleton replicator and may already have
+        // replicated some or all entries before this explicit drain; verify completeness via DuckDB rows below.
+        var replicator = Assert.Single(_app.Services.GetServices<ColumnarLedgerReplicator>(), r => r.SinkType == StorageSinkType.DuckDbEmbedded);
+        while (await replicator.ReplicateBatchAsync() > 0)
+        {
+        }
 
         // 4. Idempotent replay boundary: re-ingesting an existing LogId into DuckDB does not duplicate or fail PK
         var adapter = _app.Services.GetRequiredService<DuckDbSinkAdapter>();
         Assert.Equal(1, await adapter.IngestBatchAsync([new TumLogEntry { LogId = receipts[0].LogId, EventName = "DUCK.AUTH.FAILED" }]));
 
-        // Dispose adapter to flush and release file handle, then reopen DuckDB fresh to prove disk persistence
+        // Stop host (and background ColumnarReplicationService) before releasing the DuckDB file handle,
+        // then reopen DuckDB fresh to prove disk persistence
+        await _app.StopAsync();
         await adapter.DisposeAsync();
         Assert.True(File.Exists(DuckDbPath), $"Expected DuckDB file on disk at {DuckDbPath}");
 
@@ -167,8 +171,9 @@ public sealed class DuckDbLiveQueryAndWormTests : IAsyncLifetime
                 foreach (var r in receipts)
                 {
                     Assert.True(rows.TryGetValue(r.LogId, out var row), $"Missing log_id {r.LogId} in DuckDB.");
+                    var sealedEntry = sealedById[r.LogId];
                     Assert.Equal(r.TamperProofHash, row.Hash);
-                    Assert.False(string.IsNullOrWhiteSpace(row.Merkle));
+                    Assert.Equal(sealedEntry.MerkleRoot, row.Merkle);
                     Assert.DoesNotContain("1100500123451", row.Payload, StringComparison.Ordinal);
                 }
             }

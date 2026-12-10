@@ -115,9 +115,10 @@ test.describe('Live Operator Proof E2E Suite (Real Server)', () => {
     expect(verifyOk.ok()).toBeTruthy();
     expect(((await verifyOk.json()) as { valid: boolean }).valid).toBe(true);
 
+    const tamperedRoot = checkpoint.latestMerkleRoot === '0'.repeat(64) ? 'f'.repeat(64) : '0'.repeat(64);
     const verifyTampered = await page.request.post('/api/audit/ledger-checkpoint/verify', {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      data: { ...checkpoint, merkleRoot: '0'.repeat(64) },
+      data: { ...checkpoint, latestMerkleRoot: tamperedRoot },
     });
     expect(verifyTampered.ok()).toBeTruthy();
     expect(((await verifyTampered.json()) as { valid: boolean }).valid).toBe(false);
@@ -140,7 +141,7 @@ test.describe('Live Operator Proof E2E Suite (Real Server)', () => {
     await expect(page.locator('main')).toBeVisible();
     const deployRes = await page.request.post('/api/deployment/generate', {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      data: { tier: 0, domainName: 'siem-e2e.example.internal', httpPort: 5200, wormRetentionDays: 90 },
+      data: { tier: 1, domainName: 'siem-e2e.example.internal', httpPort: 5200, wormRetentionDays: 90 },
     });
     expect(deployRes.ok()).toBeTruthy();
     const bundle = (await deployRes.json()) as { files: Array<{ path: string; content: string }> };
@@ -148,7 +149,7 @@ test.describe('Live Operator Proof E2E Suite (Real Server)', () => {
 
     const badDeploy = await page.request.post('/api/deployment/generate', {
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      data: { tier: 0, domainName: 'bad\nprivileged: true' },
+      data: { tier: 1, domainName: 'bad\nprivileged: true' },
     });
     expect(badDeploy.ok()).toBe(false);
 

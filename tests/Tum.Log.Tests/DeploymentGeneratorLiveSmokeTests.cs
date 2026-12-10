@@ -51,6 +51,8 @@ public sealed class DeploymentGeneratorLiveSmokeTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
+            ["ConnectionStrings:AppDatabase"] = "",
+            ["Siem:Storage:ClickHouse:Endpoint"] = "",
             ["Siem:StorageDirectory"] = _storageDir,
             ["Siem:RulesDirectory"] = "nonexistent_rules_deploy_smoke",
             ["Auth:SigningKey"] = "deploy-smoke-test-signing-key-32-bytes-minimum!!",
@@ -143,12 +145,26 @@ public sealed class DeploymentGeneratorLiveSmokeTests : IAsyncLifetime
         Directory.CreateDirectory(extractDir);
         try
         {
+            string extractRoot = Path.GetFullPath(extractDir);
+            string extractRootWithSep = extractRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? extractRoot
+                : extractRoot + Path.DirectorySeparatorChar;
             using (var ms = new MemoryStream(zipBytes))
             using (var archive = new ZipArchive(ms, ZipArchiveMode.Read))
             {
                 foreach (var entry in archive.Entries)
                 {
-                    string targetPath = Path.Combine(extractDir, entry.FullName);
+                    if (string.IsNullOrEmpty(entry.Name))
+                    {
+                        continue;
+                    }
+
+                    string targetPath = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName));
+                    if (!targetPath.StartsWith(extractRootWithSep, StringComparison.Ordinal))
+                    {
+                        throw new InvalidOperationException($"Archive entry '{entry.FullName}' escapes extraction root.");
+                    }
+
                     string? parent = Path.GetDirectoryName(targetPath);
                     if (!string.IsNullOrEmpty(parent))
                     {

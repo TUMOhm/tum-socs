@@ -75,7 +75,7 @@ public sealed class OtCollectorClickHouseLiveTests : IAsyncLifetime
         try { Directory.Delete(_ledgerDir, recursive: true); } catch { }
     }
 
-    private async Task<string> QueryClickHouseAsync(string sql)
+    private static async Task<string> QueryClickHouseAsync(string sql)
     {
         using var http = new HttpClient();
         var resp = await http.PostAsync(Endpoint!.TrimEnd('/') + "/", new StringContent(sql, Encoding.UTF8, "text/plain"));
