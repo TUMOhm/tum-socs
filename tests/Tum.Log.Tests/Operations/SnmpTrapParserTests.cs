@@ -619,6 +619,259 @@ public sealed class SnmpTrapParserTests
         Assert.Equal("NoAuthNoPriv", result.Entry!.Attributes!["snmp_security_level"]);
     }
 
+    public static TheoryData<string> AdditionalErrorBranchCases() =>
+        new()
+        {
+            "V1UnauthorizedCommunity",
+            "V1WrongPduTag",
+            "V1InvalidAgentAddrTag",
+            "V1InvalidAgentAddrLen",
+            "V1InvalidGenericTrap",
+            "V1InvalidTimeStamp",
+            "V1TrailingBytesInPdu",
+            "V2MissingPdu",
+            "V2TrailingBytesAfterPdu",
+            "V3UnsupportedSecModel",
+            "V3MalformedUsmParams",
+            "V3MissingUsername",
+            "V3MissingEngineId",
+            "V3InvalidPrivParamsLen",
+            "V3MissingPduInScopedPdu"
+        };
+
+    private static SnmpV3UserOptions CreateErrorBranchV3User(SnmpV3SecurityLevel level) =>
+        new()
+        {
+            Username = "v3-err-user",
+            SecurityLevel = level,
+            AuthProtocol = SnmpV3AuthProtocol.HmacSha256,
+            AuthPassphrase = "v3-err-auth-passphrase",
+            PrivProtocol = SnmpV3PrivProtocol.Aes128,
+            PrivPassphrase = "v3-err-priv-passphrase"
+        };
+
+    private static byte[] BuildV1Raw(string community, Action<AsnWriter> writeBody)
+    {
+        var w = new AsnWriter(AsnEncodingRules.BER);
+        using (w.PushSequence())
+        {
+            w.WriteInteger(0);
+            w.WriteOctetString(Encoding.UTF8.GetBytes(community));
+            writeBody(w);
+        }
+        return w.Encode();
+    }
+
+    private static byte[] BuildV3Raw(byte flags, int secModel, byte[] usmBytes, Action<AsnWriter> writeScopedPdu)
+    {
+        var w = new AsnWriter(AsnEncodingRules.BER);
+        using (w.PushSequence())
+        {
+            w.WriteInteger(3);
+            using (w.PushSequence())
+            {
+                w.WriteInteger(1);
+                w.WriteInteger(65507);
+                w.WriteOctetString([flags]);
+                w.WriteInteger(secModel);
+            }
+            w.WriteOctetString(usmBytes);
+            writeScopedPdu(w);
+        }
+        return w.Encode();
+    }
+
+    private static byte[] BuildV3SignedWithCustomUsmOrScopedPdu(
+        SnmpV3UserOptions user,
+        bool privFlag,
+        byte[] engineId,
+        byte[] privParams,
+        byte[] scopedPduBytes)
+    {
+        byte[] Encode(byte[] authBytes)
+        {
+            var usm = new AsnWriter(AsnEncodingRules.BER);
+            using (usm.PushSequence())
+            {
+                usm.WriteOctetString(engineId);
+                usm.WriteInteger(1);
+                usm.WriteInteger(100);
+                usm.WriteOctetString(Encoding.UTF8.GetBytes(user.Username));
+                usm.WriteOctetString(authBytes);
+                usm.WriteOctetString(privParams);
+            }
+            return BuildV3Raw((byte)(0x01 | (privFlag ? 0x02 : 0x00)), 3, usm.Encode(), w =>
+            {
+                if (privFlag) w.WriteOctetString(scopedPduBytes);
+                else w.WriteEncodedValue(scopedPduBytes);
+            });
+        }
+
+        byte[] placeholder = Encode(new byte[24]);
+        byte[] authKey = SnmpTrapParser.LocalizeKey(user.AuthPassphrase, engineId, HashAlgorithmName.SHA256);
+        byte[] mac = HMACSHA256.HashData(authKey, placeholder);
+        return Encode(mac[..24]);
+    }
+
+    private static readonly Dictionary<string, Func<byte[]>> AdditionalErrorBranchMap = new()
+    {
+        ["V1UnauthorizedCommunity"] = () => BuildV1Trap("wrong-comm", "1.3.6.1.4.1.9.9.1", Peer, 1, 0, 10),
+        ["V1WrongPduTag"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 7, true)))
+            {
+                w.WriteInteger(1);
+            }
+        }),
+        ["V1InvalidAgentAddrTag"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 4, true)))
+            {
+                w.WriteObjectIdentifier("1.3.6.1.4.1.9");
+                w.WriteOctetString([1, 2, 3, 4]);
+            }
+        }),
+        ["V1InvalidAgentAddrLen"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 4, true)))
+            {
+                w.WriteObjectIdentifier("1.3.6.1.4.1.9");
+                w.WriteOctetString([1, 2, 3], new Asn1Tag(TagClass.Application, 0));
+            }
+        }),
+        ["V1InvalidGenericTrap"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 4, true)))
+            {
+                w.WriteObjectIdentifier("1.3.6.1.4.1.9");
+                w.WriteOctetString([10, 0, 0, 1], new Asn1Tag(TagClass.Application, 0));
+                w.WriteInteger(-1);
+                w.WriteInteger(0);
+                w.WriteInteger(10, new Asn1Tag(TagClass.Application, 3));
+            }
+        }),
+        ["V1InvalidTimeStamp"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 4, true)))
+            {
+                w.WriteObjectIdentifier("1.3.6.1.4.1.9");
+                w.WriteOctetString([10, 0, 0, 1], new Asn1Tag(TagClass.Application, 0));
+                w.WriteInteger(1);
+                w.WriteInteger(0);
+                w.WriteInteger(10); // INTEGER instead of TimeTicks
+            }
+        }),
+        ["V1TrailingBytesInPdu"] = () => BuildV1Raw("public", w =>
+        {
+            using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 4, true)))
+            {
+                w.WriteObjectIdentifier("1.3.6.1.4.1.9");
+                w.WriteOctetString([10, 0, 0, 1], new Asn1Tag(TagClass.Application, 0));
+                w.WriteInteger(1);
+                w.WriteInteger(0);
+                w.WriteInteger(10, new Asn1Tag(TagClass.Application, 3));
+                using (w.PushSequence()) { }
+                w.WriteInteger(99);
+            }
+        }),
+        ["V2MissingPdu"] = () =>
+        {
+            var w = new AsnWriter(AsnEncodingRules.BER);
+            using (w.PushSequence())
+            {
+                w.WriteInteger(1);
+                w.WriteOctetString("public"u8);
+            }
+            return w.Encode();
+        },
+        ["V2TrailingBytesAfterPdu"] = () =>
+        {
+            var w = new AsnWriter(AsnEncodingRules.BER);
+            using (w.PushSequence())
+            {
+                w.WriteInteger(1);
+                w.WriteOctetString("public"u8);
+                using (w.PushSequence(new Asn1Tag(TagClass.ContextSpecific, 7, true)))
+                {
+                    w.WriteInteger(1);
+                    w.WriteInteger(0);
+                    w.WriteInteger(0);
+                    using (w.PushSequence())
+                    {
+                        WriteRequiredNotificationVarBinds(w, "1.3.6.1.6.3.1.1.5.1");
+                    }
+                }
+                w.WriteInteger(1);
+            }
+            return w.Encode();
+        },
+        ["V3UnsupportedSecModel"] = () => BuildV3Raw(0x00, 1, Array.Empty<byte>(), w => { using (w.PushSequence()) { } }),
+        ["V3MalformedUsmParams"] = () => BuildV3Raw(0x01, 3, [0x04, 0x01, 0x00], w => { using (w.PushSequence()) { } }),
+        ["V3MissingUsername"] = () =>
+        {
+            var usm = new AsnWriter(AsnEncodingRules.BER);
+            using (usm.PushSequence())
+            {
+                usm.WriteOctetString([0x80]);
+                usm.WriteInteger(1);
+                usm.WriteInteger(1);
+                usm.WriteOctetString(Array.Empty<byte>());
+                usm.WriteOctetString(new byte[24]);
+                usm.WriteOctetString(Array.Empty<byte>());
+            }
+            return BuildV3Raw(0x01, 3, usm.Encode(), w => { using (w.PushSequence()) { } });
+        },
+        ["V3MissingEngineId"] = () =>
+        {
+            var usm = new AsnWriter(AsnEncodingRules.BER);
+            using (usm.PushSequence())
+            {
+                usm.WriteOctetString(Array.Empty<byte>());
+                usm.WriteInteger(1);
+                usm.WriteInteger(1);
+                usm.WriteOctetString("v3-err-user"u8);
+                usm.WriteOctetString(new byte[24]);
+                usm.WriteOctetString(Array.Empty<byte>());
+            }
+            return BuildV3Raw(0x01, 3, usm.Encode(), w => { using (w.PushSequence()) { } });
+        },
+        ["V3InvalidPrivParamsLen"] = () =>
+        {
+            var user = CreateErrorBranchV3User(SnmpV3SecurityLevel.AuthPriv);
+            return BuildV3SignedWithCustomUsmOrScopedPdu(user, privFlag: true, [0x80, 0x01], [0x01, 0x02], [0x30, 0x00]);
+        },
+        ["V3MissingPduInScopedPdu"] = () =>
+        {
+            var user = CreateErrorBranchV3User(SnmpV3SecurityLevel.AuthNoPriv);
+            var sp = new AsnWriter(AsnEncodingRules.BER);
+            using (sp.PushSequence())
+            {
+                sp.WriteOctetString([0x80, 0x01]);
+                sp.WriteOctetString(Array.Empty<byte>());
+            }
+            return BuildV3SignedWithCustomUsmOrScopedPdu(user, privFlag: false, [0x80, 0x01], Array.Empty<byte>(), sp.Encode());
+        }
+    };
+
+    [Theory]
+    [MemberData(nameof(AdditionalErrorBranchCases))]
+    public void Parse_Rejects_Protocol_And_Header_Error_Branches(string caseName)
+    {
+        var opts = new SnmpTrapListenerOptions
+        {
+            AllowedCommunities = { "public" },
+            V3Users =
+            {
+                CreateErrorBranchV3User(caseName == "V3InvalidPrivParamsLen"
+                    ? SnmpV3SecurityLevel.AuthPriv
+                    : SnmpV3SecurityLevel.AuthNoPriv)
+            }
+        };
+
+        byte[] packet = AdditionalErrorBranchMap[caseName]();
+        Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
+    }
+
     private static byte[] BuildV1Trap(
         string community,
         string enterpriseOid,
