@@ -24,6 +24,10 @@ Raw logs arriving via HTTP batch endpoints (`DecodersController`) or Syslog (`Sy
 | `GenericJsonDecoder` | Structured JSON object logs | Fallback after specialized JSON decoders; flattens up to 48 keys (`MaxDepth=3`) into `ExtractedFields` | `IMPLEMENTED` |
 | `SyslogRfcDecoder` | RFC 5424 & RFC 3164 headers | Parses facility/severity/host and cascades inner message to specialized decoders above | `IMPLEMENTED` |
 
+### Declarative YAML / JSON Decoder Packs
+
+In addition to the 14 built-in C# decoders above, operators can hot-load custom YAML/JSON decoder packs (`kv`, `cef_leef`, `delimited`, `json`, `regex`) routed via a single-pass Aho-Corasick pre-matcher without recompiling C#. See [Declarative Decoder Packs](DECLARATIVE_DECODER_PACKS.md) for the pack schema, primitives, API endpoints, and security review notes.
+
 ### Structured attributes (`TumLogEntry.Attributes`)
 
 `DecodedLogResult.ToTumLogEntry` keeps what a decoder extracted that has no `TumLogEntry` column: every `ExtractedFields` entry plus `DestinationIp`, `DestinationPort`, `SourcePort`, `Protocol` and `Hostname`, as text. Before sealing, `TumLogAttributes.Normalize` keeps at most 64 keys (`[A-Za-z0-9_.-]`, up to 64 characters), truncates values to 2,048 characters and drops empty ones. Attributes are sealed into the v2 ledger hash only when present, so entries without them (including every entry written earlier) keep their hash. ClickHouse stores them in an `attributes Map(String, String)` column, added to existing tables on start-up. Sigma rules and event queries read `ParentImage`, `Image`, `DestinationIp`, `DestinationPort` and `BytesReceived` from them (see [Sigma Integration](SIGMA_INTEGRATION.md)). The agent reports each process's parent pid and name on Linux (`/proc/<pid>/stat`); on Windows, lineage comes from Security 4688.

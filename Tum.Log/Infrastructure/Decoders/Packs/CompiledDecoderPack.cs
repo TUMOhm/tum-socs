@@ -1,0 +1,1009 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See Tum.Log/LICENSE for license information.
+
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using Tum.Log.Core.Models;
+using Tum.Log.Core.Models.Decoders;
+using Tum.Trust.Security.Core.Models.Logging;
+
+namespace Tum.Log.Infrastructure.Decoders.Packs
+{
+    /// <summary>
+    /// Immutable, validated, and pre-compiled declarative decoder pack ready for lock-free evaluation on ingestion threads.
+    /// </summary>
+    public sealed class CompiledDecoderPack
+    {
+        private readonly IDecoderPackPrimitive _primitive;
+        private readonly IReadOnlyDictionary<string, string[]> _normalizedMappings;
+        private readonly IReadOnlyDictionary<string, string[]> _attributeMappings;
+        private readonly bool _keepUnmapped;
+        private readonly string? _defaultEventName;
+        private readonly LogCategory? _defaultCategory;
+        private readonly string? _defaultSeverity;
+        private readonly uint _allLiteralsMask;
+
+        private CompiledDecoderPack(
+            string id,
+            string version,
+            string vendor,
+            string name,
+            string description,
+            int priority,
+            string format,
+            string source,
+            DecoderPackLogSource logSource,
+            string[] literals,
+            string[] excludeLiterals,
+            DecoderPackMatchCondition matchCondition,
+            bool matchIgnoreCase,
+            IDecoderPackPrimitive primitive,
+            IReadOnlyDictionary<string, string[]> normalizedMappings,
+            IReadOnlyDictionary<string, string[]> attributeMappings,
+            bool keepUnmapped,
+            string? defaultEventName,
+            LogCategory? defaultCategory,
+            string? defaultSeverity)
+        {
+            Id = id;
+            Version = version;
+            Vendor = vendor;
+            Name = name;
+            Description = description;
+            Priority = priority;
+            Format = format;
+            Source = source;
+            LogSource = logSource;
+            Literals = literals;
+            ExcludeLiterals = excludeLiterals;
+            MatchCondition = matchCondition;
+            MatchIgnoreCase = matchIgnoreCase;
+            _primitive = primitive;
+            _normalizedMappings = normalizedMappings;
+            _attributeMappings = attributeMappings;
+            _keepUnmapped = keepUnmapped;
+            _defaultEventName = defaultEventName;
+            _defaultCategory = defaultCategory;
+            _defaultSeverity = defaultSeverity;
+            _allLiteralsMask = literals.Length == 32 ? uint.MaxValue : ((1u << literals.Length) - 1u);
+            DecoderName = $"Pack:{id}";
+        }
+
+        public string Id { get; }
+        public string Version { get; }
+        public string Vendor { get; }
+        public string Name { get; }
+        public string Description { get; }
+        public int Priority { get; }
+        public string Format { get; }
+        public string Source { get; }
+        public string DecoderName { get; }
+        public DecoderPackLogSource LogSource { get; }
+        public IReadOnlyList<string> Literals { get; }
+        public IReadOnlyList<string> ExcludeLiterals { get; }
+        public DecoderPackMatchCondition MatchCondition { get; }
+        public bool MatchIgnoreCase { get; }
+        public DecoderPackPrimitive PrimitiveKind => _primitive.Kind;
+
+        public string PrimitiveName => _primitive.Kind switch
+        {
+            DecoderPackPrimitive.Kv => "kv",
+            DecoderPackPrimitive.CefLeef => "cef_leef",
+            DecoderPackPrimitive.Delimited => "delimited",
+            DecoderPackPrimitive.Json => "json",
+            DecoderPackPrimitive.Regex => "regex",
+            _ => "unknown"
+        };
+
+        public DecoderPackSummary ToSummary() => new(
+            Id,
+            Version,
+            Vendor,
+            Name,
+            Description,
+            Priority,
+            Format,
+            PrimitiveName,
+            LogSource,
+            Literals.Count,
+            Source,
+            "loaded");
+
+        /// <summary>
+        /// Verifies the pack's literal pre-match condition and optional exclude literals against <paramref name="trimmedRawLog"/>.
+        /// When called from the Aho-Corasick router, <paramref name="caseInsensitiveHitMask"/> supplies the already-matched literal bitmask.
+        /// </summary>
+        public bool MatchesPreCondition(ReadOnlySpan<char> trimmedRawLog, uint? caseInsensitiveHitMask = null)
+        {
+            if (trimmedRawLog.IsEmpty)
+            {
+                return false;
+            }
+
+            StringComparison comparison = MatchIgnoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
+            // Fast reject on case-insensitive Aho-Corasick bitmask for "all" before verifying exact case.
+            if (caseInsensitiveHitMask.HasValue)
+            {
+                uint mask = caseInsensitiveHitMask.Value;
+                if (mask == 0)
+                {
+                    return false;
+                }
+
+                if (MatchCondition == DecoderPackMatchCondition.All && (mask & _allLiteralsMask) != _allLiteralsMask)
+                {
+                    return false;
+                }
+            }
+
+            bool matched;
+            switch (MatchCondition)
+            {
+                case DecoderPackMatchCondition.All:
+                    if (MatchIgnoreCase && caseInsensitiveHitMask.HasValue)
+                    {
+                        matched = (caseInsensitiveHitMask.Value & _allLiteralsMask) == _allLiteralsMask;
+                    }
+                    else
+                    {
+                        matched = true;
+                        for (int i = 0; i < Literals.Count; i++)
+                        {
+                            if (trimmedRawLog.IndexOf(Literals[i].AsSpan(), comparison) < 0)
+                            {
+                                matched = false;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+
+                case DecoderPackMatchCondition.StartsWith:
+                    matched = false;
+                    for (int i = 0; i < Literals.Count; i++)
+                    {
+                        if (trimmedRawLog.StartsWith(Literals[i].AsSpan(), comparison))
+                        {
+                            matched = true;
+                            break;
+                        }
+                    }
+                    break;
+
+                default: // Any
+                    if (MatchIgnoreCase && caseInsensitiveHitMask.HasValue)
+                    {
+                        matched = caseInsensitiveHitMask.Value != 0;
+                    }
+                    else
+                    {
+                        matched = false;
+                        for (int i = 0; i < Literals.Count; i++)
+                        {
+                            if (trimmedRawLog.IndexOf(Literals[i].AsSpan(), comparison) >= 0)
+                            {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+            }
+
+            if (!matched)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < ExcludeLiterals.Count; i++)
+            {
+                if (trimmedRawLog.IndexOf(ExcludeLiterals[i].AsSpan(), comparison) >= 0)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Attempts to decode <paramref name="rawLog"/> using this pack's compiled primitive and field mappings.
+        /// Assumes pre-match condition has already been verified (or caller wants direct decode testing).
+        /// </summary>
+        public bool TryDecode(string rawLog, out DecodedLogResult? result)
+        {
+            result = null;
+            if (string.IsNullOrWhiteSpace(rawLog) || rawLog.Length > LogDecoderPipeline.MaxRawLogLength)
+            {
+                return false;
+            }
+
+            string trimmed = rawLog.Trim();
+            if (trimmed.Length == 0)
+            {
+                return false;
+            }
+
+            var rawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!_primitive.TryExtract(trimmed, rawFields, out DecodedLogResult? baseResult))
+            {
+                return false;
+            }
+
+            string? clientIp = ResolveMapped(rawFields, "client_ip") ?? baseResult?.ClientIp;
+            string? destinationIp = ResolveMapped(rawFields, "destination_ip") ?? baseResult?.DestinationIp;
+            int? sourcePort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, "source_port")) ?? baseResult?.SourcePort;
+            int? destinationPort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, "destination_port")) ?? baseResult?.DestinationPort;
+            string? protocol = ResolveMapped(rawFields, "protocol") ?? baseResult?.Protocol;
+            string? userId = ResolveMapped(rawFields, "user_id") ?? baseResult?.UserId;
+            string? hostname = ResolveMapped(rawFields, "hostname") ?? baseResult?.Hostname;
+            string? appName = ResolveMapped(rawFields, "application_name") ?? baseResult?.ApplicationName ?? LogSource.Service;
+            string? action = ResolveMapped(rawFields, "action") ?? baseResult?.Action;
+            string? rawSeverity = ResolveMapped(rawFields, "severity") ?? baseResult?.Severity ?? _defaultSeverity;
+            string? httpMethod = ResolveMapped(rawFields, "http_method") ?? baseResult?.HttpMethod;
+            string? requestPath = ResolveMapped(rawFields, "request_path") ?? baseResult?.RequestPath;
+            int? statusCode = ParseStatusCode(ResolveMapped(rawFields, "status_code")) ?? baseResult?.StatusCode;
+            DateTimeOffset? timestampUtc = ParseTimestamp(ResolveMapped(rawFields, "timestamp")) ?? baseResult?.TimestampUtc;
+            string? mappedEventName = ResolveMapped(rawFields, "event_name");
+            string? mappedCategory = ResolveMapped(rawFields, "category");
+            string? mappedMessage = ResolveMapped(rawFields, "message");
+
+            string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawSeverity);
+
+            string eventName;
+            LogCategory category;
+            if (!string.IsNullOrWhiteSpace(mappedEventName))
+            {
+                eventName = StandardEventAction.Normalize(mappedEventName);
+                category = ParseCategory(mappedCategory) ?? _defaultCategory ?? baseResult?.Category ??
+                    (severity is "Critical" or "Error" ? LogCategory.SecurityThreat : LogCategory.AuditTrail);
+            }
+            else if (!string.IsNullOrWhiteSpace(_defaultEventName))
+            {
+                eventName = StandardEventAction.Normalize(_defaultEventName);
+                category = ParseCategory(mappedCategory) ?? _defaultCategory ?? baseResult?.Category ??
+                    (severity is "Critical" or "Error" ? LogCategory.SecurityThreat : LogCategory.AuditTrail);
+            }
+            else
+            {
+                string prefix = (LogSource.Category ?? LogSource.Service).ToUpperInvariant().Replace('-', '_');
+                (eventName, category) = DecoderFieldHelpers.ClassifyActionEvent(prefix, action, severity);
+                if (ParseCategory(mappedCategory) is { } parsedCat)
+                {
+                    category = parsedCat;
+                }
+                else if (_defaultCategory.HasValue)
+                {
+                    category = _defaultCategory.Value;
+                }
+            }
+
+            var outputFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Explicitly mapped attributes take highest priority
+            foreach (var (attrKey, sourceKeys) in _attributeMappings)
+            {
+                string? val = GetFirstValue(rawFields, sourceKeys);
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    outputFields[attrKey] = val;
+                }
+            }
+
+            // 2. Retain unmapped extracted fields if configured (bounded)
+            if (_keepUnmapped)
+            {
+                foreach (var (k, v) in rawFields)
+                {
+                    if (outputFields.Count >= DecoderPackLimits.MaxExtractedFields)
+                    {
+                        break;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(v) && !outputFields.ContainsKey(k))
+                    {
+                        outputFields[k] = v;
+                    }
+                }
+            }
+
+            string message = !string.IsNullOrWhiteSpace(mappedMessage)
+                ? mappedMessage
+                : (!string.IsNullOrWhiteSpace(baseResult?.Message) ? baseResult!.Message : trimmed);
+
+            result = new DecodedLogResult
+            {
+                Success = true,
+                DecoderName = DecoderName,
+                Format = Format,
+                LogSourceProduct = LogSource.Product,
+                LogSourceService = LogSource.Service,
+                LogSourceCategory = LogSource.Category,
+                EventName = eventName,
+                StandardAction = eventName,
+                Category = category,
+                Severity = severity,
+                TimestampUtc = timestampUtc,
+                Hostname = hostname,
+                ApplicationName = appName,
+                ClientIp = clientIp,
+                DestinationIp = destinationIp,
+                SourcePort = sourcePort,
+                DestinationPort = destinationPort,
+                Protocol = protocol,
+                UserId = userId,
+                HttpMethod = httpMethod,
+                RequestPath = requestPath,
+                StatusCode = statusCode,
+                Action = action,
+                Message = message,
+                RawLog = trimmed,
+                ExtractedFields = outputFields,
+                AppliedDecoders = [DecoderName]
+            };
+
+            return true;
+        }
+
+        /// <summary>
+        /// Parses, validates, and compiles a declarative YAML or JSON decoder pack definition.
+        /// </summary>
+        public static bool TryCompile(
+            string content,
+            string source,
+            out CompiledDecoderPack? pack,
+            out List<DecoderPackValidationError> errors)
+        {
+            pack = null;
+            if (!DecoderPackParser.TryParse(content, source, out DecoderPackDefinition? def, out errors) || def is null)
+            {
+                return false;
+            }
+
+            return TryCompileDefinition(def, source, out pack, errors);
+        }
+
+        internal static bool TryCompileDefinition(
+            DecoderPackDefinition def,
+            string source,
+            out CompiledDecoderPack? pack,
+            List<DecoderPackValidationError> errors)
+        {
+            pack = null;
+            string? packId = string.IsNullOrWhiteSpace(def.Id) ? null : def.Id.Trim();
+
+            // 1. Metadata validation
+            if (string.IsNullOrWhiteSpace(def.Id))
+            {
+                errors.Add(new DecoderPackValidationError(source, null, "MISSING_ID", "Pack 'id' is required."));
+            }
+            else if (def.Id.Trim().Length > DecoderPackLimits.MaxIdentifierLength || !IsValidPackId(def.Id.Trim()))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_ID",
+                    $"Pack 'id' ('{def.Id.Trim()}') must be 1..{DecoderPackLimits.MaxIdentifierLength} characters matching [A-Za-z0-9][A-Za-z0-9._-]*. "));
+            }
+
+            if (string.IsNullOrWhiteSpace(def.Version))
+            {
+                errors.Add(new DecoderPackValidationError(source, packId, "MISSING_VERSION", "Pack 'version' is required."));
+            }
+            else if (def.Version.Trim().Length > DecoderPackLimits.MaxVersionLength)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_VERSION",
+                    $"Pack 'version' exceeds maximum allowed {DecoderPackLimits.MaxVersionLength} characters."));
+            }
+
+            if (string.IsNullOrWhiteSpace(def.Vendor))
+            {
+                errors.Add(new DecoderPackValidationError(source, packId, "MISSING_VENDOR", "Pack 'vendor' is required."));
+            }
+            else if (def.Vendor.Trim().Length > DecoderPackLimits.MaxIdentifierLength)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_VENDOR",
+                    $"Pack 'vendor' exceeds maximum allowed {DecoderPackLimits.MaxIdentifierLength} characters."));
+            }
+
+            int priority = def.Priority ?? DecoderPackLimits.DefaultPriority;
+            if (priority < DecoderPackLimits.MinPriority || priority > DecoderPackLimits.MaxPriority)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_PRIORITY",
+                    $"Pack 'priority' ({priority}) must be between {DecoderPackLimits.MinPriority} and {DecoderPackLimits.MaxPriority}."));
+            }
+
+            string description = string.IsNullOrWhiteSpace(def.Description)
+                ? $"Declarative decoder pack by {def.Vendor.Trim()}"
+                : def.Description.Trim();
+            if (description.Length > DecoderPackLimits.MaxDescriptionLength)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_DESCRIPTION",
+                    $"Pack 'description' exceeds maximum allowed {DecoderPackLimits.MaxDescriptionLength} characters."));
+            }
+
+            LogCategory? defaultCategory = null;
+            if (!string.IsNullOrWhiteSpace(def.Category))
+            {
+                defaultCategory = ParseCategory(def.Category);
+                if (!defaultCategory.HasValue)
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "INVALID_CATEGORY",
+                        $"Unknown default category '{def.Category}'."));
+                }
+            }
+
+            // 2. LogSource validation (mandatory, canonical lowercase)
+            DecoderPackLogSource? logSource = ValidateLogSource(def, source, packId, errors);
+
+            // 3. Match pre-conditions validation
+            var literals = new List<string>();
+            if (def.Match.Literals.Count == 0)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "MISSING_MATCH_LITERALS",
+                    "Pack 'match.literals' must contain at least one non-empty pre-match literal string."));
+            }
+            else if (def.Match.Literals.Count > DecoderPackLimits.MaxLiteralsPerPack)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "TOO_MANY_LITERALS",
+                    $"Pack defines {def.Match.Literals.Count} match literals, exceeding maximum allowed {DecoderPackLimits.MaxLiteralsPerPack}."));
+            }
+            else
+            {
+                foreach (string rawLit in def.Match.Literals)
+                {
+                    if (string.IsNullOrWhiteSpace(rawLit))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_LITERAL", "Pre-match literal cannot be empty or whitespace."));
+                    }
+                    else if (rawLit.Length > DecoderPackLimits.MaxLiteralLength)
+                    {
+                        errors.Add(new DecoderPackValidationError(
+                            source,
+                            packId,
+                            "LITERAL_TOO_LONG",
+                            $"Pre-match literal exceeds maximum allowed {DecoderPackLimits.MaxLiteralLength} characters."));
+                    }
+                    else
+                    {
+                        literals.Add(rawLit);
+                    }
+                }
+            }
+
+            var excludeLiterals = new List<string>();
+            if (def.Match.ExcludeLiterals.Count > DecoderPackLimits.MaxExcludeLiteralsPerPack)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "TOO_MANY_LITERALS",
+                    $"Pack defines {def.Match.ExcludeLiterals.Count} exclude literals, exceeding maximum allowed {DecoderPackLimits.MaxExcludeLiteralsPerPack}."));
+            }
+            else
+            {
+                foreach (string exLit in def.Match.ExcludeLiterals)
+                {
+                    if (string.IsNullOrWhiteSpace(exLit))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_LITERAL", "Exclude literal cannot be empty or whitespace."));
+                    }
+                    else if (exLit.Length > DecoderPackLimits.MaxLiteralLength)
+                    {
+                        errors.Add(new DecoderPackValidationError(
+                            source,
+                            packId,
+                            "LITERAL_TOO_LONG",
+                            $"Exclude literal exceeds maximum allowed {DecoderPackLimits.MaxLiteralLength} characters."));
+                    }
+                    else
+                    {
+                        excludeLiterals.Add(exLit);
+                    }
+                }
+            }
+
+            string condRaw = string.IsNullOrWhiteSpace(def.Match.Condition) ? "any" : def.Match.Condition.Trim().ToLowerInvariant();
+            DecoderPackMatchCondition matchCondition;
+            switch (condRaw)
+            {
+                case "any": matchCondition = DecoderPackMatchCondition.Any; break;
+                case "all": matchCondition = DecoderPackMatchCondition.All; break;
+                case "starts_with": matchCondition = DecoderPackMatchCondition.StartsWith; break;
+                default:
+                    matchCondition = DecoderPackMatchCondition.Any;
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "INVALID_MATCH_CONDITION",
+                        $"Unknown match condition '{def.Match.Condition}'. Supported values: any, all, starts_with."));
+                    break;
+            }
+
+            // 4. Mappings validation & cap enforcement
+            int totalMappedFields = def.Mappings.Normalized.Count + def.Mappings.Attributes.Count;
+            if (totalMappedFields > DecoderPackLimits.MaxMappedFields)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "TOO_MANY_FIELDS",
+                    $"Pack defines {totalMappedFields} field mappings, exceeding maximum allowed {DecoderPackLimits.MaxMappedFields}."));
+            }
+
+            var normalizedMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            var priorityJsonPaths = new List<string>();
+            foreach (var (targetKey, sources) in def.Mappings.Normalized)
+            {
+                var cleanSources = new List<string>();
+                foreach (string s in sources)
+                {
+                    string st = s.Trim();
+                    if (!string.IsNullOrEmpty(st))
+                    {
+                        cleanSources.Add(st);
+                        priorityJsonPaths.Add(st);
+                    }
+                }
+
+                if (cleanSources.Count > 0)
+                {
+                    normalizedMap[targetKey.ToLowerInvariant()] = cleanSources.ToArray();
+                }
+            }
+
+            var attributeMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (attrKey, sources) in def.Mappings.Attributes)
+            {
+                string trimmedAttr = attrKey.Trim();
+                if (trimmedAttr.Length == 0 || trimmedAttr.Length > TumLogAttributes.MaxKeyLength || !IsValidAttributeKey(trimmedAttr))
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "INVALID_ATTRIBUTE_KEY",
+                        $"Attribute mapping key '{attrKey}' must be 1..{TumLogAttributes.MaxKeyLength} characters matching [A-Za-z0-9_.-]."));
+                    continue;
+                }
+
+                if (trimmedAttr.StartsWith("logsource.", StringComparison.OrdinalIgnoreCase))
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "RESERVED_ATTRIBUTE_KEY",
+                        $"Attribute key '{attrKey}' is reserved; declare logsource tags under the top-level 'logsource' section."));
+                    continue;
+                }
+
+                var cleanSources = new List<string>();
+                foreach (string s in sources)
+                {
+                    string st = s.Trim();
+                    if (!string.IsNullOrEmpty(st))
+                    {
+                        cleanSources.Add(st);
+                        priorityJsonPaths.Add(st);
+                    }
+                }
+
+                if (cleanSources.Count > 0)
+                {
+                    attributeMap[trimmedAttr] = cleanSources.ToArray();
+                }
+            }
+
+            // 5. Primitive compilation & validation
+            IDecoderPackPrimitive? primitive = CompilePrimitive(def.Parse, priorityJsonPaths.ToArray(), source, packId, errors);
+
+            if (errors.Count > 0 || logSource is null || primitive is null || packId is null)
+            {
+                return false;
+            }
+
+            string cleanName = string.IsNullOrWhiteSpace(def.Name) ? packId : def.Name.Trim();
+            string cleanFormat = string.IsNullOrWhiteSpace(def.Format) ? $"Pack-{packId}" : def.Format.Trim();
+
+            pack = new CompiledDecoderPack(
+                id: packId,
+                version: def.Version.Trim(),
+                vendor: def.Vendor.Trim(),
+                name: cleanName,
+                description: description,
+                priority: priority,
+                format: cleanFormat,
+                source: source,
+                logSource: logSource,
+                literals: literals.ToArray(),
+                excludeLiterals: excludeLiterals.ToArray(),
+                matchCondition: matchCondition,
+                matchIgnoreCase: def.Match.IgnoreCase,
+                primitive: primitive,
+                normalizedMappings: normalizedMap,
+                attributeMappings: attributeMap,
+                keepUnmapped: def.Mappings.KeepUnmapped,
+                defaultEventName: string.IsNullOrWhiteSpace(def.EventName) ? null : def.EventName.Trim(),
+                defaultCategory: defaultCategory,
+                defaultSeverity: string.IsNullOrWhiteSpace(def.Severity) ? null : def.Severity.Trim());
+
+            return true;
+        }
+
+        private static DecoderPackLogSource? ValidateLogSource(
+            DecoderPackDefinition def,
+            string source,
+            string? packId,
+            List<DecoderPackValidationError> errors)
+        {
+            if (!def.HasLogSourceBlock &&
+                string.IsNullOrWhiteSpace(def.LogSourceProduct) &&
+                string.IsNullOrWhiteSpace(def.LogSourceService))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "MISSING_LOGSOURCE",
+                    "Pack 'logsource' section with 'product' and 'service' is required."));
+                return null;
+            }
+
+            string? product = ValidateLogSourceTag("product", def.LogSourceProduct, required: true, source, packId, errors);
+            string? service = ValidateLogSourceTag("service", def.LogSourceService, required: true, source, packId, errors);
+            string? category = ValidateLogSourceTag("category", def.LogSourceCategory, required: false, source, packId, errors);
+
+            if (product is null || service is null)
+            {
+                return null;
+            }
+
+            return new DecoderPackLogSource(product, service, category);
+        }
+
+        private static string? ValidateLogSourceTag(
+            string fieldName,
+            string? rawValue,
+            bool required,
+            string source,
+            string? packId,
+            List<DecoderPackValidationError> errors)
+        {
+            if (string.IsNullOrWhiteSpace(rawValue))
+            {
+                if (required)
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "MISSING_LOGSOURCE",
+                        $"Pack 'logsource.{fieldName}' is required and cannot be empty."));
+                }
+                return null;
+            }
+
+            string canonical = rawValue.Trim().ToLowerInvariant();
+            if (canonical == "*" || canonical.Length > DecoderPackLimits.MaxIdentifierLength || !IsValidLogSourceTag(canonical))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_LOGSOURCE",
+                    $"Pack 'logsource.{fieldName}' ('{rawValue}') must be a canonical lowercase identifier [a-z0-9._/-] up to {DecoderPackLimits.MaxIdentifierLength} characters (wildcards are prohibited)."));
+                return null;
+            }
+
+            return canonical;
+        }
+
+        private static IDecoderPackPrimitive? CompilePrimitive(
+            DecoderPackParseDefinition parse,
+            string[] priorityJsonPaths,
+            string source,
+            string? packId,
+            List<DecoderPackValidationError> errors)
+        {
+            if (string.IsNullOrWhiteSpace(parse.Primitive))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "MISSING_PRIMITIVE",
+                    "Pack 'parse.primitive' is required (supported: kv, cef_leef, delimited, json, regex)."));
+                return null;
+            }
+
+            string prim = parse.Primitive.Trim().ToLowerInvariant();
+            switch (prim)
+            {
+                case "kv":
+                {
+                    char? pairDelim = null;
+                    if (!string.IsNullOrEmpty(parse.Delimiter))
+                    {
+                        if (parse.Delimiter.Length != 1 || parse.Delimiter[0] is '\r' or '\n')
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.delimiter' for 'kv' must be a single non-newline character."));
+                            return null;
+                        }
+                        pairDelim = parse.Delimiter[0] == ' ' ? null : parse.Delimiter[0];
+                    }
+
+                    char kvSep = '=';
+                    if (!string.IsNullOrEmpty(parse.KvSeparator))
+                    {
+                        if (parse.KvSeparator.Length != 1 || char.IsWhiteSpace(parse.KvSeparator[0]))
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.kv_separator' must be a single non-whitespace character."));
+                            return null;
+                        }
+                        kvSep = parse.KvSeparator[0];
+                    }
+
+                    char quoteChar = '"';
+                    if (!string.IsNullOrEmpty(parse.Quote))
+                    {
+                        if (parse.Quote.Length != 1 || char.IsWhiteSpace(parse.Quote[0]))
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.quote' must be a single non-whitespace character."));
+                            return null;
+                        }
+                        quoteChar = parse.Quote[0];
+                    }
+
+                    return new KvPackPrimitive(pairDelim, kvSep, quoteChar, parse.Prefix);
+                }
+
+                case "cef_leef":
+                {
+                    string variant = string.IsNullOrWhiteSpace(parse.Variant) ? "auto" : parse.Variant.Trim().ToLowerInvariant();
+                    if (variant is not ("auto" or "cef" or "leef"))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.variant' for 'cef_leef' must be 'auto', 'cef', or 'leef'."));
+                        return null;
+                    }
+                    return new CefLeefPackPrimitive(variant);
+                }
+
+                case "delimited":
+                {
+                    if (parse.Headers.Count == 0)
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "MISSING_HEADERS", "The 'delimited' primitive requires a non-empty 'parse.headers' list."));
+                        return null;
+                    }
+
+                    if (parse.Headers.Count > DecoderPackLimits.MaxMappedFields)
+                    {
+                        errors.Add(new DecoderPackValidationError(
+                            source,
+                            packId,
+                            "TOO_MANY_FIELDS",
+                            $"The 'delimited' primitive defines {parse.Headers.Count} headers, exceeding maximum allowed {DecoderPackLimits.MaxMappedFields}."));
+                        return null;
+                    }
+
+                    var seenHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var cleanHeaders = new string[parse.Headers.Count];
+                    for (int i = 0; i < parse.Headers.Count; i++)
+                    {
+                        string h = parse.Headers[i].Trim();
+                        if (h.Length == 0 || h.Length > TumLogAttributes.MaxKeyLength || !IsValidAttributeKey(h))
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_HEADER", $"Invalid delimited header '{parse.Headers[i]}'."));
+                            return null;
+                        }
+                        if (!seenHeaders.Add(h))
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "DUPLICATE_HEADER", $"Duplicate delimited header '{h}'."));
+                            return null;
+                        }
+                        cleanHeaders[i] = h;
+                    }
+
+                    char delim = ',';
+                    if (!string.IsNullOrEmpty(parse.Delimiter))
+                    {
+                        if (parse.Delimiter.Length != 1 || parse.Delimiter[0] is '\r' or '\n')
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.delimiter' for 'delimited' must be a single non-newline character."));
+                            return null;
+                        }
+                        delim = parse.Delimiter[0];
+                    }
+
+                    char quote = '"';
+                    if (!string.IsNullOrEmpty(parse.Quote))
+                    {
+                        if (parse.Quote.Length != 1 || parse.Quote[0] == delim || parse.Quote[0] is '\r' or '\n')
+                        {
+                            errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.quote' for 'delimited' must be a single character distinct from delimiter."));
+                            return null;
+                        }
+                        quote = parse.Quote[0];
+                    }
+
+                    int minCols = parse.MinColumns ?? Math.Min(2, cleanHeaders.Length);
+                    if (minCols < 1 || minCols > cleanHeaders.Length)
+                    {
+                        errors.Add(new DecoderPackValidationError(
+                            source,
+                            packId,
+                            "INVALID_PRIMITIVE_OPTION",
+                            $"'parse.min_columns' ({minCols}) must be between 1 and {cleanHeaders.Length}."));
+                        return null;
+                    }
+
+                    return new DelimitedPackPrimitive(delim, quote, cleanHeaders, parse.TrimFields, minCols, parse.StrictColumns);
+                }
+
+                case "json":
+                    return new JsonPackPrimitive(priorityJsonPaths);
+
+                case "regex":
+                {
+                    int timeoutMs = parse.TimeoutMs ?? DecoderPackLimits.DefaultRegexTimeoutMs;
+                    if (!RegexPackPrimitive.TryCompile(
+                        parse.Pattern ?? string.Empty,
+                        parse.IgnoreCase,
+                        timeoutMs,
+                        out RegexPackPrimitive? regexPrim,
+                        out string? code,
+                        out string? msg))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, code ?? "INVALID_REGEX", msg ?? "Invalid regex primitive."));
+                        return null;
+                    }
+                    return regexPrim;
+                }
+
+                default:
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "UNKNOWN_PRIMITIVE",
+                        $"Unknown parse primitive '{parse.Primitive}'. Supported primitives: kv, cef_leef, delimited, json, regex."));
+                    return null;
+            }
+        }
+
+        private string? ResolveMapped(Dictionary<string, string> rawFields, string normalizedField)
+        {
+            if (!_normalizedMappings.TryGetValue(normalizedField, out string[]? sourceKeys))
+            {
+                return null;
+            }
+
+            return GetFirstValue(rawFields, sourceKeys);
+        }
+
+        private static string? GetFirstValue(Dictionary<string, string> rawFields, string[] sourceKeys)
+        {
+            for (int i = 0; i < sourceKeys.Length; i++)
+            {
+                if (rawFields.TryGetValue(sourceKeys[i], out string? value) && !string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+            return null;
+        }
+
+        private static int? ParseStatusCode(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int code) && code is >= 0 and <= 9999
+                ? code
+                : null;
+        }
+
+        private static DateTimeOffset? ParseTimestamp(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string trimmed = raw.Trim();
+
+            if (DateTimeOffset.TryParse(
+                trimmed,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out DateTimeOffset dto))
+            {
+                return dto;
+            }
+
+            // Unix epoch seconds or milliseconds fallback
+            if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long epoch))
+            {
+                try
+                {
+                    if (epoch is >= 946_684_800 and <= 4_102_444_800)
+                    {
+                        return DateTimeOffset.FromUnixTimeSeconds(epoch);
+                    }
+                    if (epoch is >= 946_684_800_000 and <= 4_102_444_800_000)
+                    {
+                        return DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+                    }
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    return null;
+                }
+            }
+
+            return null;
+        }
+
+        private static LogCategory? ParseCategory(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            return Enum.TryParse<LogCategory>(raw.Trim(), ignoreCase: true, out LogCategory cat) ? cat : null;
+        }
+
+        private static bool IsValidPackId(string id)
+        {
+            if (id.Length == 0 || !char.IsAsciiLetterOrDigit(id[0]))
+            {
+                return false;
+            }
+
+            for (int i = 1; i < id.Length; i++)
+            {
+                char c = id[i];
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool IsValidLogSourceTag(string tag)
+        {
+            for (int i = 0; i < tag.Length; i++)
+            {
+                char c = tag[i];
+                if (!((c is >= 'a' and <= 'z') || (c is >= '0' and <= '9') || c is '.' or '_' or '-' or '/'))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool IsValidAttributeKey(string key)
+        {
+            for (int i = 0; i < key.Length; i++)
+            {
+                char c = key[i];
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-'))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+}

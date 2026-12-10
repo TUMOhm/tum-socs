@@ -49,74 +49,105 @@ namespace Tum.Log.Infrastructure.Decoders
             }
 
             string trimmed = rawLog.Trim();
+            var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (!TryFlattenJsonObject(trimmed, fields, MaxExtractedKeys, MaxFlattenDepth))
+            {
+                return false;
+            }
+
+            string? message = DecoderFieldHelpers.GetFirst(fields, "message", "msg", "log", "summary");
+            string? rawLevel = DecoderFieldHelpers.GetFirst(fields, "level", "severity", "log.level", "status");
+            string? eventName = DecoderFieldHelpers.GetFirst(fields, "event", "event_name", "eventType", "action");
+            string? host = DecoderFieldHelpers.GetFirst(fields, "host", "hostname", "host.name", "node");
+            string? app = DecoderFieldHelpers.GetFirst(fields, "service", "app", "application", "logger", "program");
+            string? srcIp = DecoderFieldHelpers.GetFirst(fields, "src_ip", "source_ip", "sourceIp", "client_ip", "clientIp", "remote_addr", "src");
+            string? dstIp = DecoderFieldHelpers.GetFirst(fields, "dst_ip", "dest_ip", "destinationIp", "dst");
+            string? user = DecoderFieldHelpers.GetFirst(fields, "user", "username", "user.name", "actor");
+            string? tsRaw = DecoderFieldHelpers.GetFirst(fields, "timestamp", "@timestamp", "ts", "time", "created_at");
+            string? action = DecoderFieldHelpers.GetFirst(fields, "action", "outcome", "verb");
+
+            if (!string.IsNullOrEmpty(srcIp)) fields["src_ip"] = srcIp;
+            if (!string.IsNullOrEmpty(dstIp)) fields["dst_ip"] = dstIp;
+
+            string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawLevel);
+            string normalizedEvent = !string.IsNullOrWhiteSpace(eventName)
+                ? eventName.Trim().ToUpperInvariant().Replace(' ', '_')
+                : (severity is "Error" or "Critical" ? "JSON.ERROR" : "JSON.EVENT");
+
+            LogCategory category = severity is "Critical" or "Error"
+                ? LogCategory.SystemDiagnostic
+                : LogCategory.AuditTrail;
+
+            DateTimeOffset? timestampUtc = DateTimeOffset.TryParse(
+                tsRaw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTimeOffset dto)
+                ? dto
+                : null;
+
+            result = new DecodedLogResult
+            {
+                Success = true,
+                DecoderName = Name,
+                Format = Formats[0],
+                LogSourceProduct = "tumlog",
+                LogSourceService = string.IsNullOrWhiteSpace(app) ? "json" : app,
+                EventName = normalizedEvent,
+                StandardAction = normalizedEvent,
+                Category = category,
+                Severity = severity,
+                TimestampUtc = timestampUtc,
+                Hostname = host,
+                ApplicationName = app,
+                ClientIp = srcIp,
+                DestinationIp = dstIp,
+                UserId = user,
+                Action = action,
+                Message = string.IsNullOrWhiteSpace(message) ? trimmed : message,
+                RawLog = trimmed,
+                ExtractedFields = fields,
+                AppliedDecoders = [Name]
+            };
+            return true;
+        }
+
+        /// <summary>
+        /// Parses a bounded JSON object string and flattens dotted scalar paths into <paramref name="target"/>.
+        /// Reused by both <see cref="GenericJsonDecoder"/> and the declarative <c>json</c> pack primitive.
+        /// </summary>
+        internal static bool TryFlattenJsonObject(
+            string trimmedJson,
+            Dictionary<string, string> target,
+            int maxKeys,
+            int maxDepth,
+            IReadOnlyList<string>? priorityPaths = null)
+        {
+            if (string.IsNullOrEmpty(trimmedJson) || trimmedJson.Length < 2 || trimmedJson[0] != '{' || trimmedJson[^1] != '}')
+            {
+                return false;
+            }
+
             try
             {
-                using var doc = JsonDocument.Parse(trimmed, new JsonDocumentOptions { MaxDepth = 32 });
+                using var doc = JsonDocument.Parse(trimmedJson, new JsonDocumentOptions { MaxDepth = 32 });
                 if (doc.RootElement.ValueKind != JsonValueKind.Object)
                 {
                     return false;
                 }
 
-                var fields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                FlattenObject(doc.RootElement, prefix: string.Empty, depth: 0, fields);
-
-                if (fields.Count == 0)
+                // Extract explicitly mapped dotted paths first so wide JSON payloads cannot evict them.
+                if (priorityPaths is { Count: > 0 })
                 {
-                    return false;
+                    for (int i = 0; i < priorityPaths.Count && target.Count < maxKeys; i++)
+                    {
+                        string path = priorityPaths[i];
+                        if (TryResolveDottedPath(doc.RootElement, path, out string? resolved) && !string.IsNullOrWhiteSpace(resolved))
+                        {
+                            target[path] = resolved;
+                        }
+                    }
                 }
 
-                string? message = DecoderFieldHelpers.GetFirst(fields, "message", "msg", "log", "summary");
-                string? rawLevel = DecoderFieldHelpers.GetFirst(fields, "level", "severity", "log.level", "status");
-                string? eventName = DecoderFieldHelpers.GetFirst(fields, "event", "event_name", "eventType", "action");
-                string? host = DecoderFieldHelpers.GetFirst(fields, "host", "hostname", "host.name", "node");
-                string? app = DecoderFieldHelpers.GetFirst(fields, "service", "app", "application", "logger", "program");
-                string? srcIp = DecoderFieldHelpers.GetFirst(fields, "src_ip", "source_ip", "sourceIp", "client_ip", "clientIp", "remote_addr", "src");
-                string? dstIp = DecoderFieldHelpers.GetFirst(fields, "dst_ip", "dest_ip", "destinationIp", "dst");
-                string? user = DecoderFieldHelpers.GetFirst(fields, "user", "username", "user.name", "actor");
-                string? tsRaw = DecoderFieldHelpers.GetFirst(fields, "timestamp", "@timestamp", "ts", "time", "created_at");
-                string? action = DecoderFieldHelpers.GetFirst(fields, "action", "outcome", "verb");
-
-                if (!string.IsNullOrEmpty(srcIp)) fields["src_ip"] = srcIp;
-                if (!string.IsNullOrEmpty(dstIp)) fields["dst_ip"] = dstIp;
-
-                string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawLevel);
-                string normalizedEvent = !string.IsNullOrWhiteSpace(eventName)
-                    ? eventName.Trim().ToUpperInvariant().Replace(' ', '_')
-                    : (severity is "Error" or "Critical" ? "JSON.ERROR" : "JSON.EVENT");
-
-                LogCategory category = severity is "Critical" or "Error"
-                    ? LogCategory.SystemDiagnostic
-                    : LogCategory.AuditTrail;
-
-                DateTimeOffset? timestampUtc = DateTimeOffset.TryParse(
-                    tsRaw, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out DateTimeOffset dto)
-                    ? dto
-                    : null;
-
-                result = new DecodedLogResult
-                {
-                    Success = true,
-                    DecoderName = Name,
-                    Format = Formats[0],
-                    LogSourceProduct = "tumlog",
-                    LogSourceService = string.IsNullOrWhiteSpace(app) ? "json" : app,
-                    EventName = normalizedEvent,
-                    StandardAction = normalizedEvent,
-                    Category = category,
-                    Severity = severity,
-                    TimestampUtc = timestampUtc,
-                    Hostname = host,
-                    ApplicationName = app,
-                    ClientIp = srcIp,
-                    DestinationIp = dstIp,
-                    UserId = user,
-                    Action = action,
-                    Message = string.IsNullOrWhiteSpace(message) ? trimmed : message,
-                    RawLog = trimmed,
-                    ExtractedFields = fields,
-                    AppliedDecoders = [Name]
-                };
-                return true;
+                FlattenObject(doc.RootElement, prefix: string.Empty, depth: 0, maxKeys, maxDepth, target);
+                return target.Count > 0;
             }
             catch (JsonException)
             {
@@ -124,16 +155,102 @@ namespace Tum.Log.Infrastructure.Decoders
             }
         }
 
-        private static void FlattenObject(JsonElement obj, string prefix, int depth, Dictionary<string, string> target)
+        internal static bool TryResolveDottedPath(JsonElement root, string dottedPath, out string? value)
         {
-            if (depth >= MaxFlattenDepth || target.Count >= MaxExtractedKeys)
+            value = null;
+            if (string.IsNullOrWhiteSpace(dottedPath) || root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            // Fast exact top-level property match (supports JSON keys containing literal dots, e.g. "logsource.product").
+            if (TryGetPropertyCaseInsensitive(root, dottedPath, out JsonElement direct))
+            {
+                return TryExtractScalar(direct, out value);
+            }
+
+            JsonElement current = root;
+            int start = 0;
+            while (start < dottedPath.Length)
+            {
+                if (current.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                int dot = dottedPath.IndexOf('.', start);
+                string segment = dot < 0 ? dottedPath.Substring(start) : dottedPath.Substring(start, dot - start);
+                if (segment.Length == 0 || !TryGetPropertyCaseInsensitive(current, segment, out JsonElement next))
+                {
+                    return false;
+                }
+
+                current = next;
+                if (dot < 0)
+                {
+                    break;
+                }
+
+                start = dot + 1;
+            }
+
+            return TryExtractScalar(current, out value);
+        }
+
+        private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out JsonElement value)
+        {
+            if (obj.TryGetProperty(name, out value))
+            {
+                return true;
+            }
+
+            foreach (JsonProperty prop in obj.EnumerateObject())
+            {
+                if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = prop.Value;
+                    return true;
+                }
+            }
+
+            value = default;
+            return false;
+        }
+
+        private static bool TryExtractScalar(JsonElement element, out string? value)
+        {
+            switch (element.ValueKind)
+            {
+                case JsonValueKind.String:
+                    value = element.GetString();
+                    return !string.IsNullOrWhiteSpace(value);
+                case JsonValueKind.Number:
+                case JsonValueKind.True:
+                case JsonValueKind.False:
+                    value = element.ToString();
+                    return true;
+                default:
+                    value = null;
+                    return false;
+            }
+        }
+
+        private static void FlattenObject(
+            JsonElement obj,
+            string prefix,
+            int depth,
+            int maxKeys,
+            int maxDepth,
+            Dictionary<string, string> target)
+        {
+            if (depth >= maxDepth || target.Count >= maxKeys)
             {
                 return;
             }
 
             foreach (JsonProperty prop in obj.EnumerateObject())
             {
-                if (target.Count >= MaxExtractedKeys)
+                if (target.Count >= maxKeys)
                 {
                     break;
                 }
@@ -142,11 +259,11 @@ namespace Tum.Log.Infrastructure.Decoders
                 switch (prop.Value.ValueKind)
                 {
                     case JsonValueKind.Object:
-                        FlattenObject(prop.Value, key, depth + 1, target);
+                        FlattenObject(prop.Value, key, depth + 1, maxKeys, maxDepth, target);
                         break;
                     case JsonValueKind.String:
                         string? str = prop.Value.GetString();
-                        if (!string.IsNullOrWhiteSpace(str))
+                        if (!string.IsNullOrWhiteSpace(str) && !target.ContainsKey(key))
                         {
                             target[key] = str;
                         }
@@ -154,7 +271,10 @@ namespace Tum.Log.Infrastructure.Decoders
                     case JsonValueKind.Number:
                     case JsonValueKind.True:
                     case JsonValueKind.False:
-                        target[key] = prop.Value.ToString();
+                        if (!target.ContainsKey(key))
+                        {
+                            target[key] = prop.Value.ToString();
+                        }
                         break;
                 }
             }

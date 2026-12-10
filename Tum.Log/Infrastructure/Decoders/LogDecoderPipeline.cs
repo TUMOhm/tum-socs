@@ -7,13 +7,15 @@ using System.Collections.Generic;
 using System.Linq;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Core.Models;
+using Tum.Log.Infrastructure.Decoders.Packs;
 using Tum.Trust.Security.Core.Models.Logging;
 
 namespace Tum.Log.Infrastructure.Decoders
 {
     /// <summary>
     /// Ordered, Native-AOT-compatible raw log decoder pipeline supporting ReDoS-bounded input checks,
-    /// Syslog RFC 5424/3164 envelope cascading into specialized decoders, and normalization to <see cref="TumLogEntry"/>.
+    /// Syslog RFC 5424/3164 envelope cascading into specialized decoders, declarative YAML/JSON decoder packs
+    /// routed via Aho-Corasick pre-matching, and normalization to <see cref="TumLogEntry"/>.
     /// </summary>
     public sealed class LogDecoderPipeline : ILogDecoderPipeline
     {
@@ -25,12 +27,24 @@ namespace Tum.Log.Infrastructure.Decoders
         private readonly IReadOnlyList<ILogDecoder> _decoders;
         private readonly SyslogRfcDecoder? _syslogDecoder;
         private readonly IReadOnlyList<DecoderDescriptor> _descriptors;
+        private readonly IDecoderPackSnapshotProvider? _packProvider;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="LogDecoderPipeline"/> class with the specified decoders.
         /// </summary>
         /// <param name="decoders">The collection of decoders to register.</param>
         public LogDecoderPipeline(IEnumerable<ILogDecoder> decoders)
+            : this(decoders, packProvider: null)
+        {
+        }
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="LogDecoderPipeline"/> class with the specified built-in
+        /// decoders and an optional atomic snapshot provider for declarative YAML/JSON decoder packs.
+        /// </summary>
+        /// <param name="decoders">The collection of built-in decoders to register.</param>
+        /// <param name="packProvider">Optional atomic provider of compiled declarative decoder packs.</param>
+        public LogDecoderPipeline(IEnumerable<ILogDecoder> decoders, IDecoderPackSnapshotProvider? packProvider)
         {
             ArgumentNullException.ThrowIfNull(decoders);
 
@@ -46,13 +60,19 @@ namespace Tum.Log.Infrastructure.Decoders
                 .Select(d => new DecoderDescriptor(d.Name, d.Priority, d.Description, d.SupportedFormats))
                 .ToList()
                 .AsReadOnly();
+            _packProvider = packProvider;
         }
 
         /// <summary>
-        /// Creates the default production pipeline preloaded with all built-in decoders:
-        /// Windows Event XML, Nginx/Apache Access, OpenSSH/Sudo, Firewall (UFW/iptables/pf), and Syslog (RFC 5424/3164).
+        /// Creates the default production pipeline preloaded with all built-in decoders.
         /// </summary>
-        public static LogDecoderPipeline CreateDefault() => new(
+        public static LogDecoderPipeline CreateDefault() => CreateDefault(packProvider: null);
+
+        /// <summary>
+        /// Creates the default production pipeline preloaded with all built-in decoders plus an optional
+        /// declarative decoder pack provider for hot-reloaded YAML/JSON packs.
+        /// </summary>
+        public static LogDecoderPipeline CreateDefault(IDecoderPackSnapshotProvider? packProvider) => new(
             [
                 new WindowsEventXmlDecoder(),
                 new KubernetesAuditDecoder(),
@@ -68,7 +88,8 @@ namespace Tum.Log.Infrastructure.Decoders
                 new FirewallLogDecoder(),
                 new GenericJsonDecoder(),
                 new SyslogRfcDecoder()
-            ]);
+            ],
+            packProvider);
 
         /// <inheritdoc />
         public IReadOnlyList<DecoderDescriptor> RegisteredDecoders => _descriptors;
@@ -113,8 +134,11 @@ namespace Tum.Log.Infrastructure.Decoders
 
             string trimmed = rawLog.Trim();
 
+            // Capture one atomic pack snapshot for this entire decode call so concurrent reloads never split state.
+            DecoderPackSnapshot? packSnapshot = _packProvider?.CurrentSnapshot;
+
             // 1. Syslog envelope cascading: unwrap RFC 5424 / RFC 3164 header and cascade inner message
-            //    to specialized security decoders (SSH, Firewall, Nginx, Windows Event XML) while preserving
+            //    to specialized security decoders and candidate declarative packs while preserving
             //    syslog hostname, timestamp, facility, and severity metadata.
             bool syslogAttempted = false;
             if (_syslogDecoder is not null && _syslogDecoder.CanDecode(trimmed))
@@ -122,24 +146,16 @@ namespace Tum.Log.Infrastructure.Decoders
                 syslogAttempted = true;
                 if (_syslogDecoder.TryDecode(trimmed, out var syslogResult) && syslogResult is not null)
                 {
-                    var cascaded = TryCascadeFromSyslog(trimmed, syslogResult);
+                    var cascaded = TryCascadeFromSyslog(trimmed, syslogResult, packSnapshot);
                     return cascaded ?? syslogResult;
                 }
             }
 
-            // 2. Standard ordered evaluation across registered decoders
-            for (int i = 0; i < _decoders.Count; i++)
+            // 2. Standard ordered evaluation across built-in decoders and Aho-Corasick candidate packs
+            var decodedResult = TryDecodeOrdered(trimmed, skipSyslog: syslogAttempted, packSnapshot);
+            if (decodedResult is not null)
             {
-                var decoder = _decoders[i];
-                if (syslogAttempted && ReferenceEquals(decoder, _syslogDecoder))
-                {
-                    continue;
-                }
-
-                if (decoder.CanDecode(trimmed) && decoder.TryDecode(trimmed, out var decoded) && decoded is not null)
-                {
-                    return decoded;
-                }
+                return decodedResult;
             }
 
             // 3. Unmatched fallback
@@ -165,7 +181,72 @@ namespace Tum.Log.Infrastructure.Decoders
             return decoded.ToTumLogEntry(sourceHint);
         }
 
-        private DecodedLogResult? TryCascadeFromSyslog(string originalRawLog, DecodedLogResult syslogResult)
+        private DecodedLogResult? TryDecodeOrdered(string trimmed, bool skipSyslog, DecoderPackSnapshot? packSnapshot)
+        {
+            IReadOnlyList<CompiledDecoderPack> candidates = packSnapshot is { Router.PackCount: > 0 }
+                ? packSnapshot.Router.MatchCandidates(trimmed)
+                : Array.Empty<CompiledDecoderPack>();
+
+            if (candidates.Count == 0)
+            {
+                for (int i = 0; i < _decoders.Count; i++)
+                {
+                    var decoder = _decoders[i];
+                    if (skipSyslog && ReferenceEquals(decoder, _syslogDecoder))
+                    {
+                        continue;
+                    }
+
+                    if (decoder.CanDecode(trimmed) && decoder.TryDecode(trimmed, out var decoded) && decoded is not null)
+                    {
+                        return decoded;
+                    }
+                }
+
+                return null;
+            }
+
+            // Deterministic priority merge: lower priority runs first; on exact tie, built-in C# decoder runs before pack;
+            // among packs, AhoCorasickRouter already orders ties by Id (Ordinal ascending).
+            int decIdx = 0;
+            int packIdx = 0;
+
+            while (decIdx < _decoders.Count || packIdx < candidates.Count)
+            {
+                if (decIdx < _decoders.Count && skipSyslog && ReferenceEquals(_decoders[decIdx], _syslogDecoder))
+                {
+                    decIdx++;
+                    continue;
+                }
+
+                bool pickBuiltIn = packIdx >= candidates.Count ||
+                                   (decIdx < _decoders.Count && _decoders[decIdx].Priority <= candidates[packIdx].Priority);
+
+                if (pickBuiltIn)
+                {
+                    var decoder = _decoders[decIdx++];
+                    if (decoder.CanDecode(trimmed) && decoder.TryDecode(trimmed, out var decoded) && decoded is not null)
+                    {
+                        return decoded;
+                    }
+                }
+                else
+                {
+                    var pack = candidates[packIdx++];
+                    if (pack.TryDecode(trimmed, out var decoded) && decoded is not null)
+                    {
+                        return decoded;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private DecodedLogResult? TryCascadeFromSyslog(
+            string originalRawLog,
+            DecodedLogResult syslogResult,
+            DecoderPackSnapshot? packSnapshot)
         {
             string innerPayload = syslogResult.Message;
             if (string.IsNullOrWhiteSpace(innerPayload))
@@ -177,24 +258,61 @@ namespace Tum.Log.Infrastructure.Decoders
                 ? $"{syslogResult.ApplicationName}: {innerPayload}"
                 : null;
 
-            for (int i = 0; i < _decoders.Count; i++)
+            IReadOnlyList<CompiledDecoderPack> directPacks = packSnapshot is { Router.PackCount: > 0 }
+                ? packSnapshot.Router.MatchCandidates(innerPayload)
+                : Array.Empty<CompiledDecoderPack>();
+
+            IReadOnlyList<CompiledDecoderPack> taggedPacks = taggedPayload is not null && packSnapshot is { Router.PackCount: > 0 }
+                ? packSnapshot.Router.MatchCandidates(taggedPayload)
+                : Array.Empty<CompiledDecoderPack>();
+
+            List<(CompiledDecoderPack Pack, bool Direct, bool Tagged)>? mergedPacks = null;
+            if (directPacks.Count > 0 || taggedPacks.Count > 0)
             {
-                var decoder = _decoders[i];
-                if (ReferenceEquals(decoder, _syslogDecoder))
+                mergedPacks = MergeCascadePackCandidates(directPacks, taggedPacks);
+            }
+
+            int decIdx = 0;
+            int packIdx = 0;
+            int packCount = mergedPacks?.Count ?? 0;
+
+            while (decIdx < _decoders.Count || packIdx < packCount)
+            {
+                if (decIdx < _decoders.Count && ReferenceEquals(_decoders[decIdx], _syslogDecoder))
                 {
+                    decIdx++;
                     continue;
                 }
 
+                bool pickBuiltIn = packIdx >= packCount ||
+                                   (decIdx < _decoders.Count && _decoders[decIdx].Priority <= mergedPacks![packIdx].Pack.Priority);
+
                 DecodedLogResult? innerResult = null;
-                if (decoder.CanDecode(innerPayload) && decoder.TryDecode(innerPayload, out var directMatch))
+                if (pickBuiltIn)
                 {
-                    innerResult = directMatch;
+                    var decoder = _decoders[decIdx++];
+                    if (decoder.CanDecode(innerPayload) && decoder.TryDecode(innerPayload, out var directMatch))
+                    {
+                        innerResult = directMatch;
+                    }
+                    else if (taggedPayload is not null &&
+                             decoder.CanDecode(taggedPayload) &&
+                             decoder.TryDecode(taggedPayload, out var taggedMatch))
+                    {
+                        innerResult = taggedMatch;
+                    }
                 }
-                else if (taggedPayload is not null &&
-                         decoder.CanDecode(taggedPayload) &&
-                         decoder.TryDecode(taggedPayload, out var taggedMatch))
+                else
                 {
-                    innerResult = taggedMatch;
+                    var (pack, canDirect, canTagged) = mergedPacks![packIdx++];
+                    if (canDirect && pack.TryDecode(innerPayload, out var directPackMatch))
+                    {
+                        innerResult = directPackMatch;
+                    }
+                    else if (canTagged && taggedPayload is not null && pack.TryDecode(taggedPayload, out var taggedPackMatch))
+                    {
+                        innerResult = taggedPackMatch;
+                    }
                 }
 
                 if (innerResult is not null)
@@ -204,6 +322,56 @@ namespace Tum.Log.Infrastructure.Decoders
             }
 
             return null;
+        }
+
+        private static List<(CompiledDecoderPack Pack, bool Direct, bool Tagged)> MergeCascadePackCandidates(
+            IReadOnlyList<CompiledDecoderPack> directPacks,
+            IReadOnlyList<CompiledDecoderPack> taggedPacks)
+        {
+            var merged = new List<(CompiledDecoderPack Pack, bool Direct, bool Tagged)>(directPacks.Count + taggedPacks.Count);
+            int i = 0;
+            int j = 0;
+
+            while (i < directPacks.Count || j < taggedPacks.Count)
+            {
+                if (j >= taggedPacks.Count)
+                {
+                    merged.Add((directPacks[i++], true, false));
+                }
+                else if (i >= directPacks.Count)
+                {
+                    merged.Add((taggedPacks[j++], false, true));
+                }
+                else
+                {
+                    var a = directPacks[i];
+                    var b = taggedPacks[j];
+                    int cmp = a.Priority.CompareTo(b.Priority);
+                    if (cmp == 0)
+                    {
+                        cmp = string.Compare(a.Id, b.Id, StringComparison.Ordinal);
+                    }
+
+                    if (cmp == 0)
+                    {
+                        merged.Add((a, true, true));
+                        i++;
+                        j++;
+                    }
+                    else if (cmp < 0)
+                    {
+                        merged.Add((a, true, false));
+                        i++;
+                    }
+                    else
+                    {
+                        merged.Add((b, false, true));
+                        j++;
+                    }
+                }
+            }
+
+            return merged;
         }
 
         private static DecodedLogResult MergeSyslogEnvelope(
