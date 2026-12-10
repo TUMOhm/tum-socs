@@ -45,8 +45,10 @@ jobs:
               - '.github/workflows/ci.yml'
             docker:
               - 'Dockerfile*'
+              - '.dockerignore'
               - 'docker-compose.yml'
               - 'docker-compose.ci.yml'
+              - 'verify-system.ps1'
               - 'deploy/**'
               - 'Directory.Build.props'
               - 'global.json'

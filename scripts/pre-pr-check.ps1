@@ -76,7 +76,7 @@ try {
         try {
             if ($LocalDotnet) {
                 $localArgs = $dotnetArgs | ForEach-Object { $_ -replace '^/src/', '' }
-                $liveVars = @('TUM_TEST_POSTGRES_CONN', 'TUM_TEST_CLICKHOUSE_ENDPOINT', 'TUM_TEST_EBPF', 'TUM_TEST_AWS_EMULATOR_DIR')
+                $liveVars = @('TUM_TEST_POSTGRES_CONN', 'TUM_TEST_CLICKHOUSE_ENDPOINT', 'TUM_TEST_EBPF', 'TUM_TEST_AWS_EMULATOR_DIR', 'TUM_TEST_SYSLOG_PERF', 'TUM_ADVERSARIAL_RECORD', 'TUM_WINDOWS_EVENT_CHANNELS')
                 $savedVars = @{}
                 foreach ($v in $liveVars) {
                     if (Test-Path "Env:$v") {
