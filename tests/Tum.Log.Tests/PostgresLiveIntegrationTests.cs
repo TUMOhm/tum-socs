@@ -3,11 +3,26 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Persistence;
+using Tum.Siem.Server.Controllers;
+using Tum.Siem.Server.DTOs.Responses;
+using Tum.Siem.Server.Extensions;
 using Xunit;
 
 namespace Tum.Trust.Security.Tests;
@@ -179,5 +194,120 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
         _store.UpsertUser(new ControlPlaneUserRecord { Username = user, Salt = new byte[] { 1 }, PasswordHash = new byte[] { 2 }, Role = AdminUserRoles.SocAnalyst, TenantId = tenant, CreatedAtUtc = Now, UpdatedAtUtc = Now });
         Assert.Equal(tenant, _store.LoadUsers().Single(u => u.Username == user).TenantId);
         _store.DeleteUser(user);
+    }
+
+    [Fact]
+    public async Task Live_Server_Http_Api_Persists_Incidents_And_Reports_Healthy_Postgres_Across_Restart()
+    {
+        if (!Enabled) return;
+
+        string dir1 = Path.Combine(Path.GetTempPath(), "pg_srv_1_" + _suffix);
+        string dir2 = Path.Combine(Path.GetTempPath(), "pg_srv_2_" + _suffix);
+        Directory.CreateDirectory(dir1);
+        Directory.CreateDirectory(dir2);
+        string uniqueAdminUser = "pg_it_admin_" + _suffix;
+        const string uniqueAdminPass = "PgLiveAdmin!2026";
+        string? createdIncidentId = null;
+
+        async Task<WebApplication> StartServerAsync(string storageDir)
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = storageDir,
+                ["Siem:RulesDirectory"] = "nonexistent_rules_pg_it",
+                ["ConnectionStrings:AppDatabase"] = Connection!,
+                ["Auth:SigningKey"] = "pg-live-server-signing-key-32-bytes-minimum!!!!!",
+                ["Auth:Users:0:Username"] = uniqueAdminUser,
+                ["Auth:Users:0:Password"] = uniqueAdminPass,
+                ["Auth:Users:0:FullName"] = "PostgreSQL Integration Admin",
+                ["Auth:Users:0:Role"] = AdminUserRoles.Administrator,
+                ["Auth:Users:0:Department"] = "QA"
+            });
+            builder.Services.AddSiemInfrastructure(builder.Configuration);
+            builder.Services.AddMvcCore().AddApplicationPart(typeof(IncidentsController).Assembly);
+            var app = builder.Build();
+            app.UseSiemPipeline();
+            await app.StartAsync();
+            return app;
+        }
+
+        try
+        {
+            // Boot #1: verify /api/status reports PostgreSQL healthy and create + update an incident over HTTP
+            var app1 = await StartServerAsync(dir1);
+            try
+            {
+                using var http1 = new HttpClient { BaseAddress = new Uri(app1.Urls.First()) };
+                var status = await http1.GetFromJsonAsync<SystemStatusResponse>("/api/status");
+                Assert.NotNull(status);
+                Assert.True(status!.ControlPlaneHealthy);
+                Assert.Contains("PostgreSQL", status.ControlPlaneBackend, StringComparison.OrdinalIgnoreCase);
+
+                var loginResp1 = await http1.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = uniqueAdminUser, Password = uniqueAdminPass });
+                loginResp1.EnsureSuccessStatusCode();
+                var login1 = await loginResp1.Content.ReadFromJsonAsync<LoginResponse>();
+                http1.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login1!.Token);
+
+                var createResp = await http1.PostAsJsonAsync("/api/incidents", new CreateIncidentRequest
+                {
+                    Title = "PG Restart Persistence " + _suffix,
+                    Severity = "High",
+                    Description = "Created in server instance #1, must survive restart into instance #2"
+                });
+                Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
+                var created = await createResp.Content.ReadFromJsonAsync<SecurityIncidentDto>();
+                createdIncidentId = created!.IncidentId;
+
+                var patchResp = await http1.PatchAsJsonAsync($"/api/incidents/{createdIncidentId}", new UpdateIncidentRequest
+                {
+                    Status = "investigating",
+                    AppendNote = "Verified persistence before restart"
+                });
+                Assert.Equal(HttpStatusCode.OK, patchResp.StatusCode);
+            }
+            finally
+            {
+                await app1.StopAsync();
+                await app1.DisposeAsync();
+            }
+
+            // Boot #2 with a completely fresh empty storage directory (proving state comes from live PostgreSQL, not local JSON)
+            var app2 = await StartServerAsync(dir2);
+            try
+            {
+                using var http2 = new HttpClient { BaseAddress = new Uri(app2.Urls.First()) };
+                var loginResp2 = await http2.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = uniqueAdminUser, Password = uniqueAdminPass });
+                loginResp2.EnsureSuccessStatusCode();
+                var login2 = await loginResp2.Content.ReadFromJsonAsync<LoginResponse>();
+                http2.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login2!.Token);
+
+                var list = await http2.GetFromJsonAsync<IncidentListResponse>("/api/incidents");
+                var persisted = Assert.Single(list!.Items, i => i.IncidentId == createdIncidentId);
+                Assert.Equal("investigating", persisted.Status);
+                Assert.Equal("PG Restart Persistence " + _suffix, persisted.Title);
+
+                // Clean up test row
+                var delResp = await http2.DeleteAsync($"/api/incidents/{createdIncidentId}");
+                Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);
+            }
+            finally
+            {
+                await app2.StopAsync();
+                await app2.DisposeAsync();
+            }
+        }
+        finally
+        {
+            if (createdIncidentId != null)
+            {
+                try { _store?.DeleteIncident(createdIncidentId); } catch { }
+            }
+
+            try { _store?.DeleteUser(uniqueAdminUser); } catch { }
+            try { Directory.Delete(dir1, recursive: true); } catch { }
+            try { Directory.Delete(dir2, recursive: true); } catch { }
+        }
     }
 }

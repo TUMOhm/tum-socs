@@ -31,3 +31,52 @@ Besides the `TumLogEntry` columns (`EventName`, `CommandLine`/`payload`, `Client
 | **Enable / Disable Rule** | Toggle endpoints on `SigmaController` | `rules:write` | Persists toggle state in `{StorageDirectory}/rule_states.json` across restarts |
 | **Delete Custom Rule** | `DELETE` endpoint on `SigmaController` | `rules:delete` | Removes rule from engine immediately; if deleting the `.yml` file fails, `DeleteRule` logs a warning and returns `true` (check warnings so leftover artifacts do not reload on restart). |
 | **External Rule Report / Reload / Import** | `GET /api/sigma/external/report`, `POST /api/sigma/external/reload`, `POST /api/sigma/external/import` | `rules:write` | Loads external `.yml`/`.yaml`/`.zip` rules at runtime with compatibility validation, ReDoS guard, logsource bucketing, deterministic built-in ID precedence, DRL-1.1 attribution warnings, and atomic engine rebuilds. See [SIGMA_EXTERNAL_LOADER.md](SIGMA_EXTERNAL_LOADER.md). |
+
+---
+
+## 3. Adaptive Logsource Alias Map & Global-Bucket Products (`SigmaEngineConfigController`)
+
+- **Status:** `IMPLEMENTED`
+- **Code References:** [`SigmaEngineOptions.cs`](../../Tum.Log/Core/Models/Sigma/SigmaEngineOptions.cs), [`SigmaLogsourceRoutingConfig.cs`](../../Tum.Log/Core/Models/Sigma/SigmaLogsourceRoutingConfig.cs), [`SigmaLogsourceIndex.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaLogsourceIndex.cs), [`SigmaRuleEngine.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaRuleEngine.cs), [`TenantSigmaRuleEngine.cs`](../../Tum.Siem.Infrastructure/Tenancy/TenantSigmaRuleEngine.cs), [`SigmaEngineConfigService.cs`](../../Tum.Siem.Infrastructure/Detection/SigmaEngineConfigService.cs), [`SigmaEngineConfigController.cs`](../../Tum.Siem.Server/Controllers/SigmaEngineConfigController.cs)
+- **Tests:** [`SigmaLogsourceRoutingTests.cs`](../../tests/Tum.Log.Tests/SigmaLogsourceRoutingTests.cs)
+
+### Routing Semantics & Validation Rules
+
+- **1-Hop Flat Alias Map (`logsourceAliases`):** Maps alias strings to canonical lowercase values across `product`, `service`, and `category` during both rule indexing and event lookup (for example, `k8s -> kubernetes` lets rules tagged `product: k8s` match events tagged `product: kubernetes`, and vice versa). Multiple aliases may fan in to the same canonical value (`k8s -> kubernetes`, `kube -> kubernetes`).
+- **Strict Validation (All-or-Nothing):**
+  - Canonicalizes all entries via `Trim().ToLowerInvariant()`.
+  - Rejects empty/whitespace values, control characters, the reserved wildcard `*`, duplicate keys after lowercase normalization, self-maps (`a -> a`), cycles (`a -> b -> a`), and multi-hop chains (any alias whose target is itself an alias key, e.g. `a -> b`, `b -> c`).
+  - Enforces immutable boot-time hard caps from `Sigma:Engine` (`MaxLogsourceAliases` default `256` / max `4096`, `MaxGlobalBucketProducts` default `64` / max `512`, `MaxLogsourceValueLength` default `64` / max `256`). Runtime edits cannot exceed these boot-time caps.
+- **Extra Global-Bucket Products (`globalBucketProducts`):** Built-in `product: tumlog` (always kept global even if `tumlog` is aliased) and untyped rules always enter the Global Bucket so baseline rules are never skipped. Operators can configure additional products that also evaluate globally without rebuilding code.
+- **Atomic Snapshot Swap, Multi-Tenancy & Multi-Replica Sync:** Every configuration update rebuilds the immutable `SigmaLogsourceIndex` and publishes a single atomic snapshot reference so concurrent ingestion evaluations never observe a partial or torn index. Under `TenantSigmaRuleEngine`, updates propagate to every active tenant engine and seed newly created tenant engines under the catalog lock. When backed by shared PostgreSQL (`IControlPlaneStore`), `SigmaEngineConfigSyncWorker` and config reads automatically synchronize committed revisions across replicas without restarts.
+
+### Boot Defaults & Persistence
+
+- **Boot Defaults (`appsettings.json` / environment variables):** Bound from `Sigma:Engine` (`Sigma:Engine:Mode`, `Sigma:Engine:ForceAuditLinear`, `Sigma:Engine:HybridLinearThreshold`, `Sigma:Engine:MaxLogsourceAliases`, `Sigma:Engine:MaxGlobalBucketProducts`, `Sigma:Engine:MaxLogsourceValueLength`, `Sigma:Engine:LogsourceAliases:*`, `Sigma:Engine:GlobalBucketProducts:*`). Invalid boot defaults or out-of-range caps fail closed at startup.
+- **Durable Two-Phase Audited Persistence & Startup Recovery:** Runtime edits persist to PostgreSQL (`system_settings`, key `sigma.engine.config`) via `IControlPlaneStore`, or atomically to `{StorageDirectory}/sigma_engine_config.json` when PostgreSQL is not configured. Mutations stage a pending record preserving the last committed value, seal the WORM audit entry, and then commit the new revision — interrupted or canceled edits before audit completion are never activated on restart, and failed first writes roll back absence in PostgreSQL and file storage. Persisted configuration is restored in `UseSiemPipeline()` before rules are loaded; if the store or fallback file is temporarily unavailable at startup, `SigmaEngineConfigSyncWorker` retries in the background, applies the persisted routing once storage recovers, and rebuilds correlation windows from sealed history. If a persisted record violates tightened boot-time caps or omits/mismatches `schemaVersion`, it is rejected and validated boot defaults remain active.
+
+### REST API Reference (Platform Administrator-Only, Fail-Closed)
+
+All routes enforce the `Administrator` role (`[Authorize(Roles = "Admin")]`), granular permission policies (`settings:read` / `settings:manage`), and the default platform tenant guard (`PlatformOnly()`). Unauthenticated callers receive `401 Unauthorized`; non-administrators (even with delegated settings permissions) and non-platform tenant administrators receive `403 Forbidden`. Request payload caps are derived from the absolute boot-time hard caps so valid exports at maximum supported caps always round-trip cleanly. Every mutation writes a WORM `AuditTrail` entry (`SIGMA.ENGINE.CONFIG_UPDATED` or `SIGMA.ENGINE.CONFIG_IMPORTED`) containing the actor and an old/new diff summary; persistence or WORM audit failures fail closed with `503 Service Unavailable` without mutating the live engine.
+
+| Action | Route | Permission Policy | Status Codes | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Get Active Config & Caps** | `GET /api/sigma/engine/config` | `Administrator` + `settings:read` | `200`, `401`, `403`, `503` | Returns `logsourceAliases`, `globalBucketProducts`, `builtInGlobalBucketProducts` (`["tumlog"]`), boot-time `limits`, `source` (`defaults` or `persisted`), `updatedAtUtc`, and `updatedBy`. |
+| **Update Config** | `PUT /api/sigma/engine/config` | `Administrator` + `settings:manage` | `200`, `400`, `401`, `403`, `501`, `503` | Validates all-or-nothing (finite cap-derived body limit), stages pending, writes WORM audit (`SIGMA.ENGINE.CONFIG_UPDATED`), commits, and atomically swaps index snapshots. |
+| **Export Config JSON** | `GET /api/sigma/engine/config/export` | `Administrator` + `settings:read` | `200`, `401`, `403`, `503` | Downloads `sigma-engine-config.json` (`schemaVersion: 1`, `exportedAtUtc`, `logsourceAliases`, `globalBucketProducts`). |
+| **Import Config JSON** | `POST /api/sigma/engine/config/import` | `Administrator` + `settings:manage` | `200`, `400`, `401`, `403`, `501`, `503` | Accepts exported JSON (`schemaVersion: 1`, both `logsourceAliases` and `globalBucketProducts` required), validates identically to update (all-or-nothing), writes WORM audit (`SIGMA.ENGINE.CONFIG_IMPORTED`), commits, and swaps snapshots. |
+
+Example `PUT /api/sigma/engine/config` payload:
+
+```json
+{
+  "logsourceAliases": {
+    "k8s": "kubernetes",
+    "kube": "kubernetes",
+    "kube_api": "kube-apiserver"
+  },
+  "globalBucketProducts": [
+    "corp_edr"
+  ]
+}
+```

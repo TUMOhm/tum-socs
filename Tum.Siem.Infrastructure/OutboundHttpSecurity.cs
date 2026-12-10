@@ -83,6 +83,78 @@ internal static class OutboundHttpSecurity
     }
 
     /// <summary>
+    /// Returns true when <paramref name="ip"/> is loopback, link-local/metadata, RFC1918 private,
+    /// CGNAT (100.64.0.0/10), or IPv6 ULA (fc00::/7).
+    /// </summary>
+    public static bool IsPrivateOrLoopbackAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            ip = ip.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(ip) || IsBlockedMetadataOrLinkLocalAddress(ip, allowUniqueLocal: false))
+        {
+            return true;
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            byte[] b = ip.GetAddressBytes();
+            // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (CGNAT)
+            return b[0] == 10 ||
+                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+                   (b[0] == 192 && b[1] == 168) ||
+                   (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+        }
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            byte[] b = ip.GetAddressBytes();
+            // fc00::/7 (Unique Local Address)
+            return (b[0] & 0xfe) == 0xfc;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Checks whether <paramref name="host"/> matches an explicit SSRF allowlist entry (exact or *.suffix).
+    /// </summary>
+    public static bool IsHostAllowlisted(string? host, System.Collections.Generic.IReadOnlyList<string>? allowedHosts)
+    {
+        if (string.IsNullOrWhiteSpace(host) || allowedHosts == null || allowedHosts.Count == 0)
+        {
+            return false;
+        }
+
+        string trimmed = host.Trim().TrimEnd('.');
+        foreach (string entry in allowedHosts)
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+            {
+                continue;
+            }
+
+            string pattern = entry.Trim().TrimEnd('.');
+            if (pattern.StartsWith("*.", StringComparison.Ordinal))
+            {
+                string suffix = pattern[1..]; // ".example.com"
+                if (trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && trimmed.Length > suffix.Length)
+                {
+                    return true;
+                }
+            }
+            else if (string.Equals(trimmed, pattern, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Creates an SSRF-hardened <see cref="SocketsHttpHandler"/> with HTTP redirects and ambient OS/env
     /// proxies disabled (<see cref="SocketsHttpHandler.UseProxy"/> = <c>false</c>) so DNS resolution and
     /// metadata/link-local IP blocking apply directly to the target host rather than a proxy server.

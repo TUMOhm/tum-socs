@@ -164,6 +164,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
+        /// <summary>Resets all correlation sliding windows while keeping registered correlation rules intact.</summary>
+        public void ResetWindows()
+        {
+            lock (_lock)
+            {
+                foreach (var id in _states.Keys.ToList())
+                {
+                    _states[id] = new CorrelationState(_states[id].Rule);
+                }
+            }
+        }
+
         /// <summary>Call after a correlation rule's <see cref="SigmaRule.Enabled"/> flag or base rule identities change.</summary>
         public CorrelationSnapshot RefreshSuppression(IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
