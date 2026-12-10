@@ -18,12 +18,15 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Domain.Entities.Operations;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Infrastructure.Serialization;
+using System.Security.Cryptography;
 
 using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Siem.Infrastructure.Operations;
@@ -74,6 +77,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         public string EndpointUrl { get; set; } = string.Empty;
         public bool Enabled { get; set; } = true;
         public int MinRiskScore { get; set; } = 70;
+        public List<string> SeverityFilter { get; set; } = new();
+        public List<string> RuleTagFilter { get; set; } = new();
+        public string? SigningSecret { get; set; }
+        public string? SmtpHost { get; set; }
+        public int? SmtpPort { get; set; }
+        public bool SmtpUseTls { get; set; } = true;
+        public string? SmtpUsername { get; set; }
+        public string? SmtpPassword { get; set; }
+        public string? SmtpFromAddress { get; set; }
+        public List<string> SmtpToAddresses { get; set; } = new();
         public DateTimeOffset CreatedAtUtc { get; init; }
         public DateTimeOffset UpdatedAtUtc { get; init; }
         public DateTimeOffset? LastTestedAtUtc { get; init; }
@@ -85,6 +98,8 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
     private readonly ILogger<AlertChannelManagerService> _logger;
     private readonly string _channelsFilePath;
     private readonly IControlPlaneStore? _controlPlaneStore;
+    private readonly ExternalNotificationOptions _notificationOptions;
+    private readonly ISmtpDeliveryClient _smtpClient;
     private readonly object _channelsLock = new();
     private readonly List<PersistedAlertChannel> _channels = new();
     private bool _storeLoaded;
@@ -94,12 +109,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         TumLogOptions tumLogOptions,
         IHttpClientFactory httpClientFactory,
         ILogger<AlertChannelManagerService>? logger = null,
-        IControlPlaneStore? controlPlaneStore = null)
+        IControlPlaneStore? controlPlaneStore = null,
+        IOptions<ExternalNotificationOptions>? notificationOptions = null,
+        ISmtpDeliveryClient? smtpClient = null)
     {
         ArgumentNullException.ThrowIfNull(tumLogOptions);
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _logger = logger ?? NullLogger<AlertChannelManagerService>.Instance;
         _controlPlaneStore = controlPlaneStore;
+        _notificationOptions = notificationOptions?.Value ?? new ExternalNotificationOptions();
+        _smtpClient = smtpClient ?? new SystemNetSmtpDeliveryClient(_notificationOptions);
         _channelsFilePath = ResolveChannelsFilePath(tumLogOptions.StorageDirectory);
 
         if (_controlPlaneStore == null)
@@ -112,17 +131,50 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         TumLogOptions tumLogOptions,
         HttpClient httpClient,
         ILogger<AlertChannelManagerService>? logger = null,
-        IControlPlaneStore? controlPlaneStore = null)
+        IControlPlaneStore? controlPlaneStore = null,
+        IOptions<ExternalNotificationOptions>? notificationOptions = null,
+        ISmtpDeliveryClient? smtpClient = null)
     {
         ArgumentNullException.ThrowIfNull(tumLogOptions);
         _directHttpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _logger = logger ?? NullLogger<AlertChannelManagerService>.Instance;
         _controlPlaneStore = controlPlaneStore;
+        _notificationOptions = notificationOptions?.Value ?? new ExternalNotificationOptions();
+        _smtpClient = smtpClient ?? new SystemNetSmtpDeliveryClient(_notificationOptions);
         _channelsFilePath = ResolveChannelsFilePath(tumLogOptions.StorageDirectory);
 
         if (_controlPlaneStore == null)
         {
             LoadChannelsFromDisk();
+        }
+    }
+
+    public IReadOnlyList<DispatchableAlertChannel> GetEnabledDispatchChannels()
+    {
+        lock (_channelsLock)
+        {
+            EnsureStoreLoadedLocked();
+            return _channels
+                .Where(c => c.Enabled)
+                .Select(c => new DispatchableAlertChannel
+                {
+                    Id = c.Id,
+                    Name = c.Name,
+                    Type = c.Type,
+                    EndpointUrl = c.EndpointUrl,
+                    MinRiskScore = c.MinRiskScore,
+                    SeverityFilter = c.SeverityFilter,
+                    RuleTagFilter = c.RuleTagFilter,
+                    SigningSecret = c.SigningSecret,
+                    SmtpHost = c.SmtpHost,
+                    SmtpPort = c.SmtpPort,
+                    SmtpUseTls = c.SmtpUseTls,
+                    SmtpUsername = c.SmtpUsername,
+                    SmtpPassword = c.SmtpPassword,
+                    SmtpFromAddress = c.SmtpFromAddress,
+                    SmtpToAddresses = c.SmtpToAddresses
+                })
+                .ToList();
         }
     }
 
@@ -153,14 +205,41 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
 
         if (!AlertChannelTypes.TryNormalize(request.Type, out string canonicalType))
         {
-            return (null, "Unsupported channel type. Allowed types: discord, slack, webhook.");
+            return (null, "Unsupported channel type. Allowed types: discord, slack, teams, webhook, email.");
         }
 
         string endpointUrl = (request.EndpointUrl ?? string.Empty).Trim();
-        string? urlError = ValidateEndpointUrl(endpointUrl);
-        if (urlError != null)
+        if (canonicalType == AlertChannelTypes.Email)
         {
-            return (null, urlError);
+            string? smtpErr = ValidateSmtpFields(
+                request.SmtpHost,
+                request.SmtpPort ?? 587,
+                request.SmtpUseTls ?? true,
+                request.SmtpFromAddress,
+                request.SmtpToAddresses,
+                _notificationOptions);
+            if (smtpErr != null)
+            {
+                return (null, smtpErr);
+            }
+
+            if (string.IsNullOrWhiteSpace(endpointUrl))
+            {
+                endpointUrl = $"smtp://{request.SmtpHost!.Trim()}:{request.SmtpPort ?? 587}";
+            }
+        }
+        else
+        {
+            string? urlError = ValidateEndpointUrl(endpointUrl, _notificationOptions);
+            if (urlError != null)
+            {
+                return (null, urlError);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(request.SigningSecret) && request.SigningSecret.Trim().Length < 32)
+        {
+            return (null, "SigningSecret must be at least 32 characters for HMAC-SHA256 webhook signing.");
         }
 
         if (request.MinRiskScore < 0 || request.MinRiskScore > 100)
@@ -177,6 +256,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             EndpointUrl = endpointUrl,
             Enabled = request.Enabled,
             MinRiskScore = request.MinRiskScore,
+            SeverityFilter = NormalizeList(request.SeverityFilter),
+            RuleTagFilter = NormalizeList(request.RuleTagFilter),
+            SigningSecret = string.IsNullOrWhiteSpace(request.SigningSecret) ? null : request.SigningSecret.Trim(),
+            SmtpHost = string.IsNullOrWhiteSpace(request.SmtpHost) ? null : request.SmtpHost.Trim(),
+            SmtpPort = canonicalType == AlertChannelTypes.Email ? (request.SmtpPort ?? 587) : null,
+            SmtpUseTls = request.SmtpUseTls ?? true,
+            SmtpUsername = string.IsNullOrWhiteSpace(request.SmtpUsername) ? null : request.SmtpUsername.Trim(),
+            SmtpPassword = string.IsNullOrEmpty(request.SmtpPassword) ? null : request.SmtpPassword,
+            SmtpFromAddress = string.IsNullOrWhiteSpace(request.SmtpFromAddress) ? null : request.SmtpFromAddress.Trim(),
+            SmtpToAddresses = NormalizeList(request.SmtpToAddresses),
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
@@ -188,6 +277,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             {
                 _controlPlaneStore.UpsertAlertChannel(ToStoreRecord(entity));
                 _channels.Add(entity);
+                PersistExtendedMetadataLocked(now);
             }
             else
             {
@@ -217,23 +307,19 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         {
             if (!AlertChannelTypes.TryNormalize(request.Type, out string normalizedType))
             {
-                return (null, "Unsupported channel type. Allowed types: discord, slack, webhook.");
+                return (null, "Unsupported channel type. Allowed types: discord, slack, teams, webhook, email.");
             }
 
             nextType = normalizedType;
         }
 
-        string? nextEndpointUrl = null;
-        if (!string.IsNullOrWhiteSpace(request.EndpointUrl))
-        {
-            string candidateUrl = request.EndpointUrl.Trim();
-            string? urlError = ValidateEndpointUrl(candidateUrl);
-            if (urlError != null)
-            {
-                return (null, urlError);
-            }
+        string? nextEndpointUrl = !string.IsNullOrWhiteSpace(request.EndpointUrl)
+            ? request.EndpointUrl.Trim()
+            : null;
 
-            nextEndpointUrl = candidateUrl;
+        if (!string.IsNullOrEmpty(request.SigningSecret) && request.SigningSecret.Trim().Length < 32)
+        {
+            return (null, "SigningSecret must be at least 32 characters for HMAC-SHA256 webhook signing.");
         }
 
         if (request.MinRiskScore.HasValue && (request.MinRiskScore.Value < 0 || request.MinRiskScore.Value > 100))
@@ -261,13 +347,56 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             }
 
             var existing = _channels[idx];
+            string effectiveType = nextType ?? existing.Type;
+            string effectiveEndpoint = nextEndpointUrl ?? existing.EndpointUrl;
+            if (effectiveType == AlertChannelTypes.Email)
+            {
+                string? nextHost = request.SmtpHost ?? existing.SmtpHost;
+                int nextPort = request.SmtpPort ?? existing.SmtpPort ?? 587;
+                bool nextUseTls = request.SmtpUseTls ?? existing.SmtpUseTls;
+                string? smtpErr = ValidateSmtpFields(
+                    nextHost,
+                    nextPort,
+                    nextUseTls,
+                    request.SmtpFromAddress ?? existing.SmtpFromAddress,
+                    request.SmtpToAddresses ?? existing.SmtpToAddresses,
+                    _notificationOptions);
+                if (smtpErr != null)
+                {
+                    return (null, smtpErr);
+                }
+
+                if (string.IsNullOrWhiteSpace(effectiveEndpoint) || !effectiveEndpoint.StartsWith("smtp://", StringComparison.OrdinalIgnoreCase))
+                {
+                    effectiveEndpoint = $"smtp://{nextHost!.Trim()}:{nextPort}";
+                }
+            }
+            else
+            {
+                string? urlError = ValidateEndpointUrl(effectiveEndpoint, _notificationOptions);
+                if (urlError != null)
+                {
+                    return (null, urlError);
+                }
+            }
+
             var updated = existing with
             {
                 Name = request.Name != null ? request.Name.Trim() : existing.Name,
-                Type = nextType ?? existing.Type,
-                EndpointUrl = nextEndpointUrl ?? existing.EndpointUrl,
+                Type = effectiveType,
+                EndpointUrl = effectiveEndpoint,
                 Enabled = request.Enabled ?? existing.Enabled,
                 MinRiskScore = request.MinRiskScore ?? existing.MinRiskScore,
+                SeverityFilter = request.SeverityFilter != null ? NormalizeList(request.SeverityFilter) : existing.SeverityFilter,
+                RuleTagFilter = request.RuleTagFilter != null ? NormalizeList(request.RuleTagFilter) : existing.RuleTagFilter,
+                SigningSecret = !string.IsNullOrEmpty(request.SigningSecret) ? request.SigningSecret.Trim() : existing.SigningSecret,
+                SmtpHost = request.SmtpHost != null ? request.SmtpHost.Trim() : existing.SmtpHost,
+                SmtpPort = request.SmtpPort ?? existing.SmtpPort,
+                SmtpUseTls = request.SmtpUseTls ?? existing.SmtpUseTls,
+                SmtpUsername = request.SmtpUsername != null ? request.SmtpUsername.Trim() : existing.SmtpUsername,
+                SmtpPassword = !string.IsNullOrEmpty(request.SmtpPassword) ? request.SmtpPassword : existing.SmtpPassword,
+                SmtpFromAddress = request.SmtpFromAddress != null ? request.SmtpFromAddress.Trim() : existing.SmtpFromAddress,
+                SmtpToAddresses = request.SmtpToAddresses != null ? NormalizeList(request.SmtpToAddresses) : existing.SmtpToAddresses,
                 UpdatedAtUtc = DateTimeOffset.UtcNow
             };
 
@@ -275,6 +404,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             {
                 _controlPlaneStore.UpsertAlertChannel(ToStoreRecord(updated));
                 _channels[idx] = updated;
+                PersistExtendedMetadataLocked(updated.UpdatedAtUtc);
             }
             else
             {
@@ -343,7 +473,89 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             return (null, $"Alert channel '{trimmedId}' not found.");
         }
 
-        string? ssrfError = ValidateEndpointUrl(channel.EndpointUrl);
+        if (channel.Type == AlertChannelTypes.Email)
+        {
+            string? smtpErr = ValidateSmtpFields(
+                channel.SmtpHost,
+                channel.SmtpPort ?? 587,
+                channel.SmtpUseTls,
+                channel.SmtpFromAddress,
+                channel.SmtpToAddresses,
+                _notificationOptions);
+            if (smtpErr != null)
+            {
+                DateTimeOffset blockedAt = DateTimeOffset.UtcNow;
+                RecordTestResult(channel.Id, blockedAt, succeeded: false);
+                return (new AlertChannelTestResponse
+                {
+                    Success = false,
+                    StatusCode = null,
+                    LatencyMs = 0,
+                    Message = smtpErr,
+                    TestedAtUtc = blockedAt
+                }, null);
+            }
+
+            using var smtpTimeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            smtpTimeoutCts.CancelAfter(TestTimeout);
+            var smtpSw = Stopwatch.StartNew();
+            try
+            {
+                await _smtpClient.SendAsync(
+                    channel.SmtpHost!,
+                    channel.SmtpPort ?? 587,
+                    channel.SmtpUseTls,
+                    channel.SmtpUsername,
+                    channel.SmtpPassword,
+                    channel.SmtpFromAddress!,
+                    channel.SmtpToAddresses,
+                    $"[TUM-OpenSIEM] Test alert notification for '{channel.Name}'",
+                    $"Live SMTP connectivity test from TUM-OpenSIEM at {DateTimeOffset.UtcNow:O}.",
+                    smtpTimeoutCts.Token).ConfigureAwait(false);
+                smtpSw.Stop();
+
+                DateTimeOffset testedAt = DateTimeOffset.UtcNow;
+                RecordTestResult(channel.Id, testedAt, succeeded: true);
+                return (new AlertChannelTestResponse
+                {
+                    Success = true,
+                    StatusCode = 250,
+                    LatencyMs = smtpSw.ElapsedMilliseconds,
+                    Message = "Test SMTP notification delivered successfully.",
+                    TestedAtUtc = testedAt
+                }, null);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                smtpSw.Stop();
+                DateTimeOffset testedAt = DateTimeOffset.UtcNow;
+                RecordTestResult(channel.Id, testedAt, succeeded: false);
+                return (new AlertChannelTestResponse
+                {
+                    Success = false,
+                    StatusCode = null,
+                    LatencyMs = smtpSw.ElapsedMilliseconds,
+                    Message = $"SMTP test timed out after {(int)TestTimeout.TotalSeconds} seconds.",
+                    TestedAtUtc = testedAt
+                }, null);
+            }
+            catch (Exception ex)
+            {
+                smtpSw.Stop();
+                DateTimeOffset testedAt = DateTimeOffset.UtcNow;
+                RecordTestResult(channel.Id, testedAt, succeeded: false);
+                return (new AlertChannelTestResponse
+                {
+                    Success = false,
+                    StatusCode = null,
+                    LatencyMs = smtpSw.ElapsedMilliseconds,
+                    Message = $"SMTP delivery failed: {ex.Message}",
+                    TestedAtUtc = testedAt
+                }, null);
+            }
+        }
+
+        string? ssrfError = ValidateEndpointUrl(channel.EndpointUrl, _notificationOptions);
         if (ssrfError != null)
         {
             DateTimeOffset blockedAt = DateTimeOffset.UtcNow;
@@ -365,6 +577,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         {
             Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
         };
+
+        if (!string.IsNullOrEmpty(channel.SigningSecret))
+        {
+            long ts = dispatchUtc.ToUnixTimeSeconds();
+            string deliveryId = Guid.NewGuid().ToString("N");
+            request.Headers.TryAddWithoutValidation("X-Tum-Timestamp", ts.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            request.Headers.TryAddWithoutValidation("X-Tum-Delivery", deliveryId);
+            request.Headers.TryAddWithoutValidation("Idempotency-Key", deliveryId);
+            request.Headers.TryAddWithoutValidation("X-Tum-Signature", SignHmacSha256(channel.SigningSecret, ts, payloadJson));
+        }
 
         var client = _directHttpClient ?? _httpClientFactory!.CreateClient(HttpClientName);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -425,7 +647,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         }
     }
 
-    internal static string? ValidateEndpointUrl(string endpointUrl)
+    internal static string? ValidateEndpointUrl(string endpointUrl, ExternalNotificationOptions? options = null)
     {
         if (string.IsNullOrWhiteSpace(endpointUrl))
         {
@@ -452,6 +674,22 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         if (IsBlockedMetadataHost(host))
         {
             return $"EndpointUrl host '{host}' is blocked by SSRF cloud metadata protection.";
+        }
+
+        bool blockPrivate = options?.BlockPrivateIps ?? true;
+        bool isAllowlisted = OutboundHttpSecurity.IsHostAllowlisted(host, options?.AllowedHosts);
+        if (blockPrivate && !isAllowlisted)
+        {
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                (IPAddress.TryParse(host, out var ip) && OutboundHttpSecurity.IsPrivateOrLoopbackAddress(ip)))
+            {
+                return $"EndpointUrl host '{host}' is blocked by SSRF private-IP protection (add host to Notification:AllowedHosts to allow).";
+            }
+        }
+
+        if (options?.AllowedHosts is { Count: > 0 } && !isAllowlisted)
+        {
+            return $"EndpointUrl host '{host}' is not in the configured Notification:AllowedHosts SSRF allowlist.";
         }
 
         return null;
@@ -532,6 +770,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
                 ["text"] = $"[TUM-OpenSIEM] Test alert notification for channel '{channel.Name}' ({timestampUtc:O})."
             }.ToJsonString(PayloadJsonOptions),
 
+            AlertChannelTypes.Teams => new JsonObject
+            {
+                ["@type"] = "MessageCard",
+                ["@context"] = "https://schema.org/extensions",
+                ["summary"] = "TUM-OpenSIEM Test Alert",
+                ["themeColor"] = "0076D7",
+                ["title"] = $"[TUM-OpenSIEM] Test Alert ({channel.Name})",
+                ["text"] = $"Test notification delivered at {timestampUtc:O}."
+            }.ToJsonString(PayloadJsonOptions),
+
             _ => new JsonObject
             {
                 ["source"] = "TUM-OpenSIEM",
@@ -564,6 +812,7 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
             {
                 _controlPlaneStore.UpsertAlertChannel(ToStoreRecord(updated));
                 _channels[idx] = updated;
+                PersistExtendedMetadataLocked(updated.UpdatedAtUtc);
             }
             else
             {
@@ -581,6 +830,24 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         }
 
         var loaded = _controlPlaneStore.LoadAlertChannels();
+        Dictionary<string, PersistedAlertChannel>? extById = null;
+        var extSetting = _controlPlaneStore.LoadSettingJson("alert_channels_ext_v1");
+        if (extSetting != null && !string.IsNullOrWhiteSpace(extSetting.SettingValueJson))
+        {
+            try
+            {
+                var extList = AotJson.Deserialize<List<PersistedAlertChannel>>(extSetting.SettingValueJson, IndentedJsonOptions);
+                if (extList != null)
+                {
+                    extById = extList.ToDictionary(c => c.Id, StringComparer.OrdinalIgnoreCase);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to deserialize extended alert channel metadata from control-plane store.");
+            }
+        }
+
         _channels.Clear();
         foreach (var item in loaded)
         {
@@ -591,6 +858,9 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
                 continue;
             }
 
+            PersistedAlertChannel? ext = null;
+            extById?.TryGetValue(item.ChannelId.Trim(), out ext);
+
             _channels.Add(new PersistedAlertChannel
             {
                 Id = item.ChannelId.Trim(),
@@ -599,6 +869,16 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
                 EndpointUrl = (item.EndpointUrl ?? string.Empty).Trim(),
                 Enabled = item.Enabled,
                 MinRiskScore = Math.Clamp(item.MinRiskScore, 0, 100),
+                SeverityFilter = ext?.SeverityFilter ?? new List<string>(),
+                RuleTagFilter = ext?.RuleTagFilter ?? new List<string>(),
+                SigningSecret = ext?.SigningSecret,
+                SmtpHost = ext?.SmtpHost,
+                SmtpPort = ext?.SmtpPort,
+                SmtpUseTls = ext?.SmtpUseTls ?? true,
+                SmtpUsername = ext?.SmtpUsername,
+                SmtpPassword = ext?.SmtpPassword,
+                SmtpFromAddress = ext?.SmtpFromAddress,
+                SmtpToAddresses = ext?.SmtpToAddresses ?? new List<string>(),
                 CreatedAtUtc = item.CreatedAtUtc,
                 UpdatedAtUtc = item.UpdatedAtUtc,
                 LastTestedAtUtc = item.LastTestedAtUtc,
@@ -607,6 +887,17 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         }
 
         _storeLoaded = true;
+    }
+
+    private void PersistExtendedMetadataLocked(DateTimeOffset now)
+    {
+        if (_controlPlaneStore == null)
+        {
+            return;
+        }
+
+        string json = AotJson.Serialize(_channels, IndentedJsonOptions);
+        _controlPlaneStore.UpsertSettingJson("alert_channels_ext_v1", json, "system", now);
     }
 
     private static ControlPlaneAlertChannelRecord ToStoreRecord(PersistedAlertChannel entity) => new()
@@ -631,11 +922,94 @@ public sealed class AlertChannelManagerService : IAlertChannelManagerService
         EndpointUrlMasked = MaskEndpointUrl(entity.EndpointUrl),
         Enabled = entity.Enabled,
         MinRiskScore = entity.MinRiskScore,
+        SeverityFilter = entity.SeverityFilter,
+        RuleTagFilter = entity.RuleTagFilter,
+        HasSigningSecret = !string.IsNullOrEmpty(entity.SigningSecret),
+        SmtpHost = entity.SmtpHost,
+        SmtpPort = entity.SmtpPort,
+        SmtpUseTls = entity.SmtpUseTls,
+        SmtpFromAddress = entity.SmtpFromAddress,
+        SmtpToAddresses = entity.SmtpToAddresses,
         CreatedAtUtc = entity.CreatedAtUtc,
         UpdatedAtUtc = entity.UpdatedAtUtc,
         LastTestedAtUtc = entity.LastTestedAtUtc,
         LastTestSucceeded = entity.LastTestSucceeded
     };
+
+    internal static string SignHmacSha256(string key, long timestamp, string body)
+        => "sha256=" + Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes($"{timestamp}.{body}"))).ToLowerInvariant();
+
+    private static List<string> NormalizeList(IReadOnlyList<string>? values)
+    {
+        if (values == null || values.Count == 0)
+        {
+            return new List<string>();
+        }
+
+        return values
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    internal static string? ValidateSmtpFields(
+        string? host,
+        int port,
+        bool useTls,
+        string? fromAddress,
+        IReadOnlyList<string>? toAddresses,
+        ExternalNotificationOptions? options = null)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return "SmtpHost is required for email channels.";
+        }
+
+        string trimmedHost = host.Trim().TrimEnd('.');
+        if (IsBlockedMetadataHost(trimmedHost))
+        {
+            return $"SmtpHost '{trimmedHost}' is blocked by SSRF cloud metadata protection.";
+        }
+
+        bool blockPrivate = options?.BlockPrivateIps ?? true;
+        bool isAllowlisted = OutboundHttpSecurity.IsHostAllowlisted(trimmedHost, options?.AllowedHosts);
+        if (blockPrivate && !isAllowlisted)
+        {
+            if (string.Equals(trimmedHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                (IPAddress.TryParse(trimmedHost, out var ip) && OutboundHttpSecurity.IsPrivateOrLoopbackAddress(ip)))
+            {
+                return $"SmtpHost '{trimmedHost}' is blocked by SSRF private-IP protection (add host to Notification:AllowedHosts to allow).";
+            }
+        }
+
+        if (options?.AllowedHosts is { Count: > 0 } && !isAllowlisted)
+        {
+            return $"SmtpHost '{trimmedHost}' is not in the configured Notification:AllowedHosts SSRF allowlist.";
+        }
+
+        if (!useTls)
+        {
+            return "SMTP delivery requires TLS (SmtpUseTls = true).";
+        }
+
+        if (port is < 1 or > 65535)
+        {
+            return "SmtpPort must be between 1 and 65535.";
+        }
+
+        if (string.IsNullOrWhiteSpace(fromAddress) || !fromAddress.Contains('@'))
+        {
+            return "Valid SmtpFromAddress is required for email channels.";
+        }
+
+        if (toAddresses == null || !toAddresses.Any(a => !string.IsNullOrWhiteSpace(a) && a.Contains('@')))
+        {
+            return "At least one valid SmtpToAddresses recipient is required for email channels.";
+        }
+
+        return null;
+    }
 
     private static string ResolveChannelsFilePath(string? storageDirectory)
     {
