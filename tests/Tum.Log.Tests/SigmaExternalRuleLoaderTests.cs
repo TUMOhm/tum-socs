@@ -1695,6 +1695,216 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.Single(minimal.GetRules());
     }
 
+    [Fact]
+    public void ExternalLoader_RoutesExternalRuleThroughConfiguredLogsourceAliasAndGlobalBucket()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_alias_routing");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_alias_routing");
+        string extDir = Path.Combine(_tempRoot, "ext_alias_routing");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        string k8sAliasRule = """
+            title: External Kubernetes Secret Exec via Alias
+            id: ext-k8s-alias-001
+            status: stable
+            description: Detects suspicious kubectl exec payload using aliased product k8s.
+            author: TUM Security Lab
+            license: DRL-1.1
+            references:
+              - https://example.org/sigma/k8s-exec
+            level: high
+            logsource:
+              product: k8s
+              category: kubernetes_audit
+            detection:
+              selection:
+                PayloadSanitized|contains: 'kubectl-secret-dump'
+              condition: selection
+            """;
+        File.WriteAllText(Path.Combine(extDir, "k8s_alias.yml"), k8sAliasRule);
+
+        var engineOptions = new SigmaEngineOptions
+        {
+            Mode = SigmaEvaluationMode.Indexed,
+            HybridLinearThreshold = 0,
+            LogsourceAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["k8s"] = "kubernetes"
+            },
+            GlobalBucketProducts = new List<string> { "corp_edr" }
+        };
+        var engine = new SigmaRuleEngine(engineOptions);
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+
+        int loadedCount = loader.LoadAllRules();
+        Assert.Equal(1, loadedCount);
+
+        var startupReport = loader.GetLastExternalLoadReport();
+        var k8sReportItem = Assert.Single(startupReport.Rules, r => r.RuleId == "ext-k8s-alias-001");
+        Assert.Equal("loaded", k8sReportItem.Status);
+        Assert.Equal("product=kubernetes|service=*|category=kubernetes_audit", k8sReportItem.Bucket);
+        Assert.DoesNotContain(k8sReportItem.Warnings, w => w.Code == "UnmappedLogsource");
+        Assert.Equal(1, startupReport.BucketCounts["product=kubernetes|service=*|category=kubernetes_audit"]);
+        Assert.Equal(1, engine.GetLogsourceBucketCounts()["product=kubernetes|service=*|category=kubernetes_audit"]);
+
+        // Positive: event tagged with canonical logsource (`kubernetes`) matches the externally loaded `k8s` rule in Indexed mode.
+        var k8sEvent = new TumLogEntry
+        {
+            EventName = "K8S.AUDIT",
+            PayloadSanitized = "user ran kubectl-secret-dump in prod",
+            Attributes = new Dictionary<string, string>
+            {
+                [TumLogAttributes.LogSourceProduct] = "kubernetes",
+                [TumLogAttributes.LogSourceCategory] = "kubernetes_audit"
+            }
+        };
+        Assert.Contains(engine.Evaluate(k8sEvent), m => m.RuleId == "ext-k8s-alias-001");
+
+        // Negative: event tagged with an unrelated logsource (`windows` / `process_creation`) does NOT match the scoped alias rule.
+        var windowsEvent = new TumLogEntry
+        {
+            EventName = "PROCESS.CREATE",
+            PayloadSanitized = "user ran kubectl-secret-dump in prod",
+            Attributes = new Dictionary<string, string>
+            {
+                [TumLogAttributes.LogSourceProduct] = "windows",
+                [TumLogAttributes.LogSourceCategory] = "process_creation"
+            }
+        };
+        Assert.DoesNotContain(engine.Evaluate(windowsEvent), m => m.RuleId == "ext-k8s-alias-001");
+
+        // Extra GlobalBucketProducts: externally imported `corp_edr` rule is indexed in the Global Bucket and matches any tagged logsource.
+        string globalEdrRule = """
+            title: External Corp EDR Tamper Probe
+            id: ext-corp-edr-001
+            status: stable
+            description: Detects EDR tamper sentinel across all telemetry via configured global bucket product.
+            author: TUM Security Lab
+            license: DRL-1.1
+            references:
+              - https://example.org/sigma/corp-edr
+            level: high
+            logsource:
+              product: corp_edr
+            detection:
+              selection:
+                PayloadSanitized|contains: 'edr-tamper-sentinel'
+              condition: selection
+            """;
+        using var edrStream = new MemoryStream(Encoding.UTF8.GetBytes(globalEdrRule));
+        var importReport = loader.ImportExternalRules([("corp_edr.yml", edrStream)]);
+        var edrItem = Assert.Single(importReport.Rules, r => r.RuleId == "ext-corp-edr-001");
+        Assert.Equal("loaded", edrItem.Status);
+        Assert.Equal("global", edrItem.Bucket);
+        Assert.DoesNotContain(edrItem.Warnings, w => w.Code == "UnmappedLogsource");
+        Assert.Equal(1, importReport.BucketCounts["global"]);
+        Assert.Equal(1, engine.GetLogsourceBucketCounts()["global"]);
+
+        var taggedLinuxEvent = new TumLogEntry
+        {
+            EventName = "SYSLOG.AUTH",
+            PayloadSanitized = "edr-tamper-sentinel triggered",
+            Attributes = new Dictionary<string, string>
+            {
+                [TumLogAttributes.LogSourceProduct] = "linux",
+                [TumLogAttributes.LogSourceService] = "sshd"
+            }
+        };
+        Assert.Contains(engine.Evaluate(taggedLinuxEvent), m => m.RuleId == "ext-corp-edr-001");
+    }
+
+    [Fact]
+    public void ExternalLoader_PreservesRuntimeLogsourceAliasUpdatesAcrossReloadAndTenants()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_alias_runtime");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_alias_runtime");
+        string extDir = Path.Combine(_tempRoot, "ext_alias_runtime");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        string aliasRule = """
+            title: Runtime Aliased Kube External Rule
+            id: ext-runtime-alias-001
+            status: stable
+            description: Uses custom product alias kube_ext mapped at runtime to kubernetes.
+            author: TUM Security Lab
+            license: DRL-1.1
+            references:
+              - https://example.org/sigma/runtime-alias
+            level: medium
+            logsource:
+              product: kube_ext
+              category: kubernetes_audit
+            detection:
+              selection:
+                PayloadSanitized|contains: 'runtime-alias-hit'
+              condition: selection
+            """;
+        File.WriteAllText(Path.Combine(extDir, "runtime_alias.yml"), aliasRule);
+
+        var options = new SigmaEngineOptions
+        {
+            Mode = SigmaEvaluationMode.Indexed,
+            HybridLinearThreshold = 0
+        };
+        var tenantCtx = new MutableTenantContext();
+        var engine = new TenantSigmaRuleEngine(
+            new SigmaRuleEngine(options),
+            () => new SigmaRuleEngine(options),
+            tenantCtx);
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+
+        loader.LoadAllRules();
+
+        var canonicalEvent = new TumLogEntry
+        {
+            EventName = "K8S.AUDIT",
+            PayloadSanitized = "runtime-alias-hit observed",
+            Attributes = new Dictionary<string, string>
+            {
+                [TumLogAttributes.LogSourceProduct] = "kubernetes",
+                [TumLogAttributes.LogSourceCategory] = "kubernetes_audit"
+            }
+        };
+
+        // Before runtime alias update: canonical `kubernetes` event does not match `product: kube_ext` in Indexed mode.
+        tenantCtx.TenantId = TenantIds.Default;
+        Assert.DoesNotContain(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+        tenantCtx.TenantId = "tenant-b";
+        Assert.DoesNotContain(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+
+        // Configure runtime logsource alias `kube_ext -> kubernetes`: both tenants immediately route canonical events to the external rule.
+        var routing = SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            engine.GetLogsourceRoutingLimits());
+        engine.UpdateLogsourceRouting(routing);
+
+        tenantCtx.TenantId = TenantIds.Default;
+        Assert.Contains(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+        tenantCtx.TenantId = "tenant-b";
+        Assert.Contains(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+
+        // Atomic external reload (`ReplaceRules`) must preserve the runtime alias map across all tenants and update report buckets.
+        var reloadReport = loader.ReloadExternalRules();
+        var reloadedItem = Assert.Single(reloadReport.Rules, r => r.RuleId == "ext-runtime-alias-001");
+        Assert.Equal("loaded", reloadedItem.Status);
+        Assert.Equal("product=kubernetes|service=*|category=kubernetes_audit", reloadedItem.Bucket);
+
+        tenantCtx.TenantId = TenantIds.Default;
+        Assert.Contains(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+        tenantCtx.TenantId = "tenant-b";
+        Assert.Contains(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+
+        // Boundary: clearing runtime aliases immediately stops routing `kubernetes` events to `kube_ext`.
+        engine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Empty);
+        tenantCtx.TenantId = TenantIds.Default;
+        Assert.DoesNotContain(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+        tenantCtx.TenantId = "tenant-b";
+        Assert.DoesNotContain(engine.Evaluate(canonicalEvent), m => m.RuleId == "ext-runtime-alias-001");
+    }
+
     private sealed class PausingReplaceEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         private readonly ManualResetEventSlim _entered = new(false);

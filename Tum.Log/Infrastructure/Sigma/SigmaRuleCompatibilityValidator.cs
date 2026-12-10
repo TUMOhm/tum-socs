@@ -87,7 +87,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string sourceFile,
             string yamlDocument,
             IReadOnlySet<string>? builtInRuleIds = null,
-            IReadOnlySet<string>? existingExternalRuleIds = null)
+            IReadOnlySet<string>? existingExternalRuleIds = null,
+            SigmaLogsourceRoutingConfig? routing = null)
         {
             string safeSource = string.IsNullOrWhiteSpace(sourceFile) ? "(unknown)" : sourceFile;
             if (string.IsNullOrWhiteSpace(yamlDocument))
@@ -117,7 +118,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     $"Rule is missing explicit 'id'; assigned deterministic ID '{rule.Id}'."));
             }
 
-            var (_, bucketKey, normProd, normSvc, normCat) = SigmaLogsourceIndex<object>.Classify(rule.LogSource);
+            var (isGlobal, bucketKey, normProd, normSvc, normCat) = SigmaLogsourceIndex<object>.Classify(rule.LogSource, routing);
 
             if (!metadata.HasTitle || string.IsNullOrWhiteSpace(rule.Title))
             {
@@ -447,7 +448,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             // Non-fatal compatibility & governance warnings
-            CollectNonFatalWarnings(yamlDocument, rule, metadata, normProd, normSvc, normCat, warnings);
+            CollectNonFatalWarnings(yamlDocument, rule, metadata, isGlobal, normProd, normSvc, normCat, warnings);
 
             rule.Source = "external";
 
@@ -556,6 +557,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string rawYaml,
             SigmaRule rule,
             SigmaYamlParseMetadata metadata,
+            bool isGlobalBucket,
             string? normProd,
             string? normSvc,
             string? normCat,
@@ -570,7 +572,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
             else
             {
-                if (normProd != null && !SigmaDecoderLogsourceContract.IsKnownProduct(normProd))
+                if (normProd != null && !isGlobalBucket && !SigmaDecoderLogsourceContract.IsKnownProduct(normProd))
                 {
                     warnings.Add(new SigmaCompatibilityWarning(
                         "UnmappedLogsource",

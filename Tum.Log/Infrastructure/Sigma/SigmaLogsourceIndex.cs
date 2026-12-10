@@ -15,8 +15,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
     /// </summary>
     public static class SigmaLogsourceBucket
     {
-        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(SigmaLogSource? logSource)
-            => SigmaLogsourceIndex<object>.Classify(logSource);
+        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(
+            SigmaLogSource? logSource,
+            SigmaLogsourceRoutingConfig? routing = null)
+            => SigmaLogsourceIndex<object>.Classify(logSource, routing);
     }
 
     /// <summary>
@@ -121,23 +123,54 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         /// <summary>
-        /// Classifies a rule's <see cref="SigmaLogSource"/> into the Global Bucket or a canonical scoped bucket key.
+        /// Classifies a rule's <see cref="SigmaLogSource"/> into the Global Bucket or a canonical scoped bucket key,
+        /// optionally applying a 1-hop logsource alias map and extra global-bucket products from <paramref name="routing"/>.
         /// </summary>
-        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(SigmaLogSource? logSource)
+        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(
+            SigmaLogSource? logSource,
+            SigmaLogsourceRoutingConfig? routing = null)
         {
-            string? product = NormalizeTag(logSource?.Product);
-            string? service = NormalizeTag(logSource?.Service);
-            string? category = NormalizeTag(logSource?.Category);
+            var aliases = routing != null && routing.Aliases.Count > 0
+                ? routing.Aliases
+                : EmptyAliases;
+
+            string? normalizedProduct = NormalizeTag(logSource?.Product);
+            string? product = ResolveAlias(normalizedProduct, aliases);
+            string? service = ResolveAlias(NormalizeTag(logSource?.Service), aliases);
+            string? category = ResolveAlias(NormalizeTag(logSource?.Category), aliases);
 
             bool isGlobal =
                 (product == null && service == null && category == null) ||
-                string.Equals(product, "tumlog", StringComparison.OrdinalIgnoreCase);
+                string.Equals(normalizedProduct, SigmaLogsourceRoutingConfig.BuiltInGlobalProduct, StringComparison.Ordinal) ||
+                (product != null && IsConfiguredGlobalProduct(product, routing, aliases));
 
             string bucketKey = isGlobal
                 ? "global"
                 : FormatScopedBucketKey(product, service, category);
 
             return (isGlobal, bucketKey, product, service, category);
+        }
+
+        private static bool IsConfiguredGlobalProduct(
+            string resolvedProduct,
+            SigmaLogsourceRoutingConfig? routing,
+            IReadOnlyDictionary<string, string> aliases)
+        {
+            if (routing == null || routing.GlobalBucketProducts.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < routing.GlobalBucketProducts.Count; i++)
+            {
+                string? resolvedGlobal = ResolveAlias(NormalizeTag(routing.GlobalBucketProducts[i]), aliases);
+                if (resolvedGlobal != null && string.Equals(resolvedProduct, resolvedGlobal, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static string FormatScopedBucketKey(string? product, string? service, string? category)
@@ -263,7 +296,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return result;
         }
 
-        private static string? ResolveAlias(string? normalizedTag, Dictionary<string, string> aliases)
+        private static string? ResolveAlias(string? normalizedTag, IReadOnlyDictionary<string, string> aliases)
         {
             if (normalizedTag == null || aliases.Count == 0)
             {

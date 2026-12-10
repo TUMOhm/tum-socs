@@ -91,7 +91,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             ExternalDirectory = ResolveExternalRulesDirectory(),
             ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
             TotalRuleCount = currentRules.Count,
-            BucketCounts = ComputeBucketCounts(currentRules),
+            BucketCounts = ComputeBucketCounts(currentRules, _sigmaEngine.GetLogsourceRouting()),
             KnownLogsource = BuildKnownLogsourceDto(),
             Rules = Array.Empty<SigmaExternalRuleReportItemDto>()
         };
@@ -123,6 +123,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         {
             var builtInIds = CollectBuiltInRuleIds();
             var batchExternalIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var routing = _sigmaEngine.GetLogsourceRouting();
 
             foreach (var (rawFileName, stream) in files)
             {
@@ -162,7 +163,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         continue;
                     }
 
-                    ValidateAndCollectYamlDocuments(safeName, content, builtInIds, batchExternalIds, acceptedRules, reportItems);
+                    ValidateAndCollectYamlDocuments(safeName, content, builtInIds, batchExternalIds, routing, acceptedRules, reportItems);
                 }
                 else if (ext == ".zip")
                 {
@@ -174,6 +175,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         maxZipBytes,
                         builtInIds,
                         batchExternalIds,
+                        routing,
                         acceptedRules,
                         reportItems);
                 }
@@ -400,6 +402,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
         var outcomesByPathAndId = new Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto>(PathRuleIdKeyComparer.Instance);
         var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
+        var routing = _sigmaEngine.GetLogsourceRouting();
 
         foreach (var (label, fullPath) in externalSources)
         {
@@ -418,7 +421,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
             int startIdx = externalReportItems.Count;
             var acceptedFromFile = new List<(SigmaRule Rule, string RawYaml, int ReportIndex)>();
-            ValidateAndCollectYamlDocuments(label, content, builtInIds, seenExternalIds, acceptedFromFile, externalReportItems);
+            ValidateAndCollectYamlDocuments(label, content, builtInIds, seenExternalIds, routing, acceptedFromFile, externalReportItems);
 
             for (int idx = startIdx; idx < externalReportItems.Count; idx++)
             {
@@ -1521,6 +1524,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         string content,
         HashSet<string> builtInIds,
         HashSet<string> seenExternalIds,
+        SigmaLogsourceRoutingConfig routing,
         List<(SigmaRule Rule, string RawYaml, int ReportIndex)> acceptedRules,
         List<SigmaExternalRuleReportItemDto> reportItems)
     {
@@ -1546,7 +1550,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         {
             string doc = nonEmptyDocs[i];
             string label = nonEmptyDocs.Count > 1 ? $"{sourceLabel} [#{i + 1}]" : sourceLabel;
-            var result = SigmaRuleCompatibilityValidator.ValidateYaml(label, doc, builtInIds, seenExternalIds);
+            var result = SigmaRuleCompatibilityValidator.ValidateYaml(label, doc, builtInIds, seenExternalIds, routing);
 
             int reportIndex = reportItems.Count;
             reportItems.Add(ToReportItemDto(result));
@@ -1567,6 +1571,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         long maxZipUncompressedBytes,
         HashSet<string> builtInIds,
         HashSet<string> batchExternalIds,
+        SigmaLogsourceRoutingConfig routing,
         List<(SigmaRule Rule, string RawYaml, int ReportIndex)> acceptedRules,
         List<SigmaExternalRuleReportItemDto> reportItems)
     {
@@ -1665,7 +1670,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             // Phase 2: Deterministic compatibility validation in archive path order.
             foreach (var (displayPath, content) in extractedEntries.OrderBy(e => e.DisplayPath, StringComparer.OrdinalIgnoreCase))
             {
-                ValidateAndCollectYamlDocuments(displayPath, content, builtInIds, batchExternalIds, acceptedRules, reportItems);
+                ValidateAndCollectYamlDocuments(displayPath, content, builtInIds, batchExternalIds, routing, acceptedRules, reportItems);
             }
         }
     }
@@ -1737,7 +1742,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             SkippedCount = skipped,
             ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
             TotalRuleCount = activeEngineRules.Count,
-            BucketCounts = ComputeBucketCounts(activeEngineRules),
+            BucketCounts = ComputeBucketCounts(activeEngineRules, _sigmaEngine.GetLogsourceRouting()),
             KnownLogsource = BuildKnownLogsourceDto(),
             Rules = items
         };
@@ -1779,13 +1784,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
     }
 
-    private static Dictionary<string, int> ComputeBucketCounts(IReadOnlyList<SigmaRule> rules)
+    private static Dictionary<string, int> ComputeBucketCounts(
+        IReadOnlyList<SigmaRule> rules,
+        SigmaLogsourceRoutingConfig? routing)
     {
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var rule in rules)
         {
             if (rule.Correlation != null) continue;
-            var (_, bucketKey, _, _, _) = SigmaLogsourceBucket.Classify(rule.LogSource);
+            var (_, bucketKey, _, _, _) = SigmaLogsourceBucket.Classify(rule.LogSource, routing);
             counts[bucketKey] = counts.TryGetValue(bucketKey, out int existing) ? existing + 1 : 1;
         }
         return counts;
