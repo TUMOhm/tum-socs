@@ -16,6 +16,9 @@
     "moduleDetection": "force",
     "noEmit": true,
     "jsx": "react-jsx",
+    "paths": {
+      "@tum-ui-extensions": ["./src/extensions/defaultExtensions.ts"]
+    },
 
     /* Linting */
     "noUnusedLocals": true,
