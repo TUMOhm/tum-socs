@@ -114,12 +114,13 @@ public sealed class WormArchiveBackgroundService : BackgroundService
                         cancellationToken).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
             catch (Exception ex)
             {
+                // Includes an audit append that timed out on its own token: log it, never stop the host.
                 _logger.LogError(ex, "WORM cold archive sweep failed for tenant '{TenantId}'.", tenantId);
             }
         }

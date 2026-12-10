@@ -13,7 +13,9 @@ TUM-OpenSIEM writes live immutable audit records into Gregorian UTC daily WORM l
 1. **Copy-Only Archiving:** Archiving **never** moves, rewrites, or deletes live ledger segments. Only completed, sealed prior-day segments (`segmentDateUtc < todayUtc` and age `>= ArchiveAfterDays`, with valid `.checkpoint.json` sidecars) are copied into an archive bundle. Today's active segment is never archived.
 2. **Cryptographic Integrity Before Copy:** Every candidate segment is verified against the SHA-256 (v1/v2) or HMAC-SHA256 (v3) entry hash, previous-entry chain link, and rolling Merkle root before copying. Corrupt segments fail closed and abort the archive run.
 3. **Atomic Bundle & Manifest Publishing:** Each archive bundle is staged in a hidden `.staging-*` directory using durable temp-file writes (`Flush(flushToDisk: true)`), verified against the computed SHA-256 digest, and moved atomically into `<ArchiveDirectory>/<archiveId>/`. The bundle contains the copied `tumlog_yyyyMMdd.jsonl` files and `archive-manifest.json`.
+   Publication is confirmed only after the bundle and archive-root directory entries are flushed to disk (Linux `fsync`; Windows has no directory flush and relies on NTFS metadata journaling). The purge guard repeats that flush before trusting a bundle, and ignores bundles or files that are filesystem links leading outside the archive root.
 4. **Retention Purge Archive Guard (Configurable, Default Off):** Live segment deletion stays strictly in the retention purge path (`WormRetentionPurger`), honoring `WormRetentionDays` and `IRetentionFreezePolicy`. When `Siem:WormArchive:RequireArchiveBeforePurge` is enabled (`true`), retention purge **fails closed and refuses** to delete any expired segment unless a valid, hash-verified archive manifest and intact archived segment file with matching size and SHA-256 exist in `ArchiveDirectory`.
+   Independently of the guard, purge refuses a segment whose last entry does not match its sealed `.checkpoint.json` or the first entry of the next segment, and waits for any running chain verification of that ledger directory (one process).
 5. **WORM Audit Trail:** Every API-driven or background archive run, DR drill, and retention purge appends an audit event (`WORM.ARCHIVE.COMPLETED`, `WORM.ARCHIVE.FAILED`, `WORM.DR.DRILL.PASSED`, `WORM.DR.DRILL.FAILED`, `WORM.RETENTION.PURGE.COMPLETED`, `WORM.RETENTION.PURGE.REFUSED`) to the tenant's live WORM ledger.
 
 ---
@@ -120,7 +122,7 @@ dotnet Tum.Siem.Server.dll ledger dr-drill \
 
 ## 6. Reading & Verifying the DR Drill JSON Report
 
-Every DR drill writes an atomic, signed-off JSON report (`dr-drill-report.json` by default, or the path supplied to `--report`):
+Every DR drill writes an atomic, signed-off JSON report (`dr-drill-report.json` by default, or the path supplied to `--report`). The drill refuses a report path that already exists; it never overwrites a file:
 
 ```json
 {

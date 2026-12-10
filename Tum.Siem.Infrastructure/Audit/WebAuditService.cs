@@ -181,7 +181,10 @@ public sealed class WebAuditService : IWebAuditService
                         $"auditHash={chained.IntegrityHashSha256[..16]}"
                 };
 
-                await _wormStorage.AppendEntryAsync(wormEntry, cancellationToken).ConfigureAwait(false);
+                // Its own deadline, started only now: the caller's may have run out while the JSONL write was syncing,
+                // and the record already says it is mirrored.
+                using var mirrorDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await _wormStorage.AppendEntryAsync(wormEntry, mirrorDeadline.Token).ConfigureAwait(false);
             }
             catch (Exception ex)
             {

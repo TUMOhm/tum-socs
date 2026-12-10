@@ -509,6 +509,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken,
             Action? underLock = null)
         {
+            // A retention purge must not remove files under the scan cursor and look like tampering.
+            using var shared = await LedgerPurgeGate.For(_options.StorageDirectory).EnterVerifyAsync(cancellationToken).ConfigureAwait(false);
             var cursor = new LedgerScanCursor(!_startupCorruptionDetected);
             long lastPassBytes = long.MaxValue;
             for (int pass = 0;
@@ -846,6 +848,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return;
             }
 
+            // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
+            bool sealable = !_startupCorruptionDetected;
+            bool sealKeyedSeen = false;
             int startIndex = 0;
             for (int i = files.Count - 1; i >= 0; i--)
             {
@@ -887,6 +892,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         var entry = TryParse(line);
                         if (entry != null)
                         {
+                            sealable = sealable && ContinuesSealableChain(entry, _lastBlockHash, _currentMerkleRoot, ref sealKeyedSeen);
                             _lastBlockHash = entry.TamperProofHash;
                             _currentMerkleRoot = entry.MerkleRoot;
                             _totalEntryCount++;
@@ -901,7 +907,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 // Seal completed prior-day files so future restarts fast-seek past them in O(1).
-                if (!fileCorrupted && i < files.Count - 1)
+                sealable &= !fileCorrupted;
+                if (sealable && i < files.Count - 1)
                 {
                     TryWriteCheckpoint(file, fileLength, _lastBlockHash, _currentMerkleRoot, _totalEntryCount);
                 }
@@ -1002,6 +1009,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             int written = 0;
+            bool sealable = true;
+            bool sealKeyedSeen = false;
             for (int i = startIndex; i <= lastCompletedIndex; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1030,6 +1039,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         var entry = TryParse(line);
                         if (entry != null)
                         {
+                            sealable = sealable && ContinuesSealableChain(entry, prevHash, merkleRoot, ref sealKeyedSeen);
                             prevHash = entry.TamperProofHash;
                             merkleRoot = entry.MerkleRoot;
                             totalCount++;
@@ -1042,7 +1052,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
+                sealable &= !fileCorrupted;
+                if (sealable && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
                 {
                     written++;
                 }
@@ -1054,6 +1065,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <summary>Returns true if <paramref name="ledgerFilePath"/> has a valid matching sealed <c>.checkpoint.json</c> sidecar.</summary>
         public static bool HasValidSealedCheckpoint(string ledgerFilePath)
             => TryLoadValidCheckpoint(ledgerFilePath, out _);
+
+        /// <summary>True when the file has no checkpoint sidecar, or a valid one that records this head and entry count.</summary>
+        internal static bool CheckpointAgreesWith(string ledgerFilePath, string lastHash, long entryCount)
+            => !File.Exists(GetCheckpointPath(ledgerFilePath))
+               || (TryLoadValidCheckpoint(ledgerFilePath, out var checkpoint)
+                   && string.Equals(checkpoint.LastBlockHash, lastHash, StringComparison.Ordinal)
+                   && checkpoint.TotalEntryCount == entryCount);
 
         private readonly record struct LedgerCheckpointData(
             string LedgerFileName,
@@ -1288,6 +1306,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     yield return entry;
                 }
             }
+        }
+
+        /// <summary>The check an entry must pass before a checkpoint may be built on it.</summary>
+        private bool ContinuesSealableChain(TumLogEntry entry, string previousHash, string rollingMerkle, ref bool keyedSeen)
+        {
+            if (keyedSeen && entry.HashVersion != KeyedHashVersion)
+            {
+                return false;
+            }
+
+            keyedSeen |= entry.HashVersion == KeyedHashVersion;
+            return IsLinkedEntry(entry, previousHash, ComputeMerkleNode(rollingMerkle, entry.TamperProofHash));
         }
 
         /// <summary>The entry's own hash re-derives, it links to the previous one, and its Merkle root is the rolling one.</summary>

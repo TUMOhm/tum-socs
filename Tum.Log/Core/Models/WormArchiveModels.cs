@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Tum.Trust.Security.Infrastructure.Logging;
 
 namespace Tum.Trust.Security.Core.Models.Logging
 {
@@ -136,6 +137,53 @@ namespace Tum.Trust.Security.Core.Models.Logging
         /// <summary>Returns true when <see cref="Segments"/> is non-null and contains no null entries.</summary>
         public bool HasNonNullSegments()
             => Segments != null && Segments.TrueForAll(static s => s != null);
+
+        /// <summary>
+        /// Structural checks the archive inventory (which can authorize purge) applies, matching what the DR drill
+        /// rejects: safe, unique, chain-ordered segment names, non-negative sizes, and record counts that agree with
+        /// their sequence bounds.
+        /// </summary>
+        public bool HasValidStructure()
+        {
+            if (!HasNonNullSegments() || Segments.Count == 0 ||
+                !AreSequenceBoundsValid(TotalRecordCount, FirstRecordSeq, LastRecordSeq))
+            {
+                return false;
+            }
+
+            long records = 0;
+            for (int i = 0; i < Segments.Count; i++)
+            {
+                var seg = Segments[i];
+                if (!LedgerFileOrder.IsSafeSegmentFileName(seg.FileName) ||
+                    seg.SizeBytes < 0 ||
+                    !AreSequenceBoundsValid(seg.RecordCount, seg.FirstRecordSeq, seg.LastRecordSeq) ||
+                    seg.RecordCount > TotalRecordCount - records ||
+                    (i > 0 && LedgerFileOrder.Comparer.Compare(Segments[i - 1].FileName, seg.FileName) >= 0))
+                {
+                    return false;
+                }
+
+                records += seg.RecordCount;
+            }
+
+            return records == TotalRecordCount;
+        }
+
+        internal static bool AreSequenceBoundsValid(long count, long firstSeq, long lastSeq)
+        {
+            if (count < 0)
+            {
+                return false;
+            }
+
+            if (count == 0)
+            {
+                return firstSeq == 0 && lastSeq == 0;
+            }
+
+            return firstSeq >= 1 && lastSeq >= firstSeq && (ulong)(lastSeq - firstSeq) + 1UL == (ulong)count;
+        }
 
         /// <summary>Computes the canonical SHA-256 digest of this manifest.</summary>
         public string ComputeManifestSha256()
@@ -356,7 +404,9 @@ namespace Tum.Trust.Security.Core.Models.Logging
         }
 
         public bool VerifyReportSha256()
-            => !string.IsNullOrWhiteSpace(ReportSha256)
+            => SegmentResults != null && SegmentResults.TrueForAll(static s => s != null)
+               && Findings != null && Findings.TrueForAll(static f => f != null)
+               && !string.IsNullOrWhiteSpace(ReportSha256)
                && string.Equals(ReportSha256, ComputeReportSha256(), StringComparison.OrdinalIgnoreCase);
     }
 

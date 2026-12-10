@@ -180,6 +180,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return result;
             }
 
+            // One purge per ledger directory at a time, and none while that ledger is being verified.
+            using var exclusive = await LedgerPurgeGate.For(fullDir).EnterPurgeAsync(cancellationToken).ConfigureAwait(false);
+
             DateOnly today = utcToday ?? DateOnly.FromDateTime(DateTime.UtcNow);
             var files = LedgerFileOrder.Sort(Directory.GetFiles(fullDir, LedgerFileReader.FilePattern));
 
@@ -208,8 +211,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
             bool canDeleteContiguousPrefix = true;
 
-            foreach (string filePath in files)
+            for (int index = 0; index < files.Count; index++)
             {
+                string filePath = files[index];
                 cancellationToken.ThrowIfCancellationRequested();
                 string fileName = Path.GetFileName(filePath);
                 if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
@@ -292,6 +296,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     if (!segOk)
                     {
                         result.Errors.Add(scanError ?? $"Failed to verify segment '{fileName}' before purge.");
+                        break;
+                    }
+
+                    // The chain inside the segment can verify after whole trailing lines are lost: its end must also
+                    // match what the next segment and its sealed checkpoint recorded.
+                    string? endError = await CheckSegmentEndAsync(files, index, nextPrev, nextSeq, cancellationToken).ConfigureAwait(false);
+                    if (endError != null)
+                    {
+                        result.Errors.Add(endError);
                         break;
                     }
 
@@ -380,6 +393,53 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             return result;
+        }
+
+        private static async Task<string?> CheckSegmentEndAsync(
+            IReadOnlyList<string> files,
+            int index,
+            string lastHash,
+            long entryCount,
+            CancellationToken cancellationToken)
+        {
+            string fileName = Path.GetFileName(files[index]);
+            if (!TamperProofLogChain.CheckpointAgreesWith(files[index], lastHash, entryCount))
+            {
+                return $"Refusing to purge '{fileName}': it does not match its sealed checkpoint.";
+            }
+
+            for (int next = index + 1; next < files.Count; next++)
+            {
+                await using var fs = new FileStream(files[next], FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+                string? line;
+                do
+                {
+                    line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false);
+                }
+                while (line != null && string.IsNullOrWhiteSpace(line));
+
+                if (line == null)
+                {
+                    continue;
+                }
+
+                TumLogEntry? first = null;
+                try
+                {
+                    first = JsonSerializer.Deserialize(line, TumLogJsonSerializerContext.Default.TumLogEntry);
+                }
+                catch (JsonException)
+                {
+                    // Treated as a mismatch below.
+                }
+
+                return string.Equals(first?.PreviousEntryHash, lastHash, StringComparison.Ordinal)
+                    ? null
+                    : $"Refusing to purge '{fileName}': the next segment '{Path.GetFileName(files[next])}' does not continue from its last entry.";
+            }
+
+            return null;
         }
 
         private static async Task<(bool Ok, string LastHash, string RollingMerkle, long EntryCount, bool KeyedSeen, string? Error)> ScanSegmentForAnchorAsync(

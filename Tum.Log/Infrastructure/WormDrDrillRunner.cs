@@ -126,6 +126,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
             }
 
+            if (!DirectoryWormArchiveTarget.IsResolvedInside(manifestPath, fullArchiveDir))
+            {
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_PATH_INVALID",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = "Archive manifest is a filesystem link that leaves the archive bundle directory."
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
             WormArchiveManifest? manifest;
             try
             {
@@ -374,6 +386,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
+                if (!DirectoryWormArchiveTarget.IsResolvedInside(sourceSegPath, fullArchiveDir))
+                {
+                    allFileHashesValid = false;
+                    merkleChainValid = false;
+                    sequenceContinuous = false;
+                    segResult.ChainValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_PATH_INVALID",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        Message = $"Archived segment '{seg.FileName}' is a filesystem link that leaves the archive bundle directory."
+                    });
+                    continue;
+                }
+
                 string restoredPath = DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, seg.FileName);
                 string restoredSha256;
                 long restoredSize;
@@ -523,6 +552,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     if (!string.Equals(scan.LastHash, seg.LastEntryHash, StringComparison.Ordinal))
                     {
                         merkleChainValid = false;
+                        segResult.ChainValid = false;
                         report.Findings.Add(new WormDrDrillFinding
                         {
                             Code = "SEGMENT_HEAD_MISMATCH",
@@ -536,6 +566,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     if (!string.Equals(scan.RollingMerkle, seg.MerkleRoot, StringComparison.Ordinal))
                     {
                         merkleChainValid = false;
+                        segResult.ChainValid = false;
                         report.Findings.Add(new WormDrDrillFinding
                         {
                             Code = "SEGMENT_MERKLE_MISMATCH",
@@ -647,6 +678,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (Directory.Exists(resolvedReportPath))
             {
                 throw new ArgumentException($"DR drill report path '{resolvedReportPath}' refers to an existing directory.");
+            }
+
+            if (File.Exists(resolvedReportPath))
+            {
+                throw new ArgumentException($"DR drill report path '{resolvedReportPath}' already exists; reports never overwrite a file.");
             }
 
             if (DirectoryWormArchiveTarget.IsSameOrInside(resolvedReportPath, fullRestoreDir) &&
@@ -817,7 +853,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             bool valid = true;
 
-            if (!AreSequenceBoundsValid(manifest.TotalRecordCount, manifest.FirstRecordSeq, manifest.LastRecordSeq))
+            if (!WormArchiveManifest.AreSequenceBoundsValid(manifest.TotalRecordCount, manifest.FirstRecordSeq, manifest.LastRecordSeq))
             {
                 valid = false;
                 report.Findings.Add(new WormDrDrillFinding
@@ -831,7 +867,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             foreach (var seg in manifest.Segments)
             {
-                if (seg.SizeBytes < 0 || !AreSequenceBoundsValid(seg.RecordCount, seg.FirstRecordSeq, seg.LastRecordSeq))
+                if (seg.SizeBytes < 0 || !WormArchiveManifest.AreSequenceBoundsValid(seg.RecordCount, seg.FirstRecordSeq, seg.LastRecordSeq))
                 {
                     valid = false;
                     report.Findings.Add(new WormDrDrillFinding
@@ -845,27 +881,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             return valid;
-        }
-
-        private static bool AreSequenceBoundsValid(long count, long firstSeq, long lastSeq)
-        {
-            if (count < 0)
-            {
-                return false;
-            }
-
-            if (count == 0)
-            {
-                return firstSeq == 0 && lastSeq == 0;
-            }
-
-            if (firstSeq < 1 || lastSeq < firstSeq)
-            {
-                return false;
-            }
-
-            ulong span = (ulong)(lastSeq - firstSeq) + 1UL;
-            return span == (ulong)count;
         }
 
         private static long SafeAbsDiff(long a, long b)
@@ -904,6 +919,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public long? LastRecordByteOffset { get; set; }
             public int TamperedRecords { get; set; }
             public bool ChainValid { get; set; } = true;
+            public bool SequenceExhausted { get; set; }
             public List<WormDrDrillFinding> Findings { get; } = new();
         }
 
@@ -978,6 +994,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string fileName,
             SegmentScanOutcome outcome)
         {
+            if (outcome.SequenceExhausted)
+            {
+                return;
+            }
+
             ReadOnlySpan<byte> span = buffer.AsSpan(0, length);
             long bomAdjustment = 0;
             if (lineStartOffset == 0 && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
@@ -1028,6 +1049,24 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     ByteOffset = lineStartOffset,
                     LineNumber = lineNumber,
                     Message = $"Null JSON record in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber})."
+                });
+                return;
+            }
+
+            if (outcome.CurrentSeq == long.MaxValue)
+            {
+                outcome.SequenceExhausted = true;
+                outcome.ChainValid = false;
+                outcome.TamperedRecords++;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "SEQUENCE_OVERFLOW",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    Message = $"Record in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber}) is past the largest representable sequence number."
                 });
                 return;
             }
@@ -1155,7 +1194,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(report, TumLogIndentedJsonSerializerContext.Default.WormDrDrillReport);
-            await DirectoryWormArchiveTarget.WriteJsonAtomicallyAsync(reportOutputPath, reportBytes, overwrite: true, cancellationToken).ConfigureAwait(false);
+            await DirectoryWormArchiveTarget.WriteJsonAtomicallyAsync(reportOutputPath, reportBytes, overwrite: false, cancellationToken).ConfigureAwait(false);
             return report;
         }
 

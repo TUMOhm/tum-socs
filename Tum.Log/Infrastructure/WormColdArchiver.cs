@@ -32,8 +32,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private static partial Regex ArchiveIdPattern();
 
         private readonly string _rootDirectory;
+        private readonly Action<string> _flushDirectory;
 
-        public DirectoryWormArchiveTarget(string rootDirectory)
+        /// <param name="rootDirectory">Archive root.</param>
+        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush"/>.</param>
+        public DirectoryWormArchiveTarget(string rootDirectory, Action<string>? flushDirectory = null)
         {
             if (string.IsNullOrWhiteSpace(rootDirectory))
             {
@@ -41,6 +44,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             _rootDirectory = Path.GetFullPath(rootDirectory);
+            _flushDirectory = flushDirectory ?? DirectoryDurability.Flush;
         }
 
         public string TargetKind => "directory";
@@ -79,6 +83,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string resolvedDirectory = ResolveFilesystemPath(directory);
             return IsLexicallySameOrInside(resolvedCandidate, resolvedDirectory);
         }
+
+        /// <summary>True only when <paramref name="candidate"/> still lies inside <paramref name="directory"/> after links are resolved.</summary>
+        public static bool IsResolvedInside(string candidate, string directory)
+            => IsLexicallySameOrInside(ResolveFilesystemPath(candidate), ResolveFilesystemPath(directory));
 
         /// <summary>
         /// Resolves filesystem symlinks/junctions along all existing path components, preserving any
@@ -233,7 +241,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     overwrite: false,
                     cancellationToken).ConfigureAwait(false);
 
+                // Publication is reported only once the bundle's directory entries are on disk too.
+                _flushDirectory(stagingDir);
                 Directory.Move(stagingDir, bundleDir);
+                try
+                {
+                    _flushDirectory(_rootDirectory);
+                }
+                catch
+                {
+                    Directory.Move(bundleDir, stagingDir); // unconfirmed: withdraw it so it cannot authorize a purge
+                    throw;
+                }
+
                 return ResolveContainedPath(bundleDir, WormArchiveManifest.ManifestFileName);
             }
             catch
@@ -274,7 +294,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 string manifestPath = Path.Combine(subDir, WormArchiveManifest.ManifestFileName);
-                if (!File.Exists(manifestPath))
+                if (!File.Exists(manifestPath) || !IsResolvedInside(manifestPath, _rootDirectory))
                 {
                     continue;
                 }
@@ -312,10 +332,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             private readonly string _rootDirectory;
             private readonly Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>> _index;
 
+            private readonly Action<string> _flushDirectory;
+
             public DirectoryArchiveInventory(
                 string rootDirectory,
-                Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>> index)
+                Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>> index,
+                Action<string> flushDirectory)
             {
+                _flushDirectory = flushDirectory;
                 _rootDirectory = rootDirectory;
                 _index = index;
             }
@@ -343,7 +367,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     string bundleDir = ResolveContainedPath(_rootDirectory, archiveId);
                     string archivedFile = ResolveContainedPath(bundleDir, fileName);
-                    if (!File.Exists(archivedFile))
+                    if (!File.Exists(archivedFile) || !IsResolvedInside(archivedFile, _rootDirectory))
                     {
                         continue;
                     }
@@ -357,7 +381,17 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     string archivedSha = await ComputeFileSha256Async(archivedFile, cancellationToken).ConfigureAwait(false);
                     if (string.Equals(archivedSha, sha256, StringComparison.OrdinalIgnoreCase))
                     {
-                        return true;
+                        try
+                        {
+                            // Readable now is not enough to delete the live copy: the entries must survive a crash.
+                            _flushDirectory(bundleDir);
+                            _flushDirectory(_rootDirectory);
+                            return true;
+                        }
+                        catch (IOException)
+                        {
+                            // Fail closed: try another candidate, else report not archived.
+                        }
                     }
                 }
 
@@ -372,16 +406,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             foreach (var manifest in manifests)
             {
-                if (!manifest.HasNonNullSegments())
+                if (!manifest.HasValidStructure())
                 {
                     continue;
                 }
 
                 foreach (var seg in manifest.Segments)
                 {
-                    if (!LedgerFileOrder.IsSafeSegmentFileName(seg.FileName) ||
-                        seg.SizeBytes < 0 ||
-                        string.IsNullOrWhiteSpace(seg.Sha256))
+                    if (string.IsNullOrWhiteSpace(seg.Sha256))
                     {
                         continue;
                     }
@@ -397,7 +429,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
 
-            return new DirectoryArchiveInventory(_rootDirectory, index);
+            return new DirectoryArchiveInventory(_rootDirectory, index, _flushDirectory);
         }
 
         public async Task<bool> IsSegmentArchivedAsync(
@@ -418,7 +450,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             string bundleDir = ResolveContainedPath(_rootDirectory, archiveId);
-            if (!Directory.Exists(bundleDir))
+            if (!Directory.Exists(bundleDir) || !IsResolvedInside(bundleDir, _rootDirectory))
             {
                 throw new DirectoryNotFoundException($"Archive bundle '{archiveId}' was not found.");
             }
@@ -872,7 +904,29 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     .Select(e => (e.SourcePath, e.Meta.FileName, e.Meta.Sha256))
                     .ToList();
 
-                lastManifestPath = await _target.WriteArchiveBundleAsync(archiveId, copyPlan, manifest, cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    lastManifestPath = await _target.WriteArchiveBundleAsync(archiveId, copyPlan, manifest, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException && publishedIds.Count > 0)
+                {
+                    return new WormArchiveRunResult
+                    {
+                        Succeeded = false,
+                        ArchiveId = publishedIds[^1],
+                        ManifestPath = lastManifestPath,
+                        Manifest = lastManifest,
+                        PublishedArchiveIds = publishedIds,
+                        ArchivedSegmentCount = grandTotalSegments,
+                        SkippedAlreadyArchivedCount = skippedAlreadyArchived,
+                        SkippedActiveOrNotAgedCount = skippedActiveOrNotAged,
+                        TotalRecordCount = grandTotalRecords,
+                        TotalBytesCopied = grandTotalBytes,
+                        UnsealedEligibleSegments = unsealedEligible,
+                        Message = $"Archive run failed after publishing {publishedIds.Count} bundle(s) ({string.Join(", ", publishedIds)}; {grandTotalSegments} segment(s), {grandTotalRecords} record(s), {grandTotalBytes} bytes): {ex.Message}"
+                    };
+                }
+
                 lastManifest = manifest;
                 publishedIds.Add(archiveId);
                 grandTotalSegments += range.Count;

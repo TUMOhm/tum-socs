@@ -122,6 +122,11 @@ public static class LedgerCommand
         bool includeArchived = false;
         string? keyPath = null;
 
+        if (FindOptionWithoutValue(args, "--storage", "--archive", "--after-days", "--tenant", "--key-path") is { } bare)
+        {
+            return await UsageErrorAsync($"{bare} requires a value.", stderr);
+        }
+
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -211,6 +216,11 @@ public static class LedgerCommand
         string? keyPath = null;
         bool requireSignature = false;
 
+        if (FindOptionWithoutValue(args, "--archive", "--restore", "--report", "--key-path") is { } bare)
+        {
+            return await UsageErrorAsync($"{bare} requires a value.", stderr);
+        }
+
         for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
@@ -295,6 +305,27 @@ public static class LedgerCommand
         {
             signingKey?.Dispose();
         }
+    }
+
+    /// <summary>The first value-taking option followed by nothing, a blank, or another option.</summary>
+    private static string? FindOptionWithoutValue(string[] args, params string[] valueOptions)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (!valueOptions.Contains(args[i], StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+            {
+                return args[i];
+            }
+
+            i++;
+        }
+
+        return null;
     }
 
     private static bool TryReadHmacKey(TextWriter stderr, out byte[]? hmacKey)

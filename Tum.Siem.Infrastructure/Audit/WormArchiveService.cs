@@ -63,11 +63,13 @@ public sealed class WormArchiveService : IWormArchiveService
     {
         string tenantId = ResolveCurrentTenantId();
         var recent = new List<WormArchiveSummaryDto>();
+        int archiveCount = 0;
 
         if (_archiveOptions.IsConfigured)
         {
             var target = CreateTargetForTenant(tenantId);
             var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
+            archiveCount = manifests.Count;
             recent.AddRange(manifests.Take(20).Select(ToSummary));
         }
 
@@ -81,7 +83,7 @@ public sealed class WormArchiveService : IWormArchiveService
             WormRetentionDays = _logOptions.WormRetentionDays,
             RequireArchiveBeforePurge = _archiveOptions.RequireArchiveBeforePurge,
             TenantId = tenantId,
-            ArchiveCount = recent.Count,
+            ArchiveCount = archiveCount,
             LatestArchiveId = latest?.ArchiveId,
             LatestArchiveCreatedAtUtc = latest?.CreatedAtUtc,
             RecentArchives = recent
@@ -398,6 +400,11 @@ public sealed class WormArchiveService : IWormArchiveService
         string tenantRoot = tenantId == TenantIds.Default
             ? configuredRoot
             : DirectoryWormArchiveTarget.ResolveContainedPath(Path.Combine(configuredRoot, "tenants"), tenantId);
+        if (!DirectoryWormArchiveTarget.IsResolvedInside(tenantRoot, configuredRoot))
+        {
+            throw new InvalidOperationException($"Archive directory for tenant '{tenantId}' is a link that leaves the configured archive root.");
+        }
+
         return new DirectoryWormArchiveTarget(tenantRoot);
     }
 
