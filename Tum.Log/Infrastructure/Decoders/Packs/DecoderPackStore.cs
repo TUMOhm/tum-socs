@@ -150,7 +150,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    errors.Add(new DecoderPackValidationError("<directory>", null, "DIRECTORY_ACCESS_ERROR", ex.Message));
+                    errors.Add(new DecoderPackValidationError("<directory>", null, "DIRECTORY_ACCESS_ERROR", AccessErrorMessage("Unable to access the configured decoder packs directory", ex)));
                     var inaccessible = new DecoderPackSnapshot(nextGen, now, "error", Array.Empty<CompiledDecoderPack>(), errors, AhoCorasickRouter.Empty);
                     Interlocked.Exchange(ref _current, inaccessible);
                     return inaccessible;
@@ -318,7 +318,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     string relDir = Path.GetRelativePath(resolvedRoot, dir).Replace('\\', '/');
-                    errors.Add(new DecoderPackValidationError(relDir, null, "DIRECTORY_ACCESS_ERROR", ex.Message));
+                    errors.Add(new DecoderPackValidationError(relDir, null, "DIRECTORY_ACCESS_ERROR", AccessErrorMessage("Unable to list pack directory", ex)));
                     continue;
                 }
 
@@ -343,7 +343,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        errors.Add(new DecoderPackValidationError(relSub, null, "DIRECTORY_ACCESS_ERROR", ex.Message));
+                        errors.Add(new DecoderPackValidationError(relSub, null, "DIRECTORY_ACCESS_ERROR", AccessErrorMessage("Unable to access pack subdirectory", ex)));
                         continue;
                     }
 
@@ -359,7 +359,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     string relDir = Path.GetRelativePath(resolvedRoot, dir).Replace('\\', '/');
-                    errors.Add(new DecoderPackValidationError(relDir, null, "DIRECTORY_ACCESS_ERROR", ex.Message));
+                    errors.Add(new DecoderPackValidationError(relDir, null, "DIRECTORY_ACCESS_ERROR", AccessErrorMessage("Unable to list pack directory", ex)));
                     continue;
                 }
 
@@ -392,7 +392,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        errors.Add(new DecoderPackValidationError(relFile, null, "FILE_READ_ERROR", ex.Message));
+                        errors.Add(new DecoderPackValidationError(relFile, null, "FILE_READ_ERROR", AccessErrorMessage("Unable to inspect pack file", ex)));
                         continue;
                     }
 
@@ -403,6 +403,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             results.Sort(StringComparer.OrdinalIgnoreCase);
             return results;
         }
+
+        // Exception messages embed absolute host paths, which the inventory API must never expose;
+        // the entry's relative source already names the file.
+        private static string AccessErrorMessage(string action, Exception ex) =>
+            ex is UnauthorizedAccessException ? $"{action}: access denied." : $"{action}: I/O error.";
 
         private static bool TryReadPackFileBounded(
             string fullPath,
@@ -461,7 +466,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                error = new DecoderPackValidationError(relativeName, null, "FILE_READ_ERROR", $"Unable to read pack file: {ex.Message}");
+                error = new DecoderPackValidationError(relativeName, null, "FILE_READ_ERROR", AccessErrorMessage("Unable to read pack file", ex));
                 return false;
             }
         }

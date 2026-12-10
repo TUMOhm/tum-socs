@@ -1371,6 +1371,13 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                     if (token.Length > 0)
                     {
+                        // Flow indicators cannot appear in a plain item; a nested collection must not be split into scalars.
+                        if (token[0] is not ('\'' or '"') && token.AsSpan().IndexOfAny("[]{}") >= 0)
+                        {
+                            errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "INVALID_YAML", $"Line {lineNo}: nested collections are not supported inside a flow list; quote the item."));
+                            return false;
+                        }
+
                         if (!TryParseYamlScalar(token, lineNo, source, packId, errors, out string item))
                         {
                             return false;

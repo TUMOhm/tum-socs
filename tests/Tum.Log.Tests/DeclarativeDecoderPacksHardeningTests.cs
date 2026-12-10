@@ -4,10 +4,19 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Tum.Log.Core.Models.Decoders;
+using Tum.Log.Infrastructure.Decoders;
 using Tum.Log.Infrastructure.Decoders.Packs;
+using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Ingestion;
+using Tum.Trust.Security.Core.Interfaces.Logging;
+using Tum.Trust.Security.Core.Models.Logging;
 using Xunit;
 
 namespace Tum.Log.Tests;
@@ -327,5 +336,188 @@ public sealed class DeclarativeDecoderPacksHardeningTests
         Assert.Equal("billing", plain.ApplicationName);
         Assert.Equal("login", plain.Action);
         Assert.Equal(0, plain.PiiRedactedCount);
+    }
+
+    [Fact]
+    public void Preview_PassesEveryCopiedIdentifierThroughTheSanitizer()
+    {
+        string yaml = Yaml("  primitive: kv", "  application_name: app\n  action: act\n  event_name: ev\n  protocol: pr\n  http_method: m");
+        var service = new DecoderPackService(new DecoderPackStore(), new MarkingSanitizer());
+
+        var result = service.ValidateAndTest(yaml, "TAG app=billing act=login ev=login pr=tcp m=GET");
+
+        Assert.True(result.SampleDecoded);
+        foreach (string? copy in new[] { result.ApplicationName, result.Action, result.EventName, result.StandardAction, result.Protocol, result.HttpMethod })
+        {
+            Assert.NotNull(copy);
+            Assert.StartsWith(MarkingSanitizer.Marker, copy, StringComparison.Ordinal);
+        }
+    }
+
+    private sealed class MarkingSanitizer : ITumPiiSanitizer
+    {
+        public const string Marker = "[sanitized]";
+
+        public (string SanitizedText, List<PiiDetectionResult> Detections) SanitizeText(string input) => (Marker + input, new List<PiiDetectionResult>());
+
+        public List<PiiDetectionResult> DetectPii(string input) => new();
+
+        public bool IsValidThaiNationalId(string nationalId) => false;
+
+        public bool IsValidCreditCard(string cardNumber) => false;
+    }
+
+    // ---- Review round 6 ----
+
+    [Fact]
+    public void Json_ASecondSourceWhoseKeyMatchesAnEarlierResolvedKey_IsStillResolvedOnItsOwn()
+    {
+        const string line = """{"tag":"TAG","A.x":"flat","a.X":{},"A":{"x":"nested"}}""";
+
+        var forward = Compile(Yaml("  primitive: json", "  message: a.x\n  user_id: A.x"));
+        Assert.True(forward.TryDecode(line, out var f));
+        Assert.Equal("nested", f!.Message);
+        Assert.Equal("flat", f.UserId);
+
+        var reverse = Compile(Yaml("  primitive: json", "  user_id: A.x\n  message: a.x"));
+        Assert.True(reverse.TryDecode(line, out var r));
+        Assert.Equal("nested", r!.Message);
+        Assert.Equal("flat", r.UserId);
+    }
+
+    [Fact]
+    public void Router_RejectsDistinctPacksSharingAnId_SoSyslogCandidatesCannotBeConflated()
+    {
+        string Pack(string literal, string id = "same") =>
+            Yaml("  primitive: kv", literals: $"[\"{literal}\"]").Replace("id: hard", $"id: {id}", StringComparison.Ordinal);
+
+        var direct = Compile(Pack("INNER"));
+        var tagged = Compile(Pack("svc: INNER").Replace("id: same", "id: SAME", StringComparison.Ordinal));
+        var store = new DecoderPackStore();
+        long generation = store.CurrentSnapshot.Generation;
+
+        Assert.Throws<ArgumentException>(() => new AhoCorasickRouter([direct, Compile(Pack("svc: INNER"))]));
+        Assert.Throws<ArgumentException>(() => store.SwapPacks([direct, tagged]));
+        Assert.Equal(generation, store.CurrentSnapshot.Generation);
+
+        Assert.Equal(2, new AhoCorasickRouter([direct, Compile(Pack("svc: INNER", "other"))]).OrderedPacks.Count);
+    }
+
+    [Theory]
+    [InlineData("  delimiter: '\"'", false)]
+    [InlineData("  delimiter: \"'\"", false)]
+    [InlineData("  delimiter: \"|\"\n  quote: \"|\"", false)]
+    [InlineData("  delimiter: '\"'\n  quote: \"'\"", true)]
+    [InlineData("  delimiter: \"'\"\n  quote: \"|\"", true)]
+    [InlineData("  delimiter: \";\"", true)]
+    public void Kv_PairDelimiterMustDifferFromEveryActiveQuote(string options, bool valid)
+    {
+        string yaml = Yaml("  primitive: kv\n" + options);
+
+        if (valid)
+        {
+            Compile(yaml);
+        }
+        else
+        {
+            Assert.Contains(Reject(yaml), e => e.Code == "INVALID_PRIMITIVE_OPTION");
+        }
+    }
+
+    [Theory]
+    [InlineData("[don't, TAG] # note", "don't")]
+    [InlineData("[it's, TAG]   # it's a note", "it's")]
+    [InlineData("[\"a # b\", TAG] # note", "a # b")]
+    [InlineData("['x # y', TAG] # note", "x # y")]
+    public void Yaml_InlineCommentAfterFlowList_ApostropheInPlainItemDoesNotOpenAQuote(string literals, string expectedFirst)
+    {
+        var pack = Compile(Yaml("  primitive: kv", literals: literals));
+
+        Assert.Equal(new[] { expectedFirst, "TAG" }, pack.Literals);
+    }
+
+    [Theory]
+    [InlineData("[TAG, [ONE, TWO]]")]
+    [InlineData("[TAG, {a: b}]")]
+    [InlineData("[TAG, ONE]TWO]")]
+    public void Yaml_FlowList_RejectsUnquotedNestedCollections(string literals)
+    {
+        Assert.Contains(Reject(Yaml("  primitive: kv", literals: literals)), e => e.Code == "INVALID_YAML");
+    }
+
+    [Fact]
+    public void Yaml_FlowList_QuotedItemsMayContainBracketsAndCommas()
+    {
+        var pack = Compile(Yaml("  primitive: kv", literals: "[\"[ONE, TWO]\", '{a}', TAG]"));
+
+        Assert.Equal(new[] { "[ONE, TWO]", "{a}", "TAG" }, pack.Literals);
+    }
+
+    [Fact]
+    public async Task Watcher_ReconcilesPackChangesMadeBeforeEventsWereEnabled()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tum-pack-watch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Combine(dir, "p.yml");
+            File.WriteAllText(file, Yaml("  primitive: kv").Replace("id: hard", "id: before", StringComparison.Ordinal));
+            var store = new DecoderPackStore(dir, dir);
+            store.Reload();
+            Assert.Equal("before", Assert.Single(store.CurrentSnapshot.Packs).Id);
+
+            File.WriteAllText(file, Yaml("  primitive: kv").Replace("id: hard", "id: after", StringComparison.Ordinal));
+            using var watcher = new DecoderPackWatcherHostedService(
+                store,
+                Options.Create(new DecoderPacksOptions { Directory = dir, EnableHotReload = true }),
+                NullLogger<DecoderPackWatcherHostedService>.Instance);
+            await watcher.StartAsync(CancellationToken.None);
+            try
+            {
+                Assert.Equal("after", Assert.Single(store.CurrentSnapshot.Packs).Id);
+            }
+            finally
+            {
+                await watcher.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    [Fact]
+    public void Inventory_UnreadablePackError_DoesNotExposeTheHostDirectory()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "tum-pack-read-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string file = Path.Combine(dir, "locked.yml");
+            File.WriteAllText(file, Yaml("  primitive: kv"));
+            var store = new DecoderPackStore(dir, dir);
+            var service = new DecoderPackService(store);
+
+            Tum.Siem.Application.Contracts.Ingestion.DecoderPackInventoryResult inventory;
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                inventory = service.Reload();
+            }
+
+            var error = Assert.Single(inventory.Errors);
+            Assert.Equal("FILE_READ_ERROR", error.Code);
+            Assert.Equal("locked.yml", error.Source);
+            Assert.DoesNotContain(dir, error.Message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(Path.GetTempPath().TrimEnd(Path.DirectorySeparatorChar), error.Message, StringComparison.OrdinalIgnoreCase);
+
+            var readable = service.Reload();
+            Assert.Empty(readable.Errors);
+            Assert.Single(readable.Packs);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
     }
 }

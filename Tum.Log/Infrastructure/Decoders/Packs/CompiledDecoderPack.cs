@@ -801,6 +801,13 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         quoteChar = parse.Quote[0];
                     }
 
+                    // The scanner also accepts single-quoted values when the quote is the default double quote.
+                    if (pairDelim is char d && (d == quoteChar || (quoteChar == '"' && d == '\'')))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.delimiter' for 'kv' must differ from every value quote character."));
+                        return null;
+                    }
+
                     return new KvPackPrimitive(pairDelim, kvSep, quoteChar, parse.Prefix);
                 }
 
