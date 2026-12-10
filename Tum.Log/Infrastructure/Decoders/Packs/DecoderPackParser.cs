@@ -75,11 +75,27 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
+            if (HasInvalidUtf16Surrogate(content.AsSpan()))
+            {
+                errors.Add(new DecoderPackValidationError(source, null, "INVALID_ENCODING", "Decoder pack content contains unpaired UTF-16 surrogate code units."));
+                return false;
+            }
+
             string normalized = content.TrimStart('\uFEFF');
             ReadOnlySpan<char> trimmedStart = normalized.AsSpan().TrimStart();
             if (trimmedStart.IsEmpty)
             {
                 errors.Add(new DecoderPackValidationError(source, null, "EMPTY_PACK", "Decoder pack content cannot be empty."));
+                return false;
+            }
+
+            if (ExceedsMaxLines(normalized.AsSpan(), DecoderPackLimits.MaxPackLines))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    null,
+                    "FILE_TOO_LARGE",
+                    $"Decoder pack exceeds maximum allowed {DecoderPackLimits.MaxPackLines} lines."));
                 return false;
             }
 
@@ -89,6 +105,61 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             return TryParseYaml(normalized, source, out definition, errors);
+        }
+
+        private static bool HasInvalidUtf16Surrogate(ReadOnlySpan<char> text)
+        {
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= text.Length || !char.IsLowSurrogate(text[i + 1]))
+                    {
+                        return true;
+                    }
+                    i++;
+                }
+                else if (char.IsLowSurrogate(c))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ExceedsMaxLines(ReadOnlySpan<char> text, int maxLines)
+        {
+            int lines = 0;
+            int i = 0;
+            while (i < text.Length)
+            {
+                lines++;
+                if (lines > maxLines)
+                {
+                    return true;
+                }
+
+                while (i < text.Length && text[i] != '\n' && text[i] != '\r')
+                {
+                    i++;
+                }
+
+                if (i < text.Length)
+                {
+                    if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                    {
+                        i += 2;
+                    }
+                    else
+                    {
+                        i++;
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static bool TryParseJson(
@@ -341,6 +412,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenNormalized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (JsonProperty prop in element.EnumerateObject())
             {
                 if (!seen.Add(prop.Name))
@@ -360,10 +432,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 }
                 else if (key == "normalized")
                 {
-                    ParseJsonNormalizedTable(prop.Value, def.Mappings.Normalized, source, def.Id, errors);
+                    ParseJsonNormalizedTable(prop.Value, def.Mappings.Normalized, seenNormalized, source, def.Id, errors);
                 }
                 else if (KnownNormalizedFields.Contains(key))
                 {
+                    if (!seenNormalized.Add(key))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, NullIfEmpty(def.Id), "DUPLICATE_KEY", $"Duplicate normalized mapping destination '{prop.Name}'."));
+                        continue;
+                    }
+
                     var sources = new List<string>();
                     ReadJsonStringOrList(prop, sources, source, def.Id, errors);
                     if (sources.Count > 0)
@@ -381,6 +459,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private static void ParseJsonNormalizedTable(
             JsonElement element,
             Dictionary<string, List<string>> target,
+            HashSet<string> seenNormalized,
             string source,
             string? packId,
             List<DecoderPackValidationError> errors)
@@ -391,10 +470,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return;
             }
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenLocal = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (JsonProperty prop in element.EnumerateObject())
             {
-                if (!seen.Add(prop.Name))
+                if (!seenLocal.Add(prop.Name))
                 {
                     errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "DUPLICATE_KEY", $"Duplicate key 'mappings.normalized.{prop.Name}'."));
                     continue;
@@ -406,11 +485,18 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     continue;
                 }
 
+                string normalizedKey = prop.Name.ToLowerInvariant();
+                if (!seenNormalized.Add(normalizedKey))
+                {
+                    errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "DUPLICATE_KEY", $"Duplicate normalized mapping destination '{prop.Name}'."));
+                    continue;
+                }
+
                 var sources = new List<string>();
                 ReadJsonStringOrList(prop, sources, source, packId, errors);
                 if (sources.Count > 0)
                 {
-                    target[prop.Name.ToLowerInvariant()] = sources;
+                    target[normalizedKey] = sources;
                 }
             }
         }
@@ -574,15 +660,6 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             while ((rawLine = reader.ReadLine()) != null)
             {
                 lineNo++;
-                if (lineNo > DecoderPackLimits.MaxPackLines)
-                {
-                    errors.Add(new DecoderPackValidationError(
-                        source,
-                        NullIfEmpty(def.Id),
-                        "FILE_TOO_LARGE",
-                        $"Decoder pack exceeds maximum allowed {DecoderPackLimits.MaxPackLines} lines."));
-                    return false;
-                }
 
                 // Reject tabs in leading indentation (YAML 1.2 forbids tab indentation).
                 int leadingTabs = 0;
@@ -960,6 +1037,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
                     else if (KnownNormalizedFields.Contains(lmk))
                     {
+                        if (!seenNormalized.Add(lmk))
+                        {
+                            errors.Add(new DecoderPackValidationError(source, NullIfEmpty(def.Id), "DUPLICATE_KEY", $"Line {lineNo}: duplicate normalized mapping destination '{mKey}'."));
+                            continue;
+                        }
+
                         ParseYamlMappingValue(mRawVal, lmk, isAttribute: false, indent, def, ref activeListField, ref activeListParentIndent, ref activeMappingKey, ref activeMappingInAttributes, lineNo, source, errors);
                     }
                     else

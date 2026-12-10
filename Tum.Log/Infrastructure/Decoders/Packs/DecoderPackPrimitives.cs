@@ -344,12 +344,14 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             while (true)
             {
-                if (!TryReadDelimitedField(span, ref pos, out string fieldValue))
+                bool captureValue = colIndex < _headers.Length;
+                if (!TryReadDelimitedField(span, ref pos, captureValue, out string fieldValue))
                 {
+                    fields.Clear();
                     return false;
                 }
 
-                if (colIndex < _headers.Length)
+                if (captureValue)
                 {
                     string val = _trimFields ? fieldValue.Trim() : fieldValue;
                     if (!string.IsNullOrEmpty(val))
@@ -371,15 +373,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 if (span[pos] != _delimiter)
                 {
+                    fields.Clear();
                     return false;
                 }
 
                 pos++; // consume delimiter; if trailing delimiter at EOL, loop emits final empty column
-                if (colIndex > DecoderPackLimits.MaxMappedFields * 2)
-                {
-                    // Guard against pathological lines with hundreds of delimiters
-                    break;
-                }
             }
 
             if (colIndex < _minColumns)
@@ -397,7 +395,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             return fields.Count > 0;
         }
 
-        private bool TryReadDelimitedField(ReadOnlySpan<char> span, ref int pos, out string value)
+        private bool TryReadDelimitedField(ReadOnlySpan<char> span, ref int pos, bool captureValue, out string value)
         {
             value = string.Empty;
             int len = span.Length;
@@ -454,7 +452,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                             return false; // malformed trailing characters after closing quote
                         }
 
-                        value = hasDoubledQuote ? UnescapeDoubledQuote(inner, _quote) : inner.ToString();
+                        if (captureValue)
+                        {
+                            value = hasDoubledQuote ? UnescapeDoubledQuote(inner, _quote) : inner.ToString();
+                        }
                         return true;
                     }
 
@@ -476,7 +477,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 pos++;
             }
 
-            value = span.Slice(fieldStart, pos - fieldStart).ToString();
+            if (captureValue)
+            {
+                value = span.Slice(fieldStart, pos - fieldStart).ToString();
+            }
             return true;
         }
 
@@ -517,7 +521,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 fields,
                 DecoderPackLimits.MaxExtractedFields,
                 DecoderPackLimits.MaxJsonFlattenDepth,
-                _priorityPathGroups))
+                _priorityPathGroups,
+                TumLogAttributes.MaxValueLength))
             {
                 return false;
             }
