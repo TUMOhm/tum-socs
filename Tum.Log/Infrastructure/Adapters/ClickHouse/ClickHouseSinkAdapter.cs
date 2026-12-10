@@ -26,6 +26,15 @@ using Tum.Trust.Security.Infrastructure.Serialization;
 
 namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
 {
+    /// <summary>
+    /// Disk capacity metrics reported by ClickHouse <c>system.disks</c>.
+    /// </summary>
+    public sealed record ClickHouseDiskUsageInfo(
+        string DiskName,
+        long FreeBytes,
+        long TotalBytes,
+        double UsedPercent);
+
     public sealed class ClickHouseLogRow
     {
         [JsonPropertyName("log_id")]
@@ -365,6 +374,65 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
             response.EnsureSuccessStatusCode();
             string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             return body.Split(LineSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        }
+
+        /// <summary>
+        /// Queries ClickHouse <c>system.disks</c> for authentic disk space metrics (used by self-monitoring watermarks).
+        /// </summary>
+        public async Task<IReadOnlyList<ClickHouseDiskUsageInfo>> GetDiskUsageAsync(CancellationToken cancellationToken = default)
+        {
+            if (!_options.IsEnabled)
+            {
+                return Array.Empty<ClickHouseDiskUsageInfo>();
+            }
+
+            ValidateTransportSecurity(_options);
+            const string sql = "SELECT name, free_space, total_space FROM system.disks FORMAT TabSeparatedRaw";
+            using var content = new StringContent(sql, Encoding.UTF8, "text/plain");
+            using var response = await _httpClient.PostAsync($"{_options.EndpointUri.TrimEnd('/')}/", content, cancellationToken).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            return ParseSystemDisksTsv(body);
+        }
+
+        /// <summary>Parses <c>SELECT name, free_space, total_space FROM system.disks FORMAT TabSeparatedRaw</c> output.</summary>
+        public static IReadOnlyList<ClickHouseDiskUsageInfo> ParseSystemDisksTsv(string body)
+        {
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                return Array.Empty<ClickHouseDiskUsageInfo>();
+            }
+
+            var results = new List<ClickHouseDiskUsageInfo>();
+            string[] lines = body.Split(LineSeparators, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string line in lines)
+            {
+                string[] cols = line.Split('\t');
+                if (cols.Length < 3)
+                {
+                    continue;
+                }
+
+                string name = cols[0].Trim();
+                if (string.IsNullOrEmpty(name))
+                {
+                    continue;
+                }
+
+                if (!long.TryParse(cols[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long freeBytes) ||
+                    !long.TryParse(cols[2].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long totalBytes) ||
+                    totalBytes <= 0 ||
+                    freeBytes < 0)
+                {
+                    continue;
+                }
+
+                long clampedFree = Math.Min(freeBytes, totalBytes);
+                double usedPct = Math.Round((double)(totalBytes - clampedFree) / totalBytes * 100.0, 1);
+                results.Add(new ClickHouseDiskUsageInfo(name, clampedFree, totalBytes, usedPct));
+            }
+
+            return results;
         }
 
         /// <inheritdoc />

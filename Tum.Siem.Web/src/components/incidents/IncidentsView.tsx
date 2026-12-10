@@ -788,6 +788,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pl-6 sm:pl-0 shrink-0">
+                      {inc.category && (
+                        <span className="stamp stamp-info uppercase">
+                          {inc.category === 'SELF_MONITORING'
+                            ? tr(lang).incidentsCategorySelfMonitoring
+                            : inc.category}
+                        </span>
+                      )}
                       {inc.mitreTechniques.slice(0, 2).map((tech) => (
                         <span key={tech} className="stamp">
                           {tech}
