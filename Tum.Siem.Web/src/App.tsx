@@ -2,7 +2,14 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { registerUiExtensions } from '@tum-ui-extensions';
+import { fetchSystemCapabilities, type SystemCapabilities } from './api/capabilitiesApi';
+import {
+  findEnabledUiExtensionByPath,
+  getEnabledUiExtensions,
+  type UiExtensionModule,
+} from './extensions/extensionRegistry';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
@@ -77,6 +84,9 @@ export interface ScanResultData {
   scannedAtUtc: string;
 }
 
+registerUiExtensions();
+const DEFAULT_CAPABILITIES: SystemCapabilities = { edition: 'oss', features: [], licensedOrganization: null };
+
 function computeObservedRiskIndex(summary: ThreatDashboardSummary): number {
   const weightedAlerts =
     summary.criticalAlertsCount * 20 +
@@ -145,14 +155,32 @@ export const App: React.FC = () => {
   }, []);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
+  const [capabilities, setCapabilities] = useState<SystemCapabilities>(DEFAULT_CAPABILITIES);
+  const [activeExtensionId, setActiveExtensionId] = useState<string | null>(null);
+  const enabledExtensions = useMemo(
+    () => (user ? getEnabledUiExtensions(capabilities) : []),
+    [capabilities, user],
+  );
+  const activeExtension = useMemo(
+    () => (user && activeExtensionId ? enabledExtensions.find((e) => e.id === activeExtensionId) ?? null : null),
+    [activeExtensionId, enabledExtensions, user],
+  );
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
   const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);
   const [selectedEventForIncident, setSelectedEventForIncident] = useState<TumLogEntry | null>(null);
   const [selectedEventsForIncident, setSelectedEventsForIncident] = useState<TumLogEntry[]>([]);
 
   const handleTabChange = useCallback((tab: ActiveTab) => {
+    setActiveExtensionId(null);
     setActiveTab(tab);
     navigateToTab(tab);
+  }, []);
+
+  const handleSelectExtension = useCallback((ext: UiExtensionModule) => {
+    setActiveExtensionId(ext.id);
+    if (typeof window !== 'undefined' && window.location.pathname !== ext.routePath) {
+      window.history.pushState({ extId: ext.id }, '', ext.routePath);
+    }
   }, []);
 
   const handleLoginSuccess = useCallback(
@@ -280,12 +308,32 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    void fetchSystemCapabilities(controller.signal).then((caps) => {
+      if (controller.signal.aborted) return;
+      setCapabilities(caps);
+      const matched = findEnabledUiExtensionByPath(caps, window.location.pathname);
+      if (matched) {
+        setActiveExtensionId(matched.id);
+      }
+    });
+    return () => controller.abort();
+  }, [user]);
+
+  useEffect(() => {
     const handlePopState = () => {
-      setActiveTab(parseTabFromPath(window.location.pathname));
+      const matched = findEnabledUiExtensionByPath(capabilities, window.location.pathname);
+      if (matched) {
+        setActiveExtensionId(matched.id);
+      } else {
+        setActiveExtensionId(null);
+        setActiveTab(parseTabFromPath(window.location.pathname));
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [capabilities]);
 
   useEffect(() => {
     if (!user) return;
@@ -326,13 +374,15 @@ export const App: React.FC = () => {
       integrations: t.navIntegrations,
       settings: t.navSettings,
     };
-    const isAllowed = canAccessTab(user, activeTab);
+    const isAllowed = Boolean(activeExtension) || canAccessTab(user, activeTab);
     document.title = user
-      ? isAllowed
-        ? `${titles[activeTab]} — TUM-OpenSIEM`
-        : `403 Access Denied — TUM-OpenSIEM`
+      ? activeExtension
+        ? `${activeExtension.navLabel} — TUM-OpenSIEM`
+        : isAllowed
+          ? `${titles[activeTab]} — TUM-OpenSIEM`
+          : `403 Access Denied — TUM-OpenSIEM`
       : 'TUM-OpenSIEM — Operations Console';
-  }, [activeTab, lang, user]);
+  }, [activeTab, activeExtension, lang, user]);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   // Simulator, datasets and cyber range exist only when the server enables demo tools (TS-118).
@@ -570,7 +620,7 @@ export const App: React.FC = () => {
     );
   }
 
-  const isAuthorizedForActiveTab = canAccessTab(user, activeTab);
+  const isAuthorizedForActiveTab = Boolean(activeExtension) || canAccessTab(user, activeTab);
   const firstAllowedTab = getFirstAllowedTab(user);
   const requiredPerms = formatRequiredPermissions(activeTab);
   const grantedPermCount = getEffectivePermissions(user).length;
@@ -585,6 +635,10 @@ export const App: React.FC = () => {
         lang={lang}
         isMobileOpen={isMobileMenuOpen}
         onCloseMobile={() => setIsMobileMenuOpen(false)}
+        enabledExtensions={enabledExtensions}
+        activeExtensionId={activeExtension?.id ?? null}
+        onSelectExtension={handleSelectExtension}
+        edition={user ? capabilities.edition : undefined}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -695,6 +749,10 @@ export const App: React.FC = () => {
                 </div>
               </div>
             </section>
+          ) : activeExtension?.render ? (
+            <Suspense fallback={<div className="p-6 text-xs text-[var(--ink-muted)]">Loading module...</div>}>
+              {activeExtension.render({ lang, user })}
+            </Suspense>
           ) : (
             <>
               {activeTab === 'radar' && (

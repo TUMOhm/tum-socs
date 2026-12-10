@@ -2,13 +2,23 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+import type { ReactNode } from 'react';
 import type { SystemCapabilities } from '../api/capabilitiesApi';
+import type { Language } from '../i18n/translations';
+import type { UserProfile } from '../types/auth';
+
+export interface UiExtensionRenderProps {
+  lang: Language;
+  user: UserProfile;
+}
 
 export interface UiExtensionModule {
   id: string;
   requiredFeature?: string;
   navLabel: string;
   routePath: string;
+  groupLabel?: string;
+  render?: (props: UiExtensionRenderProps) => ReactNode;
 }
 
 export interface UiExtensionRegistry {
@@ -39,4 +49,14 @@ export function registerUiExtension(module: UiExtensionModule): void {
 
 export function getEnabledUiExtensions(capabilities: SystemCapabilities): UiExtensionModule[] {
   return defaultRegistry.getEnabled(capabilities);
+}
+
+export function findEnabledUiExtensionByPath(
+  capabilities: SystemCapabilities,
+  pathname: string,
+): UiExtensionModule | undefined {
+  const normalized = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  return getEnabledUiExtensions(capabilities).find(
+    (m) => m.routePath.replace(/\/+$/, '').toLowerCase() === normalized,
+  );
 }

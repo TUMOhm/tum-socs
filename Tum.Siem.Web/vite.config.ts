@@ -3,11 +3,20 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 import { defineConfig } from 'vite'
 
+const uiExtensionsEntry =
+  process.env.VITE_UI_EXTENSIONS_ENTRY ||
+  resolve(import.meta.dirname, 'src/extensions/defaultExtensions.ts')
+
 export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
   ],
+  resolve: {
+    alias: {
+      '@tum-ui-extensions': uiExtensionsEntry,
+    },
+  },
   server: {
     port: 5173,
     proxy: {

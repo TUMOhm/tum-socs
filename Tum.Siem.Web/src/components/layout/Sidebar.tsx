@@ -22,8 +22,10 @@ import {
   Boxes,
   CloudCog,
   Settings,
+  Layers,
   X,
 } from 'lucide-react';
+import type { UiExtensionModule } from '../../extensions/extensionRegistry';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
@@ -58,6 +60,10 @@ interface SidebarProps {
   lang: Language;
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
+  enabledExtensions?: UiExtensionModule[];
+  activeExtensionId?: string | null;
+  onSelectExtension?: (ext: UiExtensionModule) => void;
+  edition?: string;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -68,6 +74,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   lang,
   isMobileOpen = false,
   onCloseMobile,
+  enabledExtensions = [],
+  activeExtensionId = null,
+  onSelectExtension,
+  edition,
 }) => {
   const t = translations[lang];
 
@@ -174,6 +184,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <span className="text-sm font-semibold tracking-tight text-[var(--ink-primary)] truncate">
             {t.brandName}
           </span>
+          {edition && edition !== 'oss' && (
+            <span className="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider rounded-[2px] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] shrink-0">
+              {edition}
+            </span>
+          )}
         </div>
 
         {onCloseMobile && (
@@ -197,7 +212,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
             {group.items.map((item) => {
               const Icon = item.icon;
-              const isActive = activeTab === item.id;
+              const isActive = !activeExtensionId && activeTab === item.id;
               return (
                 <a
                   key={item.id}
@@ -226,6 +241,41 @@ export const Sidebar: React.FC<SidebarProps> = ({
             })}
           </div>
         ))}
+        {enabledExtensions.length > 0 && onSelectExtension && (
+          <div className="space-y-0.5">
+            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              {enabledExtensions[0]?.groupLabel ?? 'Extensions'}
+            </div>
+            {enabledExtensions.map((ext) => {
+              const isActive = activeExtensionId === ext.id;
+              return (
+                <a
+                  key={ext.id}
+                  href={ext.routePath}
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onSelectExtension(ext);
+                    onCloseMobile?.();
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[3px] text-left text-[12.5px] leading-snug transition-colors duration-150 cursor-pointer ${
+                    isActive
+                      ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold border-l-2 border-[var(--accent-dispatch)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] font-normal'
+                  }`}
+                >
+                  <Layers
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-[var(--accent-dispatch)]' : 'text-[var(--ink-muted)]'
+                    }`}
+                  />
+                  <span className="break-words">{ext.navLabel}</span>
+                </a>
+              );
+            })}
+          </div>
+        )}
       </nav>
 
       {/* Bottom Custody & Operator Readout (flat hairline rows, no nested boxes) */}
