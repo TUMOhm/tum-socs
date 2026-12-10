@@ -1,0 +1,848 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the Apache License, Version 2.0. See Tum.Log/LICENSE for license information.
+
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Serialization;
+
+namespace Tum.Trust.Security.Infrastructure.Logging
+{
+    /// <summary>
+    /// Disaster-recovery restore-and-verify drill engine for archived WORM ledger bundles.
+    /// Restores archived segments into an isolated target directory, verifies manifest integrity, every segment
+    /// SHA-256 hash, full SHA-256/HMAC-SHA256 Merkle chain recomputation, and record count / sequence continuity
+    /// (0 gaps, 0 tampered, 0 missing), then writes a signed-off JSON report containing its own SHA-256 hash.
+    /// </summary>
+    public sealed class WormDrDrillRunner
+    {
+        public const string DefaultToolVersion = "1.0.0";
+
+        private readonly byte[]? _hmacKey;
+        private readonly string _toolVersion;
+        private readonly Func<byte[], WormArtifactSignature>? _signReport;
+
+        public WormDrDrillRunner(
+            byte[]? hmacKey = null,
+            string toolVersion = DefaultToolVersion,
+            Func<byte[], WormArtifactSignature>? signReport = null)
+        {
+            _hmacKey = hmacKey != null ? (byte[])hmacKey.Clone() : null;
+            _toolVersion = string.IsNullOrWhiteSpace(toolVersion) ? DefaultToolVersion : toolVersion.Trim();
+            _signReport = signReport;
+        }
+
+        /// <summary>
+        /// Executes an isolated DR restore-and-verify drill and writes the signed-off JSON report atomically.
+        /// </summary>
+        public async Task<WormDrDrillReport> RunDrillAsync(
+            string archiveBundleDirectory,
+            string restoreDirectory,
+            string? reportOutputPath = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (string.IsNullOrWhiteSpace(archiveBundleDirectory))
+            {
+                throw new ArgumentException("Archive bundle directory is required.", nameof(archiveBundleDirectory));
+            }
+
+            if (string.IsNullOrWhiteSpace(restoreDirectory))
+            {
+                throw new ArgumentException("Isolated restore directory is required.", nameof(restoreDirectory));
+            }
+
+            string fullArchiveDir = Path.GetFullPath(archiveBundleDirectory);
+            string fullRestoreDir = Path.GetFullPath(restoreDirectory);
+
+            if (DirectoryWormArchiveTarget.IsSameOrInside(fullRestoreDir, fullArchiveDir) ||
+                DirectoryWormArchiveTarget.IsSameOrInside(fullArchiveDir, fullRestoreDir))
+            {
+                throw new ArgumentException("Restore directory must be isolated from (and not overlap with) the archive directory.");
+            }
+
+            if (Directory.Exists(fullRestoreDir) && Directory.EnumerateFileSystemEntries(fullRestoreDir).Any())
+            {
+                throw new InvalidOperationException($"Restore target directory '{fullRestoreDir}' must be empty for an isolated DR drill.");
+            }
+
+            Directory.CreateDirectory(fullRestoreDir);
+
+            DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
+            string drillId = FormattableString.Invariant($"dr-drill-{startedUtc:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
+            string resolvedReportPath = string.IsNullOrWhiteSpace(reportOutputPath)
+                ? DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, WormDrDrillReport.DefaultReportFileName)
+                : Path.GetFullPath(reportOutputPath);
+
+            var report = new WormDrDrillReport
+            {
+                SchemaVersion = WormDrDrillReport.CurrentSchemaVersion,
+                DrillId = drillId,
+                ExecutedAtUtc = startedUtc,
+                ToolVersion = _toolVersion,
+                ArchiveId = Path.GetFileName(Path.TrimEndingDirectorySeparator(fullArchiveDir))
+            };
+
+            if (!Directory.Exists(fullArchiveDir))
+            {
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "ARCHIVE_DIRECTORY_MISSING",
+                    Severity = "Critical",
+                    Message = $"Archive directory '{fullArchiveDir}' does not exist."
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            string manifestPath = Path.Combine(fullArchiveDir, WormArchiveManifest.ManifestFileName);
+            if (!File.Exists(manifestPath))
+            {
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_MISSING",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = "Archive manifest file 'archive-manifest.json' is missing."
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            WormArchiveManifest? manifest;
+            try
+            {
+                byte[] manifestBytes = await File.ReadAllBytesAsync(manifestPath, cancellationToken).ConfigureAwait(false);
+                manifest = JsonSerializer.Deserialize(manifestBytes, TumLogJsonSerializerContext.Default.WormArchiveManifest);
+            }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_INVALID_JSON",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    ByteOffset = ex is JsonException jex ? jex.BytePositionInLine : null,
+                    Message = $"Archive manifest could not be parsed: {ex.Message}"
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (manifest == null || manifest.SchemaVersion != WormArchiveManifest.CurrentSchemaVersion)
+            {
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_INVALID_SCHEMA",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = $"Archive manifest schema version '{manifest?.SchemaVersion}' is unsupported."
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
+            report.ArchiveId = string.IsNullOrWhiteSpace(manifest.ArchiveId) ? report.ArchiveId : manifest.ArchiveId;
+            report.TenantId = string.IsNullOrWhiteSpace(manifest.TenantId) ? "default" : manifest.TenantId;
+            report.ExpectedSegmentCount = manifest.Segments?.Count ?? 0;
+            report.ExpectedRecordCount = manifest.TotalRecordCount;
+            report.ExpectedFirstRecordSeq = manifest.FirstRecordSeq;
+            report.ExpectedLastRecordSeq = manifest.LastRecordSeq;
+            report.ExpectedChainHeadHash = manifest.ChainHeadHash;
+            report.ExpectedMerkleRoot = manifest.MerkleRoot;
+
+            bool manifestValid = true;
+            if (!manifest.VerifyManifestSha256())
+            {
+                manifestValid = false;
+                report.TamperedCount++;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_TAMPERED",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    ByteOffset = 0,
+                    Message = "Archive manifest SHA-256 digest does not match its recomputed canonical payload."
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(manifest.ManifestSignatureBase64) ||
+                !string.IsNullOrWhiteSpace(manifest.PublicKeySpkiBase64))
+            {
+                bool sigOk = VerifyEmbeddedEcdsaSignature(
+                    manifest.ComputeCanonicalPayload(),
+                    manifest.PublicKeySpkiBase64,
+                    manifest.ManifestSignatureBase64,
+                    manifest.SignatureAlgorithm);
+                report.ManifestSignatureVerified = sigOk;
+                if (!sigOk)
+                {
+                    manifestValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "MANIFEST_SIGNATURE_INVALID",
+                        Severity = "Critical",
+                        FileName = WormArchiveManifest.ManifestFileName,
+                        ByteOffset = 0,
+                        Message = "Archive manifest ECDSA signature failed verification."
+                    });
+                }
+            }
+
+            report.ManifestValid = manifestValid;
+
+            var segments = manifest.Segments ?? new List<WormArchiveSegmentManifest>();
+            var declaredFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool allFileHashesValid = true;
+            bool merkleChainValid = true;
+            bool sequenceContinuous = true;
+
+            if (segments.Count == 0)
+            {
+                allFileHashesValid = false;
+                merkleChainValid = false;
+                sequenceContinuous = false;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_EMPTY",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = "Archive manifest declares zero segments."
+                });
+            }
+
+            // Check segment ordering and declared sequence continuity first.
+            for (int i = 0; i < segments.Count; i++)
+            {
+                var seg = segments[i];
+                if (!LedgerFileOrder.IsSafeSegmentFileName(seg.FileName))
+                {
+                    allFileHashesValid = false;
+                    merkleChainValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_PATH_INVALID",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        Message = $"Manifest references unsafe or path-traversing segment file name '{seg.FileName}'."
+                    });
+                    continue;
+                }
+
+                if (!declaredFileNames.Add(seg.FileName))
+                {
+                    merkleChainValid = false;
+                    sequenceContinuous = false;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_DUPLICATE",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        Message = $"Manifest lists duplicate segment '{seg.FileName}'."
+                    });
+                }
+
+                if (i > 0 && LedgerFileOrder.IsSafeSegmentFileName(segments[i - 1].FileName))
+                {
+                    if (LedgerFileOrder.Comparer.Compare(segments[i - 1].FileName, seg.FileName) >= 0)
+                    {
+                        merkleChainValid = false;
+                        sequenceContinuous = false;
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_ORDER_INVALID",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            Message = $"Segment '{seg.FileName}' is out of Gregorian UTC chain order after '{segments[i - 1].FileName}'."
+                        });
+                    }
+                }
+            }
+
+            // Flag unexpected ledger segment files planted inside the archive bundle directory.
+            foreach (string diskFile in Directory.GetFiles(fullArchiveDir, LedgerFileReader.FilePattern))
+            {
+                string diskName = Path.GetFileName(diskFile);
+                if (!declaredFileNames.Contains(diskName))
+                {
+                    allFileHashesValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "UNEXPECTED_SEGMENT_FILE",
+                        Severity = "Critical",
+                        FileName = diskName,
+                        ByteOffset = 0,
+                        Message = $"Archive directory contains undeclared ledger segment '{diskName}'."
+                    });
+                }
+            }
+
+            string expectedPrev = string.IsNullOrWhiteSpace(manifest.InitialPreviousEntryHash)
+                ? TamperProofLogChain.GenesisHash
+                : manifest.InitialPreviousEntryHash;
+            string rollingMerkle = string.IsNullOrWhiteSpace(manifest.InitialMerkleRoot)
+                ? TamperProofLogChain.GenesisHash
+                : manifest.InitialMerkleRoot;
+            long currentSeq = manifest.TotalRecordCount > 0 && manifest.FirstRecordSeq > 0
+                ? manifest.FirstRecordSeq - 1
+                : 0;
+            bool keyedSeen = false;
+            long verifiedFirstSeq = 0;
+            long verifiedLastSeq = 0;
+            long totalVerifiedRecords = 0;
+
+            foreach (var seg in segments)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var segResult = new WormDrDrillSegmentResult
+                {
+                    FileName = seg.FileName,
+                    ExpectedSizeBytes = seg.SizeBytes,
+                    ExpectedSha256 = seg.Sha256,
+                    ExpectedRecordCount = seg.RecordCount,
+                    FirstRecordSeq = seg.FirstRecordSeq,
+                    LastRecordSeq = seg.LastRecordSeq
+                };
+                report.SegmentResults.Add(segResult);
+
+                if (!LedgerFileOrder.IsSafeSegmentFileName(seg.FileName))
+                {
+                    continue;
+                }
+
+                string sourceSegPath = DirectoryWormArchiveTarget.ResolveContainedPath(fullArchiveDir, seg.FileName);
+                if (!File.Exists(sourceSegPath))
+                {
+                    segResult.Missing = true;
+                    allFileHashesValid = false;
+                    merkleChainValid = false;
+                    sequenceContinuous = false;
+                    report.MissingSegmentCount++;
+                    report.GapCount += Math.Max(1, seg.RecordCount);
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_MISSING",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
+                        Message = $"Archived segment '{seg.FileName}' is missing from the archive directory."
+                    });
+                    continue;
+                }
+
+                // Restore segment into isolated target directory without mutating the archive source.
+                string restoredPath = DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, seg.FileName);
+                string restoredSha256 = await DirectoryWormArchiveTarget
+                    .CopySegmentDurablyAndHashAsync(sourceSegPath, restoredPath, cancellationToken)
+                    .ConfigureAwait(false);
+                long restoredSize = new FileInfo(restoredPath).Length;
+
+                segResult.Restored = true;
+                segResult.ActualSizeBytes = restoredSize;
+                segResult.ActualSha256 = restoredSha256;
+                segResult.SizeMatched = restoredSize == seg.SizeBytes;
+                segResult.HashMatched = string.Equals(restoredSha256, seg.Sha256, StringComparison.OrdinalIgnoreCase);
+                report.RestoredSegmentCount++;
+
+                if (!segResult.SizeMatched)
+                {
+                    allFileHashesValid = false;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_SIZE_MISMATCH",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        ByteOffset = Math.Min(restoredSize, seg.SizeBytes),
+                        Message = $"Segment '{seg.FileName}' size mismatch: expected {seg.SizeBytes} bytes, found {restoredSize} bytes."
+                    });
+                }
+
+                if (!segResult.HashMatched)
+                {
+                    allFileHashesValid = false;
+                }
+
+                // Scan every line of the restored file tracking exact 0-based byte offsets.
+                var scan = await VerifyRestoredSegmentAsync(
+                    restoredPath,
+                    seg,
+                    expectedPrev,
+                    rollingMerkle,
+                    currentSeq,
+                    keyedSeen,
+                    cancellationToken).ConfigureAwait(false);
+
+                expectedPrev = scan.LastHash;
+                rollingMerkle = scan.RollingMerkle;
+                currentSeq = scan.CurrentSeq;
+                keyedSeen = scan.KeyedSeen;
+                segResult.VerifiedRecordCount = scan.VerifiedRecords;
+                segResult.ChainValid = scan.ChainValid;
+                totalVerifiedRecords += scan.VerifiedRecords;
+
+                if (scan.VerifiedRecords > 0)
+                {
+                    if (verifiedFirstSeq == 0)
+                    {
+                        verifiedFirstSeq = scan.FirstSeqObserved;
+                    }
+
+                    verifiedLastSeq = scan.LastSeqObserved;
+                }
+
+                report.Findings.AddRange(scan.Findings);
+                report.TamperedCount += scan.TamperedRecords;
+
+                if (!scan.ChainValid)
+                {
+                    merkleChainValid = false;
+                }
+
+                if (scan.VerifiedRecords != seg.RecordCount)
+                {
+                    sequenceContinuous = false;
+                    long delta = Math.Abs(seg.RecordCount - scan.VerifiedRecords);
+                    report.GapCount += delta;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "RECORD_COUNT_MISMATCH",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
+                        Message = $"Segment '{seg.FileName}' expected {seg.RecordCount} record(s), verified {scan.VerifiedRecords} record(s)."
+                    });
+                }
+
+                if (seg.RecordCount > 0 && segResult.VerifiedRecordCount > 0)
+                {
+                    if (!string.Equals(scan.LastHash, seg.LastEntryHash, StringComparison.Ordinal))
+                    {
+                        merkleChainValid = false;
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_HEAD_MISMATCH",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            ByteOffset = scan.LastRecordByteOffset,
+                            Message = $"Segment '{seg.FileName}' final entry hash '{scan.LastHash}' does not match manifest '{seg.LastEntryHash}'."
+                        });
+                    }
+
+                    if (!string.Equals(scan.RollingMerkle, seg.MerkleRoot, StringComparison.Ordinal))
+                    {
+                        merkleChainValid = false;
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_MERKLE_MISMATCH",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            ByteOffset = scan.LastRecordByteOffset,
+                            Message = $"Segment '{seg.FileName}' final Merkle root '{scan.RollingMerkle}' does not match manifest '{seg.MerkleRoot}'."
+                        });
+                    }
+                }
+
+                if (!segResult.HashMatched)
+                {
+                    // Ensure SHA-256 mismatch is always reported with file + offset even if a non-hashed byte (e.g. whitespace) was altered.
+                    long reportedOffset = scan.FirstFailureByteOffset ?? (segResult.SizeMatched ? 0L : Math.Min(restoredSize, seg.SizeBytes));
+                    if (scan.TamperedRecords == 0)
+                    {
+                        report.TamperedCount++;
+                    }
+
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_HASH_MISMATCH",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        ByteOffset = reportedOffset,
+                        Message = $"Segment '{seg.FileName}' SHA-256 mismatch at/near offset {reportedOffset}: expected {seg.Sha256}, actual {restoredSha256}."
+                    });
+                }
+
+                if (segResult.SizeMatched && segResult.HashMatched && segResult.ChainValid && scan.VerifiedRecords == seg.RecordCount)
+                {
+                    report.VerifiedSegmentCount++;
+                }
+            }
+
+            report.VerifiedRecordCount = totalVerifiedRecords;
+            report.VerifiedFirstRecordSeq = verifiedFirstSeq;
+            report.VerifiedLastRecordSeq = verifiedLastSeq;
+            report.RecomputedChainHeadHash = expectedPrev;
+            report.RecomputedMerkleRoot = rollingMerkle;
+
+            if (totalVerifiedRecords != manifest.TotalRecordCount)
+            {
+                sequenceContinuous = false;
+                if (report.GapCount == 0)
+                {
+                    report.GapCount = Math.Abs(manifest.TotalRecordCount - totalVerifiedRecords);
+                }
+
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "TOTAL_RECORD_COUNT_MISMATCH",
+                    Severity = "Critical",
+                    Message = $"Total verified records ({totalVerifiedRecords}) does not match manifest total ({manifest.TotalRecordCount})."
+                });
+            }
+
+            if (manifest.TotalRecordCount > 0 &&
+                (verifiedFirstSeq != manifest.FirstRecordSeq || verifiedLastSeq != manifest.LastRecordSeq))
+            {
+                sequenceContinuous = false;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "SEQUENCE_GAP",
+                    Severity = "Critical",
+                    SequenceNumber = manifest.FirstRecordSeq,
+                    Message = $"Verified sequence range [{verifiedFirstSeq}..{verifiedLastSeq}] does not match manifest [{manifest.FirstRecordSeq}..{manifest.LastRecordSeq}]."
+                });
+            }
+
+            if (!string.Equals(expectedPrev, manifest.ChainHeadHash, StringComparison.Ordinal))
+            {
+                merkleChainValid = false;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "CHAIN_HEAD_MISMATCH",
+                    Severity = "Critical",
+                    Message = $"Recomputed chain head '{expectedPrev}' does not match manifest chain head '{manifest.ChainHeadHash}'."
+                });
+            }
+
+            if (!string.Equals(rollingMerkle, manifest.MerkleRoot, StringComparison.Ordinal))
+            {
+                merkleChainValid = false;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MERKLE_ROOT_MISMATCH",
+                    Severity = "Critical",
+                    Message = $"Recomputed Merkle root '{rollingMerkle}' does not match manifest Merkle root '{manifest.MerkleRoot}'."
+                });
+            }
+
+            report.AllFileHashesValid = allFileHashesValid;
+            report.MerkleChainValid = merkleChainValid;
+            report.SequenceContinuous = sequenceContinuous;
+
+            return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        private sealed class SegmentScanOutcome
+        {
+            public string LastHash { get; set; } = string.Empty;
+            public string RollingMerkle { get; set; } = string.Empty;
+            public long CurrentSeq { get; set; }
+            public bool KeyedSeen { get; set; }
+            public long VerifiedRecords { get; set; }
+            public long FirstSeqObserved { get; set; }
+            public long LastSeqObserved { get; set; }
+            public long? FirstFailureByteOffset { get; set; }
+            public long? LastRecordByteOffset { get; set; }
+            public int TamperedRecords { get; set; }
+            public bool ChainValid { get; set; } = true;
+            public List<WormDrDrillFinding> Findings { get; } = new();
+        }
+
+        private async Task<SegmentScanOutcome> VerifyRestoredSegmentAsync(
+            string restoredPath,
+            WormArchiveSegmentManifest expectedSegment,
+            string initialPrevHash,
+            string initialMerkleRoot,
+            long initialSeq,
+            bool initialKeyedSeen,
+            CancellationToken cancellationToken)
+        {
+            var outcome = new SegmentScanOutcome
+            {
+                LastHash = initialPrevHash,
+                RollingMerkle = initialMerkleRoot,
+                CurrentSeq = initialSeq,
+                KeyedSeen = initialKeyedSeen
+            };
+
+            // Read raw bytes tracking exact 0-based byte offset of every line in the restored file.
+            await using var fs = new FileStream(restoredPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            var lineBuffer = new MemoryStream(4096);
+            var chunk = new byte[64 * 1024];
+            long fileOffset = 0;
+            long lineStartOffset = 0;
+            int lineNumber = 0;
+
+            int read;
+            while ((read = await fs.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                int start = 0;
+                for (int i = 0; i < read; i++)
+                {
+                    if (chunk[i] != (byte)'\n')
+                    {
+                        continue;
+                    }
+
+                    lineBuffer.Write(chunk, start, i - start);
+                    lineNumber++;
+                    VerifySingleLine(lineBuffer.GetBuffer(), (int)lineBuffer.Length, lineStartOffset, lineNumber, expectedSegment.FileName, outcome);
+                    lineBuffer.SetLength(0);
+
+                    long consumedEnd = fileOffset + i + 1;
+                    lineStartOffset = consumedEnd;
+                    start = i + 1;
+                }
+
+                if (start < read)
+                {
+                    lineBuffer.Write(chunk, start, read - start);
+                }
+
+                fileOffset += read;
+            }
+
+            if (lineBuffer.Length > 0)
+            {
+                lineNumber++;
+                VerifySingleLine(lineBuffer.GetBuffer(), (int)lineBuffer.Length, lineStartOffset, lineNumber, expectedSegment.FileName, outcome);
+            }
+
+            return outcome;
+        }
+
+        private void VerifySingleLine(
+            byte[] buffer,
+            int length,
+            long lineStartOffset,
+            int lineNumber,
+            string fileName,
+            SegmentScanOutcome outcome)
+        {
+            ReadOnlySpan<byte> span = buffer.AsSpan(0, length);
+            long bomAdjustment = 0;
+            if (lineStartOffset == 0 && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            {
+                span = span[3..];
+                bomAdjustment = 3;
+            }
+
+            span = span.TrimEnd((byte)'\r');
+            if (span.IsEmpty || IsAsciiWhitespace(span))
+            {
+                return;
+            }
+
+            TumLogEntry? entry;
+            try
+            {
+                entry = JsonSerializer.Deserialize(span, TumLogJsonSerializerContext.Default.TumLogEntry);
+            }
+            catch (JsonException ex)
+            {
+                long exactOffset = lineStartOffset + bomAdjustment + Math.Max(0, ex.BytePositionInLine ?? 0);
+                outcome.ChainValid = false;
+                outcome.TamperedRecords++;
+                outcome.FirstFailureByteOffset ??= exactOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "RECORD_PARSE_ERROR",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = exactOffset,
+                    LineNumber = lineNumber,
+                    Message = $"Corrupt or tampered JSON record in '{fileName}' at byte offset {exactOffset} (line {lineNumber}): {ex.Message}"
+                });
+                return;
+            }
+
+            if (entry == null)
+            {
+                outcome.ChainValid = false;
+                outcome.TamperedRecords++;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "RECORD_PARSE_ERROR",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    Message = $"Null JSON record in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber})."
+                });
+                return;
+            }
+
+            outcome.CurrentSeq++;
+            long seq = outcome.CurrentSeq;
+            if (outcome.FirstSeqObserved == 0)
+            {
+                outcome.FirstSeqObserved = seq;
+            }
+
+            outcome.LastSeqObserved = seq;
+            outcome.LastRecordByteOffset = lineStartOffset;
+
+            bool recordTampered = false;
+            if (!TamperProofLogChain.TryComputeEntryHash(entry, _hmacKey, out string computedHash) ||
+                !string.Equals(computedHash, entry.TamperProofHash, StringComparison.Ordinal))
+            {
+                recordTampered = true;
+                outcome.ChainValid = false;
+                outcome.TamperedRecords++;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "RECORD_TAMPERED",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    SequenceNumber = seq,
+                    Message = $"Entry hash mismatch in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber}, seq {seq}, LogId={entry.LogId})."
+                });
+            }
+
+            if (!string.Equals(entry.PreviousEntryHash, outcome.LastHash, StringComparison.Ordinal))
+            {
+                outcome.ChainValid = false;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "CHAIN_LINK_BROKEN",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    SequenceNumber = seq,
+                    Message = $"Previous-entry hash link broken in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber}, seq {seq}): expected '{outcome.LastHash}', found '{entry.PreviousEntryHash}'."
+                });
+            }
+
+            string nextMerkle = TamperProofLogChain.ComputeMerkleNode(outcome.RollingMerkle, entry.TamperProofHash);
+            if (!string.Equals(entry.MerkleRoot, nextMerkle, StringComparison.Ordinal))
+            {
+                outcome.ChainValid = false;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MERKLE_ROOT_MISMATCH",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    SequenceNumber = seq,
+                    Message = $"Rolling Merkle root mismatch in '{fileName}' at byte offset {lineStartOffset} (line {lineNumber}, seq {seq})."
+                });
+            }
+
+            if (entry.HashVersion == TamperProofLogChain.KeyedHashVersion)
+            {
+                outcome.KeyedSeen = true;
+            }
+            else if (outcome.KeyedSeen)
+            {
+                outcome.ChainValid = false;
+                outcome.FirstFailureByteOffset ??= lineStartOffset;
+                outcome.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "HASH_VERSION_DOWNGRADE",
+                    Severity = "Critical",
+                    FileName = fileName,
+                    ByteOffset = lineStartOffset,
+                    LineNumber = lineNumber,
+                    SequenceNumber = seq,
+                    Message = $"Unkeyed hash version {entry.HashVersion} found after HMAC-keyed (v3) entries in '{fileName}' at byte offset {lineStartOffset}."
+                });
+            }
+
+            outcome.RollingMerkle = nextMerkle;
+            outcome.LastHash = entry.TamperProofHash;
+            if (!recordTampered)
+            {
+                outcome.VerifiedRecords++;
+            }
+        }
+
+        private async Task<WormDrDrillReport> FinalizeAndWriteReportAsync(
+            WormDrDrillReport report,
+            string reportOutputPath,
+            CancellationToken cancellationToken)
+        {
+            report.CompletedAtUtc = DateTimeOffset.UtcNow;
+            report.Passed = report.ManifestValid
+                && (report.ManifestSignatureVerified != false)
+                && report.AllFileHashesValid
+                && report.MerkleChainValid
+                && report.SequenceContinuous
+                && report.MissingSegmentCount == 0
+                && report.TamperedCount == 0
+                && report.GapCount == 0
+                && report.Findings.Count == 0;
+
+            report.Summary = report.Passed
+                ? $"DR drill PASSED: restored and verified {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount} segment(s) and {report.VerifiedRecordCount} record(s) with 0 gaps, 0 tampered, 0 missing."
+                : $"DR drill FAILED: {report.Findings.Count} finding(s) (missing={report.MissingSegmentCount}, tampered={report.TamperedCount}, gaps={report.GapCount}, manifestValid={report.ManifestValid}, chainValid={report.MerkleChainValid}).";
+
+            report.ReportSha256 = report.ComputeReportSha256();
+            if (_signReport != null)
+            {
+                var sig = _signReport(Encoding.UTF8.GetBytes(report.ComputeCanonicalPayload()));
+                report.SignedByKeyId = sig.KeyId;
+                report.SignatureAlgorithm = sig.Algorithm;
+                report.PublicKeySpkiBase64 = sig.PublicKeySpkiBase64;
+                report.ReportSignatureBase64 = sig.SignatureBase64;
+            }
+
+            byte[] reportBytes = JsonSerializer.SerializeToUtf8Bytes(report, TumLogIndentedJsonSerializerContext.Default.WormDrDrillReport);
+            await DirectoryWormArchiveTarget.WriteJsonAtomicallyAsync(reportOutputPath, reportBytes, overwrite: true, cancellationToken).ConfigureAwait(false);
+            return report;
+        }
+
+        public static bool VerifyEmbeddedEcdsaSignature(
+            string canonicalPayload,
+            string? publicKeySpkiBase64,
+            string? signatureBase64,
+            string? algorithm)
+        {
+            if (string.IsNullOrWhiteSpace(publicKeySpkiBase64) ||
+                string.IsNullOrWhiteSpace(signatureBase64) ||
+                !string.Equals(algorithm, "ECDSA-P256-SHA256", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            try
+            {
+                byte[] spki = Convert.FromBase64String(publicKeySpkiBase64);
+                byte[] signature = Convert.FromBase64String(signatureBase64);
+                using var ecdsa = ECDsa.Create();
+                ecdsa.ImportSubjectPublicKeyInfo(spki, out _);
+                return ecdsa.VerifyData(Encoding.UTF8.GetBytes(canonicalPayload), signature, HashAlgorithmName.SHA256);
+            }
+            catch (Exception ex) when (ex is FormatException or CryptographicException)
+            {
+                return false;
+            }
+        }
+
+        private static bool IsAsciiWhitespace(ReadOnlySpan<byte> span)
+        {
+            foreach (byte b in span)
+            {
+                if (b is not ((byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+}

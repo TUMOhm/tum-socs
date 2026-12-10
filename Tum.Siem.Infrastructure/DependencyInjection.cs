@@ -588,6 +588,18 @@ public static class DependencyInjection
         services.TryAddSingleton<ICompliancePackProvider, EmptyCompliancePackProvider>();
         services.TryAddSingleton<ICustomReportProvider, EmptyCustomReportProvider>();
 
+        // WORM cold archive, retention purge archive-guard, and isolated DR restore-and-verify drill.
+        var wormArchiveSection = configuration.GetSection(WormArchiveOptions.SectionName);
+        services.Configure<WormArchiveOptions>(wormArchiveSection);
+        var wormArchiveOptions = wormArchiveSection.Get<WormArchiveOptions>() ?? new WormArchiveOptions();
+        wormArchiveOptions.Validate();
+        services.AddSingleton<WormArchiveService>();
+        services.AddSingleton<IWormArchiveService>(sp => sp.GetRequiredService<WormArchiveService>());
+        if (wormArchiveOptions.Enabled && wormArchiveOptions.IsConfigured)
+        {
+            services.AddHostedService<WormArchiveBackgroundService>();
+        }
+
         return services;
     }
 }

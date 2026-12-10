@@ -2,14 +2,21 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Globalization;
+using System.Security.Cryptography;
+using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Logging;
 
 namespace Tum.Siem.Server.Cli;
 
 /// <summary>
-/// Offline ledger maintenance, run instead of the web host:
-/// <c>dotnet Tum.Siem.Server.dll ledger scrub-raw-pii --storage &lt;dir&gt; (--backup &lt;dir&gt; | --dry-run)</c>.
-/// Exit codes: 0 success, 1 aborted (nothing changed or changes restored), 2 usage error.
+/// Offline ledger maintenance and disaster-recovery CLI, run instead of the web host:
+/// <list type="bullet">
+/// <item><c>dotnet Tum.Siem.Server.dll ledger scrub-raw-pii --storage &lt;dir&gt; (--backup &lt;dir&gt; | --dry-run)</c></item>
+/// <item><c>dotnet Tum.Siem.Server.dll ledger archive --storage &lt;dir&gt; --archive &lt;dir&gt; [--after-days &lt;N&gt;] [--tenant &lt;id&gt;] [--include-archived] [--key-path &lt;file&gt;]</c></item>
+/// <item><c>dotnet Tum.Siem.Server.dll ledger dr-drill --archive &lt;bundle-dir&gt; --restore &lt;empty-dir&gt; [--report &lt;file&gt;] [--key-path &lt;file&gt;]</c></item>
+/// </list>
+/// Exit codes: 0 success / drill passed, 1 failure / drill failed, 2 usage error.
 /// </summary>
 public static class LedgerCommand
 {
@@ -19,11 +26,15 @@ public static class LedgerCommand
         Usage:
           ledger scrub-raw-pii --storage <ledger-dir> --backup <empty-dir>
           ledger scrub-raw-pii --storage <ledger-dir> --dry-run
+          ledger archive --storage <ledger-dir> --archive <archive-dir> [--after-days <N>] [--tenant <id>] [--include-archived] [--key-path <p8-file>]
+          ledger dr-drill --archive <archive-bundle-dir> --restore <empty-dir> [--report <report.json>] [--key-path <p8-file>]
 
-        Removes the legacy RawSnippet field (unmasked PII written by releases before the fix) from
-        existing tumlog_*.jsonl files. The chain is verified before and after; files are backed up
-        first and restored automatically if anything fails. STOP THE SERVER before running.
-        If the ledger is HMAC-keyed, set the same key the server uses in the Siem__Ledger__HmacKey
+        Commands:
+          scrub-raw-pii  Removes legacy RawSnippet fields from existing tumlog_*.jsonl files (STOP THE SERVER first).
+          archive        Copies aged, sealed ledger segments and writes an atomic manifest to <archive-dir>. Never moves or deletes live segments.
+          dr-drill       Restores an archive bundle into an isolated <empty-dir>, verifies file SHA-256 hashes, Merkle chain, and sequence continuity, and writes a signed-off JSON report. Exits non-zero on any failure.
+
+        If the ledger is HMAC-keyed (v3), set the same key the server uses in the Siem__Ledger__HmacKey
         environment variable (base64); it is not accepted on the command line.
         """;
 
@@ -31,16 +42,27 @@ public static class LedgerCommand
 
     public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken = default)
     {
-        if (args.Length == 0 || args[0] != "scrub-raw-pii")
+        if (args.Length == 0)
         {
             await stderr.WriteLineAsync(Usage);
             return 2;
         }
 
+        return args[0] switch
+        {
+            "scrub-raw-pii" => await RunScrubRawPiiAsync(args[1..], stdout, stderr, cancellationToken),
+            "archive" => await RunArchiveAsync(args[1..], stdout, stderr, cancellationToken),
+            "dr-drill" => await RunDrDrillAsync(args[1..], stdout, stderr, cancellationToken),
+            _ => await UsageErrorAsync($"Unknown ledger subcommand '{args[0]}'.", stderr)
+        };
+    }
+
+    private static async Task<int> RunScrubRawPiiAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    {
         string? storage = null;
         string? backup = null;
         bool dryRun = false;
-        for (int i = 1; i < args.Length; i++)
+        for (int i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
@@ -54,31 +76,19 @@ public static class LedgerCommand
                     dryRun = true;
                     break;
                 default:
-                    await stderr.WriteLineAsync($"Unknown or incomplete argument '{args[i]}'.{Environment.NewLine}{Usage}");
-                    return 2;
+                    return await UsageErrorAsync($"Unknown or incomplete argument '{args[i]}'.", stderr);
             }
         }
 
         bool hasBackup = backup != null;
         if (storage == null || hasBackup == dryRun) // exactly one of --backup / --dry-run
         {
-            await stderr.WriteLineAsync($"Specify --storage and exactly one of --backup or --dry-run.{Environment.NewLine}{Usage}");
-            return 2;
+            return await UsageErrorAsync("Specify --storage and exactly one of --backup or --dry-run.", stderr);
         }
 
-        byte[]? hmacKey = null;
-        string? encodedKey = Environment.GetEnvironmentVariable(HmacKeyVariable);
-        if (!string.IsNullOrWhiteSpace(encodedKey))
+        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
         {
-            try
-            {
-                hmacKey = Convert.FromBase64String(encodedKey);
-            }
-            catch (FormatException)
-            {
-                await stderr.WriteLineAsync($"{HmacKeyVariable} must be base64.");
-                return 2;
-            }
+            return 2;
         }
 
         LedgerScrubResult result;
@@ -101,5 +111,250 @@ public static class LedgerCommand
         }
 
         return result.Succeeded ? 0 : 1;
+    }
+
+    private static async Task<int> RunArchiveAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        string? storage = null;
+        string? archiveDir = null;
+        int afterDays = 30;
+        string tenantId = "default";
+        bool includeArchived = false;
+        string? keyPath = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--storage" when i + 1 < args.Length:
+                    storage = args[++i];
+                    break;
+                case "--archive" when i + 1 < args.Length:
+                    archiveDir = args[++i];
+                    break;
+                case "--after-days" when i + 1 < args.Length:
+                    if (!int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out afterDays) || afterDays < 0 || afterDays > 36500)
+                    {
+                        return await UsageErrorAsync("--after-days must be an integer between 0 and 36500.", stderr);
+                    }
+                    break;
+                case "--tenant" when i + 1 < args.Length:
+                    tenantId = args[++i];
+                    break;
+                case "--include-archived":
+                    includeArchived = true;
+                    break;
+                case "--key-path" when i + 1 < args.Length:
+                    keyPath = args[++i];
+                    break;
+                default:
+                    return await UsageErrorAsync($"Unknown or incomplete argument '{args[i]}'.", stderr);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(storage) || string.IsNullOrWhiteSpace(archiveDir))
+        {
+            return await UsageErrorAsync("Specify both --storage and --archive.", stderr);
+        }
+
+        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
+        {
+            return 2;
+        }
+
+        ECDsa? signingKey = null;
+        try
+        {
+            Func<byte[], WormArtifactSignature>? signer = null;
+            if (!string.IsNullOrWhiteSpace(keyPath))
+            {
+                if (!TryLoadSigningKey(keyPath, stderr, out signingKey, out signer))
+                {
+                    return 1;
+                }
+            }
+
+            var target = new DirectoryWormArchiveTarget(archiveDir);
+            var archiver = new WormColdArchiver(storage, target, hmacKey: hmacKey, tenantId: tenantId, signManifest: signer);
+            var result = await archiver.ArchiveEligibleSegmentsAsync(
+                afterDays,
+                includeAlreadyArchived: includeArchived,
+                cancellationToken: cancellationToken);
+
+            var output = result.Succeeded ? stdout : stderr;
+            await output.WriteLineAsync(result.Message);
+            await output.WriteLineAsync(
+                $"archiveId: {result.ArchiveId}, segments: {result.ArchivedSegmentCount}, records: {result.TotalRecordCount}, bytes: {result.TotalBytesCopied}");
+            if (!string.IsNullOrWhiteSpace(result.ManifestPath))
+            {
+                await output.WriteLineAsync($"manifest: {result.ManifestPath}");
+            }
+
+            return result.Succeeded ? 0 : 1;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            await stderr.WriteLineAsync(ex.Message);
+            return 1;
+        }
+        finally
+        {
+            signingKey?.Dispose();
+        }
+    }
+
+    private static async Task<int> RunDrDrillAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    {
+        string? archiveBundleDir = null;
+        string? restoreDir = null;
+        string? reportPath = null;
+        string? keyPath = null;
+
+        for (int i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--archive" when i + 1 < args.Length:
+                    archiveBundleDir = args[++i];
+                    break;
+                case "--restore" when i + 1 < args.Length:
+                    restoreDir = args[++i];
+                    break;
+                case "--report" when i + 1 < args.Length:
+                    reportPath = args[++i];
+                    break;
+                case "--key-path" when i + 1 < args.Length:
+                    keyPath = args[++i];
+                    break;
+                default:
+                    return await UsageErrorAsync($"Unknown or incomplete argument '{args[i]}'.", stderr);
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(archiveBundleDir) || string.IsNullOrWhiteSpace(restoreDir))
+        {
+            return await UsageErrorAsync("Specify both --archive and --restore.", stderr);
+        }
+
+        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
+        {
+            return 2;
+        }
+
+        ECDsa? signingKey = null;
+        try
+        {
+            Func<byte[], WormArtifactSignature>? signer = null;
+            if (!string.IsNullOrWhiteSpace(keyPath))
+            {
+                if (!TryLoadSigningKey(keyPath, stderr, out signingKey, out signer))
+                {
+                    return 1;
+                }
+            }
+
+            var runner = new WormDrDrillRunner(hmacKey: hmacKey, signReport: signer);
+            var report = await runner.RunDrillAsync(archiveBundleDir, restoreDir, reportPath, cancellationToken);
+
+            var output = report.Passed ? stdout : stderr;
+            await output.WriteLineAsync(report.Summary);
+            await output.WriteLineAsync(
+                $"drillId: {report.DrillId}, archiveId: {report.ArchiveId}, passed: {report.Passed}, segments: {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount}, records: {report.VerifiedRecordCount}/{report.ExpectedRecordCount}, missing: {report.MissingSegmentCount}, tampered: {report.TamperedCount}, gaps: {report.GapCount}");
+            await output.WriteLineAsync($"reportSha256: {report.ReportSha256}");
+
+            foreach (var finding in report.Findings)
+            {
+                string location = finding.FileName ?? "-";
+                if (finding.ByteOffset.HasValue)
+                {
+                    location += $"@{finding.ByteOffset.Value}";
+                }
+
+                await stderr.WriteLineAsync($"  [{finding.Code}] ({location}) {finding.Message}");
+            }
+
+            return report.Passed ? 0 : 1;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            await stderr.WriteLineAsync(ex.Message);
+            return 1;
+        }
+        finally
+        {
+            signingKey?.Dispose();
+        }
+    }
+
+    private static bool TryReadHmacKey(TextWriter stderr, out byte[]? hmacKey)
+    {
+        hmacKey = null;
+        string? encodedKey = Environment.GetEnvironmentVariable(HmacKeyVariable);
+        if (string.IsNullOrWhiteSpace(encodedKey))
+        {
+            return true;
+        }
+
+        try
+        {
+            hmacKey = Convert.FromBase64String(encodedKey);
+            return true;
+        }
+        catch (FormatException)
+        {
+            stderr.WriteLine($"{HmacKeyVariable} must be base64.");
+            return false;
+        }
+    }
+
+    private static bool TryLoadSigningKey(
+        string keyPath,
+        TextWriter stderr,
+        out ECDsa? key,
+        out Func<byte[], WormArtifactSignature>? signer)
+    {
+        key = null;
+        signer = null;
+        if (!File.Exists(keyPath))
+        {
+            stderr.WriteLine($"Signing key file '{keyPath}' does not exist.");
+            return false;
+        }
+
+        try
+        {
+            var ecdsa = ECDsa.Create();
+            ecdsa.ImportPkcs8PrivateKey(File.ReadAllBytes(keyPath), out _);
+            var curve = ecdsa.ExportParameters(false).Curve;
+            if (!curve.IsNamed || (curve.Oid.Value != "1.2.840.10045.3.1.7" && curve.Oid.FriendlyName is not ("nistP256" or "ECDSA_P256")))
+            {
+                ecdsa.Dispose();
+                stderr.WriteLine($"Signing key '{keyPath}' must be a NIST P-256 ECDSA key.");
+                return false;
+            }
+
+            byte[] spki = ecdsa.ExportSubjectPublicKeyInfo();
+            string keyId = Convert.ToHexString(SHA256.HashData(spki))[..16].ToLowerInvariant();
+            string spkiBase64 = Convert.ToBase64String(spki);
+
+            key = ecdsa;
+            signer = payload => new WormArtifactSignature(
+                keyId,
+                "ECDSA-P256-SHA256",
+                spkiBase64,
+                Convert.ToBase64String(ecdsa.SignData(payload, HashAlgorithmName.SHA256)));
+            return true;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            stderr.WriteLine($"Failed to load signing key '{keyPath}': {ex.Message}");
+            return false;
+        }
+    }
+
+    private static async Task<int> UsageErrorAsync(string message, TextWriter stderr)
+    {
+        await stderr.WriteLineAsync($"{message}{Environment.NewLine}{Usage}");
+        return 2;
     }
 }

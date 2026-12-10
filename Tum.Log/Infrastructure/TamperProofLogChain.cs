@@ -26,7 +26,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     /// </summary>
     public class TamperProofLogChain : ITamperProofLogStorage, ILedgerEntryCountProvider
     {
-        private const string GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000";
+        public const string GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000";
 
         /// <summary>
         /// Hash format applied to new entries. Older entries keep verifying under the format recorded in
@@ -837,79 +837,128 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         /// <summary>
+        /// Writes <c>.checkpoint.json</c> files for any completed historical ledger files (strictly older than
+        /// <paramref name="utcToday"/>, or all files prior to the active file when <paramref name="utcToday"/> is null)
+        /// that do not already have a valid matching checkpoint. Synchronizes against concurrent appends via <see cref="_lock"/>.
+        /// </summary>
+        public async Task<int> SealCompletedDayCheckpointsAsync(DateOnly? utcToday = null, CancellationToken cancellationToken = default)
+        {
+            await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return SealCompletedDayCheckpointsCore(utcToday);
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        /// <summary>
         /// Writes <c>.checkpoint.json</c> files for any completed historical ledger files (all files prior to the active file)
         /// that do not already have a valid matching checkpoint. Returns the number of checkpoints written.
         /// </summary>
         public int SealCompletedDayCheckpoints()
         {
-            lock (_lock)
+            _lock.Wait();
+            try
             {
-                var files = GetLedgerFilesInOrder().ToList();
-                if (files.Count <= 1)
-                {
-                    return 0;
-                }
-
-                int lastCompletedIndex = files.Count - 2;
-                int startIndex = 0;
-                string prevHash = GenesisHash;
-                string merkleRoot = GenesisHash;
-                long totalCount = 0;
-
-                for (int i = lastCompletedIndex; i >= 0; i--)
-                {
-                    if (TryLoadValidCheckpoint(files[i], out var cp))
-                    {
-                        prevHash = cp.LastBlockHash;
-                        merkleRoot = cp.CurrentMerkleRoot;
-                        totalCount = cp.TotalEntryCount;
-                        startIndex = i + 1;
-                        break;
-                    }
-                }
-
-                int written = 0;
-                for (int i = startIndex; i <= lastCompletedIndex; i++)
-                {
-                    string file = files[i];
-                    bool fileCorrupted = false;
-                    long fileLength;
-
-                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
-                    using (var reader = new StreamReader(fs, Encoding.UTF8))
-                    {
-                        fileLength = fs.Length;
-                        string? line;
-                        while ((line = reader.ReadLine()) != null)
-                        {
-                            if (string.IsNullOrWhiteSpace(line))
-                            {
-                                continue;
-                            }
-
-                            var entry = TryParse(line);
-                            if (entry != null)
-                            {
-                                prevHash = entry.TamperProofHash;
-                                merkleRoot = entry.MerkleRoot;
-                                totalCount++;
-                            }
-                            else
-                            {
-                                fileCorrupted = true;
-                            }
-                        }
-                    }
-
-                    if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
-                    {
-                        written++;
-                    }
-                }
-
-                return written;
+                return SealCompletedDayCheckpointsCore(utcToday: null);
+            }
+            finally
+            {
+                _lock.Release();
             }
         }
+
+        private int SealCompletedDayCheckpointsCore(DateOnly? utcToday)
+        {
+            var files = GetLedgerFilesInOrder().ToList();
+            if (files.Count == 0)
+            {
+                return 0;
+            }
+
+            int lastCompletedIndex = files.Count - 2;
+            if (utcToday.HasValue)
+            {
+                lastCompletedIndex = -1;
+                for (int i = 0; i < files.Count; i++)
+                {
+                    if (LedgerFileOrder.TryParseDate(files[i], out DateOnly fileDay) && fileDay < utcToday.Value)
+                    {
+                        lastCompletedIndex = i;
+                    }
+                }
+            }
+
+            if (lastCompletedIndex < 0)
+            {
+                return 0;
+            }
+
+            int startIndex = 0;
+            string prevHash = GenesisHash;
+            string merkleRoot = GenesisHash;
+            long totalCount = 0;
+
+            for (int i = lastCompletedIndex; i >= 0; i--)
+            {
+                if (TryLoadValidCheckpoint(files[i], out var cp))
+                {
+                    prevHash = cp.LastBlockHash;
+                    merkleRoot = cp.CurrentMerkleRoot;
+                    totalCount = cp.TotalEntryCount;
+                    startIndex = i + 1;
+                    break;
+                }
+            }
+
+            int written = 0;
+            for (int i = startIndex; i <= lastCompletedIndex; i++)
+            {
+                string file = files[i];
+                bool fileCorrupted = false;
+                long fileLength;
+
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
+                using (var reader = new StreamReader(fs, Encoding.UTF8))
+                {
+                    fileLength = fs.Length;
+                    string? line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        var entry = TryParse(line);
+                        if (entry != null)
+                        {
+                            prevHash = entry.TamperProofHash;
+                            merkleRoot = entry.MerkleRoot;
+                            totalCount++;
+                        }
+                        else
+                        {
+                            fileCorrupted = true;
+                        }
+                    }
+                }
+
+                if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
+                {
+                    written++;
+                }
+            }
+
+            return written;
+        }
+
+        /// <summary>Returns true if <paramref name="ledgerFilePath"/> has a valid matching sealed <c>.checkpoint.json</c> sidecar.</summary>
+        public static bool HasValidSealedCheckpoint(string ledgerFilePath)
+            => TryLoadValidCheckpoint(ledgerFilePath, out _);
 
         private readonly record struct LedgerCheckpointData(
             string LedgerFileName,
@@ -1213,7 +1262,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// chain fails closed. v1/v2 entries verify with plain SHA-256 as before.
         /// </summary>
         private bool TryComputeEntryHash(TumLogEntry entry, out string computedHash)
+            => TryComputeEntryHash(entry, _hmacKey, out computedHash);
+
+        /// <summary>
+        /// Computes the expected entry digest for verification (v1/v2 SHA-256, v3 HMAC-SHA256).
+        /// Fails closed for unsupported hash versions, missing HMAC key on v3 entries, or malformed elements.
+        /// </summary>
+        public static bool TryComputeEntryHash(TumLogEntry entry, byte[]? hmacKey, out string computedHash)
         {
+            ArgumentNullException.ThrowIfNull(entry);
             string? payload = entry.HashVersion switch
             {
                 0 or 1 => HashPayloadV1(entry),
@@ -1221,7 +1278,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _ => null
             };
 
-            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && _hmacKey == null))
+            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && hmacKey == null))
             {
                 computedHash = string.Empty;
                 return false;
@@ -1229,7 +1286,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             byte[] data = Encoding.UTF8.GetBytes(payload);
             byte[] hash = entry.HashVersion == KeyedHashVersion
-                ? HMACSHA256.HashData(_hmacKey!, data)
+                ? HMACSHA256.HashData(hmacKey!, data)
                 : SHA256.HashData(data);
             computedHash = Convert.ToHexString(hash).ToLowerInvariant();
             return true;
@@ -1359,7 +1416,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return $"{value.Length.ToString(CultureInfo.InvariantCulture)}:{value}";
         }
 
-        private static string ComputeMerkleNode(string leftHash, string rightHash)
+        internal static string ComputeMerkleNode(string leftHash, string rightHash)
         {
             string combined = $"{leftHash}:{rightHash}";
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(combined));

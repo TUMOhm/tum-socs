@@ -1,0 +1,190 @@
+# WORM Cold Archive & Disaster-Recovery Drill Runbook (`IMPLEMENTED`)
+
+- **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · [ADR-002](../architecture/ADRs/ADR-002-worm-and-columnar-projection.md) · [DATA_RETENTION.md](DATA_RETENTION.md)
+- **Code References:** `Tum.Log/Infrastructure/WormColdArchiver.cs`, `Tum.Log/Infrastructure/WormDrDrillRunner.cs`, `Tum.Log/Infrastructure/WormRetentionPurger.cs`, `Tum.Siem.Infrastructure/Audit/WormArchiveService.cs`, `Tum.Siem.Infrastructure/Audit/WormArchiveBackgroundService.cs`, `Tum.Siem.Server/Controllers/WormArchiveController.cs`, `Tum.Siem.Server/Cli/LedgerCommand.cs`
+- **Verification:** `tests/Tum.Log.Tests/WormArchiveAndDrDrillTests.cs`
+
+---
+
+## 1. Operational Semantics & Guarantees
+
+TUM-OpenSIEM writes live immutable audit records into Gregorian UTC daily WORM ledger segments (`tumlog_yyyyMMdd.jsonl`, ordered via `LedgerFileOrder`). Cold archiving and disaster-recovery verification follow strict fail-closed invariants:
+
+1. **Copy-Only Archiving:** Archiving **never** moves, rewrites, or deletes live ledger segments. Only completed, sealed prior-day segments (`segmentDateUtc < todayUtc` and age `>= ArchiveAfterDays`, with valid `.checkpoint.json` sidecars) are copied into an archive bundle. Today's active segment is never archived.
+2. **Cryptographic Integrity Before Copy:** Every candidate segment is verified against the SHA-256 (v1/v2) or HMAC-SHA256 (v3) entry hash, previous-entry chain link, and rolling Merkle root before copying. Corrupt segments fail closed and abort the archive run.
+3. **Atomic Bundle & Manifest Publishing:** Each archive bundle is staged in a hidden `.staging-*` directory using durable temp-file writes (`Flush(flushToDisk: true)`), verified against the computed SHA-256 digest, and moved atomically into `<ArchiveDirectory>/<archiveId>/`. The bundle contains the copied `tumlog_yyyyMMdd.jsonl` files and `archive-manifest.json`.
+4. **Retention Purge Archive Guard (Configurable, Default Off):** Live segment deletion stays strictly in the retention purge path (`WormRetentionPurger`), honoring `WormRetentionDays` and `IRetentionFreezePolicy`. When `Siem:WormArchive:RequireArchiveBeforePurge` is enabled (`true`), retention purge **fails closed and refuses** to delete any expired segment unless a valid, hash-verified archive manifest and intact archived segment file with matching size and SHA-256 exist in `ArchiveDirectory`.
+5. **WORM Audit Trail:** Every API-driven or background archive run, DR drill, and retention purge appends an audit event (`WORM.ARCHIVE.COMPLETED`, `WORM.ARCHIVE.FAILED`, `WORM.DR.DRILL.PASSED`, `WORM.DR.DRILL.FAILED`, `WORM.RETENTION.PURGE.COMPLETED`, `WORM.RETENTION.PURGE.REFUSED`) to the tenant's live WORM ledger.
+
+---
+
+## 2. Configuration (`Siem:WormArchive`)
+
+Configure cold archiving in `appsettings.json` or via environment variables (`Siem__WormArchive__*`):
+
+```json
+{
+  "Siem": {
+    "StorageDirectory": "/var/lib/tum-siem/tum_logs",
+    "WormRetentionDays": 90,
+    "WormArchive": {
+      "Enabled": true,
+      "ArchiveDirectory": "/mnt/worm-archive",
+      "DrDrillRootDirectory": "/var/lib/tum-siem/dr-drills",
+      "ArchiveAfterDays": 30,
+      "CheckIntervalMinutes": 60,
+      "RequireArchiveBeforePurge": true,
+      "AutoPurgeExpiredSegments": false
+    }
+  }
+}
+```
+
+| Key | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `Siem:WormArchive:Enabled` | `bool` | `false` | Starts `WormArchiveBackgroundService` to periodically archive aged sealed segments across all tenants. Manual admin API archiving works whenever `ArchiveDirectory` is set. |
+| `Siem:WormArchive:ArchiveDirectory` | `string` | *(unset)* | Local filesystem or mounted NFS / object-gateway root directory. Must be completely separate from `Siem:StorageDirectory` (nested or overlapping paths fail closed). |
+| `Siem:WormArchive:DrDrillRootDirectory` | `string` | `<ArchiveDirectory>/.dr-drills` | Isolated staging directory for API-triggered DR drills. Must never overlap with `Siem:StorageDirectory` or an archive bundle. |
+| `Siem:WormArchive:ArchiveAfterDays` | `int` | `30` | Minimum Gregorian UTC calendar age in days (`0..36500`) before a sealed prior-day segment is copied to cold archive. |
+| `Siem:WormArchive:CheckIntervalMinutes` | `int` | `60` | Background worker polling interval in minutes (`1..1440`). |
+| `Siem:WormArchive:RequireArchiveBeforePurge` | `bool` | `false` | When `true`, retention purge refuses to delete any expired segment that is not verified-archived (size + SHA-256 + valid manifest). |
+| `Siem:WormArchive:AutoPurgeExpiredSegments` | `bool` | `false` | When `true` alongside `Enabled=true`, runs retention purge after each background archive sweep (honoring `RequireArchiveBeforePurge` and `IRetentionFreezePolicy`). |
+
+### Multi-Tenant Directory Layout
+
+- **Default tenant:** `<ArchiveDirectory>/<archiveId>/`
+- **Non-default tenants (`Siem:Tenancy:Enabled=true`):** `<ArchiveDirectory>/tenants/<tenantId>/<archiveId>/`
+- Tenant admins are strictly confined to their own tenant's ledger and archive directory.
+
+---
+
+## 3. Storage Targets (Local/NFS & S3 via Mounted Gateway)
+
+The core binary implements the **local / NFS directory target** (`DirectoryWormArchiveTarget`) without adding any cloud S3 SDK dependency.
+
+- **Local / NAS / NFS:** Mount an immutable or append-protected NFS export (for example with WORM/Object-Lock snapshots at the storage array level) at `/mnt/worm-archive` and point `Siem:WormArchive:ArchiveDirectory` to that mount.
+- **S3-Compatible Object Storage (via Mounted Gateway / FUSE):** To archive into Amazon S3, MinIO, or Ceph RGW without an embedded S3 SDK, mount the bucket using an S3 gateway or POSIX mount driver that supports atomic renames (or NFS export):
+  - **AWS Storage Gateway (File Gateway / NFS):** Export the S3 bucket (with S3 Object Lock enabled in Compliance or Governance mode) over NFSv4 and mount it at `/mnt/worm-archive`.
+  - **MinIO NFS Gateway / Object-Lock Bucket:** Mount the bucket over NFS or a staging local volume synchronized via `mc mirror --preserve` / `aws s3 sync` to an Object-Lock bucket after atomic bundle publication.
+  - **Mountpoint for Amazon S3 / `s3fs-fuse`:** When using a FUSE mount that does not support atomic directory rename (`rename(2)`), archive to a fast local staging directory and mirror completed `<archiveId>/` bundles to S3 after `archive-manifest.json` appears, then run `ledger dr-drill` against the synced target.
+
+---
+
+## 4. Admin API Endpoints (Admin-Only RBAC)
+
+All endpoints live under `/api/worm/archive`, require authentication (`401 Unauthorized` otherwise), and enforce strict Admin-only RBAC (`403 Forbidden` for `SocAnalyst` and `ComplianceAuditor`).
+
+| Method & Route | Required Permission | Purpose |
+| :--- | :--- | :--- |
+| `GET /api/worm/archive/status` | `compliance:write` (Admin only) | Returns archive configuration, retention settings, and recent archive summaries. |
+| `GET /api/worm/archive/list` | `compliance:write` (Admin only) | Lists verified archive bundles for the caller's tenant. |
+| `POST /api/worm/archive/run` | `compliance:write` (Admin only) | Triggers a manual copy-only archive run (`{ "archiveAfterDays": 30, "includeAlreadyArchived": false }`). Returns `503` if `ArchiveDirectory` is unconfigured. |
+| `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin only) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`. |
+| `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin only) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` with `refusedUnarchivedSegments` if `RequireArchiveBeforePurge=true` and any expired segment is unarchived. |
+
+---
+
+## 5. Offline CLI Commands (`ledger archive` & `ledger dr-drill`)
+
+Run directly against `Tum.Siem.Server.dll` without starting the web host:
+
+### Create a Cold Archive Bundle
+
+```bash
+dotnet Tum.Siem.Server.dll ledger archive \
+  --storage /var/lib/tum-siem/tum_logs \
+  --archive /mnt/worm-archive \
+  --after-days 30 \
+  --key-path /var/lib/tum-siem/tum_logs/keys/ledger-signing.p8
+```
+
+### Execute an Isolated DR Restore-and-Verify Drill
+
+```bash
+dotnet Tum.Siem.Server.dll ledger dr-drill \
+  --archive /mnt/worm-archive/archive-20261210010000-a1b2c3d4 \
+  --restore /tmp/dr-drill-20261210 \
+  --report /var/log/tum-siem/dr-drill-20261210.json \
+  --key-path /var/lib/tum-siem/tum_logs/keys/ledger-signing.p8
+```
+
+- **HMAC-Keyed Ledgers (Hash v3):** Export the same base64 key used by the server in `Siem__Ledger__HmacKey` before running either command. Keys are never accepted as command-line arguments.
+- **Exit Codes:**
+  - `0`: Archive succeeded / DR drill **PASSED** (0 missing, 0 tampered, 0 gaps, intact Merkle chain and manifest).
+  - `1`: Archive failed / DR drill **FAILED** (any tamper, missing segment, reorder, sequence gap, manifest corruption, or I/O error).
+  - `2`: Invalid CLI arguments or malformed `Siem__Ledger__HmacKey`.
+
+---
+
+## 6. Reading & Verifying the DR Drill JSON Report
+
+Every DR drill writes an atomic, signed-off JSON report (`dr-drill-report.json` by default, or the path supplied to `--report`):
+
+```json
+{
+  "schemaVersion": 1,
+  "drillId": "dr-drill-20261210061500-9f8e7d6c",
+  "executedAtUtc": "2026-12-10T06:15:00.1000000+00:00",
+  "completedAtUtc": "2026-12-10T06:15:00.4120000+00:00",
+  "archiveId": "archive-20261210010000-a1b2c3d4",
+  "tenantId": "default",
+  "toolVersion": "1.0.0",
+  "passed": true,
+  "manifestValid": true,
+  "manifestSignatureVerified": true,
+  "allFileHashesValid": true,
+  "merkleChainValid": true,
+  "sequenceContinuous": true,
+  "expectedSegmentCount": 3,
+  "restoredSegmentCount": 3,
+  "verifiedSegmentCount": 3,
+  "missingSegmentCount": 0,
+  "tamperedCount": 0,
+  "gapCount": 0,
+  "expectedRecordCount": 1200,
+  "verifiedRecordCount": 1200,
+  "expectedFirstRecordSeq": 1,
+  "expectedLastRecordSeq": 1200,
+  "verifiedFirstRecordSeq": 1,
+  "verifiedLastRecordSeq": 1200,
+  "expectedChainHeadHash": "...",
+  "recomputedChainHeadHash": "...",
+  "expectedMerkleRoot": "...",
+  "recomputedMerkleRoot": "...",
+  "summary": "DR drill PASSED: restored and verified 3/3 segment(s) and 1200 record(s) with 0 gaps, 0 tampered, 0 missing.",
+  "segmentResults": [],
+  "findings": [],
+  "reportSha256": "...",
+  "signedByKeyId": "...",
+  "signatureAlgorithm": "ECDSA-P256-SHA256",
+  "publicKeySpkiBase64": "...",
+  "reportSignatureBase64": "..."
+}
+```
+
+### Key Pass/Fail Criteria
+
+A DR drill passes (`"passed": true`, CLI exit code `0`) **only** when all of the following hold simultaneously:
+- `manifestValid == true` and `manifestSignatureVerified != false`
+- `allFileHashesValid == true` (every restored segment matches manifest `sizeBytes` and `sha256`)
+- `merkleChainValid == true` (`recomputedChainHeadHash == expectedChainHeadHash` and `recomputedMerkleRoot == expectedMerkleRoot`)
+- `sequenceContinuous == true` (`verifiedRecordCount == expectedRecordCount` and `[verifiedFirstRecordSeq..verifiedLastRecordSeq]` matches manifest)
+- `missingSegmentCount == 0`, `tamperedCount == 0`, `gapCount == 0`, and `findings` is empty.
+
+### Finding Codes & Operator Response
+
+| Finding Code | Meaning | Operator Action |
+| :--- | :--- | :--- |
+| `MANIFEST_MISSING` / `MANIFEST_INVALID_JSON` / `MANIFEST_TAMPERED` | `archive-manifest.json` was removed, truncated, or modified after archiving. | Quarantine the archive copy, compare against secondary/offsite replica, and open a security incident. |
+| `MANIFEST_SIGNATURE_INVALID` | ECDSA P-256 custody signature does not match manifest payload. | Verify `publicKeySpkiBase64` against the authoritative custody public key; treat bundle as untrusted. |
+| `SEGMENT_PATH_INVALID` | Manifest attempted path traversal or referenced a non-ledger filename. | Reject bundle immediately; investigate archive target compromise. |
+| `SEGMENT_MISSING` | A manifest-declared `tumlog_yyyyMMdd.jsonl` file is absent from the archive. | Restore the missing segment from secondary backup or live storage (if still in retention); do not purge live storage. |
+| `RECORD_TAMPERED` / `RECORD_PARSE_ERROR` / `SEGMENT_HASH_MISMATCH` | One or more bytes were modified in a restored segment. `fileName`, `byteOffset`, `lineNumber`, and `sequenceNumber` pinpoint the exact location. | Preserve the tampered copy as forensic evidence, check storage access logs, and verify whether the live or secondary copy still matches `expectedSha256`. |
+| `CHAIN_LINK_BROKEN` / `MERKLE_ROOT_MISMATCH` / `SEGMENT_ORDER_INVALID` | Segments or records were reordered, dropped, or spliced. | Compare `expectedChainHeadHash` / `expectedMerkleRoot` against externally stored signed ledger checkpoints (`POST /api/audit/ledger-checkpoint`). |
+| `HASH_VERSION_DOWNGRADE` | An unkeyed v1/v2 entry appeared after HMAC-keyed v3 entries. | Treat as active tampering attempt; verify `Siem__Ledger__HmacKey` custody. |
+| `SEQUENCE_GAP` / `RECORD_COUNT_MISMATCH` | Record count or sequence continuity broke across segments. | Investigate truncated segment tail or omitted segment; do not certify DR recovery until gaps = 0. |
+
+### Independent Report Integrity Verification
+
+- **Digest Check:** Recompute `WormDrDrillReport.ComputeReportSha256()` (length-prefixed canonical payload excluding `reportSha256` and signature fields) and confirm equality with `reportSha256`.
+- **Signature Check (when signed):** Verify `reportSignatureBase64` over `ComputeCanonicalPayload()` using `ECDSA-P256-SHA256` and the trusted custody public key (`publicKeySpkiBase64`).
