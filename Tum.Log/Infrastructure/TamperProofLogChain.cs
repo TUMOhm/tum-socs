@@ -859,6 +859,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
             bool sealable = !_startupCorruptionDetected;
             bool sealKeyedSeen = anchorKeyedSeen;
+            string boundaryHash = _lastBlockHash;
             int startIndex = 0;
             for (int i = files.Count - 1; i >= 0; i--)
             {
@@ -867,7 +868,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     _lastBlockHash = checkpoint.LastBlockHash;
                     _currentMerkleRoot = checkpoint.CurrentMerkleRoot;
                     _totalEntryCount = checkpoint.TotalEntryCount;
-                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files[i], checkpoint);
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, checkpoint, boundaryHash);
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
 
@@ -1003,6 +1004,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             int startIndex = 0;
+            string boundaryHash = prevHash;
 
             for (int i = lastCompletedIndex; i >= 0; i--)
             {
@@ -1012,7 +1014,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     prevHash = cp.LastBlockHash;
                     merkleRoot = cp.CurrentMerkleRoot;
                     totalCount = cp.TotalEntryCount;
-                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files[i], cp);
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, cp, boundaryHash);
                     startIndex = i + 1;
                     break;
                 }
@@ -1162,7 +1164,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string ledgerFileName = Path.GetFileName(ledgerFilePath);
             string integrity = ComputeCheckpointIntegrityHash(ledgerFileName, fileLengthBytes, lastBlockHash, currentMerkleRoot, totalEntryCount);
             string checkpointPath = GetCheckpointPath(ledgerFilePath);
-            string tempPath = checkpointPath + ".tmp";
+            // Per writer: two sealers of the same directory (for example two archive runs) must not open or clean up
+            // each other's temporary file.
+            string tempPath = checkpointPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
             // Only seal a file that has never been sealed. An existing checkpoint that no longer matches is the record
             // of what the file held (for example before its last whole records were lost): keep it so the
@@ -1212,20 +1216,30 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// Whether the history a checkpoint seals already contains keyed (v3) entries, so sealing resumed from it must
         /// still reject an unkeyed entry. A sealed prefix never downgrades, so its last entry decides. Checkpoints do
         /// not record this, so it fails toward keyed when that entry cannot be read or does not match the checkpoint
-        /// (which only keeps later unkeyed entries unsealed).
+        /// (which only keeps later unkeyed entries unsealed). An empty checkpointed segment (for example after a rolled
+        /// back first append of the day) ends where the last non-empty segment before it ends; when every surviving
+        /// segment up to it is empty, its head must be the retention boundary, whose keyed state the caller already holds.
         /// </summary>
-        private static bool CheckpointedPrefixIsKeyed(string ledgerFilePath, LedgerCheckpointData checkpoint)
+        private static bool CheckpointedPrefixIsKeyed(
+            IReadOnlyList<string> files,
+            int checkpointIndex,
+            LedgerCheckpointData checkpoint,
+            string boundaryHash)
         {
             try
             {
-                var tail = ReadLastEntriesFromFile(ledgerFilePath, 1);
-                if (tail.Count == 0)
+                for (int i = checkpointIndex; i >= 0; i--)
                 {
-                    return checkpoint.TotalEntryCount > 0;
+                    var tail = ReadLastEntriesFromFile(files[i], 1);
+                    if (tail.Count > 0)
+                    {
+                        return tail[0].HashVersion == KeyedHashVersion
+                            || !string.Equals(tail[0].TamperProofHash, checkpoint.LastBlockHash, StringComparison.Ordinal);
+                    }
                 }
 
-                return tail[0].HashVersion == KeyedHashVersion
-                    || !string.Equals(tail[0].TamperProofHash, checkpoint.LastBlockHash, StringComparison.Ordinal);
+                return checkpoint.TotalEntryCount > 0
+                    && !string.Equals(checkpoint.LastBlockHash, boundaryHash, StringComparison.Ordinal);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

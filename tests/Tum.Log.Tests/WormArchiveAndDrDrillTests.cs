@@ -1871,18 +1871,36 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
     [Theory]
     [InlineData("head")]
     [InlineData("merkle")]
+    [InlineData("count")]
+    [InlineData("start")]
+    [InlineData("startmerkle")]
     public async Task Manifest_With_A_Wrong_Declared_Segment_Boundary_Cannot_Authorize_Purge(string field)
     {
         var source = await ArchiveOneSegmentAsync("boundary_" + field);
         var seg = source.Manifest.Segments[0];
         Assert.True(await source.Target.IsSegmentArchivedAsync(seg.FileName, seg.SizeBytes, seg.Sha256));
-        if (field == "head")
+        switch (field)
         {
-            seg.LastEntryHash = new string('a', 64);
-        }
-        else
-        {
-            seg.MerkleRoot = new string('a', 64);
+            case "head":
+                seg.LastEntryHash = new string('a', 64);
+                break;
+            case "merkle":
+                seg.MerkleRoot = new string('a', 64);
+                break;
+            case "count":
+                // Still structurally consistent: one record fewer than the segment holds, with matching bounds.
+                seg.RecordCount--;
+                seg.LastRecordSeq--;
+                source.Manifest.TotalRecordCount--;
+                source.Manifest.LastRecordSeq--;
+                Assert.True(source.Manifest.HasValidStructure());
+                break;
+            case "start":
+                source.Manifest.InitialPreviousEntryHash = new string('a', 64);
+                break;
+            default:
+                source.Manifest.InitialMerkleRoot = new string('a', 64);
+                break;
         }
 
         await RewriteManifestAsync(source.BundleDir, source.Manifest);
@@ -1893,6 +1911,162 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         Assert.True(again.Succeeded, again.Message);
         Assert.Equal(1, again.ArchivedSegmentCount);
         Assert.True(await source.Target.IsSegmentArchivedAsync(seg.FileName, seg.SizeBytes, seg.Sha256));
+    }
+
+    [Fact]
+    public async Task Every_Segment_Of_A_Multi_Segment_Bundle_Authorizes_Purge_From_Its_Carried_Start()
+    {
+        string ledgerDir = SubDir("twoseg_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-50), today.AddDays(-40), today], entriesPerDay: 2);
+        File.WriteAllBytes(SegmentPath(ledgerDir, today.AddDays(-45)), []); // an empty day between them
+        File.Delete(files[1] + ".checkpoint.json"); // so the run seals the empty day and its successor
+        var target = new DirectoryWormArchiveTarget(SubDir("twoseg_archive"));
+        var run = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: today);
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Equal(3, run.Manifest!.Segments.Count);
+        foreach (var seg in run.Manifest.Segments)
+        {
+            Assert.True(await target.IsSegmentArchivedAsync(seg.FileName, seg.SizeBytes, seg.Sha256), seg.FileName);
+        }
+    }
+
+    private async Task<(string LedgerDir, string Container, string BaseDir, string TenantRoot)> SeedFlushWalkAsync(string name)
+    {
+        string ledgerDir = SubDir(name + "_ledger");
+        await SeedMultiDayLedgerAsync(ledgerDir, [new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 10)], entriesPerDay: 2);
+        string container = SubDir(name + "_container");
+        string baseDir = Path.Combine(container, "archive"); // not created yet
+        return (ledgerDir, container, baseDir, Path.Combine(baseDir, "tenants", "acme"));
+    }
+
+    [Fact]
+    public async Task First_Run_Flush_Walk_Stops_Once_The_Created_Base_Is_Committed()
+    {
+        var (ledgerDir, container, baseDir, tenantRoot) = await SeedFlushWalkAsync("walkstop");
+        var flushed = new List<string>();
+        var target = new DirectoryWormArchiveTarget(tenantRoot, dir => flushed.Add(Path.GetFullPath(dir)), durableBase: baseDir);
+        var run = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: new DateOnly(2026, 12, 10));
+
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Contains(Path.GetFullPath(container), flushed);
+        Assert.DoesNotContain(Path.GetFullPath(Path.GetDirectoryName(container)!), flushed); // nothing above what it created
+    }
+
+    [Fact]
+    public async Task Purge_Evidence_Recommits_The_Existing_Durable_Base_Name()
+    {
+        var (ledgerDir, container, baseDir, tenantRoot) = await SeedFlushWalkAsync("walkbase");
+        var run = await new WormColdArchiver(ledgerDir, new DirectoryWormArchiveTarget(tenantRoot, _ => { }, durableBase: baseDir))
+            .ArchiveEligibleSegmentsAsync(30, utcToday: new DateOnly(2026, 12, 10));
+        Assert.True(run.Succeeded, run.Message);
+
+        // The base exists now, but a failed first flush of its parent may have left its name unconfirmed.
+        var flushed = new List<string>();
+        var retry = new DirectoryWormArchiveTarget(tenantRoot, dir => flushed.Add(Path.GetFullPath(dir)), durableBase: baseDir);
+        var segment = run.Manifest!.Segments[0];
+        Assert.True(await retry.IsSegmentArchivedAsync(segment.FileName, segment.SizeBytes, segment.Sha256));
+        Assert.Contains(Path.GetFullPath(container), flushed);
+        Assert.DoesNotContain(Path.GetFullPath(Path.GetDirectoryName(container)!), flushed);
+    }
+
+    [Fact]
+    public async Task Archive_Root_With_A_Trailing_Separator_Still_Commits_Its_Name_In_The_Parent()
+    {
+        var (ledgerDir, container, _, _) = await SeedFlushWalkAsync("walkslash");
+        string root = Path.Combine(container, "plain");
+        Directory.CreateDirectory(root);
+        var flushed = new List<string>();
+        var target = new DirectoryWormArchiveTarget(root + Path.DirectorySeparatorChar, dir => flushed.Add(Path.GetFullPath(dir)));
+        var run = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: new DateOnly(2026, 12, 10));
+
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Contains(Path.GetFullPath(container), flushed);
+    }
+
+    [Fact]
+    public async Task Archive_Holds_Off_A_Concurrent_Retention_Purge_While_It_Seals_Checkpoints()
+    {
+        string ledgerDir = SubDir("sealpurge_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-120), today], entriesPerDay: 2);
+        Task<WormRetentionPurgeResult>? purge = null;
+        bool purgeFinishedDuringSealing = true;
+
+        var run = await new WormColdArchiver(ledgerDir, new DirectoryWormArchiveTarget(SubDir("sealpurge_archive")))
+            .ArchiveEligibleSegmentsAsync(
+                30,
+                utcToday: today,
+                externalSealer: async (_, _) =>
+                {
+                    purge = new WormRetentionPurger().PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today);
+                    await Task.WhenAny(purge, Task.Delay(500));
+                    purgeFinishedDuringSealing = purge.IsCompleted;
+                    return 0;
+                });
+
+        Assert.False(purgeFinishedDuringSealing);
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Equal(2, run.ArchivedSegmentCount);
+        Assert.True((await purge!).Succeeded);
+        Assert.False(File.Exists(files[0]));
+    }
+
+    [Fact]
+    public async Task Sealing_Does_Not_Collide_With_Another_Writers_Temporary_Checkpoint()
+    {
+        string ledgerDir = SubDir("tmpseal_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+        var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
+        string checkpointPath = files[0] + ".checkpoint.json";
+        File.Delete(checkpointPath);
+
+        // Another sealer of the same directory is mid-write on the old shared temporary name.
+        string otherTemp = checkpointPath + ".tmp";
+        using (var other = new FileStream(otherTemp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            Assert.Equal(1, await chain.SealCompletedDayCheckpointsAsync(today));
+        }
+
+        Assert.True(TamperProofLogChain.HasValidSealedCheckpoint(files[0]));
+        Assert.True(File.Exists(otherTemp));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Sealing_Resumed_From_An_Empty_Checkpointed_Segment_Takes_The_Keyed_State_From_Earlier_History(bool keyed)
+    {
+        byte[]? hmacKey = keyed ? RandomNumberGenerator.GetBytes(32) : null;
+        string ledgerDir = SubDir("emptyseal_ledger_" + keyed);
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-50), today.AddDays(-40), today], entriesPerDay: 2, hmacKey: hmacKey);
+        var options = new TumLogOptions { StorageDirectory = ledgerDir, LedgerHmacKey = hmacKey };
+        var chain = new TamperProofLogChain(options);
+        File.Delete(files[1] + ".checkpoint.json");
+        if (keyed)
+        {
+            // Correctly linked unkeyed entries after keyed history are a downgrade and must stay unsealed.
+            var keyedTail = JsonSerializer.Deserialize((await File.ReadAllLinesAsync(files[0]))[^1], TumLogJsonSerializerContext.Default.TumLogEntry)!;
+            var forged = ForgeUnkeyedSuccessor(keyedTail);
+            await File.WriteAllTextAsync(files[1], JsonSerializer.Serialize(forged, TumLogJsonSerializerContext.Default.TumLogEntry) + "\n", new UTF8Encoding(false));
+        }
+
+        // An empty day (a rolled back first append) between them is sealed on its own.
+        string emptyDay = SegmentPath(ledgerDir, today.AddDays(-45));
+        File.WriteAllBytes(emptyDay, []);
+        Assert.Equal(1, await chain.SealCompletedDayCheckpointsAsync(today.AddDays(-42)));
+        Assert.True(TamperProofLogChain.HasValidSealedCheckpoint(emptyDay));
+
+        // Resuming from the empty segment's checkpoint must not invent keyed history for an unkeyed ledger.
+        Assert.Equal(keyed ? 0 : 1, await chain.SealCompletedDayCheckpointsAsync(today));
+        Assert.Equal(!keyed, TamperProofLogChain.HasValidSealedCheckpoint(files[1]));
+
+        // The startup path resumes the same way.
+        File.Delete(files[1] + ".checkpoint.json");
+        _ = new TamperProofLogChain(options);
+        Assert.Equal(!keyed, TamperProofLogChain.HasValidSealedCheckpoint(files[1]));
     }
 
     [Fact]

@@ -17,7 +17,7 @@ TUM-OpenSIEM writes live immutable audit records into Gregorian UTC daily WORM l
 4. **Retention Purge Archive Guard (Configurable, Default Off):** Live segment deletion stays strictly in the retention purge path (`WormRetentionPurger`), honoring `WormRetentionDays` and `IRetentionFreezePolicy`. When `Siem:WormArchive:RequireArchiveBeforePurge` is enabled (`true`), retention purge **fails closed and refuses** to delete any expired segment unless a valid, hash-verified archive manifest and intact archived segment file with matching size and SHA-256 exist in `ArchiveDirectory`.
    Each new retention anchor is committed with a ledger-directory flush before its segment is deleted, and the deletion is flushed before the next anchor is written; an unconfirmed flush stops the purge.
    Independently of the guard, purge refuses a segment whose last entry does not match its sealed `.checkpoint.json` or the first entry of the next segment, and waits for any running chain verification of that ledger directory (one process).
-5. **WORM Audit Trail:** Every API-driven or background archive run, DR drill, and retention purge appends an audit event (`WORM.ARCHIVE.COMPLETED`, `WORM.ARCHIVE.FAILED`, `WORM.DR.DRILL.PASSED`, `WORM.DR.DRILL.FAILED`, `WORM.RETENTION.PURGE.COMPLETED`, `WORM.RETENTION.PURGE.REFUSED`) to the tenant's live WORM ledger.
+5. **WORM Audit Trail:** API-driven and background operations append audit events to the tenant's live WORM ledger: an archive run that copies segments writes `WORM.ARCHIVE.COMPLETED` and one that fails or is refused writes `WORM.ARCHIVE.FAILED`, but a successful sweep that finds no eligible segment writes no event (the absence of `WORM.ARCHIVE.COMPLETED` does not show that a sweep did not run); every DR drill writes `WORM.DR.DRILL.PASSED` or `WORM.DR.DRILL.FAILED`; every non-dry retention purge, and any dry run that finds refusals or errors, writes `WORM.RETENTION.PURGE.COMPLETED`, `WORM.RETENTION.PURGE.REFUSED` or `WORM.RETENTION.PURGE.FAILED`.
 
 ---
 
@@ -85,7 +85,7 @@ All endpoints live under `/api/worm/archive`, require authentication (`401 Unaut
 | `GET /api/worm/archive/list` | `compliance:write` (Admin by default) | Lists manifest-validated bundle summaries for the caller's tenant (manifest schema and SHA-256 checked; segment files are not read). Run a DR drill to verify a bundle's contents. Guarded purge separately re-hashes the archived segment bytes. |
 | `POST /api/worm/archive/run` | `compliance:write` (Admin by default) | Triggers a manual copy-only archive run (`{ "archiveAfterDays": 30, "includeAlreadyArchived": false }`). Returns `503` if `ArchiveDirectory` is unconfigured. |
 | `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin by default) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`. |
-| `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin by default) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` with `refusedUnarchivedSegments` if `RequireArchiveBeforePurge=true` and any expired segment is unarchived. |
+| `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin by default) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` whenever the purge does not succeed: `refusedUnarchivedSegments` lists the segments the archive guard (`RequireArchiveBeforePurge=true`) actually refused, and `errors` lists purge errors. An expired segment under a legal hold or retention freeze is skipped before the archive check and reported in `skippedFrozenSegments` (with `200 OK` when nothing else fails), even if it is unarchived. |
 
 ---
 
@@ -94,6 +94,8 @@ All endpoints live under `/api/worm/archive`, require authentication (`401 Unaut
 Run directly against `Tum.Siem.Server.dll` without starting the web host:
 
 ### Create a Cold Archive Bundle
+
+The archive command coordinates with retention purge only inside its own process. Before running it against a ledger that a running server can purge, stop purges for that ledger (disable scheduled purges and do not call `POST /api/worm/archive/retention/purge`) until the command finishes; otherwise the server may delete a segment the command has listed but not yet copied. Without `--key-path` the manifest carries only its SHA-256 digest, not an ECDSA signature.
 
 ```bash
 dotnet Tum.Siem.Server.dll ledger archive \
