@@ -259,6 +259,10 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             updated_at_utc = EXCLUDED.updated_at_utc;
         """;
 
+    private const string SqlDeleteSetting = """
+        DELETE FROM system_settings WHERE setting_key = @setting_key;
+        """;
+
     private const string SqlSelectAiConfig = """
         SELECT config_id, enabled, provider, base_url, model_name, api_key_ciphertext,
                timeout_seconds, temperature, max_tokens, updated_by, updated_at_utc,
@@ -733,6 +737,21 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = updatedAtUtc.ToUniversalTime() });
             cmd.ExecuteNonQuery();
             return 0;
+        });
+    }
+
+    public bool DeleteSettingJson(string settingKey)
+    {
+        if (string.IsNullOrWhiteSpace(settingKey))
+        {
+            return false;
+        }
+
+        return ExecuteFailClosed("DeleteSettingJson", conn =>
+        {
+            using var cmd = CreateCommand(SqlDeleteSetting, conn);
+            cmd.Parameters.Add(new NpgsqlParameter("setting_key", NpgsqlDbType.Varchar) { Value = Truncate(settingKey.Trim(), 96) });
+            return cmd.ExecuteNonQuery() > 0;
         });
     }
 

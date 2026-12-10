@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See Tum.Log/LICENSE for license information.
 
+using System;
+using System.Collections.Generic;
+
 namespace Tum.Trust.Security.Core.Models.Sigma
 {
     /// <summary>
@@ -33,11 +36,19 @@ namespace Tum.Trust.Security.Core.Models.Sigma
     }
 
     /// <summary>
-    /// Configuration options for adaptive Sigma rule evaluation.
+    /// Configuration options for adaptive Sigma rule evaluation, boot-time logsource routing defaults,
+    /// and immutable hard caps enforced on runtime configuration edits.
     /// </summary>
     public sealed class SigmaEngineOptions
     {
         public const string SectionName = "Sigma:Engine";
+
+        public const int DefaultMaxLogsourceAliases = 256;
+        public const int AbsoluteMaxLogsourceAliases = 4096;
+        public const int DefaultMaxGlobalBucketProducts = 64;
+        public const int AbsoluteMaxGlobalBucketProducts = 512;
+        public const int DefaultMaxLogsourceValueLength = 64;
+        public const int AbsoluteMaxLogsourceValueLength = 256;
 
         public SigmaEvaluationMode Mode { get; set; } = SigmaEvaluationMode.Hybrid;
 
@@ -50,5 +61,30 @@ namespace Tum.Trust.Security.Core.Models.Sigma
         /// Rule count at or below which <see cref="SigmaEvaluationMode.Hybrid"/> evaluates linearly.
         /// </summary>
         public int HybridLinearThreshold { get; set; } = 32;
+
+        /// <summary>
+        /// Hard cap on the number of 1-hop logsource alias entries (cannot be exceeded by runtime edits).
+        /// </summary>
+        public int MaxLogsourceAliases { get; set; } = DefaultMaxLogsourceAliases;
+
+        /// <summary>
+        /// Hard cap on the number of extra global-bucket products (cannot be exceeded by runtime edits).
+        /// </summary>
+        public int MaxGlobalBucketProducts { get; set; } = DefaultMaxGlobalBucketProducts;
+
+        /// <summary>
+        /// Hard cap on the character length of any logsource alias key, target, or global-bucket product.
+        /// </summary>
+        public int MaxLogsourceValueLength { get; set; } = DefaultMaxLogsourceValueLength;
+
+        /// <summary>
+        /// Boot-time default 1-hop logsource alias mappings (alias -&gt; canonical lowercase value).
+        /// </summary>
+        public Dictionary<string, string> LogsourceAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Boot-time default extra global-bucket products evaluated globally alongside <c>tumlog</c> and untyped rules.
+        /// </summary>
+        public List<string> GlobalBucketProducts { get; set; } = new();
     }
 }
