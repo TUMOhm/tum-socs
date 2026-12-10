@@ -24,6 +24,11 @@ export interface UiExtensionModule {
 export interface UiExtensionRegistry {
   register(module: UiExtensionModule): void;
   getEnabled(capabilities: SystemCapabilities): UiExtensionModule[];
+  hasPath(pathname: string): boolean;
+}
+
+function normalizeRoutePath(pathname: string): string {
+  return pathname.replace(/\/+$/, '').toLowerCase() || '/';
 }
 
 export function createUiExtensionRegistry(): UiExtensionRegistry {
@@ -37,6 +42,10 @@ export function createUiExtensionRegistry(): UiExtensionRegistry {
     getEnabled(capabilities: SystemCapabilities): UiExtensionModule[] {
       const featureSet = new Set(capabilities.features);
       return modules.filter((m) => !m.requiredFeature || featureSet.has(m.requiredFeature));
+    },
+    hasPath(pathname: string): boolean {
+      const normalized = normalizeRoutePath(pathname);
+      return modules.some((m) => normalizeRoutePath(m.routePath) === normalized);
     },
   };
 }
@@ -55,10 +64,14 @@ export function findEnabledUiExtensionByPath(
   capabilities: SystemCapabilities,
   pathname: string,
 ): UiExtensionModule | undefined {
-  const normalized = pathname.replace(/\/+$/, '').toLowerCase() || '/';
+  const normalized = normalizeRoutePath(pathname);
   return getEnabledUiExtensions(capabilities).find(
-    (m) => m.routePath.replace(/\/+$/, '').toLowerCase() === normalized,
+    (m) => normalizeRoutePath(m.routePath) === normalized,
   );
+}
+
+export function hasRegisteredUiExtensionPath(pathname: string): boolean {
+  return defaultRegistry.hasPath(pathname);
 }
 
 export function resolveActiveExtension(

@@ -4,27 +4,77 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { createUiExtensionRegistry } from '../../Tum.Siem.Web/src/extensions/extensionRegistry.ts';
+import {
+  createUiExtensionRegistry,
+  findEnabledUiExtensionByPath,
+  formatEditionBadge,
+  getEnabledUiExtensions,
+  hasRegisteredUiExtensionPath,
+  registerUiExtension,
+  resolveActiveExtension,
+} from '../../Tum.Siem.Web/src/extensions/extensionRegistry.ts';
+import { registerUiExtensions } from '../../Tum.Siem.Web/src/extensions/defaultExtensions.ts';
 
-describe('UI extension registry', () => {
-  it('filters registered modules by backend capabilities features', () => {
+describe('extensionRegistry', () => {
+  it('filters modules by enabled capabilities and deduplicates ids', () => {
     const registry = createUiExtensionRegistry();
-    registry.register({
-      id: 'ext-always',
-      navLabel: 'Base Slot',
-      routePath: '/ext/base',
-    });
+    const mod = {
+      id: 'ext-core',
+      navLabel: 'Core Ext',
+      routePath: '/ext/core',
+    };
+    registry.register(mod);
+    registry.register(mod);
     registry.register({
       id: 'ext-gated',
-      requiredFeature: 'custom_reports',
-      navLabel: 'Custom Reports',
-      routePath: '/ext/reports',
+      requiredFeature: 'custom_feature',
+      navLabel: 'Gated Ext',
+      routePath: '/ext/gated',
     });
 
-    const ossEnabled = registry.getEnabled({ edition: 'oss', features: [] });
-    assert.deepEqual(ossEnabled.map((m) => m.id), ['ext-always']);
+    const oss = registry.getEnabled({ edition: 'oss', features: [] });
+    assert.deepEqual(
+      oss.map((m) => m.id),
+      ['ext-core'],
+    );
 
-    const enabled = registry.getEnabled({ edition: 'pro', features: ['custom_reports'] });
-    assert.deepEqual(enabled.map((m) => m.id), ['ext-always', 'ext-gated']);
+    const enabled = registry.getEnabled({ edition: 'enterprise', features: ['custom_feature'] });
+    assert.deepEqual(
+      enabled.map((m) => m.id),
+      ['ext-core', 'ext-gated'],
+    );
+    assert.equal(registry.hasPath('/ext/gated/'), true);
+    assert.equal(registry.hasPath('/unknown'), false);
+  });
+
+  it('registers into default registry and matches enabled extensions by normalized path', () => {
+    registerUiExtensions();
+    registerUiExtension({
+      id: 'ext-default-gated',
+      requiredFeature: 'tier_feature',
+      navLabel: 'Default Gated',
+      routePath: '/commercial/test-route',
+    });
+
+    assert.equal(hasRegisteredUiExtensionPath('/commercial/test-route'), true);
+    assert.equal(getEnabledUiExtensions({ edition: 'oss', features: [] }).length, 0);
+    assert.equal(
+      findEnabledUiExtensionByPath({ edition: 'oss', features: [] }, '/commercial/test-route'),
+      undefined,
+    );
+
+    const enabledCaps = { edition: 'pro', features: ['tier_feature'] };
+    assert.equal(getEnabledUiExtensions(enabledCaps).length, 1);
+    assert.equal(
+      findEnabledUiExtensionByPath(enabledCaps, '/Commercial/Test-Route/')?.id,
+      'ext-default-gated',
+    );
+    assert.equal(findEnabledUiExtensionByPath(enabledCaps, '/'), undefined);
+    assert.equal(resolveActiveExtension(enabledCaps, 'ext-default-gated')?.id, 'ext-default-gated');
+    assert.equal(resolveActiveExtension(enabledCaps, null), null);
+    assert.equal(resolveActiveExtension({ edition: 'oss', features: [] }, 'ext-default-gated'), null);
+    assert.equal(formatEditionBadge('oss'), null);
+    assert.equal(formatEditionBadge(undefined), null);
+    assert.equal(formatEditionBadge('enterprise'), 'ENTERPRISE');
   });
 });

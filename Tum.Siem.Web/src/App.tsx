@@ -8,6 +8,7 @@ import { fetchSystemCapabilities, type SystemCapabilities } from './api/capabili
 import {
   findEnabledUiExtensionByPath,
   getEnabledUiExtensions,
+  hasRegisteredUiExtensionPath,
   resolveActiveExtension,
   type UiExtensionModule,
 } from './extensions/extensionRegistry';
@@ -85,8 +86,37 @@ export interface ScanResultData {
   scannedAtUtc: string;
 }
 
-registerUiExtensions();
+try {
+  registerUiExtensions();
+} catch (err) {
+  console.error('UI extension bootstrap failed:', err);
+}
 const DEFAULT_CAPABILITIES: SystemCapabilities = { edition: 'oss', features: [], licensedOrganization: null };
+
+interface ExtensionErrorBoundaryProps {
+  moduleName: string;
+  children: React.ReactNode;
+}
+
+class ExtensionErrorBoundary extends React.Component<ExtensionErrorBoundaryProps, { error: Error | null }> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="p-6 rounded-[3px] border border-[var(--state-critical-border)] bg-[var(--state-critical-tint)] text-xs text-[var(--state-critical)] space-y-1">
+          <div className="font-semibold">Extension module failed: {this.props.moduleName}</div>
+          <div className="font-mono break-all">{this.state.error.message}</div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function computeObservedRiskIndex(summary: ThreatDashboardSummary): number {
   const weightedAlerts =
@@ -140,21 +170,6 @@ export const App: React.FC = () => {
   }, []);
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
-  const handleLogout = useCallback(() => {
-    sessionGenerationRef.current += 1;
-    const logoutId = ++latestLogout.current;
-    setRevocationIncomplete(false);
-    setSessionExpired(false);
-    setInspectedEvent(null);
-    setIsCommandPaletteOpen(false);
-    void siemApi.logout().then((complete) => {
-      if (logoutId === latestLogout.current) {
-        setRevocationIncomplete(!complete); // an older logout finishing late must not overwrite the newest result
-      }
-    });
-    setUser(null);
-  }, []);
-
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
   const [capabilities, setCapabilities] = useState<SystemCapabilities>(DEFAULT_CAPABILITIES);
   const [activeExtensionId, setActiveExtensionId] = useState<string | null>(null);
@@ -166,6 +181,22 @@ export const App: React.FC = () => {
     () => (user ? resolveActiveExtension(capabilities, activeExtensionId) : null),
     [activeExtensionId, capabilities, user],
   );
+  const handleLogout = useCallback(() => {
+    sessionGenerationRef.current += 1;
+    const logoutId = ++latestLogout.current;
+    setRevocationIncomplete(false);
+    setSessionExpired(false);
+    setInspectedEvent(null);
+    setIsCommandPaletteOpen(false);
+    setCapabilities(DEFAULT_CAPABILITIES);
+    setActiveExtensionId(null);
+    void siemApi.logout().then((complete) => {
+      if (logoutId === latestLogout.current) {
+        setRevocationIncomplete(!complete); // an older logout finishing late must not overwrite the newest result
+      }
+    });
+    setUser(null);
+  }, []);
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
   const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);
   const [selectedEventForIncident, setSelectedEventForIncident] = useState<TumLogEntry | null>(null);
@@ -190,7 +221,9 @@ export const App: React.FC = () => {
       setSessionExpired(false);
       setRevocationIncomplete(false);
       setUser(loggedInUser);
-      if (!canAccessTab(loggedInUser, activeTab)) {
+      const isExtensionDeepLink =
+        typeof window !== 'undefined' && hasRegisteredUiExtensionPath(window.location.pathname);
+      if (!isExtensionDeepLink && !canAccessTab(loggedInUser, activeTab)) {
         const fallbackTab = getFirstAllowedTab(loggedInUser);
         if (fallbackTab) {
           setActiveTab(fallbackTab);
@@ -228,6 +261,8 @@ export const App: React.FC = () => {
         clearAuthSessionStorage();
         setInspectedEvent(null);
         setIsCommandPaletteOpen(false);
+        setCapabilities(DEFAULT_CAPABILITIES);
+        setActiveExtensionId(null);
         setUser(null);
       }
     }
@@ -269,6 +304,7 @@ export const App: React.FC = () => {
       if (!canAnalyzeAi) return;
       setSelectedEventForAi(event);
       setSelectedEventsForAi([event]);
+      setActiveExtensionId(null);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -280,6 +316,7 @@ export const App: React.FC = () => {
       if (!canAnalyzeAi || events.length === 0) return;
       setSelectedEventForAi(events[0]);
       setSelectedEventsForAi(events);
+      setActiveExtensionId(null);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -291,6 +328,7 @@ export const App: React.FC = () => {
       if (!canWriteIncidents) return;
       setSelectedEventForIncident(event);
       setSelectedEventsForIncident([event]);
+      setActiveExtensionId(null);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -302,6 +340,7 @@ export const App: React.FC = () => {
       if (!canWriteIncidents || events.length === 0) return;
       setSelectedEventForIncident(events[0]);
       setSelectedEventsForIncident(events);
+      setActiveExtensionId(null);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -315,9 +354,7 @@ export const App: React.FC = () => {
       if (controller.signal.aborted) return;
       setCapabilities(caps);
       const matched = findEnabledUiExtensionByPath(caps, window.location.pathname);
-      if (matched) {
-        setActiveExtensionId(matched.id);
-      }
+      setActiveExtensionId(matched ? matched.id : null);
     });
     return () => controller.abort();
   }, [user]);
@@ -412,6 +449,8 @@ export const App: React.FC = () => {
       setSelectedEventsForIncident([]);
       setInspectedEvent(null);
       setIsCommandPaletteOpen(false);
+      setCapabilities(DEFAULT_CAPABILITIES);
+      setActiveExtensionId(null);
       setSessionExpired(true);
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
@@ -750,10 +789,18 @@ export const App: React.FC = () => {
                 </div>
               </div>
             </section>
-          ) : activeExtension?.render ? (
-            <Suspense fallback={<div className="p-6 text-xs text-[var(--ink-muted)]">Loading module...</div>}>
-              {activeExtension.render({ lang, user })}
-            </Suspense>
+          ) : activeExtension ? (
+            activeExtension.render ? (
+              <ExtensionErrorBoundary key={activeExtension.id} moduleName={activeExtension.navLabel}>
+                <Suspense fallback={<div className="p-6 text-xs text-[var(--ink-muted)]">Loading module...</div>}>
+                  {activeExtension.render({ lang, user })}
+                </Suspense>
+              </ExtensionErrorBoundary>
+            ) : (
+              <div className="p-6 rounded-[3px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] text-xs text-[var(--ink-secondary)]">
+                Module unavailable: no renderer registered for {activeExtension.navLabel}.
+              </div>
+            )
           ) : (
             <>
               {activeTab === 'radar' && (
