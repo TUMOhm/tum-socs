@@ -40,6 +40,9 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
 
     private readonly object _lock = new();
     private readonly Dictionary<string, Dictionary<string, DateTimeOffset>> _byTenant = new(StringComparer.Ordinal);
+    // Configured expected sources: tracked apart from the discovery pool (so a flood can never evict them) and matched by
+    // any identifier of an event, not only its canonical one. LastSeen stays null until the source sends something.
+    private readonly Dictionary<(string TenantId, string SourceKey), (string SourceId, DateTimeOffset? LastSeen)> _expected = new();
     private readonly int _maxSourcesPerTenant;
     private readonly TimeProvider _timeProvider;
 
@@ -47,8 +50,19 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
         IOptions<SelfMonitoringOptions>? options = null,
         TimeProvider? timeProvider = null)
     {
-        _maxSourcesPerTenant = (options?.Value ?? new SelfMonitoringOptions()).EffectiveMaxObservedSourcesPerTenant;
+        var opts = options?.Value ?? new SelfMonitoringOptions();
+        _maxSourcesPerTenant = opts.EffectiveMaxObservedSourcesPerTenant;
         _timeProvider = timeProvider ?? TimeProvider.System;
+
+        foreach (var expected in opts.ExpectedLogSources ?? Enumerable.Empty<ExpectedLogSourceOption>())
+        {
+            string sourceId = (expected?.SourceId ?? string.Empty).Trim();
+            string tenant = TenantIds.Normalize(expected?.TenantId);
+            if (sourceId.Length > 0 && TenantIds.IsValid(tenant))
+            {
+                _expected.TryAdd((tenant, ToSourceKey(sourceId)), (sourceId, null));
+            }
+        }
     }
 
     public void RecordEntry(string tenantId, TumLogEntry entry)
@@ -65,14 +79,52 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
             return;
         }
 
-        string? sourceId = ResolveSourceIdentifier(entry);
-        if (string.IsNullOrWhiteSpace(sourceId))
+        // Silence is measured on the collector clock: a source with a skewed clock must not look alive (or dead) because of it.
+        DateTimeOffset observedAt = _timeProvider.GetUtcNow();
+
+        if (_expected.Count > 0)
         {
-            return;
+            string normalizedTenant = TenantIds.Normalize(tenantId);
+            lock (_lock)
+            {
+                TouchExpectedNoLock(normalizedTenant, TumLogAttributes.Get(entry, TumLogAttributes.Hostname), observedAt);
+                TouchExpectedNoLock(normalizedTenant, entry.ApplicationName, observedAt);
+                TouchExpectedNoLock(normalizedTenant, entry.ClientIp, observedAt);
+            }
         }
 
-        DateTimeOffset observedAt = entry.TimestampUtc == default ? _timeProvider.GetUtcNow() : entry.TimestampUtc;
-        RecordActivity(tenantId, sourceId, observedAt);
+        string? sourceId = ResolveSourceIdentifier(entry);
+        if (!string.IsNullOrWhiteSpace(sourceId))
+        {
+            RecordActivity(tenantId, sourceId, observedAt);
+        }
+    }
+
+    private static string ToSourceKey(string sourceId)
+    {
+        string trimmed = sourceId.Trim();
+        return (trimmed.Length > 255 ? trimmed[..255] : trimmed).ToLowerInvariant();
+    }
+
+    private bool TouchExpectedNoLock(string tenantId, string? identifier, DateTimeOffset seenAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(identifier))
+        {
+            return false;
+        }
+
+        var key = (tenantId, ToSourceKey(identifier));
+        if (!_expected.TryGetValue(key, out var expected))
+        {
+            return false;
+        }
+
+        if (expected.LastSeen is not { } previous || seenAtUtc > previous)
+        {
+            _expected[key] = (expected.SourceId, seenAtUtc);
+        }
+
+        return true;
     }
 
     public void RecordActivity(string tenantId, string sourceId, DateTimeOffset timestampUtc)
@@ -96,6 +148,11 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
 
         lock (_lock)
         {
+            if (TouchExpectedNoLock(normalizedTenant, trimmedSource, timestampUtc))
+            {
+                return;
+            }
+
             if (!_byTenant.TryGetValue(normalizedTenant, out var sources))
             {
                 sources = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
@@ -139,6 +196,14 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
         lock (_lock)
         {
             var list = new List<ObservedLogSourceRecord>();
+            foreach (var ((tenant, _), (sourceId, lastSeen)) in _expected)
+            {
+                if (lastSeen is { } seen)
+                {
+                    list.Add(new ObservedLogSourceRecord(tenant, sourceId, seen));
+                }
+            }
+
             foreach (var (tenant, sources) in _byTenant)
             {
                 foreach (var (sourceId, lastSeen) in sources)

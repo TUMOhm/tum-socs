@@ -346,7 +346,8 @@ public sealed class StorageDiskWatermarkProbe : IStorageDiskProbe
                 MountOrDiskName: highest.DiskName,
                 ErrorOrReason: null);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // HttpClient reports its own timeout as a cancellation; only the caller's cancellation may abort the pass.
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Failed to query ClickHouse system.disks for disk watermark monitoring.");
             return new DiskUsageReading(
@@ -374,7 +375,8 @@ public sealed class StorageDiskWatermarkProbe : IStorageDiskProbe
             }
 
             string fullDir = Path.GetFullPath(directoryPath);
-            DriveInfo? drive = ResolveDriveForPath(fullDir);
+            // The ledger writer follows symbolic links, so capacity is read from the volume they lead to.
+            DriveInfo? drive = ResolveDriveForPath(ResolveLinks(fullDir));
             if (drive == null || !drive.IsReady || drive.TotalSize <= 0)
             {
                 return new DiskUsageReading(false, true, null, null, null, null, null,
@@ -412,6 +414,25 @@ public sealed class StorageDiskWatermarkProbe : IStorageDiskProbe
         {
             return new DiskUsageReading(false, true, null, null, null, null, null, $"Disk capacity probe error: {ex.Message}");
         }
+    }
+
+    /// <summary>Resolves symbolic links (and junctions) in every component of a rooted path.</summary>
+    internal static string ResolveLinks(string fullPath, int depth = 0)
+    {
+        string current = Path.GetPathRoot(fullPath) ?? string.Empty;
+        foreach (string part in fullPath[current.Length..].Split(
+            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            current = Path.Combine(current, part);
+            var component = new DirectoryInfo(current);
+            if (component.LinkTarget != null && component.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                // The target's own parents may be links too; the depth bound stops a link cycle.
+                current = depth < 8 ? ResolveLinks(target.FullName, depth + 1) : target.FullName;
+            }
+        }
+
+        return current;
     }
 
     internal static DriveInfo? ResolveDriveForPath(string fullPath)

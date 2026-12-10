@@ -159,7 +159,8 @@ public sealed class OtProtocolLogDecoderTests
         }
     }
 
-    private static async Task WithPipeline(IOtTelemetryStore store, Func<EventIngestionPipeline, string, Task> body)
+    private static async Task WithPipeline(IOtTelemetryStore store, Func<EventIngestionPipeline, string, Task> body,
+        Tum.Siem.Application.Ports.Operations.ILogSourceActivityTracker? sources = null)
     {
         string dir = Path.Combine(Path.GetTempPath(), "ot_split_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -173,7 +174,7 @@ public sealed class OtProtocolLogDecoderTests
             var sigma = new SigmaRuleEngine();
             var pipeline = new EventIngestionPipeline(engine, sigma, new DynamicRiskEngine(), new ThreatAnalyticsEngine(storage, sigma, null, tumOptions),
                 new AlertDispatcher(Array.Empty<AlertChannelConfig>()), Options.Create(new SiemServerOptions { StorageDirectory = dir }),
-                NullLogger<EventIngestionPipeline>.Instance, otTelemetry: store, piiSanitizer: pii);
+                NullLogger<EventIngestionPipeline>.Instance, otTelemetry: store, piiSanitizer: pii, sourceTracker: sources);
             await body(pipeline, dir);
         }
         finally
@@ -260,6 +261,22 @@ public sealed class OtProtocolLogDecoderTests
             Assert.True(response.SampledOut);
             Assert.Equal(1, full.DroppedSamples);
         });
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task A_Routed_Sample_Counts_As_Source_Activity_Only_When_Stored(bool full, int expectedSources)
+    {
+        var sources = new Tum.Siem.Infrastructure.Operations.LogSourceActivityTracker();
+        await WithPipeline(new FakeOtStore { Full = full }, async (pipeline, _) =>
+        {
+            var sample = Decode(Record("modbus", "3", "40001", "temp_c", "4.2"));
+            sample.ClientIp = "10.20.0.5";
+            await pipeline.IngestAsync(sample);
+        }, sources);
+
+        Assert.Equal(expectedSources, sources.GetObservedSources().Count);
     }
 
     [Fact]

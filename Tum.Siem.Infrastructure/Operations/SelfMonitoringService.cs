@@ -5,6 +5,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -42,9 +44,17 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         public DateTimeOffset? FirstTriggeredAtUtc { get; set; }
         public DateTimeOffset? LastResolvedAtUtc { get; set; }
         public string TenantId { get; set; } = TenantIds.Default;
-        public string Kind { get; set; } = string.Empty;
-        public string Title { get; set; } = string.Empty;
-        public bool IsPlatformScope { get; set; }
+
+        /// <summary>The incident store was read for a case this condition left open before a restart.</summary>
+        public bool Hydrated { get; set; }
+
+        /// <summary>The condition is open but its incident could not be created yet.</summary>
+        public bool IncidentPending { get; set; }
+
+        /// <summary>The condition cleared but its incident could not be resolved yet.</summary>
+        public bool ResolutionPending { get; set; }
+
+        public string ResolutionDetail { get; set; } = string.Empty;
     }
 
     private readonly SelfMonitoringOptions _options;
@@ -64,6 +74,8 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
 
     private readonly Dictionary<string, ConditionState> _conditionStates = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, long> _prevQueueDrops = new(StringComparer.OrdinalIgnoreCase);
+    // Open self-monitoring incidents per tenant, read at most once per pass (null: the store could not be read).
+    private readonly Dictionary<string, IReadOnlyList<SecurityIncidentDto>?> _openIncidents = new(StringComparer.Ordinal);
     private bool _hasUdpBaseline;
     private long _prevUdpInErrors;
     private long _prevUdpRcvbufErrors;
@@ -103,6 +115,7 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         try
         {
             DateTimeOffset now = _timeProvider.GetUtcNow();
+            _openIncidents.Clear();
             var conditions = new List<SelfMonitoringConditionDto>();
             var silentAssets = new List<SilentAssetDto>();
             var seenConditionKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -346,7 +359,7 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         if (!reading.Supported || !reading.UsedPercent.HasValue)
         {
             string reason = reading.ErrorOrReason ?? "Unable to measure WORM storage disk usage.";
-            ResolveIfOpen(key, now, reason);
+            // A failed measurement is no evidence that usage fell: an open incident stays open.
             conditions.Add(new SelfMonitoringConditionDto
             {
                 ConditionKey = key,
@@ -613,11 +626,13 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
             bool hasSeen = observedLookup.TryGetValue(dedupTuple, out DateTimeOffset lastSeenUtc);
             DateTimeOffset referenceTime = hasSeen ? lastSeenUtc : _startedAtUtc;
             TimeSpan silence = now - referenceTime;
-            bool isSilent = silence > TimeSpan.FromMinutes(thresholdMinutes);
             double silentMinutes = Math.Round(Math.Max(0.0, silence.TotalMinutes), 1);
 
             string key = $"{SelfMonitoringTaxonomy.KindSilentLogSource}:{tenantId}:{sourceId.ToLowerInvariant()}";
             seenKeys.Add(key);
+
+            // Never heard from since startup is no evidence of recovery: a case left open before a restart stays firing.
+            bool isSilent = silence > TimeSpan.FromMinutes(thresholdMinutes) || (!hasSeen && GetState(key, tenantId).IsOpen);
 
             string detail = isSilent
                 ? (hasSeen
@@ -747,28 +762,15 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (!_conditionStates.TryGetValue(key, out var state))
-        {
-            state = new ConditionState
-            {
-                TenantId = tenantId,
-                Kind = kind,
-                Title = title,
-                IsPlatformScope = isPlatformScope
-            };
-            _conditionStates[key] = state;
-        }
-
+        var state = GetState(key, tenantId);
         state.TenantId = tenantId;
-        state.Kind = kind;
-        state.Title = title;
-        state.IsPlatformScope = isPlatformScope;
 
         TimeSpan cooldown = _options.EffectiveCooldown;
         string effectiveDetail = detail;
 
         if (isFiring)
         {
+            bool newEpisode = false;
             if (!state.IsOpen)
             {
                 bool inCooldown = state.LastResolvedAtUtc.HasValue &&
@@ -782,22 +784,33 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
                 }
                 else
                 {
-                    string? createdIncidentId = RaiseIncidentSafe(tenantId, title, severity, detail, sourceIp);
-                    await DispatchAlertSafeAsync(tenantId, title, detail, severity, riskScore, standardAction, sourceIp, now, cancellationToken)
-                        .ConfigureAwait(false);
-
+                    newEpisode = true;
                     state.IsOpen = true;
-                    state.OpenIncidentId = createdIncidentId;
                     state.FirstTriggeredAtUtc = now;
+                    // A case that is still waiting to be resolved is reused rather than duplicated.
+                    state.ResolutionPending = false;
+                    state.IncidentPending = state.OpenIncidentId == null;
                 }
             }
+
+            // Not before the store was read: the case may already exist from before a restart.
+            if (state.IncidentPending && state.Hydrated)
+            {
+                state.OpenIncidentId = RaiseIncidentSafe(tenantId, title, severity, WithMarker(detail, key), sourceIp);
+                state.IncidentPending = state.OpenIncidentId == null;
+                // A failed create may still have committed, so look for it again before the next attempt.
+                state.Hydrated = !state.IncidentPending;
+            }
+
+            if (newEpisode)
+            {
+                await DispatchAlertSafeAsync(tenantId, title, detail, severity, riskScore, standardAction, sourceIp, now, cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
-        else if (state.IsOpen)
+        else
         {
-            ResolveIncidentSafe(state.TenantId, state.OpenIncidentId, now, detail);
-            state.IsOpen = false;
-            state.OpenIncidentId = null;
-            state.LastResolvedAtUtc = now;
+            Close(state, now, detail);
         }
 
         return new SelfMonitoringConditionDto
@@ -821,14 +834,97 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         };
     }
 
-    private void ResolveIfOpen(string key, DateTimeOffset now, string resolutionDetail)
+    private ConditionState GetState(string key, string tenantId)
     {
-        if (_conditionStates.TryGetValue(key, out var state) && state.IsOpen)
+        if (!_conditionStates.TryGetValue(key, out var state))
         {
-            ResolveIncidentSafe(state.TenantId, state.OpenIncidentId, now, resolutionDetail);
+            state = new ConditionState { TenantId = tenantId };
+            _conditionStates[key] = state;
+        }
+
+        if (!state.Hydrated)
+        {
+            Hydrate(key, state, tenantId);
+        }
+
+        return state;
+    }
+
+    /// <summary>
+    /// Reattaches a condition to the incident it left open in the durable store, so a restart neither raises a duplicate
+    /// nor forgets to resolve it.
+    /// </summary>
+    private void Hydrate(string key, ConditionState state, string tenantId)
+    {
+        if (!_openIncidents.TryGetValue(tenantId, out var open))
+        {
+            try
+            {
+                using (TenantScope.Use(tenantId))
+                {
+                    open = _incidents.ListIncidents().Items
+                        .Where(i => i.CreatedBy == SelfMonitorActor &&
+                                    i.Category == SelfMonitoringTaxonomy.Category &&
+                                    i.Status != "resolved" && i.Status != "false_positive")
+                        .ToList();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Self-monitoring failed to read open incidents for tenant '{TenantId}'.", LogText.Sanitize(tenantId));
+                open = null;
+            }
+
+            _openIncidents[tenantId] = open;
+        }
+
+        if (open == null)
+        {
+            return;
+        }
+
+        state.Hydrated = true;
+        string marker = IncidentMarker(key);
+        var match = open.FirstOrDefault(i => i.Description.EndsWith(marker, StringComparison.Ordinal));
+        if (match == null || state.OpenIncidentId != null)
+        {
+            return;
+        }
+
+        state.OpenIncidentId = match.IncidentId;
+        state.IncidentPending = false;
+        if (!state.IsOpen)
+        {
+            state.IsOpen = true;
+            state.FirstTriggeredAtUtc = match.CreatedAtUtc;
+        }
+    }
+
+    // Hashed, so that a source-supplied identifier inside the key can never imitate another condition's marker.
+    private static string IncidentMarker(string key)
+        => $"[monitor-condition:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToLowerInvariant())), 0, 16)}]";
+
+    private static string WithMarker(string detail, string key) => $"{detail}\n{IncidentMarker(key)}";
+
+    private void ResolveIfOpen(string key, DateTimeOffset now, string resolutionDetail)
+        => Close(GetState(key, TenantIds.Default), now, resolutionDetail);
+
+    /// <summary>Ends the open episode, if any, and resolves its incident; a failed resolution is retried on a later pass.</summary>
+    private void Close(ConditionState state, DateTimeOffset now, string resolutionDetail)
+    {
+        if (state.IsOpen)
+        {
             state.IsOpen = false;
-            state.OpenIncidentId = null;
+            state.IncidentPending = false;
             state.LastResolvedAtUtc = now;
+            state.ResolutionPending = state.OpenIncidentId != null;
+            state.ResolutionDetail = resolutionDetail;
+        }
+
+        if (state.ResolutionPending && ResolveIncidentSafe(state.TenantId, state.OpenIncidentId!, now, state.ResolutionDetail))
+        {
+            state.ResolutionPending = false;
+            state.OpenIncidentId = null;
         }
     }
 
@@ -841,15 +937,9 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         foreach (string staleKey in staleKeys)
         {
             var state = _conditionStates[staleKey];
-            if (state.IsOpen)
-            {
-                ResolveIncidentSafe(state.TenantId, state.OpenIncidentId, now, "Condition cleared: asset or queue no longer present.");
-                state.IsOpen = false;
-                state.OpenIncidentId = null;
-                state.LastResolvedAtUtc = now;
-            }
+            Close(state, now, "Condition cleared: asset or queue no longer present.");
 
-            if (!state.IsOpen && (!state.LastResolvedAtUtc.HasValue || (now - state.LastResolvedAtUtc.Value) >= _options.EffectiveCooldown))
+            if (!state.ResolutionPending && (!state.LastResolvedAtUtc.HasValue || (now - state.LastResolvedAtUtc.Value) >= _options.EffectiveCooldown))
             {
                 _conditionStates.Remove(staleKey);
             }
@@ -881,13 +971,9 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         }
     }
 
-    private void ResolveIncidentSafe(string tenantId, string? incidentId, DateTimeOffset now, string resolutionDetail)
+    /// <summary>False when the store rejected the update. A case that no longer exists counts as resolved.</summary>
+    private bool ResolveIncidentSafe(string tenantId, string incidentId, DateTimeOffset now, string resolutionDetail)
     {
-        if (string.IsNullOrWhiteSpace(incidentId))
-        {
-            return;
-        }
-
         try
         {
             using (TenantScope.Use(tenantId))
@@ -898,11 +984,14 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
                     AppendNote = $"Auto-resolved by self-monitoring at {now:O}: {resolutionDetail}"
                 }, SelfMonitorActor);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Self-monitoring failed to auto-resolve incident '{IncidentId}' for tenant '{TenantId}'.",
                 LogText.Sanitize(incidentId), LogText.Sanitize(tenantId));
+            return false;
         }
     }
 

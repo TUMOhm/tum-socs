@@ -131,6 +131,7 @@ export const App: React.FC = () => {
   }, []);
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
+  const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
   const handleLogout = useCallback(() => {
     sessionGenerationRef.current += 1;
     const logoutId = ++latestLogout.current;
@@ -138,6 +139,8 @@ export const App: React.FC = () => {
     setSessionExpired(false);
     setInspectedEvent(null);
     setIsCommandPaletteOpen(false);
+    // The snapshot names one tenant's assets: it must not outlive the session.
+    setSelfMonitoring(null);
     void siemApi.logout().then((complete) => {
       if (logoutId === latestLogout.current) {
         setRevocationIncomplete(!complete); // an older logout finishing late must not overwrite the newest result
@@ -162,6 +165,7 @@ export const App: React.FC = () => {
       sessionGenerationRef.current += 1;
       setSessionExpired(false);
       setRevocationIncomplete(false);
+      setSelfMonitoring(null);
       setUser(loggedInUser);
       if (!canAccessTab(loggedInUser, activeTab)) {
         const fallbackTab = getFirstAllowedTab(loggedInUser);
@@ -337,7 +341,6 @@ export const App: React.FC = () => {
   }, [activeTab, lang, user]);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
-  const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
   // Simulator, datasets and cyber range exist only when the server enables demo tools (TS-118).
   const demoTools = status?.demoToolsEnabled === true;
   const [summary, setSummary] = useState<ThreatDashboardSummary | null>(null);

@@ -90,11 +90,16 @@ public sealed class SelfMonitoringTests
         private readonly ConcurrentDictionary<string, List<SecurityIncidentDto>> _byTenant = new(StringComparer.Ordinal);
         private int _seq;
 
+        public bool FailList { get; set; }
+        public bool FailCreate { get; set; }
+        public bool FailUpdate { get; set; }
+
         public IReadOnlyList<SecurityIncidentDto> ForTenant(string tenantId)
             => _byTenant.TryGetValue(tenantId, out var list) ? list.ToList() : Array.Empty<SecurityIncidentDto>();
 
         public IncidentListResponse ListIncidents(string? statusFilter = null)
         {
+            if (FailList) throw new InvalidOperationException("store unavailable");
             string tenant = TenantScope.Current ?? TenantIds.Default;
             var items = ForTenant(tenant);
             return new IncidentListResponse
@@ -108,6 +113,7 @@ public sealed class SelfMonitoringTests
 
         public SecurityIncidentDto CreateIncident(CreateIncidentRequest request, string createdBy)
         {
+            if (FailCreate) throw new InvalidOperationException("store unavailable");
             string tenant = TenantScope.Current ?? TenantIds.Default;
             int id = Interlocked.Increment(ref _seq);
             var dto = new SecurityIncidentDto
@@ -133,6 +139,7 @@ public sealed class SelfMonitoringTests
 
         public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor)
         {
+            if (FailUpdate) throw new InvalidOperationException("store unavailable");
             string tenant = TenantScope.Current ?? TenantIds.Default;
             if (!_byTenant.TryGetValue(tenant, out var list))
             {
@@ -1001,5 +1008,265 @@ public sealed class SelfMonitoringTests
         await Task.Delay(50);
         await disabledHosted.StopAsync(CancellationToken.None);
         Assert.Null(monitorDisabled.GetSnapshot().LastEvaluatedAtUtc);
+    }
+
+    // =========================================================================
+    // 9. Restart, store failure, probe failure and source identity regressions
+    // =========================================================================
+
+    /// <summary>A second monitor over the same incident store: what a server restart looks like.</summary>
+    private static SelfMonitoringService Restart(SelfMonitoringOptions opts, FakeClock clock, FakeDiskProbe disk,
+        TenantScopedFakeIncidents incidents, TenantCapturingAlertDispatcher alerts)
+        => new(Options.Create(opts), new FakeUdpProbe(), new FakeQueueProbe(), disk, new FakeAgentFleet(),
+            new LogSourceActivityTracker(Options.Create(opts), clock), incidents, alerts, clock);
+
+    private static DiskUsageReading Worm(double usedPercent) => new(true, true, usedPercent, 1_000_000, 100_000, 2.0, "/worm");
+
+    [Fact]
+    public async Task Open_Incident_Survives_Restart_Without_Duplicate_And_Resolves_When_Recovered()
+    {
+        var (monitor, clock, _, _, disk, _, _, incidents, alerts) = CreateHarness();
+        disk.Worm = Worm(92);
+        await monitor.EvaluateAsync();
+        var original = Assert.Single(incidents.ForTenant(TenantIds.Default));
+
+        var restarted = Restart(new SelfMonitoringOptions(), clock, disk, incidents, alerts);
+        var snap = await restarted.EvaluateAsync();
+        Assert.Single(incidents.ForTenant(TenantIds.Default));
+        Assert.Single(alerts.Dispatched);
+        Assert.Equal(original.IncidentId, Assert.Single(snap.Conditions, c => c.Kind == SelfMonitoringTaxonomy.KindWormDiskUsage).IncidentId);
+
+        disk.Worm = Worm(40);
+        await Restart(new SelfMonitoringOptions(), clock, disk, incidents, alerts).EvaluateAsync();
+        Assert.Equal("resolved", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+    }
+
+    [Fact]
+    public async Task Open_Silent_Source_Incident_Is_Not_Resolved_By_Restart_Alone()
+    {
+        var opts = new SelfMonitoringOptions
+        {
+            SilentSourceThresholdMinutes = 10,
+            ExpectedLogSources = [new ExpectedLogSourceOption { SourceId = "fw-1", TenantId = "acme" }]
+        };
+        var (monitor, clock, _, _, disk, _, _, incidents, alerts) = CreateHarness(opts);
+        clock.Advance(TimeSpan.FromMinutes(11));
+        await monitor.EvaluateAsync();
+        Assert.Single(incidents.ForTenant("acme"));
+
+        var restarted = Restart(opts, clock, disk, incidents, alerts);
+        await restarted.EvaluateAsync();
+
+        Assert.Equal("open", Assert.Single(incidents.ForTenant("acme")).Status);
+        Assert.Single(alerts.Dispatched);
+        Assert.Equal(1, restarted.GetSnapshot("acme").SilentLogSourceCount);
+    }
+
+    [Fact]
+    public async Task Unreadable_Incident_Store_Defers_Creation_But_Not_The_Alert()
+    {
+        var (monitor, _, _, _, disk, _, _, incidents, alerts) = CreateHarness();
+        disk.Worm = Worm(92);
+        incidents.FailList = true;
+        await monitor.EvaluateAsync();
+        Assert.Empty(incidents.ForTenant(TenantIds.Default));
+        Assert.Single(alerts.Dispatched);
+
+        incidents.FailList = false;
+        await monitor.EvaluateAsync();
+        Assert.Single(incidents.ForTenant(TenantIds.Default));
+        Assert.Single(alerts.Dispatched);
+    }
+
+    [Fact]
+    public async Task Failed_Incident_Creation_Is_Retried_Without_Resending_The_Alert()
+    {
+        var (monitor, _, _, _, disk, _, _, incidents, alerts) = CreateHarness();
+        disk.Worm = Worm(92);
+        incidents.FailCreate = true;
+        await monitor.EvaluateAsync();
+        await monitor.EvaluateAsync();
+        Assert.Empty(incidents.ForTenant(TenantIds.Default));
+
+        incidents.FailCreate = false;
+        var snap = await monitor.EvaluateAsync();
+        await monitor.EvaluateAsync();
+
+        var incident = Assert.Single(incidents.ForTenant(TenantIds.Default));
+        Assert.Single(alerts.Dispatched);
+        Assert.Equal(incident.IncidentId, Assert.Single(snap.Conditions, c => c.Kind == SelfMonitoringTaxonomy.KindWormDiskUsage).IncidentId);
+    }
+
+    [Fact]
+    public async Task Failed_Resolution_Is_Retried_And_A_Refiring_Condition_Reuses_The_Open_Case()
+    {
+        var (monitor, clock, _, _, disk, _, _, incidents, _) = CreateHarness();
+        disk.Worm = Worm(92);
+        await monitor.EvaluateAsync();
+
+        incidents.FailUpdate = true;
+        disk.Worm = Worm(40);
+        await monitor.EvaluateAsync();
+        Assert.Equal("open", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+
+        clock.Advance(TimeSpan.FromSeconds(301)); // past cooldown: the same, still open case carries the new episode
+        disk.Worm = Worm(93);
+        await monitor.EvaluateAsync();
+        Assert.Single(incidents.ForTenant(TenantIds.Default));
+
+        disk.Worm = Worm(40);
+        await monitor.EvaluateAsync();
+        incidents.FailUpdate = false;
+        await monitor.EvaluateAsync();
+        Assert.Equal("resolved", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+    }
+
+    [Fact]
+    public async Task Removed_Condition_Keeps_Its_Pending_Resolution_Until_It_Succeeds()
+    {
+        var (monitor, clock, _, queue, _, _, _, incidents, _) = CreateHarness();
+        queue.Queues = [new("syslog", 900, 1000, 0)];
+        await monitor.EvaluateAsync();
+
+        incidents.FailUpdate = true;
+        queue.Queues = [];
+        await monitor.EvaluateAsync();
+        clock.Advance(TimeSpan.FromDays(1));
+        await monitor.EvaluateAsync();
+
+        incidents.FailUpdate = false;
+        await monitor.EvaluateAsync();
+        Assert.Equal("resolved", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Failed_Worm_Measurement_Keeps_The_Incident_Open(bool supported)
+    {
+        var (monitor, _, _, _, disk, _, _, incidents, _) = CreateHarness();
+        disk.Worm = Worm(92);
+        await monitor.EvaluateAsync();
+
+        disk.Worm = new(supported, true, null, null, null, null, null, "probe failed");
+        await monitor.EvaluateAsync();
+        Assert.Equal("open", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+
+        disk.Worm = Worm(40);
+        await monitor.EvaluateAsync();
+        Assert.Equal("resolved", Assert.Single(incidents.ForTenant(TenantIds.Default)).Status);
+    }
+
+    [Theory]
+    [InlineData(120)]
+    [InlineData(-120)]
+    public void Source_Activity_Uses_The_Collector_Clock(int skewMinutes)
+    {
+        var tracker = new LogSourceActivityTracker(timeProvider: new FakeClock(T0));
+        var entry = new TumLogEntry { ApplicationName = "nginx-edge", TimestampUtc = T0.AddMinutes(skewMinutes) };
+
+        tracker.RecordEntry(TenantIds.Default, entry);
+
+        Assert.Equal(T0, Assert.Single(tracker.GetObservedSources()).LastSeenUtc);
+        Assert.Equal(T0.AddMinutes(skewMinutes), entry.TimestampUtc);
+    }
+
+    [Fact]
+    public void Configured_Sources_Are_Matched_By_Any_Identifier_And_Never_Evicted()
+    {
+        var opts = new SelfMonitoringOptions
+        {
+            MaxObservedSourcesPerTenant = 1,
+            ExpectedLogSources =
+            [
+                new ExpectedLogSourceOption { SourceId = "NGINX-Edge", TenantId = "acme" },
+                new ExpectedLogSourceOption { SourceId = "10.0.0.7", TenantId = "acme" },
+                new ExpectedLogSourceOption { SourceId = " ", TenantId = "acme" }
+            ]
+        };
+        var tracker = new LogSourceActivityTracker(Options.Create(opts), new FakeClock(T0));
+
+        tracker.RecordEntry("acme", new TumLogEntry
+        {
+            ApplicationName = "nginx-edge",
+            ClientIp = "10.0.0.7",
+            Attributes = new Dictionary<string, string> { [TumLogAttributes.Hostname] = "edge-gw-01" }
+        });
+        tracker.RecordActivity("acme", "flood-1", T0);
+        tracker.RecordActivity("acme", "flood-2", T0);
+        tracker.RecordEntry("beta", new TumLogEntry { ApplicationName = "nginx-edge" });
+
+        var acme = tracker.GetObservedSources().Where(s => s.TenantId == "acme").Select(s => s.SourceId).Order().ToArray();
+        Assert.Equal(["10.0.0.7", "flood-2", "NGINX-Edge"], acme);
+        Assert.Equal("nginx-edge", Assert.Single(tracker.GetObservedSources(), s => s.TenantId == "beta").SourceId);
+    }
+
+    private sealed class TimingOutHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromException<HttpResponseMessage>(new TaskCanceledException("The request timed out."));
+    }
+
+    [Fact]
+    public async Task ClickHouse_Request_Timeout_Is_A_Probe_Error_But_Caller_Cancellation_Propagates()
+    {
+        using var http = new HttpClient(new TimingOutHandler());
+        var adapter = new ClickHouseSinkAdapter(new ClickHouseSinkOptions { IsEnabled = true, EndpointUri = "http://localhost:8123" }, http);
+        var probe = new StorageDiskWatermarkProbe(
+            clickHouseOptions: Options.Create(new ClickHouseStorageOptions { Endpoint = "http://localhost:8123" }),
+            clickHouseAdapter: adapter);
+
+        var reading = await probe.ReadClickHouseDiskUsageAsync();
+        Assert.True(reading.Configured);
+        Assert.Null(reading.UsedPercent);
+        Assert.Contains("timed out", reading.ErrorOrReason, StringComparison.Ordinal);
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => probe.ReadClickHouseDiskUsageAsync(cancelled.Token));
+    }
+
+    [Fact]
+    public void Worm_Probe_Resolves_Links_In_Every_Path_Component()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "selfmon_link_" + Guid.NewGuid().ToString("N"));
+        // The temp root itself may sit behind a link (macOS), so expectations are built on the resolved root.
+        Directory.CreateDirectory(root);
+        string realRoot = StorageDiskWatermarkProbe.ResolveLinks(root);
+        string target = Path.Combine(realRoot, "volume", "logs");
+        Directory.CreateDirectory(target);
+        string link = Path.Combine(realRoot, "siem");
+        try
+        {
+            CreateDirectoryLink(link, Path.Combine(realRoot, "volume"));
+
+            Assert.Equal(target, StorageDiskWatermarkProbe.ResolveLinks(Path.Combine(link, "logs")));
+            Assert.Equal(target, StorageDiskWatermarkProbe.ResolveLinks(target));
+            Assert.Equal(Path.Combine(target, "missing"), StorageDiskWatermarkProbe.ResolveLinks(Path.Combine(link, "logs", "missing")));
+        }
+        finally
+        {
+            if (Directory.Exists(link)) Directory.Delete(link);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    // Windows needs a privilege for symbolic links but not for junctions.
+    private static void CreateDirectoryLink(string link, string target)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true
+        })!;
+        mklink.WaitForExit();
+        Assert.Equal(0, mklink.ExitCode);
     }
 }

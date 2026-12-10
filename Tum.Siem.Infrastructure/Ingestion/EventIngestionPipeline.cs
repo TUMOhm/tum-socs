@@ -342,6 +342,9 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         if (stored)
         {
             _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
+            // A routed sample never reaches the ledger path, so its source is marked alive here (masked attributes).
+            _sourceTracker?.RecordEntry(_tenants?.TenantId ?? TenantIds.Default,
+                new TumLogEntry { ApplicationName = entry.ApplicationName, ClientIp = entry.ClientIp, Attributes = masked.Attributes });
         }
 
         return new IngestLogResponse
