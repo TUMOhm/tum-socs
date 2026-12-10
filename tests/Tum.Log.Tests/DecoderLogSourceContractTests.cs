@@ -62,6 +62,30 @@ public sealed class DecoderLogSourceContractTests
             "linux", "sshd", "authentication"
         },
         {
+            "Dec 10 10:00:00 srv-01 sudo[99]: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/bin/cat /etc/shadow",
+            "linux", "sudo", "authentication"
+        },
+        {
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>3</EventID><TimeCreated SystemTime='2026-12-10T01:00:00Z'/><Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>win-01</Computer></System><EventData><Data Name='DestinationIp'>10.0.0.2</Data></EventData></Event>",
+            "windows", "sysmon", "network_connection"
+        },
+        {
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>10</EventID><TimeCreated SystemTime='2026-12-10T01:00:00Z'/><Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>win-01</Computer></System><EventData><Data Name='TargetImage'>C:\\Windows\\System32\\lsass.exe</Data></EventData></Event>",
+            "windows", "sysmon", "process_access"
+        },
+        {
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>11</EventID><TimeCreated SystemTime='2026-12-10T01:00:00Z'/><Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>win-01</Computer></System><EventData><Data Name='TargetFilename'>C:\\temp\\a.exe</Data></EventData></Event>",
+            "windows", "sysmon", "file_event"
+        },
+        {
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>12</EventID><TimeCreated SystemTime='2026-12-10T01:00:00Z'/><Channel>Microsoft-Windows-Sysmon/Operational</Channel><Computer>win-01</Computer></System><EventData><Data Name='TargetObject'>HKLM\\Software\\Run</Data></EventData></Event>",
+            "windows", "sysmon", "registry_event"
+        },
+        {
+            "<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System><Provider Name='Microsoft-Windows-Security-Auditing'/><EventID>4625</EventID><TimeCreated SystemTime='2026-12-10T01:00:00Z'/><Channel>Security</Channel><Computer>win-01</Computer></System><EventData><Data Name='TargetUserName'>admin</Data></EventData></Event>",
+            "windows", "security", "authentication"
+        },
+        {
             "CEF:0|PaloAlto|PAN-OS|11.0|THREAT|TRAFFIC|8|src=10.0.0.1 dst=10.0.0.2 spt=1234 dpt=443 act=drop",
             "tumlog", "pan-os", "firewall"
         },
@@ -126,6 +150,10 @@ public sealed class DecoderLogSourceContractTests
         Assert.Equal("windows", sysmon[TumLogAttributes.LogSourceProduct]);
         Assert.Equal("sysmon", sysmon[TumLogAttributes.LogSourceService]);
         Assert.Equal("process_creation", sysmon[TumLogAttributes.LogSourceCategory]);
+        Assert.Equal("network_connection", AgentIngestController.BuildNativeLogSourceAttributes("SysmonEvent_3_Net", "winevt://Microsoft-Windows-Sysmon/Operational", false)![TumLogAttributes.LogSourceCategory]);
+        Assert.Equal("process_access", AgentIngestController.BuildNativeLogSourceAttributes("SysmonEvent_10_ProcAccess", "winevt://Microsoft-Windows-Sysmon/Operational", false)![TumLogAttributes.LogSourceCategory]);
+        Assert.Equal("file_event", AgentIngestController.BuildNativeLogSourceAttributes("SysmonEvent_11_FileCreate", "winevt://Microsoft-Windows-Sysmon/Operational", false)![TumLogAttributes.LogSourceCategory]);
+        Assert.Equal("registry_event", AgentIngestController.BuildNativeLogSourceAttributes("SysmonEvent_12_Reg", "winevt://Microsoft-Windows-Sysmon/Operational", false)![TumLogAttributes.LogSourceCategory]);
 
         var winevt = AgentIngestController.BuildNativeLogSourceAttributes("WindowsEvent_Security_4688", "winevt://Security", isFimEvent: false)!;
         Assert.Equal("windows", winevt[TumLogAttributes.LogSourceProduct]);
