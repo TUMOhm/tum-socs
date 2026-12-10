@@ -18,6 +18,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public static readonly AhoCorasickRouter Empty = new(Array.Empty<CompiledDecoderPack>());
 
         private readonly CompiledDecoderPack[] _packs;
+        private readonly bool[] _unrouted;
         private readonly Node[] _nodes;
         private readonly int[] _rootAscii;
         private readonly int _outputNodeCount;
@@ -59,6 +60,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 .ToArray();
 
             _rootAscii = new int[128];
+            _unrouted = new bool[_packs.Length];
             if (_packs.Length == 0)
             {
                 _nodes = [new Node()];
@@ -67,17 +69,26 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             var nodes = new List<Node> { new() };
 
-            // 1. Insert every pack's lowercased pre-match literals into the trie.
+            // 1. Insert every pack's ASCII-lowercased pre-match literals into the trie.
             for (int packIndex = 0; packIndex < _packs.Length; packIndex++)
             {
                 var pack = _packs[packIndex];
+
+                // Unicode case rules do not reduce to a per-char fold, so such packs skip the trie and are
+                // checked directly with the same ordinal-ignore-case comparison as MatchesPreCondition.
+                if (pack.MatchIgnoreCase && pack.Literals.Any(l => !System.Text.Ascii.IsValid(l)))
+                {
+                    _unrouted[packIndex] = true;
+                    continue;
+                }
+
                 for (int litIndex = 0; litIndex < pack.Literals.Count; litIndex++)
                 {
                     string literal = pack.Literals[litIndex];
                     int state = 0;
                     for (int i = 0; i < literal.Length; i++)
                     {
-                        char c = char.ToLowerInvariant(literal[i]);
+                        char c = FoldAscii(literal[i]);
                         if (!nodes[state].Transitions.TryGetValue(c, out int next))
                         {
                             next = nodes.Count;
@@ -141,6 +152,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             _nodes = nodes.ToArray();
         }
 
+        // Ordinal-ignore-case never equates a non-ASCII char with an ASCII one, so only A-Z may fold.
+        private static char FoldAscii(char c) => char.IsAsciiLetterUpper(c) ? (char)(c | 0x20) : c;
+
         /// <summary>Gets all packs indexed by this router in deterministic <c>(Priority, Id)</c> order.</summary>
         public IReadOnlyList<CompiledDecoderPack> OrderedPacks => _packs;
 
@@ -178,10 +192,18 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             Span<ulong> visitedOutputs = visitedWords <= 64 ? stackalloc ulong[visitedWords] : new ulong[visitedWords];
             int hitCount = 0;
 
+            for (int p = 0; p < packCount; p++)
+            {
+                if (_unrouted[p])
+                {
+                    hitIndices[hitCount++] = p;
+                }
+            }
+
             int state = 0;
             for (int i = 0; i < trimmed.Length; i++)
             {
-                char c = char.ToLowerInvariant(trimmed[i]);
+                char c = FoldAscii(trimmed[i]);
 
                 if (state == 0)
                 {
@@ -262,7 +284,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             {
                 int pIdx = activeHits[i];
                 CompiledDecoderPack pack = _packs[pIdx];
-                if (pack.MatchesPreCondition(trimmed, masks[pIdx]))
+                if (pack.MatchesPreCondition(trimmed, _unrouted[pIdx] ? null : masks[pIdx]))
                 {
                     candidates ??= new List<CompiledDecoderPack>(Math.Min(hitCount, 4));
                     candidates.Add(pack);

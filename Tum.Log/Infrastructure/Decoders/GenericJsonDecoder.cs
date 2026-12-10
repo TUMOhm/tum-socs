@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -120,7 +121,8 @@ namespace Tum.Log.Infrastructure.Decoders
             int maxKeys,
             int maxDepth,
             IReadOnlyList<string[]>? priorityPathGroups = null,
-            int? maxValueLength = null)
+            int? maxValueLength = null,
+            Dictionary<string, string>? resolvedSources = null)
         {
             if (string.IsNullOrEmpty(trimmedJson) || trimmedJson.Length < 2 || trimmedJson[0] != '{' || trimmedJson[^1] != '}')
             {
@@ -141,6 +143,7 @@ namespace Tum.Log.Infrastructure.Decoders
                 if (priorityPathGroups is { Count: > 0 })
                 {
                     protectedKeys = new HashSet<string>(target.Comparer);
+                    var rootIndex = new JsonObjectIndex(doc.RootElement);
                     for (int g = 0; g < priorityPathGroups.Count && target.Count < maxKeys; g++)
                     {
                         string[] group = priorityPathGroups[g];
@@ -152,7 +155,7 @@ namespace Tum.Log.Infrastructure.Decoders
                                 break;
                             }
 
-                            if (TryResolveDottedPath(doc.RootElement, path, out string? resolvedKey, out string? resolved) &&
+                            if (TryResolveDottedPath(rootIndex, path, out string? resolvedKey, out string? resolved) &&
                                 resolvedKey is not null &&
                                 resolved is not null)
                             {
@@ -161,6 +164,11 @@ namespace Tum.Log.Infrastructure.Decoders
                                 {
                                     target[resolvedKey] = capped;
                                     protectedKeys.Add(resolvedKey);
+                                    // Keyed by the requested source so another destination's entry cannot shadow it.
+                                    if (resolvedSources is not null)
+                                    {
+                                        resolvedSources[path] = capped;
+                                    }
                                     break;
                                 }
                             }
@@ -178,39 +186,37 @@ namespace Tum.Log.Infrastructure.Decoders
             }
         }
 
-        internal static bool TryResolveDottedPath(JsonElement root, string dottedPath, out string? resolvedKey, out string? value)
+        private static bool TryResolveDottedPath(JsonObjectIndex root, string dottedPath, out string? resolvedKey, out string? value)
         {
             resolvedKey = null;
             value = null;
-            if (string.IsNullOrWhiteSpace(dottedPath) || root.ValueKind != JsonValueKind.Object)
+            if (string.IsNullOrWhiteSpace(dottedPath))
             {
                 return false;
             }
 
             // 1. Exact top-level property match (supports JSON keys containing literal dots, e.g. "logsource.product").
-            if (root.TryGetProperty(dottedPath, out JsonElement exactDirect) && TryExtractScalar(exactDirect, out value))
+            if (root.TryGet(dottedPath, ignoreCase: false, out JsonMember? member) && TryExtractScalar(member.Value, out value))
             {
                 resolvedKey = dottedPath;
                 return true;
             }
 
             // 2. Exact nested dotted path traversal before falling back to case-insensitive matching.
-            if (dottedPath.IndexOf('.') >= 0 && TryResolveNestedPath(root, dottedPath, ignoreCase: false, out resolvedKey, out value))
+            if (dottedPath.Contains('.') && TryResolveNestedPath(root, dottedPath, ignoreCase: false, out resolvedKey, out value))
             {
                 return true;
             }
 
             // 3. Case-insensitive top-level property match.
-            if (TryGetPropertyCaseInsensitive(root, dottedPath, out string? actualTopName, out JsonElement ciDirect) &&
-                actualTopName is not null &&
-                TryExtractScalar(ciDirect, out value))
+            if (root.TryGet(dottedPath, ignoreCase: true, out member) && TryExtractScalar(member.Value, out value))
             {
-                resolvedKey = actualTopName;
+                resolvedKey = member.Name;
                 return true;
             }
 
             // 4. Case-insensitive nested dotted path traversal (preferring exact segment match at each hop).
-            if (dottedPath.IndexOf('.') >= 0 && TryResolveNestedPath(root, dottedPath, ignoreCase: true, out resolvedKey, out value))
+            if (dottedPath.Contains('.') && TryResolveNestedPath(root, dottedPath, ignoreCase: true, out resolvedKey, out value))
             {
                 return true;
             }
@@ -221,7 +227,7 @@ namespace Tum.Log.Infrastructure.Decoders
         }
 
         private static bool TryResolveNestedPath(
-            JsonElement root,
+            JsonObjectIndex root,
             string dottedPath,
             bool ignoreCase,
             out string? resolvedKey,
@@ -229,82 +235,77 @@ namespace Tum.Log.Infrastructure.Decoders
         {
             resolvedKey = null;
             value = null;
-            JsonElement current = root;
-            StringBuilder? actualPath = ignoreCase ? new StringBuilder(dottedPath.Length) : null;
-            int start = 0;
-
-            while (start < dottedPath.Length)
-            {
-                if (current.ValueKind != JsonValueKind.Object)
-                {
-                    return false;
-                }
-
-                int dot = dottedPath.IndexOf('.', start);
-                string segment = dot < 0 ? dottedPath.Substring(start) : dottedPath.Substring(start, dot - start);
-                if (segment.Length == 0)
-                {
-                    return false;
-                }
-
-                JsonElement next;
-                string matchedSegment;
-                if (current.TryGetProperty(segment, out next))
-                {
-                    matchedSegment = segment;
-                }
-                else if (ignoreCase && TryGetPropertyCaseInsensitive(current, segment, out string? actualName, out next) && actualName is not null)
-                {
-                    matchedSegment = actualName;
-                }
-                else
-                {
-                    return false;
-                }
-
-                if (actualPath is not null)
-                {
-                    if (actualPath.Length > 0)
-                    {
-                        actualPath.Append('.');
-                    }
-                    actualPath.Append(matchedSegment);
-                }
-
-                current = next;
-                if (dot < 0)
-                {
-                    break;
-                }
-
-                start = dot + 1;
-            }
-
-            if (!TryExtractScalar(current, out value))
+            string[] segments = dottedPath.Split('.');
+            if (Array.IndexOf(segments, string.Empty) >= 0)
             {
                 return false;
             }
 
-            resolvedKey = actualPath is not null ? actualPath.ToString() : dottedPath;
-            return true;
+            JsonObjectIndex current = root;
+            var matched = new string[segments.Length];
+            for (int i = 0; i < segments.Length; i++)
+            {
+                if (!current.TryGet(segments[i], ignoreCase: false, out JsonMember? member) &&
+                    !(ignoreCase && current.TryGet(segments[i], ignoreCase: true, out member)))
+                {
+                    return false;
+                }
+
+                matched[i] = member.Name;
+                if (i == segments.Length - 1)
+                {
+                    if (!TryExtractScalar(member.Value, out value))
+                    {
+                        return false;
+                    }
+
+                    resolvedKey = ignoreCase ? string.Join('.', matched) : dottedPath;
+                    return true;
+                }
+
+                if (member.Value.ValueKind != JsonValueKind.Object)
+                {
+                    return false;
+                }
+
+                current = member.Child;
+            }
+
+            return false;
         }
 
-        private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out string? actualName, out JsonElement value)
+        /// <summary>
+        /// One-pass name index over a JSON object, built at most once per decode so that missing aliases do not
+        /// re-enumerate it. Duplicate names keep the last occurrence, as <c>JsonElement.TryGetProperty</c> does.
+        /// </summary>
+        private sealed class JsonObjectIndex
         {
-            actualName = null;
-            value = default;
-            bool found = false;
-            foreach (JsonProperty prop in obj.EnumerateObject())
+            private readonly Dictionary<string, JsonMember> _exact = new(StringComparer.Ordinal);
+            private readonly Dictionary<string, JsonMember> _ignoreCase = new(StringComparer.OrdinalIgnoreCase);
+
+            public JsonObjectIndex(JsonElement obj)
             {
-                if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                foreach (JsonProperty prop in obj.EnumerateObject())
                 {
-                    actualName = prop.Name;
-                    value = prop.Value;
-                    found = true;
+                    var member = new JsonMember(prop.Name, prop.Value);
+                    _exact[member.Name] = member;
+                    _ignoreCase[member.Name] = member;
                 }
             }
 
-            return found;
+            public bool TryGet(string name, bool ignoreCase, [NotNullWhen(true)] out JsonMember? member) =>
+                (ignoreCase ? _ignoreCase : _exact).TryGetValue(name, out member);
+        }
+
+        private sealed class JsonMember(string name, JsonElement value)
+        {
+            private JsonObjectIndex? _child;
+
+            public string Name { get; } = name;
+            public JsonElement Value { get; } = value;
+
+            /// <summary>Index of this member's object value; only valid when <see cref="Value"/> is an object.</summary>
+            public JsonObjectIndex Child => _child ??= new JsonObjectIndex(Value);
         }
 
         private static bool TryExtractScalar(JsonElement element, out string? value)
@@ -325,7 +326,8 @@ namespace Tum.Log.Infrastructure.Decoders
             }
         }
 
-        private static string TruncateValue(string value, int? maxValueLength)
+        /// <summary>Caps a value without splitting a UTF-16 surrogate pair.</summary>
+        internal static string TruncateValue(string value, int? maxValueLength)
         {
             if (!maxValueLength.HasValue || value.Length <= maxValueLength.Value)
             {
