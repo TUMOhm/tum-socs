@@ -308,7 +308,7 @@ public sealed class SigmaPrefilterBenchmarkTests
         sb.AppendLine();
         sb.AppendLine("| Parameter | Value |");
         sb.AppendLine("| :--- | :--- |");
-        sb.AppendLine($"| **Run Timestamp (UTC)** | `{DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ssZ}` |");
+        sb.AppendLine($"| **Run Timestamp (UTC)** | `{DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}` |");
         sb.AppendLine($"| **CPU** | `{cpuName}` (`{RuntimeInformation.ProcessArchitecture}`, `{Environment.ProcessorCount}` logical CPUs) |");
         sb.AppendLine($"| **Memory** | `{(ramGb > 0 ? ramGb.ToString("F1", CultureInfo.InvariantCulture) + " GiB" : "Unknown")}` |");
         sb.AppendLine($"| **OS** | `{RuntimeInformation.OSDescription}` |");
@@ -563,7 +563,7 @@ public sealed class SigmaPrefilterBenchmarkTests
             }
 
             // Use rng lightly so seed deterministically varies severity levels without breaking rule structure
-            string level = rng.Next(4) switch { 0 => "low", 1 => "medium", 2 => "high", _ => "critical" };
+            SigmaRuleLevel level = rng.Next(4) switch { 0 => SigmaRuleLevel.Low, 1 => SigmaRuleLevel.Medium, 2 => SigmaRuleLevel.High, _ => SigmaRuleLevel.Critical };
             rules.Add(new SigmaRule
             {
                 Id = $"bench-rule-{i:D4}",

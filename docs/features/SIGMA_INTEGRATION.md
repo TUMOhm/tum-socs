@@ -79,3 +79,20 @@ Example `PUT /api/sigma/engine/config` payload:
   ]
 }
 ```
+
+## 4. Aho-Corasick Keyword Pre-Filter (`SigmaKeywordPrefilter`)
+
+- **Status:** `IMPLEMENTED`
+- **Code References:** [`SigmaKeywordPrefilter.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaKeywordPrefilter.cs), [`AhoCorasickAutomaton.cs`](../../Tum.Log/Infrastructure/Text/AhoCorasickAutomaton.cs) (shared with the decoder-pack [`AhoCorasickRouter.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/AhoCorasickRouter.cs)), [`SigmaRuleEngine.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaRuleEngine.cs), [`SigmaEngineOptions.cs`](../../Tum.Log/Core/Models/Sigma/SigmaEngineOptions.cs)
+- **Tests:** [`SigmaKeywordPrefilterTests.cs`](../../tests/Tum.Log.Tests/SigmaKeywordPrefilterTests.cs) (equivalence, fuzz, option toggle), [`SigmaPrefilterBenchmarkTests.cs`](../../tests/Tum.Log.Tests/SigmaPrefilterBenchmarkTests.cs) (opt-in benchmark)
+
+### How it works
+
+- **Compile-time extraction:** for each rule, the condition is reduced to a conjunction of clauses; each clause is a set of alternative literals of which at least one must occur in the event. Literals come only from provably necessary positive conditions (AND-ed `contains`, `startswith`, `endswith`, equality, and `all`/OR value lists, which become alternatives). A rule whose condition has an OR or NOT path without a required literal, or whose selections use regex/CIDR/numeric/other non-literal matching only, gets no keywords and is always a candidate.
+- **One automaton per snapshot:** all clause literals are compiled into a single case-insensitive Aho-Corasick automaton that is part of the immutable engine snapshot. Case folding is sound with respect to `StringComparison.OrdinalIgnoreCase` (any two characters equal under it fold identically), so the pre-filter may admit extra candidates but never drops a rule the linear engine would match.
+- **Evaluation:** the automaton scans the relevant field values once, producing candidate rules; the engine then evaluates only candidates plus keyword-less rules, combined with logsource bucket pruning (Hybrid above `HybridLinearThreshold`, and Indexed). Linear and `ForceAuditLinear` modes never use the pre-filter.
+- **Option:** `Sigma:Engine:EnableKeywordPrefilter` (default `true`). Toggling it rebuilds the snapshot atomically together with the rules, so concurrent evaluations see either the old or the new snapshot, never a mix.
+
+### Verification
+
+Equivalence tests compare Linear against pre-filtered Hybrid/Indexed for generated rules and events (NOT/OR conditions, modifiers, null fields, Unicode, case variations) and for the built-in rule corpus, asserting identical match sets. The reproducible 3,000-rule benchmark is documented in [SIGMA_3000_PREFILTER_RESULTS.md](../benchmarks/SIGMA_3000_PREFILTER_RESULTS.md), including the hardware/OS/.NET disclosure and the exact reproduce command. It is a single-machine local in-memory micro-benchmark, not a production throughput claim (see [EI_VS_RULE5.md](../benchmarks/EI_VS_RULE5.md)).
