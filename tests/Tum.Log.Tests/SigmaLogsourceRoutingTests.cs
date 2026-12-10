@@ -685,6 +685,58 @@ public sealed partial class SigmaLogsourceRoutingTests
         }
     }
 
+    [Fact]
+    public async Task ConfigService_AliasAdditionsFromTheSameSnapshotAreBothKept()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_add_alias_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+            var svc = new SigmaEngineConfigService(new SigmaRuleEngine(new SigmaEngineOptions()), siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger);
+            await svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["existing"] = "linux" }
+            }, "setup.admin");
+
+            // Both administrators read the same map, then each applies a different suggestion.
+            await Task.WhenAll(
+                svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest { AddAlias = new SigmaAliasPatchDto { From = "KUBE", To = "Kubernetes" } }, "alice.admin"),
+                svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest { AddAlias = new SigmaAliasPatchDto { From = " win ", To = "windows" } }, "bob.admin"));
+
+            var aliases = svc.GetConfig().LogsourceAliases;
+            Assert.Equal("linux", aliases["existing"]);
+            Assert.Equal("kubernetes", aliases["kube"]);
+            Assert.Equal("windows", aliases["win"]);
+            Assert.Equal(3, ledger.ReadSealedEntries().Count(e => e.EventName == SigmaEngineConfigService.AuditEventUpdated));   // each addition is audited
+
+            // An added key replaces the saved entry it normalizes to.
+            await svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest { AddAlias = new SigmaAliasPatchDto { From = "Existing", To = "unix" } }, "alice.admin");
+            Assert.Equal("unix", svc.GetConfig().LogsourceAliases["existing"]);
+
+            // Blank sides and the usual routing rules are refused without changing anything.
+            await Assert.ThrowsAsync<ArgumentException>(() => svc.UpdateConfigAsync(
+                new UpdateSigmaEngineConfigRequest { AddAlias = new SigmaAliasPatchDto { From = " ", To = "b" } }, "alice.admin"));
+            await Assert.ThrowsAsync<ArgumentException>(() => svc.UpdateConfigAsync(
+                new UpdateSigmaEngineConfigRequest { AddAlias = new SigmaAliasPatchDto { From = "same", To = "SAME" } }, "alice.admin"));
+            Assert.Equal(3, svc.GetConfig().LogsourceAliases.Count);
+
+            // Sent with a full map, the alias is merged into that map (as the dry-run preview does).
+            await svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["only"] = "linux" },
+                AddAlias = new SigmaAliasPatchDto { From = "eks", To = "kubernetes" }
+            }, "alice.admin");
+            Assert.Equal(new Dictionary<string, string> { ["only"] = "linux", ["eks"] = "kubernetes" }, svc.GetConfig().LogsourceAliases);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     // =========================================================================
     // 6. Full In-Process HTTP API: RBAC, Export/Import, Audit, Restart, Tenancy
     // =========================================================================
@@ -781,6 +833,17 @@ public sealed partial class SigmaLogsourceRoutingTests
                 Assert.Equal("kubernetes", updated.LogsourceAliases["k8s"]);
                 Assert.Equal("kubernetes", updated.LogsourceAliases["kube"]);
                 Assert.Equal(ExpectedCustomGlobal, updated.GlobalBucketProducts);
+
+                // 5b. Adding one alias keeps every alias already saved (no read-modify-write by the client)
+                var addResp = await host1.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest
+                {
+                    AddAlias = new SigmaAliasPatchDto { From = "EKS", To = "Kubernetes" }
+                });
+                Assert.Equal(HttpStatusCode.OK, addResp.StatusCode);
+                var added = await addResp.Content.ReadFromJsonAsync<SigmaEngineConfigResponse>();
+                Assert.Equal("kubernetes", added!.LogsourceAliases["eks"]);
+                Assert.Equal("kubernetes", added.LogsourceAliases["k8s"]);
+                Assert.Equal(ExpectedCustomGlobal, added.GlobalBucketProducts);
 
                 // 6. Export JSON
                 var exportResp = await host1.Admin.GetAsync("/api/sigma/engine/config/export");

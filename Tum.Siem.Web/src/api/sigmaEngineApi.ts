@@ -93,6 +93,8 @@ export interface UpdateSigmaEngineConfigPayload {
   hybridLinearThreshold?: number;
   globalBucketWarningThreshold?: number;
   logsourceAliases?: Record<string, string>;
+  /** One alias merged by the server into the map it holds (or into logsourceAliases when both are sent). */
+  addAlias?: { from: string; to: string };
   globalBucketProducts?: string[];
 }
 

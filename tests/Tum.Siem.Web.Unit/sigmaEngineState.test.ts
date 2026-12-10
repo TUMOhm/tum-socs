@@ -14,7 +14,6 @@ import {
   flattenConditionTree,
   formatLogSourceTags,
   loadRecentExplainEvents,
-  mergeAliasSuggestion,
   parseProductList,
   resolveEnginePreset,
   resolvePlatformFixCapability,
@@ -54,7 +53,6 @@ test('non-default thresholds are custom, and forced audit linear is the accuracy
 test('alias rows and product lists drop blanks; suggestions merge lowercase', () => {
   assert.deepEqual(aliasRowsToMap([{ from: ' K8S ', to: 'Kubernetes' }, { from: 'x', to: ' ' }]), { k8s: 'kubernetes' });
   assert.deepEqual(parseProductList(' a, b\n\n,c '), ['a', 'b', 'c']);
-  assert.deepEqual(mergeAliasSuggestion({ a: 'b' }, { from: 'KUBE', to: 'Kubernetes' }), { a: 'b', kube: 'kubernetes' });
   assert.equal(formatLogSourceTags({ product: 'linux', category: null }), 'product=linux');
   assert.equal(formatLogSourceTags({}), '—');
 });
@@ -128,25 +126,26 @@ test('recent events for Explain come from the ledger window, not the timestamp-s
 });
 
 test('a saved alias fix is reported even when the trace refresh fails', async () => {
-  const saved: Record<string, string>[] = [];
+  const saved: unknown[] = [];
   const outcome = await applyAliasSuggestion(
     {
-      getConfig: async () => ({ logsourceAliases: { a: 'b' } }) as never,
-      updateConfig: async (p: { logsourceAliases?: Record<string, string> }) => {
-        saved.push(p.logsourceAliases ?? {});
+      updateConfig: async (p) => {
+        saved.push(p);
         return {} as never;
       },
     },
-    { from: 'Win', to: 'windows' },
+    { from: ' Win ', to: 'Windows' },
     async () => {
       throw new Error('No recent stored event found');
     }
   );
-  assert.deepEqual(saved, [{ a: 'b', win: 'windows' }]);
+  // Only the new alias is sent: the server adds it to the map it holds, so another administrator's
+  // alias saved in the meantime is never overwritten by a stale copy.
+  assert.deepEqual(saved, [{ addAlias: { from: 'win', to: 'windows' } }]);
   assert.equal(outcome.refreshError, 'No recent stored event found');
 
   const ok = await applyAliasSuggestion(
-    { getConfig: async () => ({ logsourceAliases: {} }) as never, updateConfig: async () => ({}) as never },
+    { updateConfig: async () => ({}) as never },
     { from: 'x', to: 'y' },
     async () => {}
   );
@@ -155,7 +154,6 @@ test('a saved alias fix is reported even when the trace refresh fails', async ()
   await assert.rejects(
     applyAliasSuggestion(
       {
-        getConfig: async () => ({ logsourceAliases: {} }) as never,
         updateConfig: async () => {
           throw new Error('forbidden');
         },

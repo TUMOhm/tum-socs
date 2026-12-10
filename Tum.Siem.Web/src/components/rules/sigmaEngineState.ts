@@ -242,16 +242,6 @@ export function formatAliasArrow(from: string, to: string): string {
   return `${from} → ${to}`;
 }
 
-export function mergeAliasSuggestion(
-  currentAliases: Record<string, string>,
-  suggestion: Pick<SigmaAliasSuggestion, 'from' | 'to'>
-): Record<string, string> {
-  return {
-    ...currentAliases,
-    [suggestion.from.trim().toLowerCase()]: suggestion.to.trim().toLowerCase(),
-  };
-}
-
 /** Builds the alias map from editor rows; rows with a blank side are still being typed and are skipped. */
 export function aliasRowsToMap(rows: readonly { from: string; to: string }[]): Record<string, string> {
   return Object.fromEntries(
@@ -269,20 +259,19 @@ export function loadRecentExplainEvents(api: {
 }
 
 /**
- * Merges the suggestion into the latest alias map and saves it. A failed trace refresh afterwards is
- * returned instead of thrown, because the alias is already persisted and active.
+ * Saves the suggested alias. A failed trace refresh afterwards is returned instead of thrown, because the
+ * alias is already persisted and active.
  */
 export async function applyAliasSuggestion(
   api: {
-    getConfig: () => Promise<Pick<SigmaEngineConfig, 'logsourceAliases'>>;
     updateConfig: (payload: UpdateSigmaEngineConfigPayload) => Promise<unknown>;
   },
   suggestion: Pick<SigmaAliasSuggestion, 'from' | 'to'>,
   refresh: () => Promise<void>
 ): Promise<{ refreshError: string | null }> {
-  // The PUT replaces the whole alias map, so merge into the latest one.
-  const config = await api.getConfig();
-  await api.updateConfig({ logsourceAliases: mergeAliasSuggestion(config.logsourceAliases, suggestion) });
+  // Send only the addition: the server merges it into the map it holds under its write lock, so an alias
+  // another administrator saved after this page read the config is kept (a full-map PUT would drop it).
+  await api.updateConfig({ addAlias: { from: suggestion.from.trim().toLowerCase(), to: suggestion.to.trim().toLowerCase() } });
   try {
     await refresh();
     return { refreshError: null };

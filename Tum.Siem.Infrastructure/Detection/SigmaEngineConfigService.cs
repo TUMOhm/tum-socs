@@ -500,7 +500,14 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             throw new ArgumentException("Sigma engine configuration payload is required.", nameof(request));
         }
 
+        if (request.AddAlias != null &&
+            (string.IsNullOrWhiteSpace(request.AddAlias.From) || string.IsNullOrWhiteSpace(request.AddAlias.To)))
+        {
+            throw new ArgumentException("addAlias requires non-empty 'from' and 'to' values.", nameof(request));
+        }
+
         if (request.LogsourceAliases == null &&
+            request.AddAlias == null &&
             request.GlobalBucketProducts == null &&
             request.Mode == null &&
             !request.ForceAuditLinear.HasValue &&
@@ -508,7 +515,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             !request.GlobalBucketWarningThreshold.HasValue)
         {
             throw new ArgumentException(
-                "At least one of 'mode', 'forceAuditLinear', 'hybridLinearThreshold', 'globalBucketWarningThreshold', 'logsourceAliases', or 'globalBucketProducts' must be provided.",
+                "At least one of 'mode', 'forceAuditLinear', 'hybridLinearThreshold', 'globalBucketWarningThreshold', 'logsourceAliases', 'addAlias', or 'globalBucketProducts' must be provided.",
                 nameof(request));
         }
 
@@ -522,7 +529,8 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             actor,
             AuditEventUpdated,
             "updated",
-            cancellationToken);
+            cancellationToken,
+            request.AddAlias);
     }
 
     /// <inheritdoc />
@@ -624,7 +632,8 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         string actor,
         string auditEventName,
         string actionVerb,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SigmaAliasPatchDto? addedAlias = null)
     {
         if (!_sigmaEngine.SupportsLogsourceRoutingUpdates)
         {
@@ -650,6 +659,24 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             IEnumerable<KeyValuePair<string, string>> effectiveAliases = requestedAliases != null
                 ? requestedAliases
                 : previousRouting.Aliases;
+            if (addedAlias != null)
+            {
+                // Merged here, under the gate and after the store sync, so an alias another administrator saved
+                // since this caller last read the map is kept. Same key normalization as routing validation (and
+                // the dry-run preview), so a padded or differently cased key replaces its existing entry.
+                var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var (from, to) in effectiveAliases)
+                {
+                    string key = (from ?? string.Empty).Trim().ToLowerInvariant();
+                    if (!merged.TryAdd(key, to))
+                    {
+                        throw new ArgumentException($"Duplicate alias key after lowercase normalization: '{key}'.");
+                    }
+                }
+
+                merged[addedAlias.From.Trim().ToLowerInvariant()] = addedAlias.To;
+                effectiveAliases = merged;
+            }
             IEnumerable<string> effectiveGlobalProducts = requestedGlobalProducts != null
                 ? requestedGlobalProducts
                 : previousRouting.GlobalBucketProducts;

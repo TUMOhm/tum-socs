@@ -52,6 +52,14 @@ public sealed class UpdateSigmaEngineConfigRequest
     public int? HybridLinearThreshold { get; set; }
     public int? GlobalBucketWarningThreshold { get; set; }
     public Dictionary<string, string>? LogsourceAliases { get; set; }
+
+    /// <summary>
+    /// One alias added to (or replacing its key in) the alias map as it stands when the update is applied, so a
+    /// 1-click fix never drops an alias another administrator saved meanwhile. Merged into
+    /// <see cref="LogsourceAliases"/> when both are sent, exactly as the dry-run preview does.
+    /// </summary>
+    public SigmaAliasPatchDto? AddAlias { get; set; }
+
     public List<string>? GlobalBucketProducts { get; set; }
 }
 
