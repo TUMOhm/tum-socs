@@ -14,6 +14,7 @@ param(
     [string]$DotnetFilter = '',
     [switch]$SkipDotnet,
     [switch]$SkipWeb,
+    [switch]$LocalDotnet,
     [switch]$WithCoverage,
     [switch]$RunCodeRabbit
 )
@@ -23,7 +24,9 @@ $repoRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Push-Location $repoRoot
 
 try {
-    Write-Host "=== [1/4] Governance: Leakage & Docs Gates ===" -ForegroundColor Cyan
+    Write-Host "=== [1/4] Governance: Conflict, Leakage & Docs Gates ===" -ForegroundColor Cyan
+    git diff --check
+    if ($LASTEXITCODE -ne 0) { throw "git diff --check failed." }
     python scripts/check-leakage.py
     if ($LASTEXITCODE -ne 0) { throw "check-leakage.py failed." }
     python scripts/validate-docs.py
@@ -59,7 +62,7 @@ try {
     }
 
     if (-not $SkipDotnet) {
-        Write-Host "`n=== [3/4] Backend: .NET 8.0 SDK (Docker Linux Parity) ===" -ForegroundColor Cyan
+        Write-Host "`n=== [3/4] Backend: .NET 8.0 Test Suite ===" -ForegroundColor Cyan
         $dotnetArgs = @('test', 'tests/Tum.Log.Tests/Tum.Log.Tests.csproj', '--configuration', 'Release', '--logger', 'console;verbosity=normal')
         if (-not [string]::IsNullOrWhiteSpace($DotnetFilter)) {
             $dotnetArgs += @('--filter', $DotnetFilter)
@@ -69,8 +72,14 @@ try {
         }
 
         try {
-            & docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet @dotnetArgs
-            if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }
+            if ($LocalDotnet) {
+                $localArgs = $dotnetArgs | ForEach-Object { $_ -replace '^/src/', '' }
+                & dotnet @localArgs
+                if ($LASTEXITCODE -ne 0) { throw "Local dotnet test run failed." }
+            } else {
+                & docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet @dotnetArgs
+                if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }
+            }
         } finally {
             Remove-Item -Recurse -Force TestResults -ErrorAction SilentlyContinue
         }
