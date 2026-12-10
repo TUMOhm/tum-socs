@@ -33,6 +33,10 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(WebAuditEventRecord))]
 [JsonSerializable(typeof(List<WebAuditEventRecord>))]
 // Detection
+[JsonSerializable(typeof(AlertDeduplicationService.PersistedTenantState))]
+[JsonSerializable(typeof(AlertDeduplicationPolicyDto))]
+[JsonSerializable(typeof(AlertSuppressionRuleDto))]
+[JsonSerializable(typeof(List<AlertSuppressionRuleDto>))]
 [JsonSerializable(typeof(AiThreatAnalyzerService.PersistedAiConfig))]
 [JsonSerializable(typeof(List<AiThreatAnalyzerService.SanitizedTelemetryEvent>))]
 [JsonSerializable(typeof(List<CanaryTokenDto>))]
