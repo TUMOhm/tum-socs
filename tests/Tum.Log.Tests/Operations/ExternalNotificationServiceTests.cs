@@ -485,4 +485,89 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => realSmtp.SendAsync(
             "smtp.example.com", 25, false, null, null, "a@b.com", SocEmailRecipients, "subj", "body", CancellationToken.None));
     }
+
+    private sealed class ThrowingSmtpClient : ISmtpDeliveryClient
+    {
+        private readonly Exception _ex;
+        public ThrowingSmtpClient(Exception ex) => _ex = ex;
+        public Task SendAsync(
+            string host, int port, bool useTls, string? username, string? password,
+            string fromAddress, IReadOnlyList<string> toAddresses, string subject, string body,
+            CancellationToken cancellationToken) => throw _ex;
+    }
+
+    [Fact]
+    public async Task SmtpDeliveryAndChannelManager_CoverSsrfUpdateAndFailureBranches()
+    {
+        var restrictedSmtp = new SystemNetSmtpDeliveryClient(new ExternalNotificationOptions
+        {
+            BlockPrivateIps = true,
+            AllowedHosts = new List<string> { "smtp.trusted.example" }
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restrictedSmtp.SendAsync(
+            "169.254.169.254", 587, true, null, null, "a@b.com", SocEmailRecipients, "s", "b", CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restrictedSmtp.SendAsync(
+            "smtp.untrusted.example", 587, true, null, null, "a@b.com", SocEmailRecipients, "s", "b", CancellationToken.None));
+
+        var privateBlockedSmtp = new SystemNetSmtpDeliveryClient(new ExternalNotificationOptions { BlockPrivateIps = true });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => privateBlockedSmtp.SendAsync(
+            "10.0.0.5", 587, true, null, null, "a@b.com", SocEmailRecipients, "s", "b", CancellationToken.None));
+
+        // Exercise SmtpClient construction, credentials, recipients, and SendMailAsync against ephemeral closed port
+        var openSmtp = new SystemNetSmtpDeliveryClient(new ExternalNotificationOptions { BlockPrivateIps = false });
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        listener.Stop();
+        await Assert.ThrowsAnyAsync<Exception>(() => openSmtp.SendAsync(
+            "127.0.0.1", port, true, "user", "pass", "a@b.com", SocEmailRecipients, "subj", "body", CancellationToken.None));
+
+        // Manager error branches: unsupported type, short secret on update, SMTP update, and failing TestChannelAsync
+        var handler = new StubHttpHandler((_, _, _) => new HttpResponseMessage(HttpStatusCode.OK));
+        var mgr = CreateChannelManager(handler, new ExternalNotificationOptions { BlockPrivateIps = false }, smtpClient: new ThrowingSmtpClient(new InvalidOperationException("SMTP down")));
+
+        Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest { Name = "Bad", Type = "irc", EndpointUrl = "https://example.com" }).Error);
+        var (ch, err) = mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Email Ch",
+            Type = "email",
+            SmtpHost = "smtp.example.com",
+            SmtpPort = 587,
+            SmtpFromAddress = "siem@example.com",
+            SmtpToAddresses = SocEmailRecipients
+        });
+        Assert.Null(err);
+        Assert.NotNull(mgr.UpdateChannel(ch!.Id, new UpdateAlertChannelRequest { Type = "irc" }).Error);
+        Assert.NotNull(mgr.UpdateChannel(ch.Id, new UpdateAlertChannelRequest { SigningSecret = "short" }).Error);
+        var (updatedSmtp, updErr) = mgr.UpdateChannel(ch.Id, new UpdateAlertChannelRequest { SmtpPort = 465, SmtpUseTls = true });
+        Assert.Null(updErr);
+        Assert.Equal(465, updatedSmtp!.SmtpPort);
+
+        var (failTest, _) = await mgr.TestChannelAsync(ch.Id);
+        Assert.False(failTest!.Success);
+        Assert.Contains("SMTP down", failTest.Message, StringComparison.Ordinal);
+
+        // RuleTagFilter matching MitreTechniques
+        var okMgr = CreateChannelManager(handler, new ExternalNotificationOptions(), smtpClient: new StubSmtpClient());
+        okMgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "MITRE Filtered",
+            Type = "slack",
+            EndpointUrl = "https://hooks.slack.com/services/T/B/X",
+            RuleTagFilter = SqliRuleTagFilter,
+            MinRiskScore = 50
+        });
+        var svc = new ExternalNotificationService(okMgr, directHttpClient: new HttpClient(handler), smtpClient: new StubSmtpClient());
+        int sent = await svc.DispatchAsync("default", new AlertNotification
+        {
+            AlertId = "alt-mitre-tag",
+            Title = "SQL Injection",
+            Description = "sqli",
+            RiskScore = 80,
+            SeverityBand = RiskSeverityBand.High,
+            MitreTechniques = new List<string>(SqliRuleTagFilter)
+        });
+        Assert.True(sent >= 1);
+    }
 }
