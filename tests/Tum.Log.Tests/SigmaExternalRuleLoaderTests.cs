@@ -858,8 +858,10 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         int totalEvaluations = 0;
         using var cts = new CancellationTokenSource();
 
+        using var readersRunning = new CountdownEvent(4);
         var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
         {
+            bool signalled = false;
             while (!cts.IsCancellationRequested)
             {
                 var matches = engine.Evaluate(entry);
@@ -868,17 +870,32 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 {
                     Interlocked.Increment(ref impossibleCorrelationHits);
                 }
+
+                if (!signalled)
+                {
+                    signalled = true;
+                    readersRunning.Signal();
+                }
             }
         })).ToArray();
 
-        for (int i = 0; i < 400; i++)
+        try
         {
-            engine.ReplaceRules([newDetection, newCorrelation]);
-            engine.ReplaceRules([oldDetection]);
-        }
+            // Every reader is evaluating before the writer starts, so the swaps race real readers.
+            Assert.True(readersRunning.Wait(TimeSpan.FromSeconds(30)), "snapshot readers did not start");
+            for (int i = 0; i < 400; i++)
+            {
+                engine.ReplaceRules([newDetection, newCorrelation]);
+                engine.ReplaceRules([oldDetection]);
+            }
 
-        cts.Cancel();
-        await Task.WhenAll(readers);
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref totalEvaluations) > 100, TimeSpan.FromSeconds(30)));
+        }
+        finally
+        {
+            cts.Cancel();
+            await Task.WhenAll(readers);
+        }
 
         Assert.True(totalEvaluations > 100);
         Assert.Equal(0, impossibleCorrelationHits);
@@ -1993,7 +2010,13 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         IEnumerable<TumLogEntry> History()
         {
             // A live hit arrives while the replay is running, before the replay reaches the historical hit.
-            live = Task.Run(() => engine.Evaluate(Marker("gate-marker")));
+            using var workerStarted = new ManualResetEventSlim();
+            live = Task.Run(() =>
+            {
+                workerStarted.Set();
+                return engine.Evaluate(Marker("gate-marker"));
+            });
+            Assert.True(workerStarted.Wait(TimeSpan.FromSeconds(30)), "live worker did not start");
             Assert.False(live.Wait(TimeSpan.FromMilliseconds(300)), "live evaluation must wait for the replay");
             yield return Marker("gate-marker");
         }
@@ -2335,6 +2358,205 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
             inner.ReplaceRules(rules);
         }
+    }
+
+    [Fact]
+    public void TemporalSuppression_FollowsWhetherEveryInputIsEnabled()
+    {
+        var engine = new SigmaRuleEngine();
+        var second = SigmaRuleParser.ParseYaml(DetectionYaml("tmp-off-b", "tmp-off-b-marker"));
+        second.Enabled = false;
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("tmp-off-a", "tmp-off-a-marker")),
+            second,
+            SigmaRuleParser.ParseYaml(CorrelationYaml("tmp-off-corr", "temporal", "  generate: false", "tmp-off-a", "tmp-off-b"))
+        ]);
+
+        // A disabled input means the correlation can never complete, so it must not swallow the other input's alert.
+        Assert.Contains(engine.Evaluate(Marker("tmp-off-a-marker")), m => m.RuleId == "tmp-off-a");
+        Assert.Contains(engine.GetRules(), r => r.Id == "tmp-off-corr");
+
+        Assert.True(engine.SetRuleEnabled("tmp-off-b", true));
+        Assert.DoesNotContain(engine.Evaluate(Marker("tmp-off-a-marker")), m => m.RuleId == "tmp-off-a");
+
+        Assert.True(engine.SetRuleEnabled("tmp-off-b", false));
+        Assert.Contains(engine.Evaluate(Marker("tmp-off-a-marker")), m => m.RuleId == "tmp-off-a");
+    }
+
+    [Fact]
+    public void Reload_ConfiguredPathThatIsNotAReadableFolder_KeepsTheActiveConfiguredRules()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_notdir");
+        string extDir = Path.Combine(_tempRoot, "ext_notdir");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "keep.yml"), DetectionYaml("notdir-ext", "notdir-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_notdir"), builtInDir, extDir);
+        loader.LoadAllRules();
+        Assert.Contains(engine.GetRules(), r => r.Id == "notdir-ext");
+
+        // Not a confirmed missing folder: the path exists but cannot be enumerated as one.
+        Directory.Delete(extDir, recursive: true);
+        File.WriteAllText(extDir, "not a folder");
+
+        var report = loader.ReloadExternalRules();
+
+        Assert.Single(report.Rules, r => r.SkipCode == "DirectoryUnreadable");
+        Assert.Contains(engine.GetRules(), r => r.Id == "notdir-ext");
+
+        // A confirmed missing folder is still an empty scan.
+        File.Delete(extDir);
+        loader.ReloadExternalRules();
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "notdir-ext");
+    }
+
+    [Fact]
+    public void Reload_ConfiguredFolderBehindAnUntraversableParent_KeepsTheActiveConfiguredRules()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_parent");
+        string parentDir = Path.Combine(_tempRoot, "parent_locked");
+        string extDir = Path.Combine(parentDir, "ext");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "keep.yml"), DetectionYaml("parent-ext", "parent-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_parent"), builtInDir, extDir);
+        loader.LoadAllRules();
+
+        using var restore = DenyListing(parentDir);
+        if (Directory.Exists(extDir))
+        {
+            return; // the platform or account can still reach the folder, so there is nothing to observe
+        }
+
+        var report = loader.ReloadExternalRules();
+        Assert.Single(report.Rules, r => r.SkipCode == "DirectoryUnreadable");
+        Assert.Contains(engine.GetRules(), r => r.Id == "parent-ext");
+    }
+
+    [Fact]
+    public void ConfiguredFileTemporarilyUnreadable_KeepsItsRule_AndStillOutranksAnUpload()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_transient");
+        string extDir = Path.Combine(_tempRoot, "ext_transient");
+        string storageDir = Path.Combine(_tempRoot, "storage_transient");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        string configured = Path.Combine(extDir, "configured.yml");
+        File.WriteAllText(configured, DetectionYaml("transient-ext", "configured-marker"));
+        File.WriteAllText(Path.Combine(extDir, "other.yml"), DetectionYaml("transient-other", "other-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        using (new FileStream(configured, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var reload = loader.ReloadExternalRules();
+            Assert.Single(reload.Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.Contains(engine.Evaluate(Marker("configured-marker")), m => m.RuleId == "transient-ext");
+            Assert.Contains(engine.Evaluate(Marker("other-marker")), m => m.RuleId == "transient-other");
+
+            using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("transient-ext", "uploaded-marker")));
+            var report = loader.ImportExternalRules([("transient.yml", upload)]);
+
+            var item = Assert.Single(report.Rules, r => r.SourceFile == "transient.yml");
+            Assert.Equal("skipped", item.Status);
+            Assert.Equal("IdCollision", item.SkipCode);
+            Assert.Contains(engine.Evaluate(Marker("configured-marker")), m => m.RuleId == "transient-ext");
+            Assert.DoesNotContain(engine.Evaluate(Marker("uploaded-marker")), m => m.RuleId == "transient-ext");
+        }
+
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "transient-ext.yml")));
+    }
+
+    [Fact]
+    public void CustomRule_KeepsPrecedenceOverAnExternalRuleWithTheSameId_AcrossReload()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_custom_prec");
+        string extDir = Path.Combine(_tempRoot, "ext_custom_prec");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "shared.yml"), DetectionYaml("shared-prec", "external-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_custom_prec"), builtInDir, extDir);
+        loader.LoadAllRules();
+        Assert.Contains(engine.Evaluate(Marker("external-marker")), m => m.RuleId == "shared-prec");
+
+        loader.RegisterFromYaml(DetectionYaml("shared-prec", "custom-marker"));
+        Assert.Contains(engine.Evaluate(Marker("custom-marker")), m => m.RuleId == "shared-prec");
+
+        var report = loader.ReloadExternalRules();
+
+        var external = Assert.Single(report.Rules, r => r.RuleId == "shared-prec");
+        Assert.Equal("skipped", external.Status);
+        Assert.Equal("IdCollision", external.SkipCode);
+        Assert.Contains(engine.Evaluate(Marker("custom-marker")), m => m.RuleId == "shared-prec");
+        Assert.DoesNotContain(engine.Evaluate(Marker("external-marker")), m => m.RuleId == "shared-prec");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Import_YamlExactlyAtTheByteCap_StaysWithinTheCapOncePersisted(bool trailingNewline)
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_cap_" + trailingNewline);
+        Directory.CreateDirectory(builtInDir);
+        string yaml = DetectionYaml("cap-exact", "cap-marker").TrimEnd('\r', '\n') + "\n# pad: ";
+        const int cap = 1024;
+        string tail = trailingNewline ? "\n" : string.Empty;
+        yaml += new string('x', cap - Encoding.UTF8.GetByteCount(yaml + tail)) + tail;
+        Assert.Equal(cap, Encoding.UTF8.GetByteCount(yaml));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(
+            engine, Path.Combine(_tempRoot, "storage_cap_" + trailingNewline), builtInDir, null,
+            o => o.ExternalRulesMaxFileBytes = cap);
+        loader.LoadAllRules();
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(yaml));
+        var report = loader.ImportExternalRules([("cap.yml", upload)]);
+
+        var item = Assert.Single(report.Rules);
+        Assert.NotEqual("skipped", item.Status);
+        Assert.Contains(engine.Evaluate(Marker("cap-marker")), m => m.RuleId == "cap-exact");
+        Assert.Contains(loader.ReloadExternalRules().Rules, r => r.RuleId == "cap-exact" && r.Status != "skipped");
+    }
+
+    [Fact]
+    public void Import_ZipWithACorruptCentralDirectory_IsReportedAsInvalidArchive()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_zip_cd");
+        Directory.CreateDirectory(builtInDir);
+        byte[] bytes = BuildZipStream(("rule.yml", DetectionYaml("zip-cd", "zip-cd-marker"))).ToArray();
+        int cd = -1;
+        for (int i = bytes.Length - 4; i >= 0; i--)
+        {
+            if (bytes[i] == 0x50 && bytes[i + 1] == 0x4B && bytes[i + 2] == 0x01 && bytes[i + 3] == 0x02)
+            {
+                cd = i;
+                break;
+            }
+        }
+
+        Assert.True(cd >= 0);
+        bytes[cd + 3] = 0x09; // the end record still points here, but the header is no longer a central directory entry
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_zip_cd"), builtInDir);
+        loader.LoadAllRules();
+
+        using var upload = new MemoryStream(bytes);
+        var report = loader.ImportExternalRules([("corrupt.zip", upload)]);
+
+        var item = Assert.Single(report.Rules);
+        Assert.Equal("InvalidArchive", item.SkipCode);
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "zip-cd");
     }
 
     private sealed class MinimalRuleEngine : ISigmaRuleEngine

@@ -177,7 +177,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 target.Rule.Enabled = enabled;
                 target.Enabled = enabled;
-                PublishSnapshotUnderLock(aliasMap, _snapshot.Correlations);
+                // Temporal suppression depends on every input being enabled, so refresh it with the toggle.
+                PublishSnapshotUnderLock(aliasMap, _correlations.RefreshSuppression(aliasMap));
                 _logger.LogInformation(
                     "Set Sigma rule '{RuleId}' enabled={Enabled} (active: {ActiveCount}/{TotalCount})",
                     SanitizeForLog(trimmedId),
@@ -206,6 +207,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _logger = logger ?? NullLogger<SigmaRuleEngine>.Instance;
             _routingLimits = SigmaLogsourceRoutingLimits.FromOptions(_options);
+            _correlations.IsBaseRuleEnabled = IsBaseRuleEnabledUnderLock;
             var initialRouting = SigmaLogsourceRoutingConfig.Create(
                 _options.LogsourceAliases,
                 _options.GlobalBucketProducts,
@@ -780,6 +782,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         private static string SanitizeForLog(string? input) => SigmaLogText.Sanitize(input);
+
+        // Called by the correlation engine while this engine holds _lock.
+        private bool IsBaseRuleEnabledUnderLock(string ruleId)
+        {
+            foreach (var compiled in _rules)
+            {
+                if (string.Equals(compiled.Rule.Id, ruleId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return compiled.Rule.Enabled;
+                }
+            }
+
+            return false;
+        }
 
         /// <summary>
         /// A detection rule's <c>name</c> is a second identifier that correlations can reference, so it must not

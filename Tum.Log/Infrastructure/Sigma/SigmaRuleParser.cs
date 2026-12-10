@@ -315,6 +315,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         /// <summary>
         /// Splits a single or multi-document YAML string (separated by '---' or '...') into non-empty documents.
+        /// Lines are joined with LF and no terminator is added after a final line that had none, so a document
+        /// never needs more UTF-8 bytes than its source text (persisted documents stay within the source's size cap).
         /// </summary>
         public static IReadOnlyList<string> SplitYamlDocuments(string yaml)
         {
@@ -340,11 +342,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     }
                     continue;
                 }
-                current.AppendLine(line);
+                current.Append(line).Append('\n');
             }
 
             if (current.Length > 0)
             {
+                if (!yaml.EndsWith('\n') && !yaml.EndsWith('\r'))
+                {
+                    current.Length--; // the source's last line had no terminator
+                }
+
                 documents.Add(current.ToString());
             }
 

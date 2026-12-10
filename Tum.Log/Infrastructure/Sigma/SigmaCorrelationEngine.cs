@@ -87,6 +87,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private readonly object _lock = new();
         private readonly Dictionary<string, CorrelationState> _states = new(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Reports whether a resolved base detection id is enabled; called while the owning engine holds its lock.
+        /// A temporal correlation with a disabled input can never complete, so it must not suppress its other inputs.
+        /// </summary>
+        internal Func<string, bool>? IsBaseRuleEnabled { get; set; }
+
         public IReadOnlyList<SigmaRule> Rules
         {
             get { lock (_lock) return _states.Values.Select(s => s.Rule).ToList(); }
@@ -211,6 +217,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             => aliasToCanonicalId != null
                 && correlation.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered
                 && !correlation.Rules.All(aliasToCanonicalId.ContainsKey);
+
+        private bool HasDisabledTemporalInput(SigmaCorrelation correlation, IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+        {
+            var isEnabled = IsBaseRuleEnabled;
+            if (isEnabled == null || aliasToCanonicalId == null ||
+                correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered))
+            {
+                return false;
+            }
+
+            foreach (string reference in correlation.Rules)
+            {
+                if (aliasToCanonicalId.TryGetValue(reference, out var resolved) && !isEnabled(resolved))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         private static bool CanPreserveWindow(
             CorrelationState existingState,
@@ -366,7 +392,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 bool hasDup = HasDuplicateResolvedReferences(state.Correlation, aliasToCanonicalId);
                 state.HasDuplicateReferences = hasDup;
-                if (state.Rule.Enabled && !hasDup && !HasUnresolvedTemporalReferences(state.Correlation, aliasToCanonicalId))
+                if (state.Rule.Enabled && !hasDup && !HasUnresolvedTemporalReferences(state.Correlation, aliasToCanonicalId) &&
+                    !HasDisabledTemporalInput(state.Correlation, aliasToCanonicalId))
                 {
                     activeStates.Add(state);
                 }

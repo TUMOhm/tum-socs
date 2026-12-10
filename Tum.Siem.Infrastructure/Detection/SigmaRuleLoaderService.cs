@@ -51,6 +51,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     // incomplete scan reserves them so an imported rule cannot replace a configured rule it never saw.
     private HashSet<string> _configuredExternalRuleIds = new(StringComparer.OrdinalIgnoreCase);
 
+    // Rule IDs each configured file contributed to the last published catalog, so a transient read failure keeps them.
+    private Dictionary<string, string[]> _configuredExternalRuleIdsByFile = new(StringComparer.OrdinalIgnoreCase);
+
     public SigmaRuleLoaderService(
         ISigmaRuleEngine sigmaEngine,
         IOptions<SiemServerOptions> options,
@@ -259,6 +262,30 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     /// Returns the first <paramref name="cap"/> rule files in relative-path order, plus how many more exist, without
     /// materializing the whole directory.
     /// </summary>
+    private static bool IsConfirmedMissingDirectory(string path)
+    {
+        if (Directory.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var probe = Directory.EnumerateFileSystemEntries(path).GetEnumerator();
+            probe.MoveNext();
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // A file at the path (ENOTDIR on Unix) is not a missing folder.
+            return !File.Exists(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
     private static (List<(string Label, string FullPath)> Files, int Overflow) SelectExternalRuleFiles(string root, int cap)
     {
         var selected = new SortedSet<(string Relative, string FullPath)>(
@@ -303,6 +330,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var finalRulesById = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         var finalOrder = new List<string>();
         var builtInIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var customIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void AddOrReplaceRule(SigmaRule rule)
         {
@@ -368,6 +396,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     var rule = SigmaRuleParser.ParseYaml(yaml);
                     rule.Source = "custom";
                     rule.Enabled = true;
+                    customIds.Add(rule.Id);
                     AddOrReplaceRule(rule);
                     loadedCount++;
                     _logger.LogDebug("Loaded persisted custom Sigma rule '{Title}' ({Id}) from {File}", rule.Title, rule.Id, Path.GetFileName(file));
@@ -390,7 +419,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         bool scanIncomplete = false;
         if (!string.IsNullOrWhiteSpace(configuredExternalDir))
         {
-            if (Directory.Exists(configuredExternalDir))
+            // Directory.Exists is also false when the folder cannot be reached (for example a denied parent);
+            // only a confirmed missing folder is an empty scan, anything else is unreadable.
+            if (!IsConfirmedMissingDirectory(configuredExternalDir))
             {
                 try
                 {
@@ -404,7 +435,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                             $"External rules directory exceeded maximum allowed file count ({maxDirFiles}); {overflow} file(s) were not loaded."));
                     }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     scanIncomplete = true;
                     externalReportItems.Add(CreateSkippedReportItem(
@@ -454,6 +485,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
         var routing = _sigmaEngine.GetLogsourceRouting();
         var configuredAcceptedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var configuredIdsByFile = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         int sourceIndex = 0;
 
         foreach (var (label, fullPath) in externalSources)
@@ -466,6 +498,33 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 content = ReadBoundedText(fs, maxFileBytes);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Transient: keep the rules this configured file last published so they keep their precedence.
+                externalReportItems.Add(CreateSkippedReportItem(
+                    label,
+                    "FileUnreadable",
+                    "Rule file could not be read; rules it previously provided were kept active."));
+                if (fromConfiguredDir && _configuredExternalRuleIdsByFile.TryGetValue(normalizedFullPath, out var lastGoodIds))
+                {
+                    var kept = new List<string>();
+                    foreach (var active in _sigmaEngine.GetRules())
+                    {
+                        if (active.Source == "external" && lastGoodIds.Contains(active.Id, StringComparer.OrdinalIgnoreCase) &&
+                            !builtInIds.Contains(active.Id) && !customIds.Contains(active.Id) && seenExternalIds.Add(active.Id))
+                        {
+                            AddOrReplaceRule(active);
+                            configuredAcceptedIds.Add(active.Id);
+                            kept.Add(active.Id);
+                            loadedCount++;
+                        }
+                    }
+
+                    configuredIdsByFile[normalizedFullPath] = kept.ToArray();
+                }
+
+                continue;
+            }
             catch (Exception ex)
             {
                 externalReportItems.Add(CreateSkippedReportItem(label, "FileSizeExceeded", ex.Message));
@@ -475,6 +534,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             int startIdx = externalReportItems.Count;
             var acceptedFromFile = new List<(SigmaRule Rule, string RawYaml, int ReportIndex)>();
             ValidateAndCollectYamlDocuments(label, content, builtInIds, seenExternalIds, routing, acceptedFromFile, externalReportItems);
+
+            // Custom rules outrank external ones (as when a custom rule is registered over an active external rule).
+            for (int a = acceptedFromFile.Count - 1; a >= 0; a--)
+            {
+                var (shadowed, _, shadowedIndex) = acceptedFromFile[a];
+                if (customIds.Contains(shadowed.Id))
+                {
+                    externalReportItems[shadowedIndex] = externalReportItems[shadowedIndex] with
+                    {
+                        Status = "skipped",
+                        SkipCode = "IdCollision",
+                        SkipReason = $"Rule ID '{shadowed.Id}' collides with a custom rule; custom rules take precedence."
+                    };
+                    acceptedFromFile.RemoveAt(a);
+                }
+            }
 
             for (int idx = startIdx; idx < externalReportItems.Count; idx++)
             {
@@ -497,6 +572,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
 
                 loadedCount++;
+            }
+
+            if (fromConfiguredDir)
+            {
+                configuredIdsByFile[normalizedFullPath] = acceptedFromFile.Select(x => x.Rule.Id).ToArray();
             }
         }
 
@@ -561,6 +641,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         if (!scanIncomplete)
         {
             _configuredExternalRuleIds = configuredAcceptedIds;
+            _configuredExternalRuleIdsByFile = configuredIdsByFile;
         }
 
         var activeRulesSnapshot = _sigmaEngine.GetRules();
@@ -1695,7 +1776,19 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             long totalUncompressedBytes = 0;
             int yamlEntryCount = 0;
 
-            foreach (var entry in archive.Entries)
+            // Read mode loads the central directory lazily, on the first Entries access.
+            IReadOnlyCollection<ZipArchiveEntry> entries;
+            try
+            {
+                entries = archive.Entries;
+            }
+            catch (Exception ex) when (ex is InvalidDataException or IOException or NotSupportedException)
+            {
+                reportItems.Add(CreateSkippedReportItem(archiveName, "InvalidArchive", $"Invalid ZIP archive: {ex.Message}"));
+                return;
+            }
+
+            foreach (var entry in entries)
             {
                 string fullName = entry.FullName ?? string.Empty;
 

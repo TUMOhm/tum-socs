@@ -40,6 +40,7 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 **Deterministic ID Collision Resolution:**
 
 - Built-in rules (`rules/`, `source: "standard"`) always take precedence over external rules (`source: "external"`).
+- Custom rules (`source: "custom"`) also take precedence over external rules, both when registered and on every reload.
 - Any external rule whose `id` matches a built-in rule ID (case-insensitive) or duplicates an earlier external rule in the same load batch is reported as `skipped` (`SkipCode: "IdCollision"`).
 
 ---
@@ -56,7 +57,7 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `MissingTitle` | Missing required `title:` field. |
 | `MissingDetection` | Missing both `detection:` selections and `correlation:` block. |
 | `RestrictedProvenance` | Carries restricted provenance tags (`tum.provenance.ai-suggested`, `tum.provenance.purple-synthesized`) that require the staged-disabled AI/purple gate. |
-| `IdCollision` | Rule ID collides with a built-in rule or an earlier external rule in the same batch. |
+| `IdCollision` | Rule ID collides with a built-in rule, a custom rule, or an earlier external rule in the same batch. |
 | `UnsupportedModifier` | Uses a value modifier outside the supported set (`contains`, `startswith`, `endswith`, `re`, `cidr`, `all`, `base64`, `base64offset`, `windash`), conflicting modifiers, or non-exact modifier on numeric `StatusCode`. |
 | `UnmappedField` | References a detection field not mapped in `SigmaFieldMap`. |
 | `InvalidRegex` | Syntactically invalid regular expression under `|re`. |
@@ -65,7 +66,8 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `CompilationFailed` | Rule fails isolated sandbox compilation in `SigmaRuleEngine`. |
 | `PathTraversal` / `ArchiveCapExceeded` / `FileSizeExceeded` | Archive or file violates security or size/count bounds. |
 | `DirectoryCapExceeded` | The configured folder holds more than `ExternalRulesMaxDirectoryFiles` rule files; one entry reports how many were not loaded. |
-| `DirectoryUnreadable` | The configured folder could not be fully enumerated. Startup continues without it; a reload or import keeps the external rules already active. |
+| `DirectoryUnreadable` | The configured folder could not be fully enumerated, or its path exists but cannot be reached as a folder (only a confirmed missing folder counts as empty). Startup continues without it; a reload or import keeps the external rules already active. |
+| `FileUnreadable` | A listed rule file could not be opened or read. The rules that configured file last provided stay active and keep their ID precedence. |
 
 ### Non-Fatal Warnings (`loaded-with-warnings`)
 
