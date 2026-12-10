@@ -277,7 +277,10 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                         string.Equals(r.RuleId, tag, StringComparison.OrdinalIgnoreCase) ||
                         r.MitreTechniques.Any(m => string.Equals(m, tag, StringComparison.OrdinalIgnoreCase))) ||
                     alert.MitreTechniques.Any(m => string.Equals(m, tag, StringComparison.OrdinalIgnoreCase)) ||
-                    string.Equals(alert.StandardAction, tag, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(alert.StandardAction, tag, StringComparison.OrdinalIgnoreCase) ||
+                    (string.Equals(tag, SelfMonitoringTaxonomy.Category, StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrEmpty(alert.StandardAction) &&
+                     alert.StandardAction.StartsWith(SelfMonitoringTaxonomy.Category + "_", StringComparison.OrdinalIgnoreCase)));
             if (!tagMatched)
             {
                 return false;

@@ -8,7 +8,7 @@
   <a href="docs/architecture/SYSTEM_ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-Clean%204--Layer-0F766E?style=flat-square" alt="Clean Architecture" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/Core_License-AGPLv3-DC2626?style=flat-square" alt="Core GNU AGPLv3 License" /></a>
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
-  <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-1712%20Passing-16A34A?style=flat-square" alt="1712 Passing Tests" /></a>
+  <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-1806%20Passing-16A34A?style=flat-square" alt="1806 Passing Tests" /></a>
   <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
   <a href="https://discord.gg/btPSWtQnX"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community" /></a>
 </p>

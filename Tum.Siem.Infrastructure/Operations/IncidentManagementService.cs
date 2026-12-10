@@ -49,6 +49,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         public string Title { get; set; } = string.Empty;
         public string Severity { get; set; } = "Medium";
         public string Status { get; set; } = "open";
+        public string? Category { get; set; }
         public string Description { get; set; } = string.Empty;
         public string? AssignedTo { get; set; }
         public string? AssignedTier { get; set; }
@@ -335,6 +336,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
             Title = title,
             Severity = severity,
             Status = "open",
+            Category = NormalizeOptionalBounded(request.Category, 64, "Category"),
             Description = description,
             AssignedTo = assignedTo,
             AssignedTier = assignedTier,
@@ -1508,6 +1510,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         Title = record.Title,
         Severity = record.Severity,
         Status = record.Status,
+        Category = record.Category,
         Description = record.Description,
         AssignedTo = record.AssignedTo,
         AssignedTier = record.AssignedTier,
@@ -1574,6 +1577,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
             Title = record.Title,
             Severity = record.Severity,
             Status = record.Status,
+            Category = record.Category,
             Description = record.Description,
             AssignedTo = record.AssignedTo,
             AssignedTier = record.AssignedTier,
@@ -1617,6 +1621,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 Title = item.Title,
                 Severity = item.Severity,
                 Status = item.Status,
+                Category = string.IsNullOrWhiteSpace(item.Category) ? null : item.Category.Trim(),
                 Description = item.Description ?? string.Empty,
                 AssignedTo = item.AssignedTo,
                 AssignedTier = item.AssignedTier,
@@ -1665,6 +1670,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         Title = record.Title,
         Severity = record.Severity,
         Status = record.Status,
+        Category = record.Category,
         Description = record.Description,
         AssignedTo = record.AssignedTo,
         AssignedTier = record.AssignedTier,

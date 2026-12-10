@@ -184,6 +184,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS created_by VARCHAR(64) NOT NULL DEFAULT 'system';
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS source_ip VARCHAR(64);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS category VARCHAR(64);
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS notes_json JSONB NOT NULL DEFAULT '[]'::jsonb;
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS assigned_tier VARCHAR(16);
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolution_reason_code VARCHAR(64);
@@ -414,21 +415,21 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
                related_log_ids::text, mitre_tags::text, notes_json::text, created_at_utc, updated_at_utc,
                assigned_tier, resolution_reason_code, acknowledged_at_utc, resolved_at_utc, resolved_by,
                sla_breach_escalated, sla_breach_escalated_at_utc,
-               assignment_history_json::text, transition_history_json::text, sla_breach_notified_at_utc
+               assignment_history_json::text, transition_history_json::text, sla_breach_notified_at_utc, category
         FROM security_incidents
         ORDER BY updated_at_utc DESC;
         """;
 
     private const string SqlUpsertIncident = """
         INSERT INTO security_incidents (
-            incident_id, external_id, title, severity, status, description, assigned_to, created_by,
+            incident_id, external_id, title, severity, status, category, description, assigned_to, created_by,
             source_ip, related_log_ids, mitre_tags, notes, notes_json, created_at_utc, updated_at_utc,
             assigned_tier, resolution_reason_code, acknowledged_at_utc, resolved_at_utc, resolved_by,
             sla_breach_escalated, sla_breach_escalated_at_utc, assignment_history_json, transition_history_json,
             sla_breach_notified_at_utc
         )
         VALUES (
-            @incident_id, @external_id, @title, @severity, @status, @description, @assigned_to, @created_by,
+            @incident_id, @external_id, @title, @severity, @status, @category, @description, @assigned_to, @created_by,
             @source_ip, @related_log_ids, @mitre_tags, @notes, @notes_json, @created_at_utc, @updated_at_utc,
             @assigned_tier, @resolution_reason_code, @acknowledged_at_utc, @resolved_at_utc, @resolved_by,
             @sla_breach_escalated, @sla_breach_escalated_at_utc, @assignment_history_json, @transition_history_json,
@@ -439,6 +440,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             title = EXCLUDED.title,
             severity = EXCLUDED.severity,
             status = EXCLUDED.status,
+            category = EXCLUDED.category,
             description = EXCLUDED.description,
             assigned_to = EXCLUDED.assigned_to,
             created_by = EXCLUDED.created_by,
@@ -1217,7 +1219,8 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
                     SlaBreachEscalatedAtUtc = reader.IsDBNull(19) ? null : reader.GetFieldValue<DateTimeOffset>(19),
                     AssignmentHistory = DeserializeAssignmentHistory(reader.IsDBNull(20) ? null : reader.GetString(20)),
                     TransitionHistory = DeserializeTransitionHistory(reader.IsDBNull(21) ? null : reader.GetString(21)),
-                    SlaBreachNotifiedAtUtc = reader.IsDBNull(22) ? null : reader.GetFieldValue<DateTimeOffset>(22)
+                    SlaBreachNotifiedAtUtc = reader.IsDBNull(22) ? null : reader.GetFieldValue<DateTimeOffset>(22),
+                    Category = reader.FieldCount > 23 && !reader.IsDBNull(23) ? reader.GetString(23) : null
                 });
             }
 
@@ -1243,6 +1246,10 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             cmd.Parameters.Add(new NpgsqlParameter("title", NpgsqlDbType.Varchar) { Value = Truncate(incident.Title.Trim(), 256) });
             cmd.Parameters.Add(new NpgsqlParameter("severity", NpgsqlDbType.Varchar) { Value = Truncate(incident.Severity.Trim(), 32) });
             cmd.Parameters.Add(new NpgsqlParameter("status", NpgsqlDbType.Varchar) { Value = NormalizeIncidentStatus(incident.Status) });
+            cmd.Parameters.Add(new NpgsqlParameter("category", NpgsqlDbType.Varchar)
+            {
+                Value = string.IsNullOrWhiteSpace(incident.Category) ? DBNull.Value : Truncate(incident.Category.Trim(), 64)
+            });
             cmd.Parameters.Add(new NpgsqlParameter("description", NpgsqlDbType.Text) { Value = incident.Description ?? string.Empty });
             cmd.Parameters.Add(new NpgsqlParameter("assigned_to", NpgsqlDbType.Varchar)
             {

@@ -14,6 +14,7 @@ import type {
   EventQueryResult,
   IngestLogResponse,
   RegisterSigmaRuleResult,
+  SelfMonitoringSnapshot,
   SigmaRulesSummary,
   SystemStatus,
   ThreatDashboardSummary,
@@ -160,6 +161,11 @@ export const siemApi = {
   async getStatus(signal?: AbortSignal): Promise<SystemStatus> {
     const res = await authorizedFetch(`${API_BASE}/status`, { signal });
     return handleResponse<SystemStatus>(res);
+  },
+
+  async getSelfMonitoring(signal?: AbortSignal): Promise<SelfMonitoringSnapshot> {
+    const res = await authorizedFetch(`${API_BASE}/self-monitoring`, { signal });
+    return handleResponse<SelfMonitoringSnapshot>(res);
   },
 
   async getDashboardSummary(signal?: AbortSignal): Promise<ThreatDashboardSummary> {

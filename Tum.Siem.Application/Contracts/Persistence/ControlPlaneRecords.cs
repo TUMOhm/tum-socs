@@ -119,6 +119,7 @@ public sealed record ControlPlaneIncidentRecord
     public string Title { get; init; } = string.Empty;
     public string Severity { get; init; } = "Medium";
     public string Status { get; init; } = "open";
+    public string? Category { get; init; }
     public string Description { get; init; } = string.Empty;
     public string? AssignedTo { get; init; }
     public string? AssignedTier { get; init; }

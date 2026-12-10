@@ -205,6 +205,7 @@ public sealed record SecurityIncidentDto
     public string Title { get; set; } = string.Empty;
     public string Severity { get; set; } = "Medium";
     public string Status { get; set; } = "open";
+    public string? Category { get; set; }
     public string Description { get; set; } = string.Empty;
     public string? AssignedTo { get; init; }
     public string? AssignedTier { get; init; }
@@ -244,6 +245,7 @@ public sealed record CreateIncidentRequest
 {
     public string Title { get; set; } = string.Empty;
     public string Severity { get; set; } = "Medium";
+    public string? Category { get; init; }
     public string? Description { get; init; }
     public string? AssignedTo { get; init; }
     public string? AssignedTier { get; init; }

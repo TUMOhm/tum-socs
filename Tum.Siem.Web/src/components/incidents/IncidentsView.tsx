@@ -1224,6 +1224,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pl-6 sm:pl-0 shrink-0">
+                      {inc.category && (
+                        <span className="stamp stamp-info uppercase">
+                          {inc.category === 'SELF_MONITORING'
+                            ? dict.incidentsCategorySelfMonitoring
+                            : inc.category}
+                        </span>
+                      )}
                       {inc.sla && (
                         <span
                           className={`stamp inline-flex items-center gap-1 font-tabular ${getSlaStampClass(
