@@ -102,14 +102,16 @@ public sealed class ExternalNotificationServiceTests : IDisposable
 
     private AlertChannelManagerService CreateChannelManager(
         HttpMessageHandler handler,
-        ExternalNotificationOptions? options = null)
+        ExternalNotificationOptions? options = null,
+        ISmtpDeliveryClient? smtpClient = null)
     {
         return new AlertChannelManagerService(
             new TumLogOptions { StorageDirectory = _tempDir },
             new HttpClient(handler),
             logger: null,
             controlPlaneStore: null,
-            notificationOptions: Options.Create(options ?? new ExternalNotificationOptions()));
+            notificationOptions: Options.Create(options ?? new ExternalNotificationOptions()),
+            smtpClient: smtpClient);
     }
 
     [Theory]
@@ -413,7 +415,7 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         {
             BlockPrivateIps = true,
             AllowedHosts = new List<string> { "*.trusted.example" }
-        });
+        }, smtpClient: new StubSmtpClient());
 
         // Wildcard allowlist match vs non-allowlist reject
         Assert.NotNull(mgr.CreateChannel(new CreateAlertChannelRequest

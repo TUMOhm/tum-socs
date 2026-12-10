@@ -48,6 +48,11 @@ public interface ISmtpDeliveryClient
 
 internal sealed class SystemNetSmtpDeliveryClient : ISmtpDeliveryClient
 {
+    private readonly ExternalNotificationOptions _options;
+
+    public SystemNetSmtpDeliveryClient(ExternalNotificationOptions? options = null)
+        => _options = options ?? new ExternalNotificationOptions();
+
     public async Task SendAsync(
         string host,
         int port,
@@ -65,7 +70,40 @@ internal sealed class SystemNetSmtpDeliveryClient : ISmtpDeliveryClient
             throw new InvalidOperationException("SMTP delivery requires TLS (EnableSsl = true).");
         }
 
-        using var client = new SmtpClient(host, port)
+        string trimmedHost = host.Trim().TrimEnd('.');
+        if (AlertChannelManagerService.IsBlockedMetadataHost(trimmedHost))
+        {
+            throw new InvalidOperationException($"SMTP host '{trimmedHost}' is blocked by SSRF protection.");
+        }
+
+        bool isAllowlisted = OutboundHttpSecurity.IsHostAllowlisted(trimmedHost, _options.AllowedHosts);
+        if (_options.AllowedHosts.Count > 0 && !isAllowlisted)
+        {
+            throw new InvalidOperationException($"SMTP host '{trimmedHost}' is not in Notification:AllowedHosts.");
+        }
+
+        IPAddress[] resolved = IPAddress.TryParse(trimmedHost, out var literalIp)
+            ? new[] { literalIp }
+            : await Dns.GetHostAddressesAsync(trimmedHost, cancellationToken).ConfigureAwait(false);
+        if (resolved.Length == 0)
+        {
+            throw new InvalidOperationException($"SMTP host '{trimmedHost}' resolved to no addresses.");
+        }
+
+        foreach (IPAddress ip in resolved)
+        {
+            if (OutboundHttpSecurity.IsBlockedMetadataOrLinkLocalAddress(ip, allowUniqueLocal: isAllowlisted))
+            {
+                throw new InvalidOperationException($"SMTP host '{trimmedHost}' resolved to blocked metadata/link-local address.");
+            }
+
+            if (_options.BlockPrivateIps && !isAllowlisted && OutboundHttpSecurity.IsPrivateOrLoopbackAddress(ip))
+            {
+                throw new InvalidOperationException($"SMTP host '{trimmedHost}' resolved to blocked private/loopback address.");
+            }
+        }
+
+        using var client = new SmtpClient(trimmedHost, port)
         {
             EnableSsl = true,
             DeliveryMethod = SmtpDeliveryMethod.Network,
@@ -255,18 +293,36 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         string? lastError = null;
         int attempts = 0;
 
+        IReadOnlyList<string> remainingRecipients = channel.SmtpToAddresses;
+
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
             attempts = attempt;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 60)));
+
             try
             {
                 if (channel.Type == AlertChannelTypes.Email)
                 {
                     if (string.IsNullOrWhiteSpace(channel.SmtpHost) ||
                         string.IsNullOrWhiteSpace(channel.SmtpFromAddress) ||
-                        channel.SmtpToAddresses.Count == 0)
+                        remainingRecipients.Count == 0)
                     {
                         lastError = "Incomplete SMTP configuration.";
+                        break;
+                    }
+
+                    string? smtpSsrfErr = AlertChannelManagerService.ValidateSmtpFields(
+                        channel.SmtpHost,
+                        channel.SmtpPort ?? 587,
+                        channel.SmtpUseTls,
+                        channel.SmtpFromAddress,
+                        remainingRecipients,
+                        _options);
+                    if (smtpSsrfErr != null)
+                    {
+                        lastError = smtpSsrfErr;
                         break;
                     }
 
@@ -279,10 +335,10 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                         channel.SmtpUsername,
                         channel.SmtpPassword,
                         channel.SmtpFromAddress,
-                        channel.SmtpToAddresses,
+                        remainingRecipients,
                         subject,
                         body,
-                        cancellationToken).ConfigureAwait(false);
+                        timeoutCts.Token).ConfigureAwait(false);
 
                     return CreateAuditRecord(tenantId, channel, alert, deliveryId, true, attempts, 250, null);
                 }
@@ -291,6 +347,13 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                 if (ssrfErr != null)
                 {
                     lastError = ssrfErr;
+                    break;
+                }
+
+                if (Uri.TryCreate(channel.EndpointUrl, UriKind.Absolute, out var endpointUri) &&
+                    !string.Equals(endpointUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastError = "External notification delivery requires an HTTPS endpoint URL.";
                     break;
                 }
 
@@ -312,8 +375,6 @@ public sealed class ExternalNotificationService : IExternalNotificationService
 
                 var client = _directHttpClient ?? _httpClientFactory?.CreateClient(AlertChannelManagerService.HttpClientName)
                     ?? throw new InvalidOperationException("No HttpClient available for external notification delivery.");
-                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 60)));
 
                 using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
                     .ConfigureAwait(false);
@@ -330,6 +391,31 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                 {
                     break;
                 }
+            }
+            catch (SmtpFailedRecipientsException ex)
+            {
+                lastError = ex.Message;
+                var transient = ex.InnerExceptions
+                    .Where(e => IsTransientSmtpStatus(e.StatusCode) && !string.IsNullOrWhiteSpace(e.FailedRecipient))
+                    .Select(e => e.FailedRecipient!)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (transient.Count == 0)
+                {
+                    break; // Do not replay recipients that already succeeded or permanently failed
+                }
+
+                remainingRecipients = transient;
+            }
+            catch (SmtpFailedRecipientException ex)
+            {
+                lastError = ex.Message;
+                if (!IsTransientSmtpStatus(ex.StatusCode) || string.IsNullOrWhiteSpace(ex.FailedRecipient))
+                {
+                    break;
+                }
+
+                remainingRecipients = new[] { ex.FailedRecipient! };
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -355,6 +441,12 @@ public sealed class ExternalNotificationService : IExternalNotificationService
 
         return CreateAuditRecord(tenantId, channel, alert, deliveryId, false, attempts, lastStatusCode, lastError);
     }
+
+    private static bool IsTransientSmtpStatus(SmtpStatusCode statusCode) =>
+        statusCode is SmtpStatusCode.ServiceNotAvailable
+            or SmtpStatusCode.MailboxBusy
+            or SmtpStatusCode.InsufficientStorage
+            or SmtpStatusCode.LocalErrorInProcessing;
 
     private NotificationDeliveryAuditRecord CreateAuditRecord(
         string tenantId,

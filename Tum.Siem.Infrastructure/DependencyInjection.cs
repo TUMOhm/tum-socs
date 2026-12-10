@@ -596,18 +596,18 @@ public static class DependencyInjection
         {
             services.Remove(dispatcher);
             services.AddSingleton(sp => new AlertStormShield(
-                (IAlertDispatcher)(dispatcher.ImplementationInstance
-                    ?? dispatcher.ImplementationFactory?.Invoke(sp)
-                    ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!))));
+                new ExternalNotificationDispatcher(
+                    (IAlertDispatcher)(dispatcher.ImplementationInstance
+                        ?? dispatcher.ImplementationFactory?.Invoke(sp)
+                        ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!)),
+                    sp.GetRequiredService<IExternalNotificationService>(),
+                    sp.GetService<ITenantContext>())));
             // SOAR playbooks react to every alert after it went out through the shield;
-            // ExternalNotificationDispatcher routes redacted alerts to configured Slack/Teams/Webhook/Email channels;
-            // AlertDeduplicatingDispatcher sits in front to enforce scoped suppression & time-window dedup.
+            // ExternalNotificationDispatcher sits inside AlertStormShield so suppressed repeats stay suppressed
+            // and storm summaries reach external channels; AlertDeduplicatingDispatcher sits in front.
             services.AddSingleton<IAlertDispatcher>(sp => new AlertDeduplicatingDispatcher(
                 new SoarTriggerDispatcher(
-                    new ExternalNotificationDispatcher(
-                        sp.GetRequiredService<AlertStormShield>(),
-                        sp.GetRequiredService<IExternalNotificationService>(),
-                        sp.GetService<ITenantContext>()),
+                    sp.GetRequiredService<AlertStormShield>(),
                     sp.GetRequiredService<SoarPlaybookService>(),
                     sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()),
                 sp.GetRequiredService<IAlertDeduplicationService>(),
