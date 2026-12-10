@@ -31,7 +31,7 @@ mappings:
   user_id: [properties.userPrincipalName, userPrincipalName, identity]
   hostname: [properties.deviceDetail.displayName, deviceDetail.displayName]
   application_name: [properties.appDisplayName, appDisplayName, properties.resourceDisplayName]
-  action: [properties.conditionalAccessStatus, resultType, properties.status.errorCode]
+  action: [resultType, properties.status.errorCode]
   severity: [properties.riskLevelDuringSignIn, properties.riskLevelAggregated, level]
   event_name: [operationName, category]
   message: [properties.status.failureReason, resultDescription, operationName]

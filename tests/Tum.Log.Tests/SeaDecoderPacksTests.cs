@@ -365,7 +365,7 @@ public sealed class SeaDecoderPacksTests
         Assert.Equal("somchai.k@example.com", signInFail.UserId);
         Assert.Equal("WKST-BKK-07", signInFail.Hostname);
         Assert.Equal("Microsoft 365 Exchange Online", signInFail.ApplicationName);
-        Assert.Equal("failure", signInFail.Action);
+        Assert.Equal("50126", signInFail.Action);
         Assert.Equal("Error", signInFail.Severity);
         Assert.Equal("Require-MFA-All-Users", signInFail.ExtractedFields["rule_name"]);
         Assert.Equal("50126", signInFail.ExtractedFields["error_code"]);
@@ -414,10 +414,11 @@ public sealed class SeaDecoderPacksTests
         DecodedLogResult built = pipeline.Decode(connLines[0]);
         Assert.Equal("Pack:cisco-asa-connection", built.DecoderName);
         Assert.Equal("asa-bkk-01", built.Hostname);
-        Assert.Equal("198.51.100.20", built.ClientIp);
-        Assert.Equal("192.0.2.15", built.DestinationIp);
-        Assert.Equal(443, built.SourcePort);
-        Assert.Equal(54321, built.DestinationPort);
+        // Outbound build: the initiator is the "to" (inside) endpoint.
+        Assert.Equal("192.0.2.15", built.ClientIp);
+        Assert.Equal("198.51.100.20", built.DestinationIp);
+        Assert.Equal(54321, built.SourcePort);
+        Assert.Equal(443, built.DestinationPort);
         Assert.Equal("TCP", built.Protocol);
         Assert.Equal("Built", built.Action);
         Assert.Equal("302013", built.ExtractedFields["cisco_message_id"]);
@@ -732,6 +733,45 @@ public sealed class SeaDecoderPacksTests
                     $"JSON pack '{pack.Id}' unexpectedly accepted a lone UTF-16 surrogate.");
             }
         }
+    }
+
+    [Fact]
+    public void EveryGoldenSample_IsDecodedByItsOwnPackOnly()
+    {
+        DecoderPackStore store = CreateBuiltInStore();
+
+        foreach (var (packId, fixtureFile, _, _, _) in PackExpectations)
+        {
+            foreach (string line in ReadFixtureLines(fixtureFile))
+            {
+                foreach (CompiledDecoderPack other in store.CurrentSnapshot.Packs.Where(p => p.Id != packId))
+                {
+                    Assert.False(other.MatchesPreCondition(line.AsSpan()) && other.TryDecode(line, out _),
+                        $"Pack '{other.Id}' also claimed a sample from {fixtureFile}.");
+                }
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("����")]
+    [InlineData("  binary")]
+    [InlineData("{�:�}")]
+    public void EveryPack_RejectsUndecodableBytes(string garbage)
+    {
+        DecoderPackStore store = CreateBuiltInStore();
+
+        Assert.All(store.CurrentSnapshot.Packs, pack => Assert.False(pack.TryDecode(garbage, out _), pack.Id));
+    }
+
+    [Fact]
+    public void SangforPack_DoesNotClaimOtherLinesThatMerelyMentionNgaf()
+    {
+        LogDecoderPipeline pipeline = CreateBuiltInPipeline(out _);
+
+        DecodedLogResult res = pipeline.Decode("host=ngaf-lookalike src_ip=192.0.2.1 dst_ip=198.51.100.1 action=allow");
+
+        Assert.NotEqual("Pack:sangfor-ngaf-syslog", res.DecoderName);
     }
 
     [Fact]

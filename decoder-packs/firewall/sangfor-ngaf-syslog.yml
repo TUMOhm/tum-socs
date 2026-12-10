@@ -20,7 +20,6 @@ match:
     - "sangfor:"
     - "sangfor_ngaf:"
     - "vendor=Sangfor"
-    - "NGAF"
   condition: any
   ignore_case: true
   exclude_literals:

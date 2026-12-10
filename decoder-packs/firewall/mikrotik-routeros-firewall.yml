@@ -35,7 +35,6 @@ mappings:
   destination_port: dpt
   protocol: proto
   severity: sev
-  action: [rule, chain]
   attributes:
     rule_name: rule
     chain: chain
