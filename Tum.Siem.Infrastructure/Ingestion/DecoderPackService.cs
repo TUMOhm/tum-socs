@@ -125,6 +125,7 @@ public sealed class DecoderPackService : IDecoderPackService
         string sanitizedPayload = Sanitize(entry.PayloadSanitized);
         string? sanitizedPath = string.IsNullOrEmpty(entry.RequestPath) ? entry.RequestPath : Sanitize(entry.RequestPath);
         string? sanitizedUser = string.IsNullOrEmpty(entry.UserId) ? entry.UserId : Sanitize(entry.UserId);
+        string? sanitizedHostname = string.IsNullOrEmpty(decoded.Hostname) ? decoded.Hostname : Sanitize(decoded.Hostname);
 
         var sanitizedExtracted = new Dictionary<string, string>(decoded.ExtractedFields.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var kvp in decoded.ExtractedFields)
@@ -153,7 +154,7 @@ public sealed class DecoderPackService : IDecoderPackService
             Category = entry.Category.ToString(),
             Severity = entry.Severity,
             TimestampUtc = entry.TimestampUtc,
-            Hostname = decoded.Hostname,
+            Hostname = sanitizedHostname,
             ApplicationName = entry.ApplicationName,
             ClientIp = entry.ClientIp,
             DestinationIp = decoded.DestinationIp,

@@ -231,7 +231,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 ? rawLog.Trim('\r', '\n')
                 : trimmed;
 
-            var rawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var rawFields = new Dictionary<string, string>(StringComparer.Ordinal);
             if (!_primitive.TryExtract(extractInput, rawFields, out DecodedLogResult? baseResult))
             {
                 return false;
@@ -914,9 +914,18 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         {
             for (int i = 0; i < sourceKeys.Length; i++)
             {
-                if (rawFields.TryGetValue(sourceKeys[i], out string? value) && !string.IsNullOrWhiteSpace(value))
+                string sourceKey = sourceKeys[i];
+                if (rawFields.TryGetValue(sourceKey, out string? exactValue) && !string.IsNullOrWhiteSpace(exactValue))
                 {
-                    return value;
+                    return exactValue;
+                }
+
+                foreach (var kvp in rawFields)
+                {
+                    if (kvp.Key.Equals(sourceKey, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(kvp.Value))
+                    {
+                        return kvp.Value;
+                    }
                 }
             }
             return null;

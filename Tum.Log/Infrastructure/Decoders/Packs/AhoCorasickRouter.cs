@@ -147,12 +147,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// <summary>Gets the number of indexed packs.</summary>
         public int PackCount => _packs.Length;
 
+        /// <summary>Gets the number of unique output-emitting trie states.</summary>
+        internal int OutputNodeCount => _outputNodeCount;
+
         /// <summary>
         /// Runs a single O(n) pass over <paramref name="rawLog"/> and returns all candidate packs whose
         /// pre-match condition and exclude-literal rules hold, in deterministic <c>(Priority, Id)</c> order.
         /// </summary>
-        public IReadOnlyList<CompiledDecoderPack> MatchCandidates(string rawLog)
+        public IReadOnlyList<CompiledDecoderPack> MatchCandidates(string rawLog) =>
+            MatchCandidates(rawLog, out _);
+
+        internal IReadOnlyList<CompiledDecoderPack> MatchCandidates(string rawLog, out int outputStateVisits)
         {
+            outputStateVisits = 0;
             if (_packs.Length == 0 || string.IsNullOrWhiteSpace(rawLog))
             {
                 return Array.Empty<CompiledDecoderPack>();
@@ -225,6 +232,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
 
                     visitedOutputs[word] |= bit;
+                    outputStateVisits++;
                     OutputEntry[] outputs = outNode.Outputs;
                     for (int o = 0; o < outputs.Length; o++)
                     {
