@@ -226,6 +226,41 @@ public sealed class DeclarativeDecoderPacksHardeningTests
     }
 
     [Theory]
+    [InlineData("[don't, TAG]", "don't")]
+    [InlineData("[ it's , TAG]", "it's")]
+    [InlineData("[a\"b, TAG]", "a\"b")]
+    [InlineData("['don''t', TAG]", "don't")]
+    [InlineData("[ \"x,y\" , TAG]", "x,y")]
+    public void Yaml_FlowList_QuoteOpensOnlyAtItemStart(string literals, string expectedFirst)
+    {
+        var pack = Compile(Yaml("  primitive: kv", literals: literals));
+
+        Assert.Equal(new[] { expectedFirst, "TAG" }, pack.Literals);
+    }
+
+    [Theory]
+    [InlineData("['don't, TAG]")]
+    [InlineData("[TAG, \"open]")]
+    public void Yaml_FlowList_LeadingQuoteMustStillClose(string literals)
+    {
+        Assert.Contains(Reject(Yaml("  primitive: kv", literals: literals)), e => e.Code == "INVALID_YAML");
+    }
+
+    [Theory]
+    [InlineData(2100, 2048)]
+    [InlineData(2048, 2048)]
+    [InlineData(5, 5)]
+    public void CefLeef_UnmappedTypedFallbacksHonourTheValueCap(int length, int expected)
+    {
+        var pack = Compile(Yaml("  primitive: cef_leef", "  message: msg"));
+        string user = new string('A', length);
+
+        Assert.True(pack.TryDecode($"CEF:0|TAG|p|1|1|n|5|suser={user} msg=hi", out var result));
+
+        Assert.Equal(expected, result!.UserId!.Length);
+    }
+
+    [Theory]
     [InlineData("\n")]
     [InlineData("\r\n")]
     [InlineData("\r")]

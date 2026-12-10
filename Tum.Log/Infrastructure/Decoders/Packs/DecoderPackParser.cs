@@ -1345,7 +1345,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     continue;
                 }
 
-                if (!atEnd && (c is '\'' or '"'))
+                // A quote opens a quoted item only as the item's first non-blank
+                // character; an apostrophe inside a plain item (don't) is literal.
+                if (!atEnd && (c is '\'' or '"') && inner.AsSpan(start, i - start).IsWhiteSpace())
                 {
                     quote = c;
                     continue;
