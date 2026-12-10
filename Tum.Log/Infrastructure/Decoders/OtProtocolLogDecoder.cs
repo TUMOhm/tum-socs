@@ -151,6 +151,9 @@ namespace Tum.Log.Infrastructure.Decoders
                     Success = true,
                     DecoderName = nameof(OtProtocolLogDecoder),
                     Format = protocol switch { "modbus" => "OT-Modbus", "bacnet" => "OT-BACnet", _ => "OT-MQTT" },
+                    LogSourceProduct = "tumlog",
+                    LogSourceService = $"ot-{protocol}",
+                    LogSourceCategory = "ot",
                     EventName = eventName,
                     StandardAction = eventName,
                     // Writes and state reports are an audit trail (never sampled); samples are diagnostics.

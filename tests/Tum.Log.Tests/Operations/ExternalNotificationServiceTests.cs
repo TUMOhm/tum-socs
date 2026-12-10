@@ -396,7 +396,7 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         Assert.Equal(503, Assert.IsType<ObjectResult>(unconfigured.GetRecentDeliveries()).StatusCode);
 
         // 200 when configured
-        var controller = new AlertsController(mgr, svc)
+        var controller = new AlertsController(mgr, externalNotifications: svc)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };

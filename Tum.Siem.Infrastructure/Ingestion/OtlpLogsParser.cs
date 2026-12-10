@@ -404,6 +404,8 @@ public static class OtlpLogsParser
             ? LogCategory.SecurityThreat
             : LogCategory.SystemDiagnostic;
 
+        TumLogAttributes.SetLogSource(attrs, "tumlog", "otlp", "application");
+
         return new TumLogEntry
         {
             TimestampUtc = timestampUtc,

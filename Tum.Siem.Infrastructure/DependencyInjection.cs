@@ -579,6 +579,7 @@ public static class DependencyInjection
         }
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
+        services.AddSingleton<IAlertDeduplicationService, AlertDeduplicationService>();
         services.TryAddSingleton<ISmtpDeliveryClient, SystemNetSmtpDeliveryClient>();
         services.AddSingleton<IExternalNotificationService>(sp => new ExternalNotificationService(
             sp.GetRequiredService<IAlertChannelManagerService>(),
@@ -599,14 +600,18 @@ public static class DependencyInjection
                     ?? dispatcher.ImplementationFactory?.Invoke(sp)
                     ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!))));
             // SOAR playbooks react to every alert after it went out through the shield;
-            // ExternalNotificationDispatcher routes redacted alerts to configured Slack/Teams/Webhook/Email channels.
-            services.AddSingleton<IAlertDispatcher>(sp => new SoarTriggerDispatcher(
-                new ExternalNotificationDispatcher(
-                    sp.GetRequiredService<AlertStormShield>(),
-                    sp.GetRequiredService<IExternalNotificationService>(),
-                    sp.GetService<ITenantContext>()),
-                sp.GetRequiredService<SoarPlaybookService>(),
-                sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()));
+            // ExternalNotificationDispatcher routes redacted alerts to configured Slack/Teams/Webhook/Email channels;
+            // AlertDeduplicatingDispatcher sits in front to enforce scoped suppression & time-window dedup.
+            services.AddSingleton<IAlertDispatcher>(sp => new AlertDeduplicatingDispatcher(
+                new SoarTriggerDispatcher(
+                    new ExternalNotificationDispatcher(
+                        sp.GetRequiredService<AlertStormShield>(),
+                        sp.GetRequiredService<IExternalNotificationService>(),
+                        sp.GetService<ITenantContext>()),
+                    sp.GetRequiredService<SoarPlaybookService>(),
+                    sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()),
+                sp.GetRequiredService<IAlertDeduplicationService>(),
+                sp.GetService<ITenantContext>()));
             services.AddHostedService(sp => new AlertStormFlusher(
                 sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<ILogger<AlertStormFlusher>>()));
         }

@@ -139,6 +139,15 @@ namespace Tum.Log.Core.Models
         /// </summary>
         public List<string> AppliedDecoders { get; set; } = new();
 
+        /// <summary>Canonical lowercase Sigma logsource product (e.g. windows, linux, kubernetes, tumlog).</summary>
+        public string? LogSourceProduct { get; set; }
+
+        /// <summary>Canonical lowercase Sigma logsource service (e.g. sysmon, sshd, nginx, syslog).</summary>
+        public string? LogSourceService { get; set; }
+
+        /// <summary>Canonical lowercase Sigma logsource category (e.g. process_creation, webserver, firewall).</summary>
+        public string? LogSourceCategory { get; set; }
+
         /// <summary>
         /// Converts this decoded telemetry result into a <see cref="TumLogEntry"/> suitable for ingestion
         /// into TUMLog WORM storage, PII redaction, Sigma evaluation, and Dynamic Risk scoring.
@@ -207,6 +216,18 @@ namespace Tum.Log.Core.Models
             Put(TumLogAttributes.SourcePort, SourcePort?.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Put(TumLogAttributes.Protocol, Protocol);
             Put(TumLogAttributes.Hostname, Hostname);
+
+            // Preserve and normalize explicit logsource.* from ExtractedFields before applying decoder defaults.
+            string? effectiveProduct = attributes.TryGetValue(TumLogAttributes.LogSourceProduct, out var extProd) && !string.IsNullOrWhiteSpace(extProd)
+                ? extProd
+                : LogSourceProduct;
+            string? effectiveService = attributes.TryGetValue(TumLogAttributes.LogSourceService, out var extSvc) && !string.IsNullOrWhiteSpace(extSvc)
+                ? extSvc
+                : LogSourceService;
+            string? effectiveCategory = attributes.TryGetValue(TumLogAttributes.LogSourceCategory, out var extCat) && !string.IsNullOrWhiteSpace(extCat)
+                ? extCat
+                : LogSourceCategory;
+            TumLogAttributes.SetLogSource(attributes, effectiveProduct, effectiveService, effectiveCategory);
             return TumLogAttributes.Normalize(attributes);
         }
     }

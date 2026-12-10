@@ -98,6 +98,8 @@ namespace Tum.Log.Infrastructure.Decoders
                     Success = true,
                     DecoderName = Name,
                     Format = Formats[0],
+                    LogSourceProduct = "tumlog",
+                    LogSourceService = string.IsNullOrWhiteSpace(app) ? "json" : app,
                     EventName = normalizedEvent,
                     StandardAction = normalizedEvent,
                     Category = category,
