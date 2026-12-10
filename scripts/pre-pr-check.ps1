@@ -76,8 +76,22 @@ try {
         try {
             if ($LocalDotnet) {
                 $localArgs = $dotnetArgs | ForEach-Object { $_ -replace '^/src/', '' }
-                & dotnet @localArgs
-                if ($LASTEXITCODE -ne 0) { throw "Local dotnet test run failed." }
+                $liveVars = @('TUM_TEST_POSTGRES_CONNECTION_STRING', 'TUM_TEST_CLICKHOUSE_CONNECTION_STRING', 'ClickHouse__ConnectionString')
+                $savedVars = @{}
+                foreach ($v in $liveVars) {
+                    if (Test-Path "Env:$v") {
+                        $savedVars[$v] = (Get-Item "Env:$v").Value
+                        Remove-Item "Env:$v" -ErrorAction SilentlyContinue
+                    }
+                }
+                try {
+                    & dotnet @localArgs
+                    if ($LASTEXITCODE -ne 0) { throw "Local dotnet test run failed." }
+                } finally {
+                    foreach ($kv in $savedVars.GetEnumerator()) {
+                        Set-Item "Env:$($kv.Key)" $kv.Value
+                    }
+                }
             } else {
                 & docker run --rm -v "${PWD}:/src" -v tum-nuget-cache:/root/.nuget/packages -w /src mcr.microsoft.com/dotnet/sdk:8.0 dotnet @dotnetArgs
                 if ($LASTEXITCODE -ne 0) { throw "Docker .NET 8.0 test run failed." }

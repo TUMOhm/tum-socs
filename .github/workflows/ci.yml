@@ -13,6 +13,9 @@ jobs:
   changes:
     name: Detect Changed Modules
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       dotnet: ${{ steps.filter.outputs.dotnet }}
       web: ${{ steps.filter.outputs.web }}
@@ -29,16 +32,23 @@ jobs:
               - '**/*.cs'
               - '**/*.csproj'
               - '*.sln'
+              - 'Directory.Build.props'
+              - 'global.json'
               - 'rules/**'
               - 'tests/Tum.Log.Tests/**'
               - '.github/workflows/ci.yml'
             web:
               - 'Tum.Siem.Web/**'
               - 'tests/Tum.Siem.Web*/**'
+              - 'integrations/n8n-nodes-tum-opensiem/**'
               - '.github/workflows/ci.yml'
             docker:
               - 'Dockerfile*'
+              - 'docker-compose.yml'
+              - 'docker-compose.ci.yml'
               - 'deploy/**'
+              - 'Directory.Build.props'
+              - 'global.json'
               - '**/*.cs'
               - '**/*.csproj'
               - 'Tum.Siem.Web/**'
@@ -455,6 +465,7 @@ jobs:
   ci-gate:
     name: Core CI Gate
     needs:
+      - changes
       - dotnet-build-and-test
       - clickhouse-integration
       - postgres-integration
@@ -467,10 +478,14 @@ jobs:
     steps:
       - name: Verify All Executed Jobs Succeeded
         env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
           RESULTS_JSON: ${{ toJson(needs.*.result) }}
         run: |
           python - <<'PY'
           import json, os, sys
+          if os.environ["CHANGES_RESULT"] != "success":
+              print("changes job did not succeed:", os.environ["CHANGES_RESULT"])
+              sys.exit(1)
           results = json.loads(os.environ["RESULTS_JSON"])
           bad = [r for r in results if r not in ("success", "skipped")]
           print("Job results:", results)
