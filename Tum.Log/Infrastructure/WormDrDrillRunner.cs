@@ -18,9 +18,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 {
     /// <summary>
     /// Disaster-recovery restore-and-verify drill engine for archived WORM ledger bundles.
-    /// Restores archived segments into an isolated target directory, verifies manifest integrity, every segment
-    /// SHA-256 hash, full SHA-256/HMAC-SHA256 Merkle chain recomputation, and record count / sequence continuity
-    /// (0 gaps, 0 tampered, 0 missing), then writes a signed-off JSON report containing its own SHA-256 hash.
+    /// Restores archived segments into an isolated target directory, verifies manifest integrity, custody signatures
+    /// against trusted keys, every segment SHA-256 hash, full SHA-256/HMAC-SHA256 Merkle chain recomputation, and
+    /// record count / sequence continuity (0 gaps, 0 tampered, 0 missing), then writes a signed-off JSON report
+    /// containing its own SHA-256 hash.
     /// </summary>
     public sealed class WormDrDrillRunner
     {
@@ -29,15 +30,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly byte[]? _hmacKey;
         private readonly string _toolVersion;
         private readonly Func<byte[], WormArtifactSignature>? _signReport;
+        private readonly List<byte[]> _trustedPublicKeysSpki;
+        private readonly bool _requireTrustedManifestSignature;
 
         public WormDrDrillRunner(
             byte[]? hmacKey = null,
             string toolVersion = DefaultToolVersion,
-            Func<byte[], WormArtifactSignature>? signReport = null)
+            Func<byte[], WormArtifactSignature>? signReport = null,
+            IReadOnlyCollection<byte[]>? trustedPublicKeysSpki = null,
+            bool requireTrustedManifestSignature = false)
         {
             _hmacKey = hmacKey != null ? (byte[])hmacKey.Clone() : null;
             _toolVersion = string.IsNullOrWhiteSpace(toolVersion) ? DefaultToolVersion : toolVersion.Trim();
             _signReport = signReport;
+            _trustedPublicKeysSpki = trustedPublicKeysSpki != null
+                ? trustedPublicKeysSpki.Where(static k => k is { Length: > 0 }).Select(static k => (byte[])k.Clone()).ToList()
+                : new List<byte[]>();
+            _requireTrustedManifestSignature = requireTrustedManifestSignature;
         }
 
         /// <summary>
@@ -68,6 +77,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 throw new ArgumentException("Restore directory must be isolated from (and not overlap with) the archive directory.");
             }
 
+            string resolvedReportPath = string.IsNullOrWhiteSpace(reportOutputPath)
+                ? DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, WormDrDrillReport.DefaultReportFileName)
+                : Path.GetFullPath(reportOutputPath);
+
+            ValidateReportDestination(resolvedReportPath, fullArchiveDir, fullRestoreDir);
+
             if (Directory.Exists(fullRestoreDir) && Directory.EnumerateFileSystemEntries(fullRestoreDir).Any())
             {
                 throw new InvalidOperationException($"Restore target directory '{fullRestoreDir}' must be empty for an isolated DR drill.");
@@ -77,9 +92,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             DateTimeOffset startedUtc = DateTimeOffset.UtcNow;
             string drillId = FormattableString.Invariant($"dr-drill-{startedUtc:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
-            string resolvedReportPath = string.IsNullOrWhiteSpace(reportOutputPath)
-                ? DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, WormDrDrillReport.DefaultReportFileName)
-                : Path.GetFullPath(reportOutputPath);
 
             var report = new WormDrDrillReport
             {
@@ -120,7 +132,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 byte[] manifestBytes = await File.ReadAllBytesAsync(manifestPath, cancellationToken).ConfigureAwait(false);
                 manifest = JsonSerializer.Deserialize(manifestBytes, TumLogJsonSerializerContext.Default.WormArchiveManifest);
             }
-            catch (Exception ex) when (ex is JsonException or IOException)
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
             {
                 report.Findings.Add(new WormDrDrillFinding
                 {
@@ -145,9 +157,27 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
             }
 
+            // Validate segment items before canonicalization, signature checks, or restore loops.
+            if (!manifest.HasNonNullSegments())
+            {
+                report.ManifestValid = false;
+                report.AllFileHashesValid = false;
+                report.MerkleChainValid = false;
+                report.SequenceContinuous = false;
+                report.TamperedCount++;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_INVALID_SCHEMA",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = "Archive manifest contains a null Segments collection or null segment element."
+                });
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+            }
+
             report.ArchiveId = string.IsNullOrWhiteSpace(manifest.ArchiveId) ? report.ArchiveId : manifest.ArchiveId;
             report.TenantId = string.IsNullOrWhiteSpace(manifest.TenantId) ? "default" : manifest.TenantId;
-            report.ExpectedSegmentCount = manifest.Segments?.Count ?? 0;
+            report.ExpectedSegmentCount = manifest.Segments.Count;
             report.ExpectedRecordCount = manifest.TotalRecordCount;
             report.ExpectedFirstRecordSeq = manifest.FirstRecordSeq;
             report.ExpectedLastRecordSeq = manifest.LastRecordSeq;
@@ -169,33 +199,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 });
             }
 
-            if (!string.IsNullOrWhiteSpace(manifest.ManifestSignatureBase64) ||
-                !string.IsNullOrWhiteSpace(manifest.PublicKeySpkiBase64))
+            VerifyManifestSignature(manifest, report, ref manifestValid);
+
+            // Reject invalid record counts or sequence bounds before copying any files.
+            if (!ValidateManifestCountsAndBounds(manifest, report))
             {
-                bool sigOk = VerifyEmbeddedEcdsaSignature(
-                    manifest.ComputeCanonicalPayload(),
-                    manifest.PublicKeySpkiBase64,
-                    manifest.ManifestSignatureBase64,
-                    manifest.SignatureAlgorithm);
-                report.ManifestSignatureVerified = sigOk;
-                if (!sigOk)
-                {
-                    manifestValid = false;
-                    report.TamperedCount++;
-                    report.Findings.Add(new WormDrDrillFinding
-                    {
-                        Code = "MANIFEST_SIGNATURE_INVALID",
-                        Severity = "Critical",
-                        FileName = WormArchiveManifest.ManifestFileName,
-                        ByteOffset = 0,
-                        Message = "Archive manifest ECDSA signature failed verification."
-                    });
-                }
+                manifestValid = false;
+                report.ManifestValid = false;
+                report.AllFileHashesValid = false;
+                report.MerkleChainValid = false;
+                report.SequenceContinuous = false;
+                return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
             }
 
             report.ManifestValid = manifestValid;
 
-            var segments = manifest.Segments ?? new List<WormArchiveSegmentManifest>();
+            var segments = manifest.Segments;
             var declaredFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool allFileHashesValid = true;
             bool merkleChainValid = true;
@@ -215,7 +234,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 });
             }
 
-            // Check segment ordering and declared sequence continuity first.
+            // Check segment ordering and declared names before restoration.
+            string resolvedReportCanonical = DirectoryWormArchiveTarget.ResolveFilesystemPath(resolvedReportPath);
+            var pathCmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+
             for (int i = 0; i < segments.Count; i++)
             {
                 var seg = segments[i];
@@ -232,6 +254,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         Message = $"Manifest references unsafe or path-traversing segment file name '{seg.FileName}'."
                     });
                     continue;
+                }
+
+                string candidateRestored = DirectoryWormArchiveTarget.ResolveFilesystemPath(
+                    DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, seg.FileName));
+                if (string.Equals(resolvedReportCanonical, candidateRestored, pathCmp))
+                {
+                    throw new ArgumentException($"Report output path '{resolvedReportPath}' collides with restored segment '{seg.FileName}'.");
                 }
 
                 if (!declaredFileNames.Add(seg.FileName))
@@ -296,6 +325,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             long verifiedFirstSeq = 0;
             long verifiedLastSeq = 0;
             long totalVerifiedRecords = 0;
+            var restoredFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var seg in segments)
             {
@@ -317,6 +347,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
+                // Skip duplicate segment entries before copying so no-overwrite move cannot throw.
+                if (!restoredFileNames.Add(seg.FileName))
+                {
+                    segResult.ChainValid = false;
+                    continue;
+                }
+
                 string sourceSegPath = DirectoryWormArchiveTarget.ResolveContainedPath(fullArchiveDir, seg.FileName);
                 if (!File.Exists(sourceSegPath))
                 {
@@ -325,7 +362,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     merkleChainValid = false;
                     sequenceContinuous = false;
                     report.MissingSegmentCount++;
-                    report.GapCount += Math.Max(1, seg.RecordCount);
+                    report.GapCount = SafeAddGap(report.GapCount, Math.Max(1L, seg.RecordCount));
                     report.Findings.Add(new WormDrDrillFinding
                     {
                         Code = "SEGMENT_MISSING",
@@ -337,47 +374,91 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
-                // Restore segment into isolated target directory without mutating the archive source.
                 string restoredPath = DirectoryWormArchiveTarget.ResolveContainedPath(fullRestoreDir, seg.FileName);
-                string restoredSha256 = await DirectoryWormArchiveTarget
-                    .CopySegmentDurablyAndHashAsync(sourceSegPath, restoredPath, cancellationToken)
-                    .ConfigureAwait(false);
-                long restoredSize = new FileInfo(restoredPath).Length;
+                string restoredSha256;
+                long restoredSize;
+                SegmentScanOutcome scan;
 
-                segResult.Restored = true;
-                segResult.ActualSizeBytes = restoredSize;
-                segResult.ActualSha256 = restoredSha256;
-                segResult.SizeMatched = restoredSize == seg.SizeBytes;
-                segResult.HashMatched = string.Equals(restoredSha256, seg.Sha256, StringComparison.OrdinalIgnoreCase);
-                report.RestoredSegmentCount++;
-
-                if (!segResult.SizeMatched)
+                try
                 {
-                    allFileHashesValid = false;
-                    report.Findings.Add(new WormDrDrillFinding
+                    // Restore segment into isolated target directory without mutating the archive source.
+                    restoredSha256 = await DirectoryWormArchiveTarget
+                        .CopySegmentDurablyAndHashAsync(sourceSegPath, restoredPath, cancellationToken)
+                        .ConfigureAwait(false);
+                    restoredSize = new FileInfo(restoredPath).Length;
+
+                    segResult.Restored = true;
+                    segResult.ActualSizeBytes = restoredSize;
+                    segResult.ActualSha256 = restoredSha256;
+                    segResult.SizeMatched = restoredSize == seg.SizeBytes;
+                    segResult.HashMatched = string.Equals(restoredSha256, seg.Sha256, StringComparison.OrdinalIgnoreCase);
+                    report.RestoredSegmentCount++;
+
+                    if (!segResult.SizeMatched)
                     {
-                        Code = "SEGMENT_SIZE_MISMATCH",
-                        Severity = "Critical",
-                        FileName = seg.FileName,
-                        ByteOffset = Math.Min(restoredSize, seg.SizeBytes),
-                        Message = $"Segment '{seg.FileName}' size mismatch: expected {seg.SizeBytes} bytes, found {restoredSize} bytes."
-                    });
-                }
+                        allFileHashesValid = false;
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_SIZE_MISMATCH",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            ByteOffset = Math.Min(restoredSize, seg.SizeBytes),
+                            Message = $"Segment '{seg.FileName}' size mismatch: expected {seg.SizeBytes} bytes, found {restoredSize} bytes."
+                        });
+                    }
 
-                if (!segResult.HashMatched)
+                    if (!segResult.HashMatched)
+                    {
+                        allFileHashesValid = false;
+                    }
+
+                    // Scan every line of the restored file tracking exact 0-based byte offsets.
+                    scan = await VerifyRestoredSegmentAsync(
+                        restoredPath,
+                        seg,
+                        expectedPrev,
+                        rollingMerkle,
+                        currentSeq,
+                        keyedSeen,
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     allFileHashesValid = false;
-                }
+                    merkleChainValid = false;
+                    sequenceContinuous = false;
+                    segResult.ChainValid = false;
 
-                // Scan every line of the restored file tracking exact 0-based byte offsets.
-                var scan = await VerifyRestoredSegmentAsync(
-                    restoredPath,
-                    seg,
-                    expectedPrev,
-                    rollingMerkle,
-                    currentSeq,
-                    keyedSeen,
-                    cancellationToken).ConfigureAwait(false);
+                    if (ex is FileNotFoundException && !segResult.Restored)
+                    {
+                        segResult.Missing = true;
+                        report.MissingSegmentCount++;
+                        report.GapCount = SafeAddGap(report.GapCount, Math.Max(1L, seg.RecordCount));
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_MISSING",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
+                            Message = $"Archived segment '{seg.FileName}' disappeared before restore completed: {ex.Message}"
+                        });
+                    }
+                    else
+                    {
+                        report.TamperedCount++;
+                        report.GapCount = SafeAddGap(report.GapCount, Math.Max(1L, seg.RecordCount));
+                        report.Findings.Add(new WormDrDrillFinding
+                        {
+                            Code = "SEGMENT_RESTORE_IO_ERROR",
+                            Severity = "Critical",
+                            FileName = seg.FileName,
+                            SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
+                            Message = $"Failed to copy or read segment '{seg.FileName}' during DR drill: {ex.Message}"
+                        });
+                    }
+
+                    continue;
+                }
 
                 expectedPrev = scan.LastHash;
                 rollingMerkle = scan.RollingMerkle;
@@ -408,8 +489,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (scan.VerifiedRecords != seg.RecordCount)
                 {
                     sequenceContinuous = false;
-                    long delta = Math.Abs(seg.RecordCount - scan.VerifiedRecords);
-                    report.GapCount += delta;
+                    long delta = SafeAbsDiff(seg.RecordCount, scan.VerifiedRecords);
+                    report.GapCount = SafeAddGap(report.GapCount, delta);
                     report.Findings.Add(new WormDrDrillFinding
                     {
                         Code = "RECORD_COUNT_MISMATCH",
@@ -417,6 +498,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         FileName = seg.FileName,
                         SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
                         Message = $"Segment '{seg.FileName}' expected {seg.RecordCount} record(s), verified {scan.VerifiedRecords} record(s)."
+                    });
+                }
+
+                bool segSequenceMatched = true;
+                if (seg.RecordCount > 0 && scan.VerifiedRecords > 0 &&
+                    (scan.FirstSeqObserved != seg.FirstRecordSeq || scan.LastSeqObserved != seg.LastRecordSeq))
+                {
+                    segSequenceMatched = false;
+                    sequenceContinuous = false;
+                    segResult.ChainValid = false;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "SEGMENT_SEQUENCE_MISMATCH",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        SequenceNumber = seg.FirstRecordSeq,
+                        Message = $"Segment '{seg.FileName}' declared sequence range [{seg.FirstRecordSeq}..{seg.LastRecordSeq}] does not match observed [{scan.FirstSeqObserved}..{scan.LastSeqObserved}]."
                     });
                 }
 
@@ -468,7 +566,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     });
                 }
 
-                if (segResult.SizeMatched && segResult.HashMatched && segResult.ChainValid && scan.VerifiedRecords == seg.RecordCount)
+                if (segResult.SizeMatched && segResult.HashMatched && segResult.ChainValid && segSequenceMatched && scan.VerifiedRecords == seg.RecordCount)
                 {
                     report.VerifiedSegmentCount++;
                 }
@@ -485,7 +583,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 sequenceContinuous = false;
                 if (report.GapCount == 0)
                 {
-                    report.GapCount = Math.Abs(manifest.TotalRecordCount - totalVerifiedRecords);
+                    report.GapCount = SafeAbsDiff(manifest.TotalRecordCount, totalVerifiedRecords);
                 }
 
                 report.Findings.Add(new WormDrDrillFinding
@@ -536,6 +634,261 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             report.SequenceContinuous = sequenceContinuous;
 
             return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
+        }
+
+        private static void ValidateReportDestination(string resolvedReportPath, string fullArchiveDir, string fullRestoreDir)
+        {
+            if (DirectoryWormArchiveTarget.IsSameOrInside(resolvedReportPath, fullArchiveDir) ||
+                DirectoryWormArchiveTarget.IsSameOrInside(fullArchiveDir, resolvedReportPath))
+            {
+                throw new ArgumentException("DR drill report path must not reside inside or overlap with the source archive bundle directory.");
+            }
+
+            if (Directory.Exists(resolvedReportPath))
+            {
+                throw new ArgumentException($"DR drill report path '{resolvedReportPath}' refers to an existing directory.");
+            }
+
+            if (DirectoryWormArchiveTarget.IsSameOrInside(resolvedReportPath, fullRestoreDir) &&
+                LedgerFileOrder.IsSafeSegmentFileName(Path.GetFileName(resolvedReportPath)))
+            {
+                throw new ArgumentException("DR drill report path must not collide with a restored ledger segment filename.");
+            }
+        }
+
+        private void VerifyManifestSignature(WormArchiveManifest manifest, WormDrDrillReport report, ref bool manifestValid)
+        {
+            bool hasSignatureFields =
+                !string.IsNullOrWhiteSpace(manifest.ManifestSignatureBase64) ||
+                !string.IsNullOrWhiteSpace(manifest.PublicKeySpkiBase64);
+            bool hasTrustedKeys = _trustedPublicKeysSpki.Count > 0;
+
+            if (!hasSignatureFields)
+            {
+                if (_requireTrustedManifestSignature)
+                {
+                    report.ManifestEmbeddedSignatureValid = false;
+                    report.ManifestTrustedSignerVerified = false;
+                    report.ManifestSignatureVerified = false;
+                    manifestValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "MANIFEST_SIGNATURE_MISSING",
+                        Severity = "Critical",
+                        FileName = WormArchiveManifest.ManifestFileName,
+                        ByteOffset = 0,
+                        Message = "Archive manifest is unsigned, but DR drill policy requires a trusted custody signature."
+                    });
+                }
+
+                return;
+            }
+
+            string canonicalPayload = manifest.ComputeCanonicalPayload();
+            bool embeddedOk = VerifyEmbeddedEcdsaSignature(
+                canonicalPayload,
+                manifest.PublicKeySpkiBase64,
+                manifest.ManifestSignatureBase64,
+                manifest.SignatureAlgorithm);
+            report.ManifestEmbeddedSignatureValid = embeddedOk;
+
+            if (!embeddedOk)
+            {
+                report.ManifestSignatureVerified = false;
+                report.ManifestTrustedSignerVerified = hasTrustedKeys || _requireTrustedManifestSignature ? false : null;
+                manifestValid = false;
+                report.TamperedCount++;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_SIGNATURE_INVALID",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    ByteOffset = 0,
+                    Message = "Archive manifest ECDSA signature failed verification."
+                });
+                return;
+            }
+
+            if (hasTrustedKeys)
+            {
+                bool trustedOk = VerifyAgainstTrustedKeys(
+                    canonicalPayload,
+                    manifest.PublicKeySpkiBase64,
+                    manifest.ManifestSignatureBase64,
+                    manifest.SignatureAlgorithm,
+                    _trustedPublicKeysSpki);
+
+                report.ManifestTrustedSignerVerified = trustedOk;
+                report.ManifestSignatureVerified = trustedOk;
+                if (!trustedOk)
+                {
+                    manifestValid = false;
+                    report.TamperedCount++;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "MANIFEST_SIGNER_UNTRUSTED",
+                        Severity = "Critical",
+                        FileName = WormArchiveManifest.ManifestFileName,
+                        ByteOffset = 0,
+                        Message = "Archive manifest signature verified under its embedded key, but that key is not in the trusted custody key set."
+                    });
+                }
+
+                return;
+            }
+
+            if (_requireTrustedManifestSignature)
+            {
+                report.ManifestTrustedSignerVerified = false;
+                report.ManifestSignatureVerified = false;
+                manifestValid = false;
+                report.TamperedCount++;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_SIGNER_UNTRUSTED",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    ByteOffset = 0,
+                    Message = "DR drill policy requires a trusted custody key, but no trusted custody public keys were configured."
+                });
+                return;
+            }
+
+            // No trusted key set provided and policy allows embedded-key check only.
+            report.ManifestTrustedSignerVerified = null;
+            report.ManifestSignatureVerified = true;
+        }
+
+        private static bool VerifyAgainstTrustedKeys(
+            string canonicalPayload,
+            string? embeddedSpkiBase64,
+            string? signatureBase64,
+            string? algorithm,
+            IReadOnlyList<byte[]> trustedKeys)
+        {
+            if (string.IsNullOrWhiteSpace(embeddedSpkiBase64) ||
+                string.IsNullOrWhiteSpace(signatureBase64) ||
+                !string.Equals(algorithm, "ECDSA-P256-SHA256", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            byte[] embeddedSpki;
+            byte[] signature;
+            try
+            {
+                embeddedSpki = Convert.FromBase64String(embeddedSpkiBase64);
+                signature = Convert.FromBase64String(signatureBase64);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            byte[] payloadBytes = Encoding.UTF8.GetBytes(canonicalPayload);
+            foreach (byte[] trustedSpki in trustedKeys)
+            {
+                if (trustedSpki.Length != embeddedSpki.Length ||
+                    !CryptographicOperations.FixedTimeEquals(trustedSpki, embeddedSpki))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    using var ecdsa = ECDsa.Create();
+                    ecdsa.ImportSubjectPublicKeyInfo(trustedSpki, out _);
+                    if (ecdsa.VerifyData(payloadBytes, signature, HashAlgorithmName.SHA256))
+                    {
+                        return true;
+                    }
+                }
+                catch (CryptographicException)
+                {
+                    return false;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool ValidateManifestCountsAndBounds(WormArchiveManifest manifest, WormDrDrillReport report)
+        {
+            bool valid = true;
+
+            if (!AreSequenceBoundsValid(manifest.TotalRecordCount, manifest.FirstRecordSeq, manifest.LastRecordSeq))
+            {
+                valid = false;
+                report.Findings.Add(new WormDrDrillFinding
+                {
+                    Code = "MANIFEST_INVALID_COUNTS",
+                    Severity = "Critical",
+                    FileName = WormArchiveManifest.ManifestFileName,
+                    Message = $"Manifest declares invalid record count or sequence bounds (total={manifest.TotalRecordCount}, first={manifest.FirstRecordSeq}, last={manifest.LastRecordSeq})."
+                });
+            }
+
+            foreach (var seg in manifest.Segments)
+            {
+                if (seg.SizeBytes < 0 || !AreSequenceBoundsValid(seg.RecordCount, seg.FirstRecordSeq, seg.LastRecordSeq))
+                {
+                    valid = false;
+                    report.Findings.Add(new WormDrDrillFinding
+                    {
+                        Code = "MANIFEST_INVALID_COUNTS",
+                        Severity = "Critical",
+                        FileName = seg.FileName,
+                        Message = $"Segment '{seg.FileName}' declares invalid size, count, or sequence bounds (size={seg.SizeBytes}, count={seg.RecordCount}, first={seg.FirstRecordSeq}, last={seg.LastRecordSeq})."
+                    });
+                }
+            }
+
+            return valid;
+        }
+
+        private static bool AreSequenceBoundsValid(long count, long firstSeq, long lastSeq)
+        {
+            if (count < 0)
+            {
+                return false;
+            }
+
+            if (count == 0)
+            {
+                return firstSeq == 0 && lastSeq == 0;
+            }
+
+            if (firstSeq < 1 || lastSeq < firstSeq)
+            {
+                return false;
+            }
+
+            ulong span = (ulong)(lastSeq - firstSeq) + 1UL;
+            return span == (ulong)count;
+        }
+
+        private static long SafeAbsDiff(long a, long b)
+        {
+            ulong diff = a >= b
+                ? (ulong)a - (ulong)b
+                : (ulong)b - (ulong)a;
+            return diff >= (ulong)long.MaxValue ? long.MaxValue : (long)diff;
+        }
+
+        private static long SafeAddGap(long current, long delta)
+        {
+            if (delta <= 0)
+            {
+                return current;
+            }
+
+            if (current >= long.MaxValue - delta)
+            {
+                return long.MaxValue;
+            }
+
+            return current + delta;
         }
 
         private sealed class SegmentScanOutcome
@@ -590,7 +943,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         continue;
                     }
 
-                    lineBuffer.Write(chunk, start, i - start);
+                    await lineBuffer.WriteAsync(chunk.AsMemory(start, i - start), cancellationToken).ConfigureAwait(false);
                     lineNumber++;
                     VerifySingleLine(lineBuffer.GetBuffer(), (int)lineBuffer.Length, lineStartOffset, lineNumber, expectedSegment.FileName, outcome);
                     lineBuffer.SetLength(0);
@@ -602,7 +955,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 if (start < read)
                 {
-                    lineBuffer.Write(chunk, start, read - start);
+                    await lineBuffer.WriteAsync(chunk.AsMemory(start, read - start), cancellationToken).ConfigureAwait(false);
                 }
 
                 fileOffset += read;
@@ -778,6 +1131,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             report.CompletedAtUtc = DateTimeOffset.UtcNow;
             report.Passed = report.ManifestValid
                 && (report.ManifestSignatureVerified != false)
+                && (report.ManifestTrustedSignerVerified != false)
                 && report.AllFileHashesValid
                 && report.MerkleChainValid
                 && report.SequenceContinuous

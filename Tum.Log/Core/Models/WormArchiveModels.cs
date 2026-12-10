@@ -109,6 +109,11 @@ namespace Tum.Trust.Security.Core.Models.Logging
             Num(segs.Count);
             foreach (var seg in segs)
             {
+                if (seg == null)
+                {
+                    throw new InvalidOperationException("Archive manifest contains a null segment entry.");
+                }
+
                 Field(seg.FileName);
                 Field(seg.SegmentDateUtc);
                 Num(seg.SizeBytes);
@@ -128,6 +133,10 @@ namespace Tum.Trust.Security.Core.Models.Logging
             return sb.ToString();
         }
 
+        /// <summary>Returns true when <see cref="Segments"/> is non-null and contains no null entries.</summary>
+        public bool HasNonNullSegments()
+            => Segments != null && Segments.TrueForAll(static s => s != null);
+
         /// <summary>Computes the canonical SHA-256 digest of this manifest.</summary>
         public string ComputeManifestSha256()
         {
@@ -137,7 +146,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
 
         /// <summary>Verifies that <see cref="ManifestSha256"/> matches the recomputed canonical digest.</summary>
         public bool VerifyManifestSha256()
-            => !string.IsNullOrWhiteSpace(ManifestSha256)
+            => HasNonNullSegments()
+               && !string.IsNullOrWhiteSpace(ManifestSha256)
                && string.Equals(ManifestSha256, ComputeManifestSha256(), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -155,6 +165,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public long TotalRecordCount { get; set; }
         public long TotalBytesCopied { get; set; }
         public WormArchiveManifest? Manifest { get; set; }
+        public List<string> PublishedArchiveIds { get; set; } = new();
+        public List<string> UnsealedEligibleSegments { get; set; } = new();
         public string Message { get; set; } = string.Empty;
     }
 
@@ -212,6 +224,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public bool Passed { get; set; }
         public bool ManifestValid { get; set; }
         public bool? ManifestSignatureVerified { get; set; }
+        public bool? ManifestEmbeddedSignatureValid { get; set; }
+        public bool? ManifestTrustedSignerVerified { get; set; }
         public bool AllFileHashesValid { get; set; }
         public bool MerkleChainValid { get; set; }
         public bool SequenceContinuous { get; set; }
@@ -276,6 +290,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
             Bool(Passed);
             Bool(ManifestValid);
             NullableBool(ManifestSignatureVerified);
+            NullableBool(ManifestEmbeddedSignatureValid);
+            NullableBool(ManifestTrustedSignerVerified);
             Bool(AllFileHashesValid);
             Bool(MerkleChainValid);
             Bool(SequenceContinuous);
@@ -358,7 +374,110 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public List<string> RefusedUnarchivedSegments { get; set; } = new();
         public List<string> SkippedFrozenSegments { get; set; } = new();
         public List<string> SkippedInRetentionSegments { get; set; } = new();
+        public List<string> DeferredForContinuitySegments { get; set; } = new();
+        public List<string> Errors { get; set; } = new();
         public string Message { get; set; } = string.Empty;
+    }
+
+    /// <summary>
+    /// Trusted cryptographic boundary persisted atomically before deleting a contiguous prefix of expired
+    /// live WORM segments. Allows live verification, sealing, and cold archiving to resume cleanly from the
+    /// purged boundary without resetting sequence numbers, and stores the immediately preceding boundary for
+    /// crash recovery if power fails between anchor persistence and file unlink.
+    /// </summary>
+    public sealed class WormRetentionAnchor
+    {
+        public const int CurrentSchemaVersion = 1;
+        public const string AnchorFileName = ".retention-anchor.json";
+
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+        public string LastPurgedFileName { get; set; } = string.Empty;
+        public string LastPurgedSegmentDateUtc { get; set; } = string.Empty;
+        public string PreviousEntryHash { get; set; } = string.Empty;
+        public string RollingMerkleRoot { get; set; } = string.Empty;
+        public long PurgedEntryCount { get; set; }
+        public bool KeyedSeen { get; set; }
+        public string PriorPreviousEntryHash { get; set; } = string.Empty;
+        public string PriorRollingMerkleRoot { get; set; } = string.Empty;
+        public long PriorPurgedEntryCount { get; set; }
+        public bool PriorKeyedSeen { get; set; }
+        public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+        public string IntegrityAlgorithm { get; set; } = "sha256";
+        public string AnchorIntegrityHash { get; set; } = string.Empty;
+
+        public string ComputeCanonicalPayload()
+        {
+            var sb = new StringBuilder(512);
+            void Field(string? v)
+            {
+                if (string.IsNullOrEmpty(v))
+                {
+                    sb.Append("0:|");
+                }
+                else
+                {
+                    sb.Append(v.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(v).Append('|');
+                }
+            }
+
+            void Num(long n) => Field(n.ToString(CultureInfo.InvariantCulture));
+            void Bool(bool b) => Field(b ? "1" : "0");
+
+            Field("tum-worm-retention-anchor/v1");
+            Num(SchemaVersion);
+            Field(LastPurgedFileName);
+            Field(LastPurgedSegmentDateUtc);
+            Field(PreviousEntryHash);
+            Field(RollingMerkleRoot);
+            Num(PurgedEntryCount);
+            Bool(KeyedSeen);
+            Field(PriorPreviousEntryHash);
+            Field(PriorRollingMerkleRoot);
+            Num(PriorPurgedEntryCount);
+            Bool(PriorKeyedSeen);
+            Field(UpdatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+            Field(IntegrityAlgorithm);
+            return sb.ToString();
+        }
+
+        public string ComputeIntegrityHash(byte[]? hmacKey)
+        {
+            byte[] payloadBytes = Encoding.UTF8.GetBytes(ComputeCanonicalPayload());
+            byte[] digest = hmacKey is { Length: > 0 }
+                ? HMACSHA256.HashData(hmacKey, payloadBytes)
+                : SHA256.HashData(payloadBytes);
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+
+        public bool VerifyIntegrity(byte[]? hmacKey)
+        {
+            if (SchemaVersion != CurrentSchemaVersion ||
+                string.IsNullOrWhiteSpace(AnchorIntegrityHash) ||
+                string.IsNullOrWhiteSpace(LastPurgedFileName) ||
+                string.IsNullOrWhiteSpace(PreviousEntryHash) ||
+                string.IsNullOrWhiteSpace(RollingMerkleRoot) ||
+                string.IsNullOrWhiteSpace(PriorPreviousEntryHash) ||
+                string.IsNullOrWhiteSpace(PriorRollingMerkleRoot) ||
+                PurgedEntryCount < 0 ||
+                PriorPurgedEntryCount < 0 ||
+                PriorPurgedEntryCount > PurgedEntryCount)
+            {
+                return false;
+            }
+
+            bool keyed = hmacKey is { Length: > 0 };
+            string expectedAlgo = keyed ? "hmac-sha256" : "sha256";
+            if (!string.Equals(IntegrityAlgorithm, expectedAlgo, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            string expected = ComputeIntegrityHash(hmacKey);
+            byte[] actualBytes = Encoding.ASCII.GetBytes(AnchorIntegrityHash.ToLowerInvariant());
+            byte[] expectedBytes = Encoding.ASCII.GetBytes(expected);
+            return actualBytes.Length == expectedBytes.Length &&
+                   CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes);
+        }
     }
 
     /// <summary>

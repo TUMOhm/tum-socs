@@ -48,7 +48,9 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
 | `Siem:WormArchive:ArchiveAfterDays` | `int` | `30` | Minimum Gregorian UTC calendar age in days (`0..36500`) before a sealed prior-day segment is copied to cold archive. |
 | `Siem:WormArchive:CheckIntervalMinutes` | `int` | `60` | Background worker polling interval in minutes (`1..1440`). |
 | `Siem:WormArchive:RequireArchiveBeforePurge` | `bool` | `false` | When `true`, retention purge refuses to delete any expired segment that is not verified-archived (size + SHA-256 + valid manifest). |
-| `Siem:WormArchive:AutoPurgeExpiredSegments` | `bool` | `false` | When `true` alongside `Enabled=true`, runs retention purge after each background archive sweep (honoring `RequireArchiveBeforePurge` and `IRetentionFreezePolicy`). |
+| `Siem:WormArchive:AutoPurgeExpiredSegments` | `bool` | `false` | When `true` alongside `Enabled=true`, runs retention purge after each background archive sweep (honoring `RequireArchiveBeforePurge`, contiguous-prefix chain continuity, and `IRetentionFreezePolicy`). |
+| `Siem:WormArchive:RequireSignedManifests` | `bool` | `false` | When `true`, DR drills fail closed on unsigned manifests and require a valid ECDSA signature from a trusted custody key. |
+| `Siem:WormArchive:TrustedManifestPublicKeysSpkiBase64` | `string[]` | `[]` | Additional base64-encoded SubjectPublicKeyInfo DER public keys trusted alongside the active `IKeyCustody` key during DR drills (supports key rotation). |
 
 ### Multi-Tenant Directory Layout
 
@@ -176,13 +178,14 @@ A DR drill passes (`"passed": true`, CLI exit code `0`) **only** when all of the
 | Finding Code | Meaning | Operator Action |
 | :--- | :--- | :--- |
 | `MANIFEST_MISSING` / `MANIFEST_INVALID_JSON` / `MANIFEST_TAMPERED` | `archive-manifest.json` was removed, truncated, or modified after archiving. | Quarantine the archive copy, compare against secondary/offsite replica, and open a security incident. |
-| `MANIFEST_SIGNATURE_INVALID` | ECDSA P-256 custody signature does not match manifest payload. | Verify `publicKeySpkiBase64` against the authoritative custody public key; treat bundle as untrusted. |
+| `MANIFEST_SIGNATURE_INVALID` / `MANIFEST_SIGNER_UNTRUSTED` / `MANIFEST_SIGNATURE_MISSING` | ECDSA P-256 custody signature failed verification, was produced by a key outside the trusted custody key set, or was absent when `RequireSignedManifests` / `--require-signature` is enabled. | Verify `publicKeySpkiBase64` against the authoritative custody public key; treat bundle as untrusted. |
+| `MANIFEST_INVALID_COUNTS` | Manifest declared negative sizes/counts or inconsistent sequence bounds. | Reject bundle immediately before file restoration; investigate manifest tampering. |
 | `SEGMENT_PATH_INVALID` | Manifest attempted path traversal or referenced a non-ledger filename. | Reject bundle immediately; investigate archive target compromise. |
-| `SEGMENT_MISSING` | A manifest-declared `tumlog_yyyyMMdd.jsonl` file is absent from the archive. | Restore the missing segment from secondary backup or live storage (if still in retention); do not purge live storage. |
+| `SEGMENT_MISSING` / `SEGMENT_RESTORE_IO_ERROR` | A manifest-declared `tumlog_yyyyMMdd.jsonl` file is absent or unreadable during restore. | Restore the missing segment from secondary backup or live storage (if still in retention); do not purge live storage. |
 | `RECORD_TAMPERED` / `RECORD_PARSE_ERROR` / `SEGMENT_HASH_MISMATCH` | One or more bytes were modified in a restored segment. `fileName`, `byteOffset`, `lineNumber`, and `sequenceNumber` pinpoint the exact location. | Preserve the tampered copy as forensic evidence, check storage access logs, and verify whether the live or secondary copy still matches `expectedSha256`. |
 | `CHAIN_LINK_BROKEN` / `MERKLE_ROOT_MISMATCH` / `SEGMENT_ORDER_INVALID` | Segments or records were reordered, dropped, or spliced. | Compare `expectedChainHeadHash` / `expectedMerkleRoot` against externally stored signed ledger checkpoints (`POST /api/audit/ledger-checkpoint`). |
 | `HASH_VERSION_DOWNGRADE` | An unkeyed v1/v2 entry appeared after HMAC-keyed v3 entries. | Treat as active tampering attempt; verify `Siem__Ledger__HmacKey` custody. |
-| `SEQUENCE_GAP` / `RECORD_COUNT_MISMATCH` | Record count or sequence continuity broke across segments. | Investigate truncated segment tail or omitted segment; do not certify DR recovery until gaps = 0. |
+| `SEQUENCE_GAP` / `RECORD_COUNT_MISMATCH` / `SEGMENT_SEQUENCE_MISMATCH` | Record count or per-segment / global sequence continuity broke across segments. | Investigate truncated segment tail, altered manifest bounds, or omitted segment; do not certify DR recovery until gaps = 0. |
 
 ### Independent Report Integrity Verification
 

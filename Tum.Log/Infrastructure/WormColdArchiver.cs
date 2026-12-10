@@ -21,11 +21,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 {
     /// <summary>
     /// Local filesystem or mounted NFS / S3-gateway directory target for WORM cold archive bundles.
-    /// Enforces path traversal protection, copy-only source semantics, and atomic temp-fsync-move writes.
+    /// Enforces path traversal protection, symlink-aware isolation, copy-only source semantics,
+    /// and atomic temp-fsync-move writes.
     /// </summary>
-    public sealed class DirectoryWormArchiveTarget : IWormArchiveTarget
+    public sealed partial class DirectoryWormArchiveTarget : IWormArchiveTarget
     {
-        private static readonly Regex ArchiveIdPattern = new("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", RegexOptions.Compiled);
+        private const int MaxSymlinkResolutionHops = 40;
+
+        [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+        private static partial Regex ArchiveIdPattern();
 
         private readonly string _rootDirectory;
 
@@ -56,16 +60,113 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return false;
             }
 
-            return ArchiveIdPattern.IsMatch(archiveId);
+            return ArchiveIdPattern().IsMatch(archiveId);
         }
 
-        /// <summary>Returns true if <paramref name="candidate"/> equals or lies inside <paramref name="directory"/>.</summary>
+        /// <summary>
+        /// Returns true if <paramref name="candidate"/> equals or lies inside <paramref name="directory"/>,
+        /// comparing both lexical normalized paths and symlink-resolved filesystem paths (including existing
+        /// ancestors when a target path has not been created yet).
+        /// </summary>
         public static bool IsSameOrInside(string candidate, string directory)
+        {
+            if (IsLexicallySameOrInside(candidate, directory))
+            {
+                return true;
+            }
+
+            string resolvedCandidate = ResolveFilesystemPath(candidate);
+            string resolvedDirectory = ResolveFilesystemPath(directory);
+            return IsLexicallySameOrInside(resolvedCandidate, resolvedDirectory);
+        }
+
+        /// <summary>
+        /// Resolves filesystem symlinks/junctions along all existing path components, preserving any
+        /// not-yet-created suffix segments relative to the resolved existing ancestor.
+        /// </summary>
+        public static string ResolveFilesystemPath(string path)
+        {
+            string full = Path.GetFullPath(path);
+            int hops = 0;
+            return ResolvePathCore(full, ref hops);
+        }
+
+        private static bool IsLexicallySameOrInside(string candidate, string directory)
         {
             string c = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate)) + Path.DirectorySeparatorChar;
             string d = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)) + Path.DirectorySeparatorChar;
             var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             return c.StartsWith(d, cmp);
+        }
+
+        private static string ResolvePathCore(string fullPath, ref int hops)
+        {
+            string normalized = Path.GetFullPath(fullPath);
+            string? root = Path.GetPathRoot(normalized);
+            if (string.IsNullOrEmpty(root))
+            {
+                return normalized;
+            }
+
+            string remainder = normalized[root.Length..];
+            if (string.IsNullOrEmpty(remainder))
+            {
+                return normalized;
+            }
+
+            string[] parts = remainder.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            string current = root;
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string next = Path.Combine(current, parts[i]);
+                string? linkTarget = TryReadLinkTarget(next);
+                if (linkTarget != null && hops < MaxSymlinkResolutionHops)
+                {
+                    hops++;
+                    string targetPath = Path.IsPathRooted(linkTarget)
+                        ? linkTarget
+                        : Path.GetFullPath(Path.Combine(current, linkTarget));
+
+                    // Reattach remaining suffix segments and continue resolving from the link target.
+                    for (int j = i + 1; j < parts.Length; j++)
+                    {
+                        targetPath = Path.Combine(targetPath, parts[j]);
+                    }
+
+                    return ResolvePathCore(targetPath, ref hops);
+                }
+
+                current = next;
+            }
+
+            return Path.GetFullPath(current);
+        }
+
+        private static string? TryReadLinkTarget(string path)
+        {
+            try
+            {
+                var dirInfo = new DirectoryInfo(path);
+                if (!string.IsNullOrEmpty(dirInfo.LinkTarget))
+                {
+                    return dirInfo.LinkTarget;
+                }
+
+                var fileInfo = new FileInfo(path);
+                if (!string.IsNullOrEmpty(fileInfo.LinkTarget))
+                {
+                    return fileInfo.LinkTarget;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Fall back to lexical path if link inspection is unavailable.
+            }
+
+            return null;
         }
 
         /// <summary>Resolves a child path and fails closed if canonical resolution escapes <paramref name="rootDir"/>.</summary>
@@ -165,7 +266,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 string dirName = Path.GetFileName(subDir);
-                if (dirName.StartsWith(".", StringComparison.Ordinal) ||
+                if (dirName.StartsWith('.') ||
                     string.Equals(dirName, "tenants", StringComparison.OrdinalIgnoreCase) ||
                     !IsValidArchiveId(dirName))
                 {
@@ -184,6 +285,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     var manifest = JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormArchiveManifest);
                     if (manifest != null &&
                         manifest.SchemaVersion == WormArchiveManifest.CurrentSchemaVersion &&
+                        manifest.HasNonNullSegments() &&
                         IsValidArchiveId(manifest.ArchiveId) &&
                         string.Equals(manifest.ArchiveId, dirName, StringComparison.Ordinal) &&
                         manifest.VerifyManifestSha256())
@@ -201,37 +303,45 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return manifests;
         }
 
-        public async Task<bool> IsSegmentArchivedAsync(
-            string fileName,
-            long sizeBytes,
-            string sha256,
-            CancellationToken cancellationToken = default)
+        /// <summary>
+        /// Pre-indexed manifest inventory for a single sweep so callers do not re-read every manifest per segment.
+        /// Still verifies the archived file bytes on disk before confirming a segment is archived.
+        /// </summary>
+        internal sealed class DirectoryArchiveInventory
         {
-            if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
-                sizeBytes < 0 ||
-                string.IsNullOrWhiteSpace(sha256))
+            private readonly string _rootDirectory;
+            private readonly Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>> _index;
+
+            public DirectoryArchiveInventory(
+                string rootDirectory,
+                Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>> index)
             {
-                return false;
+                _rootDirectory = rootDirectory;
+                _index = index;
             }
 
-            var manifests = await ListManifestsAsync(cancellationToken).ConfigureAwait(false);
-            foreach (var manifest in manifests)
+            public async Task<bool> IsSegmentArchivedAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                CancellationToken cancellationToken)
             {
-                if (manifest.Segments == null)
+                if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
+                    sizeBytes < 0 ||
+                    string.IsNullOrWhiteSpace(sha256))
                 {
-                    continue;
+                    return false;
                 }
 
-                foreach (var seg in manifest.Segments)
+                var key = (fileName, sizeBytes, sha256.ToLowerInvariant());
+                if (!_index.TryGetValue(key, out var candidateArchiveIds))
                 {
-                    if (!string.Equals(seg.FileName, fileName, StringComparison.Ordinal) ||
-                        seg.SizeBytes != sizeBytes ||
-                        !string.Equals(seg.Sha256, sha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
+                    return false;
+                }
 
-                    string bundleDir = ResolveContainedPath(_rootDirectory, manifest.ArchiveId);
+                foreach (string archiveId in candidateArchiveIds)
+                {
+                    string bundleDir = ResolveContainedPath(_rootDirectory, archiveId);
                     string archivedFile = ResolveContainedPath(bundleDir, fileName);
                     if (!File.Exists(archivedFile))
                     {
@@ -250,9 +360,54 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         return true;
                     }
                 }
+
+                return false;
+            }
+        }
+
+        internal async Task<DirectoryArchiveInventory> LoadInventoryAsync(CancellationToken cancellationToken = default)
+        {
+            var manifests = await ListManifestsAsync(cancellationToken).ConfigureAwait(false);
+            var index = new Dictionary<(string FileName, long SizeBytes, string Sha256), List<string>>();
+
+            foreach (var manifest in manifests)
+            {
+                if (!manifest.HasNonNullSegments())
+                {
+                    continue;
+                }
+
+                foreach (var seg in manifest.Segments)
+                {
+                    if (!LedgerFileOrder.IsSafeSegmentFileName(seg.FileName) ||
+                        seg.SizeBytes < 0 ||
+                        string.IsNullOrWhiteSpace(seg.Sha256))
+                    {
+                        continue;
+                    }
+
+                    var key = (seg.FileName, seg.SizeBytes, seg.Sha256.ToLowerInvariant());
+                    if (!index.TryGetValue(key, out var archiveIds))
+                    {
+                        archiveIds = new List<string>(1);
+                        index[key] = archiveIds;
+                    }
+
+                    archiveIds.Add(manifest.ArchiveId);
+                }
             }
 
-            return false;
+            return new DirectoryArchiveInventory(_rootDirectory, index);
+        }
+
+        public async Task<bool> IsSegmentArchivedAsync(
+            string fileName,
+            long sizeBytes,
+            string sha256,
+            CancellationToken cancellationToken = default)
+        {
+            var inventory = await LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+            return await inventory.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
         }
 
         public Task<string> ResolveArchiveBundleDirectoryAsync(string archiveId, CancellationToken cancellationToken = default)
@@ -402,7 +557,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             DateOnly? utcToday = null,
             bool includeAlreadyArchived = false,
             bool sealCompletedSegments = true,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Func<DateOnly, CancellationToken, Task<int>>? externalSealer = null)
         {
             if (archiveAfterDays < 0 || archiveAfterDays > 36500)
             {
@@ -428,12 +584,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             if (sealCompletedSegments)
             {
-                var chainForSealing = new TamperProofLogChain(new TumLogOptions
+                if (externalSealer != null)
                 {
-                    StorageDirectory = _ledgerDirectory,
-                    LedgerHmacKey = _hmacKey
-                });
-                await chainForSealing.SealCompletedDayCheckpointsAsync(today, cancellationToken).ConfigureAwait(false);
+                    await externalSealer(today, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var chainForSealing = new TamperProofLogChain(new TumLogOptions
+                    {
+                        StorageDirectory = _ledgerDirectory,
+                        LedgerHmacKey = _hmacKey
+                    });
+                    await chainForSealing.SealCompletedDayCheckpointsAsync(today, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             var files = LedgerFileOrder.Sort(Directory.GetFiles(_ledgerDirectory, LedgerFileReader.FilePattern));
@@ -446,20 +609,29 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 };
             }
 
-            // Stream through every segment in chain order to verify integrity and capture exact chain state & seq bounds.
-            string expectedPrev = TamperProofLogChain.GenesisHash;
-            string rollingMerkle = TamperProofLogChain.GenesisHash;
-            long globalSeq = 0;
-            bool keyedSeen = false;
-            bool anyKeyedInArchive = false;
-
-            var eligible = new List<(string SourcePath, WormArchiveSegmentManifest Meta)>();
-            int skippedAlreadyArchived = 0;
-            int skippedActiveOrNotAged = 0;
-
-            foreach (string filePath in files)
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_ledgerDirectory, _hmacKey, out var retentionAnchor, out bool anchorCorrupt) || anchorCorrupt)
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                return Fail("Refusing to archive: retention purge anchor is corrupt or failed integrity verification.");
+            }
+
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    retentionAnchor,
+                    files,
+                    out string expectedPrev,
+                    out string rollingMerkle,
+                    out long globalSeq,
+                    out bool keyedSeen))
+            {
+                return Fail("Refusing to archive: live ledger segments are inconsistent with the trusted retention purge anchor.");
+            }
+
+            // Validate segment names/dates up front and locate the last age-eligible completed day so we never
+            // open or scan today's active in-flight append file (or younger ineligible trailing segments).
+            var parsedFiles = new List<(string FilePath, string FileName, DateOnly SegmentDay)>(files.Count);
+            int lastCandidateIndex = -1;
+            for (int idx = 0; idx < files.Count; idx++)
+            {
+                string filePath = files[idx];
                 string fileName = Path.GetFileName(filePath);
                 if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
                     !LedgerFileOrder.TryParseDate(fileName, out DateOnly segmentDay))
@@ -467,11 +639,47 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     return Fail($"Unexpected or invalid ledger segment file name '{fileName}'.");
                 }
 
+                parsedFiles.Add((filePath, fileName, segmentDay));
+                bool isCompletedPastDay = segmentDay < today;
+                bool meetsAge = isCompletedPastDay && (today.DayNumber - segmentDay.DayNumber) >= archiveAfterDays;
+                if (meetsAge)
+                {
+                    lastCandidateIndex = idx;
+                }
+            }
+
+            if (lastCandidateIndex < 0)
+            {
+                return new WormArchiveRunResult
+                {
+                    Succeeded = true,
+                    SkippedActiveOrNotAgedCount = parsedFiles.Count,
+                    Message = "No aged, sealed segments met the archive policy threshold."
+                };
+            }
+
+            // Load archive inventory once per sweep when targeting a directory archive.
+            DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
+            if (!includeAlreadyArchived && _target is DirectoryWormArchiveTarget dirTarget)
+            {
+                archiveInventory = await dirTarget.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var eligible = new List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>();
+            var unsealedEligible = new List<string>();
+            int skippedAlreadyArchived = 0;
+            int skippedActiveOrNotAged = parsedFiles.Count - (lastCandidateIndex + 1);
+
+            // Stream through segments up to lastCandidateIndex in chain order to verify integrity and capture exact chain state & seq bounds.
+            for (int idx = 0; idx <= lastCandidateIndex; idx++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (filePath, fileName, segmentDay) = parsedFiles[idx];
+
                 bool isCompletedPastDay = segmentDay < today;
                 bool meetsAge = isCompletedPastDay && (today.DayNumber - segmentDay.DayNumber) >= archiveAfterDays;
                 bool isSealed = isCompletedPastDay && TamperProofLogChain.HasValidSealedCheckpoint(filePath);
 
-                // We must scan every prior segment (even non-eligible ones) to maintain accurate cumulative seq/prevHash/merkle.
                 long fileLength = new FileInfo(filePath).Length;
                 string segInitialPrev = expectedPrev;
                 string segInitialMerkle = rollingMerkle;
@@ -488,6 +696,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     var lineStream = new MemoryStream(4096);
                     var chunk = new byte[64 * 1024];
+                    long fileOffset = 0;
+                    long lineStartOffset = 0;
                     int read;
                     while ((read = await fs.ReadAsync(chunk.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
                     {
@@ -500,25 +710,28 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                                 continue;
                             }
 
-                            lineStream.Write(chunk, start, i - start);
-                            if (!ProcessLine(lineStream.GetBuffer(), (int)lineStream.Length, fileName, ref expectedPrev, ref rollingMerkle, ref globalSeq, ref keyedSeen, ref segCount, ref segFirstTs, ref segLastTs, ref segFirstHash, ref segLastHash, ref segHasKeyed, out string? error))
+                            await lineStream.WriteAsync(chunk.AsMemory(start, i - start), cancellationToken).ConfigureAwait(false);
+                            if (!ProcessLine(lineStream.GetBuffer(), (int)lineStream.Length, lineStartOffset, fileName, ref expectedPrev, ref rollingMerkle, ref globalSeq, ref keyedSeen, ref segCount, ref segFirstTs, ref segLastTs, ref segFirstHash, ref segLastHash, ref segHasKeyed, out string? error))
                             {
                                 return Fail(error!);
                             }
 
                             lineStream.SetLength(0);
+                            lineStartOffset = fileOffset + i + 1;
                             start = i + 1;
                         }
 
                         if (start < read)
                         {
-                            lineStream.Write(chunk, start, read - start);
+                            await lineStream.WriteAsync(chunk.AsMemory(start, read - start), cancellationToken).ConfigureAwait(false);
                         }
+
+                        fileOffset += read;
                     }
 
                     if (lineStream.Length > 0)
                     {
-                        if (!ProcessLine(lineStream.GetBuffer(), (int)lineStream.Length, fileName, ref expectedPrev, ref rollingMerkle, ref globalSeq, ref keyedSeen, ref segCount, ref segFirstTs, ref segLastTs, ref segFirstHash, ref segLastHash, ref segHasKeyed, out string? error))
+                        if (!ProcessLine(lineStream.GetBuffer(), (int)lineStream.Length, lineStartOffset, fileName, ref expectedPrev, ref rollingMerkle, ref globalSeq, ref keyedSeen, ref segCount, ref segFirstTs, ref segLastTs, ref segFirstHash, ref segLastHash, ref segHasKeyed, out string? error))
                         {
                             return Fail(error!);
                         }
@@ -527,20 +740,39 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 string fileSha256 = Convert.ToHexString(sha256.GetHashAndReset()).ToLowerInvariant();
 
-                if (!isCompletedPastDay || !meetsAge || !isSealed)
+                if (!isCompletedPastDay || !meetsAge)
                 {
                     skippedActiveOrNotAged++;
                     continue;
                 }
 
-                if (!includeAlreadyArchived &&
-                    await _target.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false))
+                if (!isSealed)
                 {
-                    skippedAlreadyArchived++;
+                    if (sealCompletedSegments)
+                    {
+                        unsealedEligible.Add(fileName);
+                    }
+                    else
+                    {
+                        skippedActiveOrNotAged++;
+                    }
+
                     continue;
                 }
 
-                anyKeyedInArchive |= segHasKeyed;
+                if (!includeAlreadyArchived)
+                {
+                    bool alreadyArchived = archiveInventory != null
+                        ? await archiveInventory.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false)
+                        : await _target.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false);
+
+                    if (alreadyArchived)
+                    {
+                        skippedAlreadyArchived++;
+                        continue;
+                    }
+                }
+
                 eligible.Add((filePath, new WormArchiveSegmentManifest
                 {
                     FileName = fileName,
@@ -557,11 +789,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     FirstEntryHash = segFirstHash,
                     LastEntryHash = segLastHash,
                     MerkleRoot = rollingMerkle
-                }));
+                }, segHasKeyed));
             }
 
             if (eligible.Count == 0)
             {
+                if (unsealedEligible.Count > 0)
+                {
+                    return new WormArchiveRunResult
+                    {
+                        Succeeded = false,
+                        SkippedAlreadyArchivedCount = skippedAlreadyArchived,
+                        SkippedActiveOrNotAgedCount = skippedActiveOrNotAged,
+                        UnsealedEligibleSegments = unsealedEligible,
+                        Message = $"Failed to seal {unsealedEligible.Count} eligible segment(s) before archiving: {string.Join(", ", unsealedEligible)}."
+                    };
+                }
+
                 return new WormArchiveRunResult
                 {
                     Succeeded = true,
@@ -573,80 +817,126 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 };
             }
 
-            // Ensure selected segments form a contiguous chain slice so the bundle verifies as one unbroken chain.
+            // Split selected segments into maximal contiguous ranges so disjoint ranges publish separate valid bundles.
+            var ranges = SplitIntoContiguousRanges(eligible);
+
+            var publishedIds = new List<string>(ranges.Count);
+            string? lastManifestPath = null;
+            WormArchiveManifest? lastManifest = null;
+            long grandTotalRecords = 0;
+            long grandTotalBytes = 0;
+            int grandTotalSegments = 0;
+
+            foreach (var range in ranges)
+            {
+                var firstSeg = range[0].Meta;
+                var lastSeg = range[^1].Meta;
+                long rangeRecords = range.Sum(e => e.Meta.RecordCount);
+                long rangeBytes = range.Sum(e => e.Meta.SizeBytes);
+                bool rangeHasKeyed = range.Any(e => e.HasKeyed);
+
+                DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
+                string archiveId = FormattableString.Invariant($"archive-{nowUtc:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
+
+                var manifest = new WormArchiveManifest
+                {
+                    SchemaVersion = WormArchiveManifest.CurrentSchemaVersion,
+                    ArchiveId = archiveId,
+                    CreatedAtUtc = nowUtc,
+                    TenantId = _tenantId,
+                    ArchiveToolVersion = _toolVersion,
+                    HashMode = rangeHasKeyed ? "hmac-sha256" : "sha256",
+                    InitialPreviousEntryHash = firstSeg.InitialPreviousEntryHash,
+                    InitialMerkleRoot = firstSeg.InitialMerkleRoot,
+                    ChainHeadHash = lastSeg.LastEntryHash,
+                    MerkleRoot = lastSeg.MerkleRoot,
+                    TotalRecordCount = rangeRecords,
+                    FirstRecordSeq = rangeRecords > 0 ? range.First(e => e.Meta.RecordCount > 0).Meta.FirstRecordSeq : 0,
+                    LastRecordSeq = rangeRecords > 0 ? range.Last(e => e.Meta.RecordCount > 0).Meta.LastRecordSeq : 0,
+                    FirstRecordTimestampUtc = range.FirstOrDefault(e => e.Meta.FirstRecordTimestampUtc.HasValue).Meta?.FirstRecordTimestampUtc,
+                    LastRecordTimestampUtc = range.LastOrDefault(e => e.Meta.LastRecordTimestampUtc.HasValue).Meta?.LastRecordTimestampUtc,
+                    Segments = range.Select(e => e.Meta).ToList()
+                };
+
+                manifest.ManifestSha256 = manifest.ComputeManifestSha256();
+                if (_signManifest != null)
+                {
+                    var sig = _signManifest(Encoding.UTF8.GetBytes(manifest.ComputeCanonicalPayload()));
+                    manifest.SignedByKeyId = sig.KeyId;
+                    manifest.SignatureAlgorithm = sig.Algorithm;
+                    manifest.PublicKeySpkiBase64 = sig.PublicKeySpkiBase64;
+                    manifest.ManifestSignatureBase64 = sig.SignatureBase64;
+                }
+
+                var copyPlan = range
+                    .Select(e => (e.SourcePath, e.Meta.FileName, e.Meta.Sha256))
+                    .ToList();
+
+                lastManifestPath = await _target.WriteArchiveBundleAsync(archiveId, copyPlan, manifest, cancellationToken).ConfigureAwait(false);
+                lastManifest = manifest;
+                publishedIds.Add(archiveId);
+                grandTotalSegments += range.Count;
+                grandTotalRecords += rangeRecords;
+                grandTotalBytes += rangeBytes;
+            }
+
+            bool allSucceeded = unsealedEligible.Count == 0;
+            string bundleSummary = publishedIds.Count == 1
+                ? $"'{publishedIds[0]}'"
+                : $"{publishedIds.Count} bundles ({string.Join(", ", publishedIds)})";
+
+            string message = allSucceeded
+                ? $"Archived {grandTotalSegments} sealed segment(s) ({grandTotalRecords} record(s), {grandTotalBytes} bytes) to {bundleSummary}. Live ledger segments remain untouched."
+                : $"Archived {grandTotalSegments} sealed segment(s) to {bundleSummary}, but failed to seal {unsealedEligible.Count} eligible segment(s): {string.Join(", ", unsealedEligible)}.";
+
+            return new WormArchiveRunResult
+            {
+                Succeeded = allSucceeded,
+                ArchiveId = publishedIds[^1],
+                ManifestPath = lastManifestPath,
+                ArchivedSegmentCount = grandTotalSegments,
+                SkippedAlreadyArchivedCount = skippedAlreadyArchived,
+                SkippedActiveOrNotAgedCount = skippedActiveOrNotAged,
+                TotalRecordCount = grandTotalRecords,
+                TotalBytesCopied = grandTotalBytes,
+                Manifest = lastManifest,
+                PublishedArchiveIds = publishedIds,
+                UnsealedEligibleSegments = unsealedEligible,
+                Message = message
+            };
+        }
+
+        private static List<List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>> SplitIntoContiguousRanges(
+            List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)> eligible)
+        {
+            var ranges = new List<List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>>();
+            var current = new List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)> { eligible[0] };
+
             for (int i = 1; i < eligible.Count; i++)
             {
                 var prevSeg = eligible[i - 1].Meta;
                 var currSeg = eligible[i].Meta;
-                if (!string.Equals(currSeg.InitialPreviousEntryHash, prevSeg.LastEntryHash, StringComparison.Ordinal) ||
-                    (prevSeg.RecordCount > 0 && currSeg.RecordCount > 0 && currSeg.FirstRecordSeq != prevSeg.LastRecordSeq + 1))
+                bool contiguous =
+                    string.Equals(currSeg.InitialPreviousEntryHash, prevSeg.LastEntryHash, StringComparison.Ordinal) &&
+                    (prevSeg.RecordCount == 0 || currSeg.RecordCount == 0 || currSeg.FirstRecordSeq == prevSeg.LastRecordSeq + 1);
+
+                if (!contiguous)
                 {
-                    return Fail($"Eligible archive segments '{prevSeg.FileName}' and '{currSeg.FileName}' are not contiguous in the WORM chain.");
+                    ranges.Add(current);
+                    current = new List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>();
                 }
+
+                current.Add(eligible[i]);
             }
 
-            var firstSeg = eligible[0].Meta;
-            var lastSeg = eligible[^1].Meta;
-            long totalRecords = eligible.Sum(e => e.Meta.RecordCount);
-            long totalBytes = eligible.Sum(e => e.Meta.SizeBytes);
-
-            DateTimeOffset nowUtc = DateTimeOffset.UtcNow;
-            string archiveId = FormattableString.Invariant($"archive-{nowUtc:yyyyMMddHHmmss}-{Guid.NewGuid().ToString("N")[..8]}");
-
-            var manifest = new WormArchiveManifest
-            {
-                SchemaVersion = WormArchiveManifest.CurrentSchemaVersion,
-                ArchiveId = archiveId,
-                CreatedAtUtc = nowUtc,
-                TenantId = _tenantId,
-                ArchiveToolVersion = _toolVersion,
-                HashMode = anyKeyedInArchive ? "hmac-sha256" : "sha256",
-                InitialPreviousEntryHash = firstSeg.InitialPreviousEntryHash,
-                InitialMerkleRoot = firstSeg.InitialMerkleRoot,
-                ChainHeadHash = lastSeg.LastEntryHash,
-                MerkleRoot = lastSeg.MerkleRoot,
-                TotalRecordCount = totalRecords,
-                FirstRecordSeq = totalRecords > 0 ? eligible.First(e => e.Meta.RecordCount > 0).Meta.FirstRecordSeq : 0,
-                LastRecordSeq = totalRecords > 0 ? eligible.Last(e => e.Meta.RecordCount > 0).Meta.LastRecordSeq : 0,
-                FirstRecordTimestampUtc = eligible.FirstOrDefault(e => e.Meta.FirstRecordTimestampUtc.HasValue).Meta?.FirstRecordTimestampUtc,
-                LastRecordTimestampUtc = eligible.LastOrDefault(e => e.Meta.LastRecordTimestampUtc.HasValue).Meta?.LastRecordTimestampUtc,
-                Segments = eligible.Select(e => e.Meta).ToList()
-            };
-
-            manifest.ManifestSha256 = manifest.ComputeManifestSha256();
-            if (_signManifest != null)
-            {
-                var sig = _signManifest(Encoding.UTF8.GetBytes(manifest.ComputeCanonicalPayload()));
-                manifest.SignedByKeyId = sig.KeyId;
-                manifest.SignatureAlgorithm = sig.Algorithm;
-                manifest.PublicKeySpkiBase64 = sig.PublicKeySpkiBase64;
-                manifest.ManifestSignatureBase64 = sig.SignatureBase64;
-            }
-
-            var copyPlan = eligible
-                .Select(e => (e.SourcePath, e.Meta.FileName, e.Meta.Sha256))
-                .ToList();
-
-            string manifestPath = await _target.WriteArchiveBundleAsync(archiveId, copyPlan, manifest, cancellationToken).ConfigureAwait(false);
-
-            return new WormArchiveRunResult
-            {
-                Succeeded = true,
-                ArchiveId = archiveId,
-                ManifestPath = manifestPath,
-                ArchivedSegmentCount = eligible.Count,
-                SkippedAlreadyArchivedCount = skippedAlreadyArchived,
-                SkippedActiveOrNotAgedCount = skippedActiveOrNotAged,
-                TotalRecordCount = totalRecords,
-                TotalBytesCopied = totalBytes,
-                Manifest = manifest,
-                Message = $"Archived {eligible.Count} sealed segment(s) ({totalRecords} record(s), {totalBytes} bytes) to '{archiveId}'. Live ledger segments remain untouched."
-            };
+            ranges.Add(current);
+            return ranges;
         }
 
         private bool ProcessLine(
             byte[] buffer,
             int length,
+            long lineStartOffset,
             string fileName,
             ref string expectedPrev,
             ref string rollingMerkle,
@@ -662,8 +952,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             error = null;
             ReadOnlySpan<byte> span = buffer.AsSpan(0, length);
-            // Strip UTF-8 BOM only if present at line start.
-            if (span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
+            // Strip UTF-8 BOM only at byte offset 0, matching TamperProofLogChain and WormDrDrillRunner.
+            if (lineStartOffset == 0 && span.Length >= 3 && span[0] == 0xEF && span[1] == 0xBB && span[2] == 0xBF)
             {
                 span = span[3..];
             }

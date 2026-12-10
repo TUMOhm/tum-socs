@@ -27,7 +27,7 @@ public static class LedgerCommand
           ledger scrub-raw-pii --storage <ledger-dir> --backup <empty-dir>
           ledger scrub-raw-pii --storage <ledger-dir> --dry-run
           ledger archive --storage <ledger-dir> --archive <archive-dir> [--after-days <N>] [--tenant <id>] [--include-archived] [--key-path <p8-file>]
-          ledger dr-drill --archive <archive-bundle-dir> --restore <empty-dir> [--report <report.json>] [--key-path <p8-file>]
+          ledger dr-drill --archive <archive-bundle-dir> --restore <empty-dir> [--report <report.json>] [--key-path <p8-file>] [--require-signature]
 
         Commands:
           scrub-raw-pii  Removes legacy RawSnippet fields from existing tumlog_*.jsonl files (STOP THE SERVER first).
@@ -209,6 +209,7 @@ public static class LedgerCommand
         string? restoreDir = null;
         string? reportPath = null;
         string? keyPath = null;
+        bool requireSignature = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -225,6 +226,9 @@ public static class LedgerCommand
                     break;
                 case "--key-path" when i + 1 < args.Length:
                     keyPath = args[++i];
+                    break;
+                case "--require-signature":
+                    requireSignature = true;
                     break;
                 default:
                     return await UsageErrorAsync($"Unknown or incomplete argument '{args[i]}'.", stderr);
@@ -245,15 +249,22 @@ public static class LedgerCommand
         try
         {
             Func<byte[], WormArtifactSignature>? signer = null;
+            byte[][]? trustedKeys = null;
             if (!string.IsNullOrWhiteSpace(keyPath))
             {
                 if (!TryLoadSigningKey(keyPath, stderr, out signingKey, out signer))
                 {
                     return 1;
                 }
+
+                trustedKeys = [signingKey!.ExportSubjectPublicKeyInfo()];
             }
 
-            var runner = new WormDrDrillRunner(hmacKey: hmacKey, signReport: signer);
+            var runner = new WormDrDrillRunner(
+                hmacKey: hmacKey,
+                signReport: signer,
+                trustedPublicKeysSpki: trustedKeys,
+                requireTrustedManifestSignature: requireSignature);
             var report = await runner.RunDrillAsync(archiveBundleDir, restoreDir, reportPath, cancellationToken);
 
             var output = report.Passed ? stdout : stderr;

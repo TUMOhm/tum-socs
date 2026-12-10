@@ -52,7 +52,14 @@ public sealed class WormArchiveBackgroundService : BackgroundService
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            await RunSweepOnceAsync(stoppingToken).ConfigureAwait(false);
+            try
+            {
+                await RunSweepOnceAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                break;
+            }
 
             try
             {
@@ -67,7 +74,22 @@ public sealed class WormArchiveBackgroundService : BackgroundService
 
     public async Task RunSweepOnceAsync(CancellationToken cancellationToken)
     {
-        foreach (string tenantId in _archiveService.DiscoverTenantIds())
+        System.Collections.Generic.IReadOnlyList<string> tenantIds;
+        try
+        {
+            tenantIds = _archiveService.DiscoverTenantIds();
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "WORM cold archive sweep failed during tenant directory discovery; will retry on next interval.");
+            return;
+        }
+
+        foreach (string tenantId in tenantIds)
         {
             if (cancellationToken.IsCancellationRequested)
             {

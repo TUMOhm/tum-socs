@@ -141,12 +141,9 @@ public sealed class WormArchiveService : IWormArchiveService
         ITamperProofLogStorage targetStorage = _ledger is ILedgerStorageTargetProvider routed
             ? routed.ResolveStorageForTarget(tenantId)
             : _ledger;
-        bool sealedByLiveChain = false;
-        if (targetStorage is TamperProofLogChain liveChain)
-        {
-            await liveChain.SealCompletedDayCheckpointsAsync(todayUtc, cancellationToken).ConfigureAwait(false);
-            sealedByLiveChain = true;
-        }
+        Func<DateOnly, CancellationToken, Task<int>>? externalSealer = targetStorage is TamperProofLogChain liveChain
+            ? (day, ct) => liveChain.SealCompletedDayCheckpointsAsync(day, ct)
+            : null;
 
         var archiver = new WormColdArchiver(
             ledgerDir,
@@ -162,32 +159,31 @@ public sealed class WormArchiveService : IWormArchiveService
                 archiveAfterDays,
                 utcToday: todayUtc,
                 includeAlreadyArchived: includeAlreadyArchived,
-                sealCompletedSegments: !sealedByLiveChain,
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                sealCompletedSegments: true,
+                cancellationToken: cancellationToken,
+                externalSealer: externalSealer).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await AppendWormAuditAsync(
+            await AppendWormAuditProtectedAsync(
                 tenantId,
                 actor,
                 eventName: "WORM.ARCHIVE.FAILED",
                 severity: "Error",
-                payload: $"WORM cold archive failed for tenant '{tenantId}': {ex.Message}",
-                CancellationToken.None).ConfigureAwait(false);
+                payload: $"WORM cold archive failed for tenant '{tenantId}': {ex.Message}").ConfigureAwait(false);
             throw;
         }
 
         if (result.ArchivedSegmentCount > 0 || !result.Succeeded)
         {
-            await AppendWormAuditAsync(
+            await AppendWormAuditProtectedAsync(
                 tenantId,
                 actor,
                 eventName: result.Succeeded ? "WORM.ARCHIVE.COMPLETED" : "WORM.ARCHIVE.FAILED",
                 severity: result.Succeeded ? "Information" : "Error",
                 payload: result.Succeeded
                     ? $"WORM cold archive '{result.ArchiveId}' copied {result.ArchivedSegmentCount} sealed segment(s) ({result.TotalRecordCount} record(s), {result.TotalBytesCopied} bytes) for tenant '{tenantId}'. Manifest SHA-256={result.Manifest?.ManifestSha256}."
-                    : $"WORM cold archive refused/failed for tenant '{tenantId}': {result.Message}",
-                cancellationToken).ConfigureAwait(false);
+                    : $"WORM cold archive refused/failed for tenant '{tenantId}': {result.Message}").ConfigureAwait(false);
         }
 
         _logger.LogInformation(
@@ -233,33 +229,40 @@ public sealed class WormArchiveService : IWormArchiveService
 
         var runner = new WormDrDrillRunner(
             hmacKey: _logOptions.LedgerHmacKey,
-            signReport: BuildSigner());
+            signReport: BuildSigner(),
+            trustedPublicKeysSpki: BuildTrustedManifestPublicKeys(),
+            requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests);
 
-        WormDrDrillReport report = await runner.RunDrillAsync(
-            bundleDir,
-            restoreDir,
-            reportPath,
-            cancellationToken).ConfigureAwait(false);
-
-        if (!request.KeepRestoredFiles && Directory.Exists(restoreDir))
+        WormDrDrillReport report;
+        try
         {
-            try
+            report = await runner.RunDrillAsync(
+                bundleDir,
+                restoreDir,
+                reportPath,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (!request.KeepRestoredFiles && Directory.Exists(restoreDir))
             {
-                Directory.Delete(restoreDir, recursive: true);
-            }
-            catch (IOException ex)
-            {
-                _logger.LogWarning(ex, "Could not clean up temporary DR drill restored segments at '{RestoreDir}'.", restoreDir);
+                try
+                {
+                    Directory.Delete(restoreDir, recursive: true);
+                }
+                catch (IOException ex)
+                {
+                    _logger.LogWarning(ex, "Could not clean up temporary DR drill restored segments at '{RestoreDir}'.", restoreDir);
+                }
             }
         }
 
-        await AppendWormAuditAsync(
+        await AppendWormAuditProtectedAsync(
             tenantId,
             actor,
             eventName: report.Passed ? "WORM.DR.DRILL.PASSED" : "WORM.DR.DRILL.FAILED",
             severity: report.Passed ? "Information" : "Critical",
-            payload: $"DR drill '{report.DrillId}' for archive '{report.ArchiveId}' (tenant '{tenantId}'): passed={report.Passed}, verifiedSegments={report.VerifiedSegmentCount}/{report.ExpectedSegmentCount}, verifiedRecords={report.VerifiedRecordCount}, missing={report.MissingSegmentCount}, tampered={report.TamperedCount}, gaps={report.GapCount}, reportSha256={report.ReportSha256}.",
-            cancellationToken).ConfigureAwait(false);
+            payload: $"DR drill '{report.DrillId}' for archive '{report.ArchiveId}' (tenant '{tenantId}'): passed={report.Passed}, verifiedSegments={report.VerifiedSegmentCount}/{report.ExpectedSegmentCount}, verifiedRecords={report.VerifiedRecordCount}, missing={report.MissingSegmentCount}, tampered={report.TamperedCount}, gaps={report.GapCount}, reportSha256={report.ReportSha256}.").ConfigureAwait(false);
 
         return report;
     }
@@ -284,26 +287,63 @@ public sealed class WormArchiveService : IWormArchiveService
         IWormArchiveTarget? target = _archiveOptions.IsConfigured ? CreateTargetForTenant(tenantId) : null;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
 
-        var purger = new WormRetentionPurger();
-        var result = await purger.PurgeExpiredSegmentsAsync(
-            ledgerDir,
-            wormRetentionDays: _logOptions.WormRetentionDays,
-            requireArchiveBeforePurge: _archiveOptions.RequireArchiveBeforePurge,
-            archiveTarget: target,
-            isSegmentFrozenAsync: (day, ct) => _freezePolicy.IsSegmentFrozenAsync(day, tenantId, ct),
-            utcToday: todayUtc,
-            dryRun: dryRun,
-            cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        if (!dryRun || result.RefusedUnarchivedSegments.Count > 0)
+        if (!dryRun)
         {
-            await AppendWormAuditAsync(
+            await AppendWormAuditProtectedAsync(
                 tenantId,
                 actor,
-                eventName: result.Succeeded ? "WORM.RETENTION.PURGE.COMPLETED" : "WORM.RETENTION.PURGE.REFUSED",
+                eventName: "WORM.RETENTION.PURGE.STARTED",
+                severity: "Warning",
+                payload: $"WORM retention purge started (tenant '{tenantId}', retentionDays={_logOptions.WormRetentionDays}, requireArchive={_archiveOptions.RequireArchiveBeforePurge}).").ConfigureAwait(false);
+        }
+
+        var purgedDuringRun = new List<string>();
+        var purger = new WormRetentionPurger(_logOptions.LedgerHmacKey);
+        WormRetentionPurgeResult result;
+        try
+        {
+            result = await purger.PurgeExpiredSegmentsAsync(
+                ledgerDir,
+                wormRetentionDays: _logOptions.WormRetentionDays,
+                requireArchiveBeforePurge: _archiveOptions.RequireArchiveBeforePurge,
+                archiveTarget: target,
+                isSegmentFrozenAsync: (day, ct) => _freezePolicy.IsSegmentFrozenAsync(day, tenantId, ct),
+                utcToday: todayUtc,
+                dryRun: dryRun,
+                cancellationToken: cancellationToken,
+                onSegmentPurged: purgedDuringRun.Add).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            if (!dryRun || purgedDuringRun.Count > 0)
+            {
+                string outcomeKind = ex is OperationCanceledException ? "cancelled" : "failed";
+                string purgedSummary = purgedDuringRun.Count > 0 ? string.Join(", ", purgedDuringRun) : "none";
+                await AppendWormAuditProtectedAsync(
+                    tenantId,
+                    actor,
+                    eventName: "WORM.RETENTION.PURGE.FAILED",
+                    severity: "Error",
+                    payload: $"WORM retention purge {outcomeKind} (tenant '{tenantId}', dryRun={dryRun}, purgedBeforeStop={purgedDuringRun.Count} [{purgedSummary}]): {ex.Message}").ConfigureAwait(false);
+            }
+
+            throw;
+        }
+
+        if (!dryRun || result.RefusedUnarchivedSegments.Count > 0 || result.Errors.Count > 0)
+        {
+            string eventName = result.Succeeded
+                ? "WORM.RETENTION.PURGE.COMPLETED"
+                : result.Errors.Count > 0
+                    ? "WORM.RETENTION.PURGE.FAILED"
+                    : "WORM.RETENTION.PURGE.REFUSED";
+
+            await AppendWormAuditProtectedAsync(
+                tenantId,
+                actor,
+                eventName: eventName,
                 severity: result.Succeeded ? "Warning" : "Error",
-                payload: $"WORM retention purge (tenant '{tenantId}', dryRun={dryRun}, retentionDays={result.WormRetentionDays}, requireArchive={result.RequireArchiveBeforePurge}): purged={result.PurgedSegments.Count}, refusedUnarchived={result.RefusedUnarchivedSegments.Count}, frozen={result.SkippedFrozenSegments.Count}.",
-                cancellationToken).ConfigureAwait(false);
+                payload: $"WORM retention purge (tenant '{tenantId}', dryRun={dryRun}, retentionDays={result.WormRetentionDays}, requireArchive={result.RequireArchiveBeforePurge}): purged={result.PurgedSegments.Count}, refusedUnarchived={result.RefusedUnarchivedSegments.Count}, frozen={result.SkippedFrozenSegments.Count}, deferred={result.DeferredForContinuitySegments.Count}, errors={result.Errors.Count}.").ConfigureAwait(false);
         }
 
         return result;
@@ -389,6 +429,52 @@ public sealed class WormArchiveService : IWormArchiveService
             _keyCustody.Algorithm,
             Convert.ToBase64String(_keyCustody.PublicKeySpki),
             Convert.ToBase64String(_keyCustody.Sign(payload)));
+    }
+
+    private List<byte[]> BuildTrustedManifestPublicKeys()
+    {
+        var keys = new List<byte[]>();
+        if (_keyCustody != null && _keyCustody.PublicKeySpki is { Length: > 0 } custodyKey)
+        {
+            keys.Add(custodyKey);
+        }
+
+        if (_archiveOptions.TrustedManifestPublicKeysSpkiBase64 != null)
+        {
+            foreach (string entry in _archiveOptions.TrustedManifestPublicKeysSpkiBase64)
+            {
+                if (string.IsNullOrWhiteSpace(entry))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    byte[] decoded = Convert.FromBase64String(entry.Trim());
+                    if (decoded.Length > 0)
+                    {
+                        keys.Add(decoded);
+                    }
+                }
+                catch (FormatException ex)
+                {
+                    _logger.LogWarning(ex, "Ignoring malformed base64 entry in Siem:WormArchive:TrustedManifestPublicKeysSpkiBase64.");
+                }
+            }
+        }
+
+        return keys;
+    }
+
+    private async Task AppendWormAuditProtectedAsync(
+        string tenantId,
+        string actor,
+        string eventName,
+        string severity,
+        string payload)
+    {
+        using var auditCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await AppendWormAuditAsync(tenantId, actor, eventName, severity, payload, auditCts.Token).ConfigureAwait(false);
     }
 
     private async Task AppendWormAuditAsync(

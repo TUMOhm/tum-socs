@@ -56,6 +56,7 @@ namespace Tum.Trust.Security.Infrastructure.Serialization
     [JsonSerializable(typeof(List<WormDrDrillSegmentResult>))]
     [JsonSerializable(typeof(WormDrDrillReport))]
     [JsonSerializable(typeof(WormRetentionPurgeResult))]
+    [JsonSerializable(typeof(WormRetentionAnchor))]
     public partial class TumLogJsonSerializerContext : JsonSerializerContext
     {
     }
@@ -81,6 +82,7 @@ namespace Tum.Trust.Security.Infrastructure.Serialization
     [JsonSerializable(typeof(List<WormDrDrillSegmentResult>))]
     [JsonSerializable(typeof(WormDrDrillReport))]
     [JsonSerializable(typeof(WormRetentionPurgeResult))]
+    [JsonSerializable(typeof(WormRetentionAnchor))]
     public partial class TumLogIndentedJsonSerializerContext : JsonSerializerContext
     {
     }

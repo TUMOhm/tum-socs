@@ -520,10 +520,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 try
                 {
                     frontier = DurableFrontierLocked();
+                    InitializeCursorAnchorLocked(cursor, frontier);
                 }
                 finally
                 {
                     _lock.Release();
+                }
+
+                if (!cursor.Intact && stopOnFirstBreak)
+                {
+                    break;
                 }
 
                 lastPassBytes = await ScanLedgerAsync(cursor, frontier, final: false, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
@@ -532,9 +538,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                var finalFrontier = DurableFrontierLocked();
+                InitializeCursorAnchorLocked(cursor, finalFrontier);
+
                 if (cursor.Intact || !stopOnFirstBreak)
                 {
-                    await ScanLedgerAsync(cursor, DurableFrontierLocked(), final: true, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
+                    await ScanLedgerAsync(cursor, finalFrontier, final: true, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
                 }
 
                 underLock?.Invoke();
@@ -559,12 +568,51 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private sealed class LedgerScanCursor(bool intact)
         {
             public bool Intact = intact;
+            public bool AnchorInitialized;
             public readonly List<string> Files = new();   // files reached so far, in chain order
             public readonly List<long> Consumed = new();   // bytes already read from each of Files
             public string ExpectedPrev = GenesisHash;
             public string RollingMerkle = GenesisHash;
             public long EntryCount;
             public bool KeyedSeen;
+        }
+
+        private void InitializeCursorAnchorLocked(LedgerScanCursor cursor, IReadOnlyList<(string Path, long Length)> frontier)
+        {
+            if (cursor.AnchorInitialized)
+            {
+                return;
+            }
+
+            cursor.AnchorInitialized = true;
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                cursor.Intact = false;
+                return;
+            }
+
+            if (anchor == null)
+            {
+                return;
+            }
+
+            var filePaths = frontier.Select(static f => f.Path).ToList();
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    anchor,
+                    filePaths,
+                    out string startPrev,
+                    out string startMerkle,
+                    out long startCount,
+                    out bool startKeyed))
+            {
+                cursor.Intact = false;
+                return;
+            }
+
+            cursor.ExpectedPrev = startPrev;
+            cursor.RollingMerkle = startMerkle;
+            cursor.EntryCount = startCount;
+            cursor.KeyedSeen = startKeyed;
         }
 
         /// <summary>
@@ -769,6 +817,30 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private void LoadPersistedLedgerFromDisk()
         {
             var files = GetLedgerFilesInOrder().ToList();
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                _startupCorruptionDetected = true;
+            }
+            else if (anchor != null)
+            {
+                if (WormRetentionAnchorStore.ResolveStartBoundary(
+                        anchor,
+                        files,
+                        out string startPrev,
+                        out string startMerkle,
+                        out long startCount,
+                        out _))
+                {
+                    _lastBlockHash = startPrev;
+                    _currentMerkleRoot = startMerkle;
+                    _totalEntryCount = startCount;
+                }
+                else
+                {
+                    _startupCorruptionDetected = true;
+                }
+            }
+
             if (files.Count == 0)
             {
                 return;
@@ -846,7 +918,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                return SealCompletedDayCheckpointsCore(utcToday);
+                return SealCompletedDayCheckpointsCore(utcToday, cancellationToken);
             }
             finally
             {
@@ -863,7 +935,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             _lock.Wait();
             try
             {
-                return SealCompletedDayCheckpointsCore(utcToday: null);
+                return SealCompletedDayCheckpointsCore(utcToday: null, CancellationToken.None);
             }
             finally
             {
@@ -871,10 +943,27 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
         }
 
-        private int SealCompletedDayCheckpointsCore(DateOnly? utcToday)
+        private int SealCompletedDayCheckpointsCore(DateOnly? utcToday, CancellationToken cancellationToken)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var files = GetLedgerFilesInOrder().ToList();
             if (files.Count == 0)
+            {
+                return 0;
+            }
+
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                return 0;
+            }
+
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    anchor,
+                    files,
+                    out string prevHash,
+                    out string merkleRoot,
+                    out long totalCount,
+                    out _))
             {
                 return 0;
             }
@@ -898,12 +987,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             int startIndex = 0;
-            string prevHash = GenesisHash;
-            string merkleRoot = GenesisHash;
-            long totalCount = 0;
 
             for (int i = lastCompletedIndex; i >= 0; i--)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (TryLoadValidCheckpoint(files[i], out var cp))
                 {
                     prevHash = cp.LastBlockHash;
@@ -917,6 +1004,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             int written = 0;
             for (int i = startIndex; i <= lastCompletedIndex; i++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 string file = files[i];
                 bool fileCorrupted = false;
                 long fileLength;
@@ -926,8 +1014,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     fileLength = fs.Length;
                     string? line;
+                    int scannedLines = 0;
                     while ((line = reader.ReadLine()) != null)
                     {
+                        if ((++scannedLines & 0x7F) == 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+
                         if (string.IsNullOrWhiteSpace(line))
                         {
                             continue;
@@ -947,6 +1041,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
                 {
                     written++;

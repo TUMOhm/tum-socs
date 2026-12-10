@@ -618,6 +618,7 @@ public sealed class WebAuditService : IWebAuditService
                entry.RequestPath.StartsWith("/api/agents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/agent-groups", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase) ||
+               entry.RequestPath.StartsWith("/api/worm", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/incidents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/alerts", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/ai/config", StringComparison.OrdinalIgnoreCase) ||

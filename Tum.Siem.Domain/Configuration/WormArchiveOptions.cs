@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System;
+using System.Collections.Generic;
 
 namespace Tum.Siem.Domain.Configuration;
 
@@ -55,6 +56,20 @@ public sealed class WormArchiveOptions
     /// sweep (honoring <see cref="RequireArchiveBeforePurge"/> and <c>IRetentionFreezePolicy</c>). Default false.
     /// </summary>
     public bool AutoPurgeExpiredSegments { get; set; } = false;
+
+    /// <summary>
+    /// When true, DR drills require archive manifests to carry a valid ECDSA signature from the configured
+    /// custody key or one of <see cref="TrustedManifestPublicKeysSpkiBase64"/>. Default false preserves
+    /// compatibility with unsigned manifests while still rejecting signatures from untrusted keys when a
+    /// custody key is configured.
+    /// </summary>
+    public bool RequireSignedManifests { get; set; } = false;
+
+    /// <summary>
+    /// Optional additional trusted custody public keys (base64-encoded SubjectPublicKeyInfo DER) accepted
+    /// alongside the active <c>IKeyCustody</c> key during DR drill manifest signature verification.
+    /// </summary>
+    public List<string> TrustedManifestPublicKeysSpkiBase64 { get; set; } = new();
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(ArchiveDirectory);
 

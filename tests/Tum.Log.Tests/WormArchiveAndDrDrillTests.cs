@@ -95,12 +95,19 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
             });
         }
 
-        // Split the single today-named file written by AppendEntryAsync across the requested UTC day files,
-        // preserving exact byte order and cryptographic chaining.
-        string singleFile = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").Single();
-        string[] allLines = await File.ReadAllLinesAsync(singleFile);
+        // Collect lines from all generated files in LedgerFileOrder (safe even if loop crosses UTC midnight)
+        // and redistribute across the requested UTC day files, preserving exact byte order and cryptographic chaining.
+        var generatedFiles = LedgerFileOrder.Sort(Directory.GetFiles(ledgerDir, "tumlog_*.jsonl"));
+        Assert.NotEmpty(generatedFiles);
+        var collectedLines = new List<string>(total);
+        foreach (string genFile in generatedFiles)
+        {
+            collectedLines.AddRange(await File.ReadAllLinesAsync(genFile));
+            File.Delete(genFile);
+        }
+
+        string[] allLines = collectedLines.ToArray();
         Assert.Equal(total, allLines.Length);
-        File.Delete(singleFile);
 
         var createdFiles = new List<string>();
         for (int d = 0; d < days.Length; d++)
@@ -742,6 +749,8 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         {
             ["Siem:StorageDirectory"] = storageDir,
             ["Siem:RulesDirectory"] = "nonexistent_rules_worm_unconf",
+            ["Siem:WormArchive:Enabled"] = "false",
+            ["Siem:WormArchive:ArchiveDirectory"] = string.Empty,
             ["Auth:SigningKey"] = "worm-archive-unconf-signing-key-32-bytes-min!!!!!",
             ["Auth:AdminPassword"] = "UnconfAdmin!2026"
         });
@@ -823,6 +832,791 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
             await alphaTarget.ResolveArchiveBundleDirectoryAsync(alphaManifests[0].ArchiveId),
             Path.Combine(_root, "mt_restore_alpha"));
         Assert.True(alphaDrill.Passed, alphaDrill.Summary);
+    }
+
+    [Fact]
+    public async Task Null_Segment_Entry_In_Manifest_Is_Skipped_During_Listing_And_Writes_Failed_Drill_Report()
+    {
+        string ledgerDir = SubDir("nullseg_ledger");
+        string archiveDir = SubDir("nullseg_archive");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var validArchive = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(validArchive.Succeeded);
+
+        // Plant a damaged bundle whose manifest contains a null element inside "Segments".
+        string badBundleDir = Path.Combine(archiveDir, "archive-20261210000000-badnull1");
+        Directory.CreateDirectory(badBundleDir);
+        string damagedJson = """
+            {
+              "SchemaVersion": 1,
+              "ArchiveId": "archive-20261210000000-badnull1",
+              "CreatedAtUtc": "2026-12-10T00:00:00Z",
+              "TenantId": "default",
+              "Segments": [null],
+              "ManifestSha256": "deadbeef"
+            }
+            """;
+        await File.WriteAllTextAsync(Path.Combine(badBundleDir, WormArchiveManifest.ManifestFileName), damagedJson);
+
+        // ListManifestsAsync must skip the damaged manifest and still return the valid one without throwing.
+        var listed = await target.ListManifestsAsync();
+        Assert.Single(listed);
+        Assert.Equal(validArchive.ArchiveId, listed[0].ArchiveId);
+
+        // VerifyManifestSha256 directly returns false without NullReferenceException.
+        var parsedBad = JsonSerializer.Deserialize(damagedJson, TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        Assert.False(parsedBad.HasNonNullSegments());
+        Assert.False(parsedBad.VerifyManifestSha256());
+
+        // DR drill must not throw; it must finalize and write a failed report.
+        string restoreDir = Path.Combine(_root, "nullseg_restore");
+        var report = await new WormDrDrillRunner().RunDrillAsync(badBundleDir, restoreDir);
+        Assert.False(report.Passed);
+        Assert.False(report.ManifestValid);
+        Assert.Contains(report.Findings, f => f.Code == "MANIFEST_INVALID_SCHEMA");
+        Assert.True(File.Exists(Path.Combine(restoreDir, WormDrDrillReport.DefaultReportFileName)));
+    }
+
+    [Fact]
+    public async Task SealCompletedDayCheckpointsAsync_Honors_Cancellation_And_Releases_Lock()
+    {
+        string ledgerDir = SubDir("seal_cancel_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-5), today.AddDays(-4), today], entriesPerDay: 3);
+        foreach (string cp in Directory.GetFiles(ledgerDir, "*.checkpoint.json"))
+        {
+            File.Delete(cp);
+        }
+
+        var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
+        foreach (string cp in Directory.GetFiles(ledgerDir, "*.checkpoint.json"))
+        {
+            File.Delete(cp);
+        }
+        using var cts = new System.Threading.CancellationTokenSource();
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => chain.SealCompletedDayCheckpointsAsync(today, cts.Token));
+
+        // Lock must have been released so subsequent appends and sealing succeed normally.
+        var receipt = await chain.AppendEntryAsync(new TumLogEntry
+        {
+            EventName = "POST.CANCEL.APPEND",
+            StandardAction = "TEST",
+            Category = LogCategory.AuditTrail,
+            UserId = "tester",
+            PayloadSanitized = "ok"
+        });
+        Assert.False(string.IsNullOrEmpty(receipt.EntryHashSha256));
+
+        int sealedCount = await chain.SealCompletedDayCheckpointsAsync(today);
+        Assert.Equal(2, sealedCount);
+    }
+
+    [Fact]
+    public async Task Archive_Isolation_Rejects_Symlink_Or_Junction_Into_Live_Ledger_And_Allows_Sibling()
+    {
+        string ledgerDir = SubDir("sym_ledger");
+        string siblingArchiveDir = SubDir("sym_archive_sibling");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        // Genuine sibling directory is accepted.
+        Assert.False(DirectoryWormArchiveTarget.IsSameOrInside(siblingArchiveDir, ledgerDir));
+        Assert.False(DirectoryWormArchiveTarget.IsSameOrInside(ledgerDir, siblingArchiveDir));
+
+        string linkPath = Path.Combine(_root, "sym_link_to_ledger");
+        bool linkCreated = TryCreateDirectoryLink(linkPath, ledgerDir);
+        Assert.True(linkCreated, "Expected directory symlink or Windows NTFS junction creation to succeed in temp dir.");
+
+        // Direct link to live ledger and a not-yet-created subdirectory under the link must both be rejected.
+        Assert.True(DirectoryWormArchiveTarget.IsSameOrInside(linkPath, ledgerDir));
+        string nestedUnderLink = Path.Combine(linkPath, "nested_archive_target");
+        Assert.True(DirectoryWormArchiveTarget.IsSameOrInside(nestedUnderLink, ledgerDir));
+
+        var archiver = new WormColdArchiver(ledgerDir, new DirectoryWormArchiveTarget(nestedUnderLink));
+        var res = await archiver.ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.False(res.Succeeded);
+        Assert.Contains("separate", res.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(Directory.Exists(Path.Combine(ledgerDir, "nested_archive_target")));
+    }
+
+    [Fact]
+    public async Task RetentionPurge_Preserves_Chain_Continuity_Across_Live_Verify_Restart_Archive_And_DrDrill()
+    {
+        byte[] hmacKey = RandomNumberGenerator.GetBytes(32);
+        string ledgerDir = SubDir("cont_ledger");
+        string archiveDir = SubDir("cont_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var day1 = today.AddDays(-120);
+        var day2 = today.AddDays(-40);
+
+        await SeedMultiDayLedgerAsync(ledgerDir, [day1, day2, today], entriesPerDay: 3, hmacKey: hmacKey);
+        var opts = new TumLogOptions { StorageDirectory = ledgerDir, LedgerHmacKey = hmacKey };
+        var liveChain = new TamperProofLogChain(opts);
+        Assert.True(await liveChain.VerifyChainIntegrityAsync());
+
+        // Archive only day1 (>= 100d old).
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var arch1 = await new WormColdArchiver(ledgerDir, target, hmacKey: hmacKey)
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 100, utcToday: today);
+        Assert.True(arch1.Succeeded, arch1.Message);
+        Assert.Equal(1, arch1.ArchivedSegmentCount);
+
+        // Purge expired day1 (> 90d) with archive guard enabled.
+        var purger = new WormRetentionPurger(hmacKey);
+        var purge = await purger.PurgeExpiredSegmentsAsync(
+            ledgerDir, wormRetentionDays: 90, requireArchiveBeforePurge: true, archiveTarget: target,
+            utcToday: today, dryRun: false);
+        Assert.True(purge.Succeeded, purge.Message);
+        Assert.Single(purge.PurgedSegments);
+        Assert.True(File.Exists(Path.Combine(ledgerDir, WormRetentionAnchor.AnchorFileName)));
+
+        // Live in-memory chain AND freshly restarted chain both verify cleanly without resetting sequence numbers.
+        Assert.True(await liveChain.VerifyChainIntegrityAsync());
+        var restartedChain = new TamperProofLogChain(opts);
+        Assert.True(await restartedChain.VerifyChainIntegrityAsync());
+        Assert.Equal(9, restartedChain.TotalEntryCount);
+
+        // Subsequent archive of surviving day2 succeeds, starts at seq 4, links to day1 head, and passes DR drill!
+        var arch2 = await new WormColdArchiver(ledgerDir, target, hmacKey: hmacKey)
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(arch2.Succeeded, arch2.Message);
+        Assert.Equal(1, arch2.ArchivedSegmentCount);
+        Assert.Equal(4, arch2.Manifest!.FirstRecordSeq);
+        Assert.Equal(6, arch2.Manifest.LastRecordSeq);
+        Assert.Equal(arch1.Manifest!.ChainHeadHash, arch2.Manifest.InitialPreviousEntryHash);
+        Assert.Equal(arch1.Manifest.MerkleRoot, arch2.Manifest.InitialMerkleRoot);
+
+        string bundle2Dir = await target.ResolveArchiveBundleDirectoryAsync(arch2.ArchiveId);
+        var drill2 = await new WormDrDrillRunner(hmacKey: hmacKey).RunDrillAsync(bundle2Dir, Path.Combine(_root, "cont_restore"));
+        Assert.True(drill2.Passed, drill2.Summary);
+
+        // Tampering the retention anchor must fail closed on both verification and archiving.
+        string anchorPath = Path.Combine(ledgerDir, WormRetentionAnchor.AnchorFileName);
+        string anchorText = await File.ReadAllTextAsync(anchorPath);
+        await File.WriteAllTextAsync(anchorPath, anchorText.Replace("hmac-sha256", "sha256", StringComparison.Ordinal));
+        Assert.False(await new TamperProofLogChain(opts).VerifyChainIntegrityAsync());
+        var tamperedArchive = await new WormColdArchiver(ledgerDir, target, hmacKey: hmacKey)
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today, includeAlreadyArchived: true);
+        Assert.False(tamperedArchive.Succeeded);
+    }
+
+    [Fact]
+    public async Task RetentionPurge_Defers_Later_Expired_Segment_When_Earlier_Segment_Is_Frozen()
+    {
+        string ledgerDir = SubDir("defer_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var frozenDay = today.AddDays(-120);   // oldest, legally frozen
+        var expiredDay = today.AddDays(-110);  // expired, not frozen — deleting would create interior gap
+
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [frozenDay, expiredDay, today], entriesPerDay: 2);
+        var purger = new WormRetentionPurger();
+        var result = await purger.PurgeExpiredSegmentsAsync(
+            ledgerDir,
+            wormRetentionDays: 90,
+            requireArchiveBeforePurge: false,
+            isSegmentFrozenAsync: (day, _) => ValueTask.FromResult(day == frozenDay),
+            utcToday: today,
+            dryRun: false);
+
+        Assert.True(result.Succeeded, result.Message);
+        Assert.Empty(result.PurgedSegments);
+        Assert.Single(result.SkippedFrozenSegments, Path.GetFileName(liveFiles[0]));
+        Assert.Single(result.DeferredForContinuitySegments, Path.GetFileName(liveFiles[1]));
+        Assert.True(File.Exists(liveFiles[0]));
+        Assert.True(File.Exists(liveFiles[1]));
+        Assert.True(await new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir }).VerifyChainIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task Archive_Ignores_InFlight_Partial_Line_In_Active_Today_Segment()
+    {
+        string ledgerDir = SubDir("inflight_ledger");
+        string archiveDir = SubDir("inflight_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        // Simulate an in-flight append on today's active segment (incomplete JSON without newline).
+        await File.AppendAllTextAsync(liveFiles[1], "{\"logId\":\"partial-in-flight", new UTF8Encoding(false));
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var res = await new WormColdArchiver(ledgerDir, target)
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+
+        Assert.True(res.Succeeded, res.Message);
+        Assert.Equal(1, res.ArchivedSegmentCount);
+        Assert.Equal(1, res.SkippedActiveOrNotAgedCount);
+    }
+
+    [Fact]
+    public async Task Archive_Reports_Sealing_Failure_Separately_From_Policy_Skips()
+    {
+        string ledgerDir = SubDir("seal_fail_ledger");
+        string archiveDir = SubDir("seal_fail_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        // Block checkpoint creation by occupying the exact .checkpoint.json path with a directory.
+        string blockingCheckpointDir = liveFiles[0] + ".checkpoint.json";
+        if (File.Exists(blockingCheckpointDir))
+        {
+            File.Delete(blockingCheckpointDir);
+        }
+        Directory.CreateDirectory(blockingCheckpointDir);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archiver = new WormColdArchiver(ledgerDir, target);
+
+        // When sealing is requested (default), unsealed eligible segment fails closed.
+        var failed = await archiver.ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today, sealCompletedSegments: true);
+        Assert.False(failed.Succeeded);
+        Assert.Single(failed.UnsealedEligibleSegments, Path.GetFileName(liveFiles[0]));
+        Assert.Equal(1, failed.SkippedActiveOrNotAgedCount); // only today's active file
+
+        // When sealing is intentionally disabled, unsealed segment stays a normal skip.
+        var noSeal = await archiver.ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today, sealCompletedSegments: false);
+        Assert.True(noSeal.Succeeded);
+        Assert.Empty(noSeal.UnsealedEligibleSegments);
+        Assert.Equal(2, noSeal.SkippedActiveOrNotAgedCount);
+    }
+
+    [Fact]
+    public async Task Archive_Publishes_Separate_Valid_Bundles_For_Disjoint_Eligible_Ranges()
+    {
+        string ledgerDir = SubDir("disjoint_ledger");
+        string archiveDir = SubDir("disjoint_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var dayA = today.AddDays(-60);
+        var dayB = today.AddDays(-50);
+        var dayC = today.AddDays(-40);
+        await SeedMultiDayLedgerAsync(ledgerDir, [dayA, dayB, dayC, today], entriesPerDay: 2);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archiver = new WormColdArchiver(ledgerDir, target);
+
+        // First archive A and B (>= 50d old).
+        var first = await archiver.ArchiveEligibleSegmentsAsync(archiveAfterDays: 50, utcToday: today);
+        Assert.True(first.Succeeded);
+        Assert.Equal(2, first.ArchivedSegmentCount);
+
+        // Corrupt only A's archived copy so B remains intact-archived while A and C both need archiving!
+        string firstBundleDir = await target.ResolveArchiveBundleDirectoryAsync(first.ArchiveId);
+        string archivedA = Path.Combine(firstBundleDir, first.Manifest!.Segments[0].FileName);
+        byte[] badA = await File.ReadAllBytesAsync(archivedA);
+        badA[0] ^= 0xFF;
+        await File.WriteAllBytesAsync(archivedA, badA);
+
+        // Next default run must skip intact B and publish TWO separate contiguous bundles: one for A and one for C.
+        var second = await archiver.ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(second.Succeeded, second.Message);
+        Assert.Equal(2, second.ArchivedSegmentCount);
+        Assert.Equal(1, second.SkippedAlreadyArchivedCount);
+        Assert.Equal(2, second.PublishedArchiveIds.Count);
+
+        foreach (string bundleId in second.PublishedArchiveIds)
+        {
+            string bDir = await target.ResolveArchiveBundleDirectoryAsync(bundleId);
+            var report = await new WormDrDrillRunner().RunDrillAsync(bDir, Path.Combine(_root, "disjoint_restore_" + bundleId));
+            Assert.True(report.Passed, report.Summary);
+        }
+    }
+
+    [Fact]
+    public async Task Archiver_And_DrDrill_Apply_Same_Bom_Rule_Only_At_Byte_Offset_Zero()
+    {
+        string ledgerDir = SubDir("bom_ledger");
+        string archiveDir = SubDir("bom_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        // Prepend UTF-8 BOM to line 2 (offset > 0) of the aged segment.
+        byte[] raw = await File.ReadAllBytesAsync(liveFiles[0]);
+        int nl = Array.IndexOf(raw, (byte)'\n');
+        Assert.True(nl > 0);
+        byte[] bom = [0xEF, 0xBB, 0xBF];
+        byte[] withMidBom = raw[..(nl + 1)].Concat(bom).Concat(raw[(nl + 1)..]).ToArray();
+        await File.WriteAllBytesAsync(liveFiles[0], withMidBom);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var res = await new WormColdArchiver(ledgerDir, target)
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+
+        Assert.False(res.Succeeded);
+        Assert.Contains("corrupt JSON", res.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DrDrill_Rejects_Report_Paths_Overwriting_Archive_Or_Restored_Segments()
+    {
+        string ledgerDir = SubDir("rep_ledger");
+        string archiveDir = SubDir("rep_archive");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archive = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(archive.Succeeded);
+
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(archive.ArchiveId);
+        string manifestPath = Path.Combine(bundleDir, WormArchiveManifest.ManifestFileName);
+        byte[] originalManifest = await File.ReadAllBytesAsync(manifestPath);
+
+        var runner = new WormDrDrillRunner();
+
+        // Report path targeting archive-manifest.json inside source bundle must throw before touching anything.
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => runner.RunDrillAsync(bundleDir, Path.Combine(_root, "rep_restore_1"), manifestPath));
+        Assert.Equal(originalManifest, await File.ReadAllBytesAsync(manifestPath));
+
+        // Report path colliding with a restored segment filename inside restore directory must throw.
+        string restoreDir2 = Path.Combine(_root, "rep_restore_2");
+        string collidingReport = Path.Combine(restoreDir2, archive.Manifest!.Segments[0].FileName);
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => runner.RunDrillAsync(bundleDir, restoreDir2, collidingReport));
+    }
+
+    [Fact]
+    public async Task DrDrill_Verifies_Custody_Signatures_Against_Trusted_Keys_And_Rejects_Rogue_Signer()
+    {
+        string ledgerDir = SubDir("sig_ledger");
+        string archiveDir = SubDir("sig_archive");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        using var trustedCustody = new SoftwareKeyCustody(Path.Combine(_root, "trusted_custody.p8"));
+        using var rogueCustody = new SoftwareKeyCustody(Path.Combine(_root, "rogue_custody.p8"));
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archive = await new WormColdArchiver(
+            ledgerDir,
+            target,
+            signManifest: payload => new WormArtifactSignature(
+                trustedCustody.KeyId,
+                trustedCustody.Algorithm,
+                Convert.ToBase64String(trustedCustody.PublicKeySpki),
+                Convert.ToBase64String(trustedCustody.Sign(payload))))
+            .ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(archive.Succeeded);
+
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(archive.ArchiveId);
+        string manifestPath = Path.Combine(bundleDir, WormArchiveManifest.ManifestFileName);
+
+        // 1. Trusted key verifies cleanly.
+        var trustedRunner = new WormDrDrillRunner(
+            trustedPublicKeysSpki: [trustedCustody.PublicKeySpki],
+            requireTrustedManifestSignature: true);
+        var okReport = await trustedRunner.RunDrillAsync(bundleDir, Path.Combine(_root, "sig_restore_ok"));
+        Assert.True(okReport.Passed, okReport.Summary);
+        Assert.True(okReport.ManifestEmbeddedSignatureValid);
+        Assert.True(okReport.ManifestTrustedSignerVerified);
+        Assert.True(okReport.ManifestSignatureVerified);
+
+        // 2. Attacker alters metadata and re-signs with a rogue ECDSA keypair -> rejected as untrusted!
+        var forged = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(manifestPath), TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        forged.ArchiveToolVersion = "forged-1.0";
+        forged.ManifestSha256 = forged.ComputeManifestSha256();
+        byte[] forgedPayload = Encoding.UTF8.GetBytes(forged.ComputeCanonicalPayload());
+        forged.SignedByKeyId = rogueCustody.KeyId;
+        forged.SignatureAlgorithm = rogueCustody.Algorithm;
+        forged.PublicKeySpkiBase64 = Convert.ToBase64String(rogueCustody.PublicKeySpki);
+        forged.ManifestSignatureBase64 = Convert.ToBase64String(rogueCustody.Sign(forgedPayload));
+        await File.WriteAllBytesAsync(manifestPath, JsonSerializer.SerializeToUtf8Bytes(forged, TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest));
+
+        var untrustedReport = await trustedRunner.RunDrillAsync(bundleDir, Path.Combine(_root, "sig_restore_rogue"));
+        Assert.False(untrustedReport.Passed);
+        Assert.True(untrustedReport.ManifestEmbeddedSignatureValid);
+        Assert.False(untrustedReport.ManifestTrustedSignerVerified);
+        Assert.False(untrustedReport.ManifestSignatureVerified);
+        Assert.Contains(untrustedReport.Findings, f => f.Code == "MANIFEST_SIGNER_UNTRUSTED");
+
+        // 3. Unsigned manifest is rejected when requireTrustedManifestSignature=true, allowed when false.
+        forged.SignedByKeyId = null;
+        forged.SignatureAlgorithm = null;
+        forged.PublicKeySpkiBase64 = null;
+        forged.ManifestSignatureBase64 = null;
+        await File.WriteAllBytesAsync(manifestPath, JsonSerializer.SerializeToUtf8Bytes(forged, TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest));
+
+        var missingSigReport = await trustedRunner.RunDrillAsync(bundleDir, Path.Combine(_root, "sig_restore_unsigned_req"));
+        Assert.False(missingSigReport.Passed);
+        Assert.Contains(missingSigReport.Findings, f => f.Code == "MANIFEST_SIGNATURE_MISSING");
+
+        var compatRunner = new WormDrDrillRunner(trustedPublicKeysSpki: [trustedCustody.PublicKeySpki], requireTrustedManifestSignature: false);
+        var compatReport = await compatRunner.RunDrillAsync(bundleDir, Path.Combine(_root, "sig_restore_unsigned_ok"));
+        Assert.True(compatReport.Passed, compatReport.Summary);
+        Assert.Null(compatReport.ManifestTrustedSignerVerified);
+    }
+
+    [Fact]
+    public async Task DrDrill_Handles_Duplicate_Segments_Invalid_Bounds_Negative_Counts_And_Io_Errors_With_Report()
+    {
+        string ledgerDir = SubDir("edge_ledger");
+        string archiveDir = SubDir("edge_archive");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-50), today.AddDays(-40), today], entriesPerDay: 3);
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archive = await new WormColdArchiver(ledgerDir, target).ArchiveEligibleSegmentsAsync(archiveAfterDays: 30, utcToday: today);
+        Assert.True(archive.Succeeded);
+
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(archive.ArchiveId);
+        string manifestPath = Path.Combine(bundleDir, WormArchiveManifest.ManifestFileName);
+        byte[] goodManifestBytes = await File.ReadAllBytesAsync(manifestPath);
+        var runner = new WormDrDrillRunner();
+
+        // Case 1: Duplicate segment entry in manifest -> no overwrite throw, failed report written with SEGMENT_DUPLICATE.
+        var dupManifest = JsonSerializer.Deserialize(goodManifestBytes, TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        dupManifest.Segments.Add(dupManifest.Segments[0]);
+        dupManifest.ManifestSha256 = dupManifest.ComputeManifestSha256();
+        await File.WriteAllBytesAsync(manifestPath, JsonSerializer.SerializeToUtf8Bytes(dupManifest, TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest));
+
+        string dupRestore = Path.Combine(_root, "edge_restore_dup");
+        var dupReport = await runner.RunDrillAsync(bundleDir, dupRestore);
+        Assert.False(dupReport.Passed);
+        Assert.Contains(dupReport.Findings, f => f.Code == "SEGMENT_DUPLICATE");
+        Assert.True(File.Exists(Path.Combine(dupRestore, WormDrDrillReport.DefaultReportFileName)));
+
+        // Case 2: Declared per-segment sequence mismatch (1..3 and 8..10 while total stays 1..6).
+        var seqManifest = JsonSerializer.Deserialize(goodManifestBytes, TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        seqManifest.Segments[1].FirstRecordSeq = 8;
+        seqManifest.Segments[1].LastRecordSeq = 10;
+        seqManifest.ManifestSha256 = seqManifest.ComputeManifestSha256();
+        await File.WriteAllBytesAsync(manifestPath, JsonSerializer.SerializeToUtf8Bytes(seqManifest, TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest));
+
+        var seqReport = await runner.RunDrillAsync(bundleDir, Path.Combine(_root, "edge_restore_seq"));
+        Assert.False(seqReport.Passed);
+        Assert.False(seqReport.SequenceContinuous);
+        Assert.Contains(seqReport.Findings, f => f.Code == "SEGMENT_SEQUENCE_MISMATCH");
+
+        // Case 3: Negative count (long.MinValue + 1) rejected BEFORE copying any files (no OverflowException).
+        var negManifest = JsonSerializer.Deserialize(goodManifestBytes, TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        negManifest.Segments[0].RecordCount = long.MinValue + 1;
+        negManifest.ManifestSha256 = negManifest.ComputeManifestSha256();
+        await File.WriteAllBytesAsync(manifestPath, JsonSerializer.SerializeToUtf8Bytes(negManifest, TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest));
+
+        string negRestore = Path.Combine(_root, "edge_restore_neg");
+        var negReport = await runner.RunDrillAsync(bundleDir, negRestore);
+        Assert.False(negReport.Passed);
+        Assert.Equal(0, negReport.RestoredSegmentCount);
+        Assert.Contains(negReport.Findings, f => f.Code == "MANIFEST_INVALID_COUNTS");
+        Assert.False(File.Exists(Path.Combine(negRestore, negManifest.Segments[0].FileName)));
+
+        // Case 4: Unreadable/locked source segment during copy -> finalized report with SEGMENT_RESTORE_IO_ERROR.
+        await File.WriteAllBytesAsync(manifestPath, goodManifestBytes);
+        string seg2Path = Path.Combine(bundleDir, archive.Manifest!.Segments[1].FileName);
+        string ioRestore = Path.Combine(_root, "edge_restore_io");
+        using (new FileStream(seg2Path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var ioReport = await runner.RunDrillAsync(bundleDir, ioRestore);
+            Assert.False(ioReport.Passed);
+            Assert.Contains(ioReport.Findings, f => f.Code == "SEGMENT_RESTORE_IO_ERROR");
+            Assert.True(File.Exists(Path.Combine(ioRestore, WormDrDrillReport.DefaultReportFileName)));
+        }
+    }
+
+    [Fact]
+    public async Task Partial_Purge_Failure_And_Cancellation_Still_Preserve_Results_And_Write_Worm_Audit()
+    {
+        string ledgerDir = SubDir("part_purge_ledger");
+        string archiveDir = SubDir("part_purge_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var day1 = today.AddDays(-130);
+        var day2 = today.AddDays(-120);
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [day1, day2, today], entriesPerDay: 2);
+
+        // 1. Freeze callback throws on day2 AFTER day1 has already been purged -> result carries day1 + error!
+        var logOpts = new TumLogOptions { StorageDirectory = ledgerDir, WormRetentionDays = 90 };
+        var chain = new TamperProofLogChain(logOpts);
+        var archiveOpts = Microsoft.Extensions.Options.Options.Create(new Tum.Siem.Domain.Configuration.WormArchiveOptions
+        {
+            ArchiveDirectory = archiveDir,
+            RequireArchiveBeforePurge = false
+        });
+
+        var throwingFreeze = new DelegateFreezePolicy((day, _) =>
+        {
+            if (day == day2)
+            {
+                throw new InvalidOperationException("Simulated freeze store outage");
+            }
+
+            return ValueTask.FromResult(false);
+        });
+
+        var svc = new WormArchiveService(
+            logOpts,
+            archiveOpts,
+            chain,
+            throwingFreeze,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WormArchiveService>.Instance,
+            timeProvider: new FixedTimeProvider(new DateTimeOffset(today.ToDateTime(TimeOnly.FromTimeSpan(TimeSpan.FromHours(12)), DateTimeKind.Utc))));
+
+        var partial = await svc.PurgeForTenantAsync("default", dryRun: false, actor: "admin-test");
+        Assert.False(partial.Succeeded);
+        Assert.Single(partial.PurgedSegments, Path.GetFileName(liveFiles[0]));
+        Assert.NotEmpty(partial.Errors);
+        Assert.False(File.Exists(liveFiles[0]));
+        Assert.True(File.Exists(liveFiles[1]));
+
+        var recent = await chain.GetRecentEntriesAsync(20);
+        Assert.Contains(recent, e => e.EventName == "WORM.RETENTION.PURGE.STARTED");
+        Assert.Contains(recent, e => e.EventName == "WORM.RETENTION.PURGE.FAILED" && e.PayloadSanitized.Contains("purged=1", StringComparison.Ordinal));
+
+        // 2. Cancellation after deleting day2 must still append WORM.RETENTION.PURGE.FAILED with bounded audit token.
+        using var cts = new System.Threading.CancellationTokenSource();
+        var cancelFreeze = new DelegateFreezePolicy((day, ct) =>
+        {
+            if (day == day2)
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            return ValueTask.FromResult(false);
+        });
+
+        string ledgerDir2 = SubDir("cancel_purge_ledger");
+        var liveFiles2 = await SeedMultiDayLedgerAsync(ledgerDir2, [day1, day2, today], entriesPerDay: 2);
+        var logOpts2 = new TumLogOptions { StorageDirectory = ledgerDir2, WormRetentionDays = 90 };
+        var chain2 = new TamperProofLogChain(logOpts2);
+        var cancelOnDay2 = new DelegateFreezePolicy((day, ct) =>
+        {
+            if (day == day2)
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+            }
+
+            return ValueTask.FromResult(false);
+        });
+        var svc2 = new WormArchiveService(
+            logOpts2,
+            archiveOpts,
+            chain2,
+            cancelOnDay2,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WormArchiveService>.Instance,
+            timeProvider: new FixedTimeProvider(new DateTimeOffset(today.ToDateTime(TimeOnly.FromTimeSpan(TimeSpan.FromHours(12)), DateTimeKind.Utc))));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => svc2.PurgeForTenantAsync("default", dryRun: false, actor: "admin-cancel", cancellationToken: cts.Token));
+
+        var recent2 = await chain2.GetRecentEntriesAsync(20);
+        Assert.Contains(recent2, e => e.EventName == "WORM.RETENTION.PURGE.STARTED");
+        Assert.Contains(recent2, e => e.EventName == "WORM.RETENTION.PURGE.FAILED" && e.PayloadSanitized.Contains(Path.GetFileName(liveFiles2[0]), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BackgroundWorker_Handles_TenantDiscovery_Failure_Without_Throwing()
+    {
+        string storageDir = SubDir("bg_err_storage");
+        string archiveDir = SubDir("bg_err_archive");
+
+        // Make "tenants" a regular file (or point StorageDirectory to a file) so Directory.EnumerateDirectories throws IOException.
+        string badStorage = Path.Combine(_root, "not_a_directory_file");
+        await File.WriteAllTextAsync(badStorage, "x");
+        string tenantsDir = Path.Combine(storageDir, "tenants");
+        await File.WriteAllTextAsync(tenantsDir, "blocking-file");
+
+        var logOpts = new TumLogOptions { StorageDirectory = storageDir, WormRetentionDays = 90 };
+        var chain = new TamperProofLogChain(logOpts);
+        var archiveOpts = Microsoft.Extensions.Options.Options.Create(new Tum.Siem.Domain.Configuration.WormArchiveOptions
+        {
+            Enabled = true,
+            ArchiveDirectory = archiveDir,
+            ArchiveAfterDays = 30,
+            AutoPurgeExpiredSegments = true
+        });
+
+        var svc = new WormArchiveService(
+            logOpts,
+            archiveOpts,
+            chain,
+            new Tum.Siem.Infrastructure.Extensibility.AllowAllRetentionFreezePolicy(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WormArchiveService>.Instance);
+        var worker = new WormArchiveBackgroundService(
+            svc,
+            archiveOpts,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WormArchiveBackgroundService>.Instance);
+
+        // Sweep must not throw even when tenant discovery or sweep fails; cancellation still propagates.
+        await worker.RunSweepOnceAsync(default);
+        using var cts = new System.Threading.CancellationTokenSource();
+        cts.Cancel();
+        await worker.RunSweepOnceAsync(cts.Token); // exits cleanly because cancellation checked per tenant
+    }
+
+    [Fact]
+    public async Task Cli_Signed_KeyPath_Options_And_Validation_Paths_Are_Covered()
+    {
+        string ledgerDir = SubDir("cli_cov_ledger");
+        string archiveDir = SubDir("cli_cov_archive");
+        string keyPath = Path.Combine(_root, "cli_custody.p8");
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        using (var custody = new SoftwareKeyCustody(keyPath))
+        {
+            Assert.NotEmpty(custody.KeyId);
+        }
+
+        // Options validation boundaries.
+        var opts = new Tum.Siem.Domain.Configuration.WormArchiveOptions { ArchiveAfterDays = 30, CheckIntervalMinutes = 60 };
+        opts.Validate();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Tum.Siem.Domain.Configuration.WormArchiveOptions { ArchiveAfterDays = -1 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new Tum.Siem.Domain.Configuration.WormArchiveOptions { CheckIntervalMinutes = 0 }.Validate());
+
+        // CLI argument validation -> exit code 2.
+        Assert.Equal(2, await LedgerCommand.RunAsync(["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "-5"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await LedgerCommand.RunAsync(["archive", "--unknown-flag"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await LedgerCommand.RunAsync(["dr-drill", "--unknown-flag"], new StringWriter(), new StringWriter()));
+
+        // Missing signing key file -> exit code 1.
+        Assert.Equal(1, await LedgerCommand.RunAsync(
+            ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30", "--key-path", Path.Combine(_root, "missing.p8")],
+            new StringWriter(), new StringWriter()));
+
+        // Signed archive + signed DR drill with --require-signature -> exit code 0.
+        var outArchive = new StringWriter();
+        Assert.Equal(0, await LedgerCommand.RunAsync(
+            ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30", "--tenant", "default", "--include-archived", "--key-path", keyPath],
+            outArchive, new StringWriter()));
+
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync((await target.ListManifestsAsync()).Single().ArchiveId);
+
+        Assert.Equal(0, await LedgerCommand.RunAsync(
+            ["dr-drill", "--archive", bundleDir, "--restore", Path.Combine(_root, "cli_cov_restore"), "--key-path", keyPath, "--require-signature"],
+            new StringWriter(), new StringWriter()));
+
+        // Missing signing key on dr-drill -> exit code 1.
+        Assert.Equal(1, await LedgerCommand.RunAsync(
+            ["dr-drill", "--archive", bundleDir, "--restore", Path.Combine(_root, "cli_cov_restore_miss"), "--key-path", Path.Combine(_root, "missing.p8")],
+            new StringWriter(), new StringWriter()));
+    }
+
+    [Fact]
+    public async Task Api_Error_Branches_Return_400_404_And_422_For_Invalid_Requests()
+    {
+        string storageDir = SubDir("api_err_storage");
+        string archiveDir = SubDir("api_err_archive");
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var liveFiles = await SeedMultiDayLedgerAsync(storageDir, [today.AddDays(-40), today], entriesPerDay: 2);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:StorageDirectory"] = storageDir,
+            ["Siem:RulesDirectory"] = "nonexistent_rules_worm_err",
+            ["Siem:WormArchive:Enabled"] = "false",
+            ["Siem:WormArchive:ArchiveDirectory"] = archiveDir,
+            ["Siem:WormArchive:ArchiveAfterDays"] = "30",
+            ["Auth:SigningKey"] = "worm-archive-err-signing-key-32-bytes-minimum!!!!",
+            ["Auth:AdminPassword"] = "ErrAdmin!2026"
+        });
+        builder.Services.AddSiemInfrastructure(builder.Configuration);
+        builder.Services.AddMvcCore().AddApplicationPart(typeof(WormArchiveController).Assembly);
+
+        await using var app = builder.Build();
+        app.UseSiemPipeline();
+        await app.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+        await LoginAsync(client, "admin", "ErrAdmin!2026");
+
+        // Invalid ArchiveAfterDays -> 400 BadRequest.
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/worm/archive/run", new TriggerWormArchiveRequest { ArchiveAfterDays = -1 })).StatusCode);
+
+        // Missing ArchiveId on dr-drill -> 400 BadRequest.
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/worm/archive/dr-drill", new RunWormDrDrillRequest { ArchiveId = "" })).StatusCode);
+
+        // Non-existent ArchiveId on dr-drill -> 404 NotFound.
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/api/worm/archive/dr-drill", new RunWormDrDrillRequest { ArchiveId = "archive-nonexistent-001" })).StatusCode);
+
+        // Unsealable segment -> 422 UnprocessableEntity and WORM.ARCHIVE.FAILED audited.
+        string apiBlockingCp = liveFiles[0] + ".checkpoint.json";
+        if (File.Exists(apiBlockingCp))
+        {
+            File.Delete(apiBlockingCp);
+        }
+        Directory.CreateDirectory(apiBlockingCp);
+        var unsealResp = await client.PostAsJsonAsync("/api/worm/archive/run", new TriggerWormArchiveRequest());
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unsealResp.StatusCode);
+
+        await app.StopAsync();
+    }
+
+    [Fact]
+    public async Task WebAuditMiddleware_Records_And_Mirrors_To_Worm_Even_When_RequestAborted_Is_Cancelled()
+    {
+        string storageDir = SubDir("wa_cancel_storage");
+        var wormChain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = storageDir });
+        var webAuditSvc = new WebAuditService(
+            Microsoft.Extensions.Options.Options.Create(new Tum.Siem.Domain.Configuration.SiemServerOptions { StorageDirectory = storageDir }),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<WebAuditService>.Instance,
+            wormStorage: wormChain);
+
+        using var reqCts = new System.Threading.CancellationTokenSource();
+        var httpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+        {
+            RequestAborted = reqCts.Token
+        };
+        httpContext.Request.Method = "POST";
+        httpContext.Request.Path = "/api/worm/archive/retention/purge";
+        httpContext.Response.StatusCode = 200;
+
+        var middleware = new Tum.Siem.Server.Middleware.WebAuditMiddleware(
+            next: _ =>
+            {
+                reqCts.Cancel(); // simulate client disconnect after mutation ran
+                return Task.CompletedTask;
+            },
+            logger: Microsoft.Extensions.Logging.Abstractions.NullLogger<Tum.Siem.Server.Middleware.WebAuditMiddleware>.Instance);
+
+        await middleware.InvokeAsync(httpContext, webAuditSvc);
+
+        var recentWorm = await wormChain.GetRecentEntriesAsync(10);
+        Assert.Contains(recentWorm, e => e.EventName.StartsWith("WEB.AUDIT.", StringComparison.Ordinal));
+    }
+
+    private static bool TryCreateDirectoryLink(string linkPath, string targetPath)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(linkPath, targetPath);
+            return true;
+        }
+        catch (Exception) when (OperatingSystem.IsWindows())
+        {
+            // Fall back to NTFS directory junction (works without Administrator/Developer Mode on Windows).
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "cmd.exe",
+                Arguments = $"/c mklink /J \"{linkPath}\" \"{targetPath}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            proc?.WaitForExit(5000);
+            return proc?.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+    }
+
+    private sealed class DelegateFreezePolicy(Func<DateOnly, System.Threading.CancellationToken, ValueTask<bool>> handler)
+        : Tum.Siem.Application.Ports.Operations.IRetentionFreezePolicy
+    {
+        public ValueTask<bool> IsSegmentFrozenAsync(DateOnly segmentDateUtc, string tenantId, System.Threading.CancellationToken cancellationToken = default)
+            => handler(segmentDateUtc, cancellationToken);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 
     private static async Task LoginAsync(HttpClient client, string username, string password)

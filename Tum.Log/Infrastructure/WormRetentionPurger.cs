@@ -3,23 +3,146 @@
 // Licensed under the Apache License, Version 2.0. See Tum.Log/LICENSE for license information.
 
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Serialization;
 
 namespace Tum.Trust.Security.Infrastructure.Logging
 {
     /// <summary>
+    /// Persistence and boundary-resolution helper for <see cref="WormRetentionAnchor"/>.
+    /// </summary>
+    internal static class WormRetentionAnchorStore
+    {
+        public static string GetAnchorPath(string ledgerDirectory)
+            => Path.Combine(Path.GetFullPath(ledgerDirectory), WormRetentionAnchor.AnchorFileName);
+
+        public static bool TryLoadAnchor(
+            string ledgerDirectory,
+            byte[]? hmacKey,
+            out WormRetentionAnchor? anchor,
+            out bool corrupt)
+        {
+            anchor = null;
+            corrupt = false;
+            string path = GetAnchorPath(ledgerDirectory);
+            if (!File.Exists(path))
+            {
+                return true;
+            }
+
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(path);
+                var parsed = JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormRetentionAnchor);
+                if (parsed == null ||
+                    !LedgerFileOrder.IsSafeSegmentFileName(parsed.LastPurgedFileName) ||
+                    !parsed.VerifyIntegrity(hmacKey))
+                {
+                    corrupt = true;
+                    return false;
+                }
+
+                anchor = parsed;
+                return true;
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                corrupt = true;
+                return false;
+            }
+        }
+
+        public static bool ResolveStartBoundary(
+            WormRetentionAnchor? anchor,
+            IReadOnlyList<string> survivingFiles,
+            out string expectedPrev,
+            out string rollingMerkle,
+            out long entryCount,
+            out bool keyedSeen)
+        {
+            if (anchor == null)
+            {
+                expectedPrev = TamperProofLogChain.GenesisHash;
+                rollingMerkle = TamperProofLogChain.GenesisHash;
+                entryCount = 0;
+                keyedSeen = false;
+                return true;
+            }
+
+            if (survivingFiles.Count == 0)
+            {
+                expectedPrev = anchor.PreviousEntryHash;
+                rollingMerkle = anchor.RollingMerkleRoot;
+                entryCount = anchor.PurgedEntryCount;
+                keyedSeen = anchor.KeyedSeen;
+                return true;
+            }
+
+            string firstFileName = Path.GetFileName(survivingFiles[0]);
+            int cmp = LedgerFileOrder.Comparer.Compare(firstFileName, anchor.LastPurgedFileName);
+            if (cmp > 0)
+            {
+                expectedPrev = anchor.PreviousEntryHash;
+                rollingMerkle = anchor.RollingMerkleRoot;
+                entryCount = anchor.PurgedEntryCount;
+                keyedSeen = anchor.KeyedSeen;
+                return true;
+            }
+
+            if (cmp == 0)
+            {
+                // Crash-recovery window: anchor persisted atomically just before unlinking LastPurgedFileName.
+                expectedPrev = anchor.PriorPreviousEntryHash;
+                rollingMerkle = anchor.PriorRollingMerkleRoot;
+                entryCount = anchor.PriorPurgedEntryCount;
+                keyedSeen = anchor.PriorKeyedSeen;
+                return true;
+            }
+
+            // Unexpected file strictly older than the trusted purge boundary.
+            expectedPrev = TamperProofLogChain.GenesisHash;
+            rollingMerkle = TamperProofLogChain.GenesisHash;
+            entryCount = 0;
+            keyedSeen = false;
+            return false;
+        }
+
+        public static Task WriteAnchorAtomicallyAsync(
+            string ledgerDirectory,
+            WormRetentionAnchor anchor,
+            CancellationToken cancellationToken)
+        {
+            string path = GetAnchorPath(ledgerDirectory);
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(anchor, TumLogIndentedJsonSerializerContext.Default.WormRetentionAnchor);
+            return DirectoryWormArchiveTarget.WriteJsonAtomicallyAsync(path, bytes, overwrite: true, cancellationToken);
+        }
+    }
+
+    /// <summary>
     /// Retention-lifecycle purger for expired live WORM ledger segments.
     /// Evaluates Gregorian UTC expiration (<see cref="TumLogOptions.WormRetentionDays"/>), optional legal/freeze holds,
-    /// and the configurable archive-required guard (<c>requireArchiveBeforePurge</c>, default off).
-    /// When the guard is enabled, purge fails closed and refuses to delete any expired segment that has not been
-    /// verified-archived in the configured <see cref="IWormArchiveTarget"/>.
+    /// contiguous-prefix chain continuity, and the configurable archive-required guard
+    /// (<c>requireArchiveBeforePurge</c>, default off).
+    /// Persists a trusted <see cref="WormRetentionAnchor"/> atomically before deleting any contiguous prefix so
+    /// live chain verification and cold archiving resume cleanly without resetting sequence numbers.
     /// </summary>
     public sealed class WormRetentionPurger
     {
+        private readonly byte[]? _hmacKey;
+
+        public WormRetentionPurger(byte[]? hmacKey = null)
+        {
+            _hmacKey = hmacKey != null ? (byte[])hmacKey.Clone() : null;
+        }
+
         public async Task<WormRetentionPurgeResult> PurgeExpiredSegmentsAsync(
             string ledgerDirectory,
             int wormRetentionDays,
@@ -28,7 +151,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             Func<DateOnly, CancellationToken, ValueTask<bool>>? isSegmentFrozenAsync = null,
             DateOnly? utcToday = null,
             bool dryRun = false,
-            CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default,
+            Action<string>? onSegmentPurged = null)
         {
             if (string.IsNullOrWhiteSpace(ledgerDirectory))
             {
@@ -59,6 +183,31 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             DateOnly today = utcToday ?? DateOnly.FromDateTime(DateTime.UtcNow);
             var files = LedgerFileOrder.Sort(Directory.GetFiles(fullDir, LedgerFileReader.FilePattern));
 
+            if (!WormRetentionAnchorStore.TryLoadAnchor(fullDir, _hmacKey, out var existingAnchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                result.Succeeded = false;
+                result.Errors.Add("Existing retention purge anchor is corrupt or failed integrity verification.");
+                result.Message = "Retention purge aborted: existing retention purge anchor is corrupt or failed integrity verification.";
+                return result;
+            }
+
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    existingAnchor,
+                    files,
+                    out string expectedPrev,
+                    out string rollingMerkle,
+                    out long globalSeq,
+                    out bool keyedSeen))
+            {
+                result.Succeeded = false;
+                result.Errors.Add("Surviving ledger segments are inconsistent with the trusted retention purge anchor.");
+                result.Message = "Retention purge aborted: surviving ledger segments are inconsistent with the trusted retention purge anchor.";
+                return result;
+            }
+
+            DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
+            bool canDeleteContiguousPrefix = true;
+
             foreach (string filePath in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -76,57 +225,237 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (segmentDay >= today || ageDays <= wormRetentionDays)
                 {
                     result.SkippedInRetentionSegments.Add(fileName);
+                    canDeleteContiguousPrefix = false;
                     continue;
                 }
 
-                // Honor legal hold / retention freeze policies before deleting.
-                if (isSegmentFrozenAsync != null &&
-                    await isSegmentFrozenAsync(segmentDay, cancellationToken).ConfigureAwait(false))
+                try
                 {
-                    result.SkippedFrozenSegments.Add(fileName);
-                    continue;
-                }
-
-                // Configurable fail-closed archive guard: refuse to purge unarchived segments when enabled.
-                if (requireArchiveBeforePurge)
-                {
-                    if (archiveTarget == null)
+                    // Honor legal hold / retention freeze policies before deleting.
+                    if (isSegmentFrozenAsync != null &&
+                        await isSegmentFrozenAsync(segmentDay, cancellationToken).ConfigureAwait(false))
                     {
-                        result.RefusedUnarchivedSegments.Add(fileName);
+                        result.SkippedFrozenSegments.Add(fileName);
+                        canDeleteContiguousPrefix = false;
                         continue;
                     }
 
-                    long sizeBytes = new FileInfo(filePath).Length;
-                    string sha256 = await DirectoryWormArchiveTarget.ComputeFileSha256Async(filePath, cancellationToken).ConfigureAwait(false);
-                    bool archived = await archiveTarget.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
-                    if (!archived)
+                    // Only delete a contiguous prefix so surviving segments never suffer an interior chain gap.
+                    if (!canDeleteContiguousPrefix)
                     {
-                        result.RefusedUnarchivedSegments.Add(fileName);
+                        result.DeferredForContinuitySegments.Add(fileName);
                         continue;
                     }
-                }
 
-                if (!dryRun)
-                {
-                    File.Delete(filePath);
-                    string checkpointPath = filePath + ".checkpoint.json";
-                    if (File.Exists(checkpointPath))
+                    // Configurable fail-closed archive guard: refuse to purge unarchived segments when enabled.
+                    if (requireArchiveBeforePurge)
                     {
-                        File.Delete(checkpointPath);
+                        if (archiveTarget == null)
+                        {
+                            result.RefusedUnarchivedSegments.Add(fileName);
+                            canDeleteContiguousPrefix = false;
+                            continue;
+                        }
+
+                        long sizeBytes = new FileInfo(filePath).Length;
+                        string sha256 = await DirectoryWormArchiveTarget.ComputeFileSha256Async(filePath, cancellationToken).ConfigureAwait(false);
+                        bool archived;
+                        if (archiveTarget is DirectoryWormArchiveTarget dirTarget)
+                        {
+                            archiveInventory ??= await dirTarget.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+                            archived = await archiveInventory.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            archived = await archiveTarget.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        if (!archived)
+                        {
+                            result.RefusedUnarchivedSegments.Add(fileName);
+                            canDeleteContiguousPrefix = false;
+                            continue;
+                        }
+                    }
+
+                    // Verify chain continuity through this segment to compute the exact trusted post-purge boundary.
+                    var (segOk, nextPrev, nextMerkle, nextSeq, nextKeyed, scanError) = await ScanSegmentForAnchorAsync(
+                        filePath,
+                        fileName,
+                        expectedPrev,
+                        rollingMerkle,
+                        globalSeq,
+                        keyedSeen,
+                        _hmacKey,
+                        cancellationToken).ConfigureAwait(false);
+
+                    if (!segOk)
+                    {
+                        result.Errors.Add(scanError ?? $"Failed to verify segment '{fileName}' before purge.");
+                        break;
+                    }
+
+                    if (!dryRun)
+                    {
+                        var anchor = new WormRetentionAnchor
+                        {
+                            SchemaVersion = WormRetentionAnchor.CurrentSchemaVersion,
+                            LastPurgedFileName = fileName,
+                            LastPurgedSegmentDateUtc = segmentDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                            PreviousEntryHash = nextPrev,
+                            RollingMerkleRoot = nextMerkle,
+                            PurgedEntryCount = nextSeq,
+                            KeyedSeen = nextKeyed,
+                            PriorPreviousEntryHash = expectedPrev,
+                            PriorRollingMerkleRoot = rollingMerkle,
+                            PriorPurgedEntryCount = globalSeq,
+                            PriorKeyedSeen = keyedSeen,
+                            UpdatedAtUtc = DateTimeOffset.UtcNow,
+                            IntegrityAlgorithm = _hmacKey is { Length: > 0 } ? "hmac-sha256" : "sha256"
+                        };
+                        anchor.AnchorIntegrityHash = anchor.ComputeIntegrityHash(_hmacKey);
+
+                        // Persist trusted boundary BEFORE unlinking the segment file.
+                        await WormRetentionAnchorStore.WriteAnchorAtomicallyAsync(fullDir, anchor, cancellationToken).ConfigureAwait(false);
+
+                        File.Delete(filePath);
+                        result.PurgedSegments.Add(fileName);
+                        onSegmentPurged?.Invoke(fileName);
+
+                        expectedPrev = nextPrev;
+                        rollingMerkle = nextMerkle;
+                        globalSeq = nextSeq;
+                        keyedSeen = nextKeyed;
+
+                        string checkpointPath = filePath + ".checkpoint.json";
+                        try
+                        {
+                            if (File.Exists(checkpointPath))
+                            {
+                                File.Delete(checkpointPath);
+                            }
+                        }
+                        catch (Exception cpEx) when (cpEx is IOException or UnauthorizedAccessException)
+                        {
+                            result.Errors.Add($"Purged segment '{fileName}' but failed to remove checkpoint sidecar: {cpEx.Message}");
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        result.PurgedSegments.Add(fileName);
+                        expectedPrev = nextPrev;
+                        rollingMerkle = nextMerkle;
+                        globalSeq = nextSeq;
+                        keyedSeen = nextKeyed;
                     }
                 }
-
-                result.PurgedSegments.Add(fileName);
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    result.Errors.Add($"Error processing segment '{fileName}': {ex.Message}");
+                    break;
+                }
             }
 
-            result.Succeeded = result.RefusedUnarchivedSegments.Count == 0;
-            result.Message = result.RefusedUnarchivedSegments.Count > 0
-                ? $"Retention purge refused {result.RefusedUnarchivedSegments.Count} expired segment(s) because RequireArchiveBeforePurge is enabled and they have not been verified in cold archive (purged={result.PurgedSegments.Count}, dryRun={dryRun})."
-                : dryRun
-                    ? $"Dry run: {result.PurgedSegments.Count} expired segment(s) eligible for purge (inRetention={result.SkippedInRetentionSegments.Count}, frozen={result.SkippedFrozenSegments.Count})."
-                    : $"Retention purge removed {result.PurgedSegments.Count} expired segment(s) (inRetention={result.SkippedInRetentionSegments.Count}, frozen={result.SkippedFrozenSegments.Count}).";
+            result.Succeeded = result.RefusedUnarchivedSegments.Count == 0 && result.Errors.Count == 0;
+            if (result.Errors.Count > 0)
+            {
+                result.Message = $"Retention purge encountered {result.Errors.Count} error(s) after purging {result.PurgedSegments.Count} segment(s) (dryRun={dryRun}): {result.Errors[0]}";
+            }
+            else if (result.RefusedUnarchivedSegments.Count > 0)
+            {
+                result.Message = $"Retention purge refused {result.RefusedUnarchivedSegments.Count} expired segment(s) because RequireArchiveBeforePurge is enabled and they have not been verified in cold archive (purged={result.PurgedSegments.Count}, deferred={result.DeferredForContinuitySegments.Count}, dryRun={dryRun}).";
+            }
+            else if (dryRun)
+            {
+                result.Message = $"Dry run: {result.PurgedSegments.Count} expired segment(s) eligible for purge (inRetention={result.SkippedInRetentionSegments.Count}, frozen={result.SkippedFrozenSegments.Count}, deferred={result.DeferredForContinuitySegments.Count}).";
+            }
+            else
+            {
+                result.Message = $"Retention purge removed {result.PurgedSegments.Count} expired segment(s) (inRetention={result.SkippedInRetentionSegments.Count}, frozen={result.SkippedFrozenSegments.Count}, deferred={result.DeferredForContinuitySegments.Count}).";
+            }
 
             return result;
+        }
+
+        private static async Task<(bool Ok, string LastHash, string RollingMerkle, long EntryCount, bool KeyedSeen, string? Error)> ScanSegmentForAnchorAsync(
+            string filePath,
+            string fileName,
+            string expectedPrev,
+            string rollingMerkle,
+            long globalSeq,
+            bool keyedSeen,
+            byte[]? hmacKey,
+            CancellationToken cancellationToken)
+        {
+            await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+
+            string? line;
+            while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                TumLogEntry? entry;
+                try
+                {
+                    entry = JsonSerializer.Deserialize(line, TumLogJsonSerializerContext.Default.TumLogEntry);
+                }
+                catch (JsonException)
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': corrupt JSON record encountered while computing retention anchor.");
+                }
+
+                if (entry == null)
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': null JSON record encountered while computing retention anchor.");
+                }
+
+                if (!TamperProofLogChain.TryComputeEntryHash(entry, hmacKey, out string computedHash) ||
+                    !string.Equals(computedHash, entry.TamperProofHash, StringComparison.Ordinal))
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': entry hash verification failed (LogId={entry.LogId}).");
+                }
+
+                if (!string.Equals(entry.PreviousEntryHash, expectedPrev, StringComparison.Ordinal))
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': chain link broken (LogId={entry.LogId}).");
+                }
+
+                string nextMerkle = TamperProofLogChain.ComputeMerkleNode(rollingMerkle, entry.TamperProofHash);
+                if (!string.Equals(entry.MerkleRoot, nextMerkle, StringComparison.Ordinal))
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': Merkle root mismatch (LogId={entry.LogId}).");
+                }
+
+                if (entry.HashVersion == TamperProofLogChain.KeyedHashVersion)
+                {
+                    keyedSeen = true;
+                }
+                else if (keyedSeen)
+                {
+                    return (false, expectedPrev, rollingMerkle, globalSeq, keyedSeen,
+                        $"Refusing to purge '{fileName}': keyed hash version downgrade detected (LogId={entry.LogId}).");
+                }
+
+                expectedPrev = entry.TamperProofHash;
+                rollingMerkle = nextMerkle;
+                globalSeq++;
+            }
+
+            return (true, expectedPrev, rollingMerkle, globalSeq, keyedSeen, null);
         }
     }
 }
