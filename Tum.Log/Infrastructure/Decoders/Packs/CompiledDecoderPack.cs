@@ -56,8 +56,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             Format = format;
             Source = source;
             LogSource = logSource;
-            Literals = literals;
-            ExcludeLiterals = excludeLiterals;
+            Literals = Array.AsReadOnly(literals);
+            ExcludeLiterals = Array.AsReadOnly(excludeLiterals);
             MatchCondition = matchCondition;
             MatchIgnoreCase = matchIgnoreCase;
             _primitive = primitive;
@@ -232,28 +232,33 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 : trimmed;
 
             var rawFields = new Dictionary<string, string>(StringComparer.Ordinal);
-            if (!_primitive.TryExtract(extractInput, rawFields, out DecodedLogResult? baseResult))
+            Dictionary<string, string>? resolved = null;
+            DecodedLogResult? baseResult;
+            bool extracted = _primitive is JsonPackPrimitive json
+                ? json.TryExtract(extractInput, rawFields, resolved = new Dictionary<string, string>(StringComparer.Ordinal), out baseResult)
+                : _primitive.TryExtract(extractInput, rawFields, out baseResult);
+            if (!extracted)
             {
                 return false;
             }
 
-            string? clientIp = ResolveMapped(rawFields, "client_ip") ?? baseResult?.ClientIp;
-            string? destinationIp = ResolveMapped(rawFields, "destination_ip") ?? baseResult?.DestinationIp;
-            int? sourcePort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, "source_port")) ?? baseResult?.SourcePort;
-            int? destinationPort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, "destination_port")) ?? baseResult?.DestinationPort;
-            string? protocol = ResolveMapped(rawFields, "protocol") ?? baseResult?.Protocol;
-            string? userId = ResolveMapped(rawFields, "user_id") ?? baseResult?.UserId;
-            string? hostname = ResolveMapped(rawFields, "hostname") ?? baseResult?.Hostname;
-            string? appName = ResolveMapped(rawFields, "application_name") ?? baseResult?.ApplicationName ?? LogSource.Service;
-            string? action = ResolveMapped(rawFields, "action") ?? baseResult?.Action;
-            string? rawSeverity = ResolveMapped(rawFields, "severity") ?? baseResult?.Severity ?? _defaultSeverity;
-            string? httpMethod = ResolveMapped(rawFields, "http_method") ?? baseResult?.HttpMethod;
-            string? requestPath = ResolveMapped(rawFields, "request_path") ?? baseResult?.RequestPath;
-            int? statusCode = ParseStatusCode(ResolveMapped(rawFields, "status_code")) ?? baseResult?.StatusCode;
-            DateTimeOffset? timestampUtc = ParseTimestamp(ResolveMapped(rawFields, "timestamp")) ?? baseResult?.TimestampUtc;
-            string? mappedEventName = ResolveMapped(rawFields, "event_name");
-            string? mappedCategory = ResolveMapped(rawFields, "category");
-            string? mappedMessage = ResolveMapped(rawFields, "message");
+            string? clientIp = ResolveMapped(rawFields, resolved, "client_ip") ?? baseResult?.ClientIp;
+            string? destinationIp = ResolveMapped(rawFields, resolved, "destination_ip") ?? baseResult?.DestinationIp;
+            int? sourcePort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, resolved, "source_port")) ?? baseResult?.SourcePort;
+            int? destinationPort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, resolved, "destination_port")) ?? baseResult?.DestinationPort;
+            string? protocol = ResolveMapped(rawFields, resolved, "protocol") ?? baseResult?.Protocol;
+            string? userId = ResolveMapped(rawFields, resolved, "user_id") ?? baseResult?.UserId;
+            string? hostname = ResolveMapped(rawFields, resolved, "hostname") ?? baseResult?.Hostname;
+            string? appName = ResolveMapped(rawFields, resolved, "application_name") ?? baseResult?.ApplicationName ?? LogSource.Service;
+            string? action = ResolveMapped(rawFields, resolved, "action") ?? baseResult?.Action;
+            string? rawSeverity = ResolveMapped(rawFields, resolved, "severity") ?? baseResult?.Severity ?? _defaultSeverity;
+            string? httpMethod = ResolveMapped(rawFields, resolved, "http_method") ?? baseResult?.HttpMethod;
+            string? requestPath = ResolveMapped(rawFields, resolved, "request_path") ?? baseResult?.RequestPath;
+            int? statusCode = ParseStatusCode(ResolveMapped(rawFields, resolved, "status_code")) ?? baseResult?.StatusCode;
+            DateTimeOffset? timestampUtc = ParseTimestamp(ResolveMapped(rawFields, resolved, "timestamp")) ?? baseResult?.TimestampUtc;
+            string? mappedEventName = ResolveMapped(rawFields, resolved, "event_name");
+            string? mappedCategory = ResolveMapped(rawFields, resolved, "category");
+            string? mappedMessage = ResolveMapped(rawFields, resolved, "message");
 
             string severity = DecoderFieldHelpers.MapNumericOrTextSeverity(rawSeverity);
 
@@ -290,7 +295,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             // 1. Explicitly mapped attributes take highest priority
             foreach (var (attrKey, sourceKeys) in _attributeMappings)
             {
-                string? val = GetFirstValue(rawFields, sourceKeys);
+                string? val = GetFirstValue(rawFields, resolved, sourceKeys);
                 if (!string.IsNullOrWhiteSpace(val))
                 {
                     outputFields[attrKey] = val;
@@ -312,9 +317,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         continue;
                     }
 
-                    if (!string.IsNullOrWhiteSpace(v) && !outputFields.ContainsKey(k))
+                    // Trim now: a padded key would otherwise survive here and displace the typed value later.
+                    string key = k.Trim();
+                    if (key.Length > 0 && !string.IsNullOrWhiteSpace(v) && !outputFields.ContainsKey(key))
                     {
-                        outputFields[k] = v;
+                        outputFields[key] = v;
                     }
                 }
             }
@@ -620,6 +627,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
                 }
 
+                if (attributeMap.ContainsKey(trimmedAttr))
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        packId,
+                        "DUPLICATE_KEY",
+                        $"Attribute mapping key '{attrKey}' duplicates destination '{trimmedAttr}'."));
+                    continue;
+                }
+
                 if (cleanSources.Count > 0)
                 {
                     string[] group = cleanSources.ToArray();
@@ -848,12 +865,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     char quote = '"';
                     if (!string.IsNullOrEmpty(parse.Quote))
                     {
-                        if (parse.Quote.Length != 1 || parse.Quote[0] == delim || parse.Quote[0] is '\r' or '\n')
+                        if (parse.Quote.Length != 1 || parse.Quote[0] is '\r' or '\n')
                         {
                             errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.quote' for 'delimited' must be a single character distinct from delimiter."));
                             return null;
                         }
                         quote = parse.Quote[0];
+                    }
+
+                    // Checked after defaults: an omitted quote is '"' and can collide with the delimiter too.
+                    if (quote == delim)
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.quote' for 'delimited' must be a single character distinct from delimiter."));
+                        return null;
                     }
 
                     int minCols = parse.MinColumns ?? Math.Min(2, cleanHeaders.Length);
@@ -900,21 +924,26 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
         }
 
-        private string? ResolveMapped(Dictionary<string, string> rawFields, string normalizedField)
+        private string? ResolveMapped(Dictionary<string, string> rawFields, Dictionary<string, string>? resolved, string normalizedField)
         {
             if (!_normalizedMappings.TryGetValue(normalizedField, out string[]? sourceKeys))
             {
                 return null;
             }
 
-            return GetFirstValue(rawFields, sourceKeys);
+            return GetFirstValue(rawFields, resolved, sourceKeys);
         }
 
-        private static string? GetFirstValue(Dictionary<string, string> rawFields, string[] sourceKeys)
+        private static string? GetFirstValue(Dictionary<string, string> rawFields, Dictionary<string, string>? resolved, string[] sourceKeys)
         {
             for (int i = 0; i < sourceKeys.Length; i++)
             {
                 string sourceKey = sourceKeys[i];
+                if (resolved is not null && resolved.TryGetValue(sourceKey, out string? selected))
+                {
+                    return selected;
+                }
+
                 if (rawFields.TryGetValue(sourceKey, out string? exactValue) && !string.IsNullOrWhiteSpace(exactValue))
                 {
                     return exactValue;
@@ -983,7 +1012,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private static LogCategory? ParseCategory(string? raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return null;
-            return Enum.TryParse<LogCategory>(raw.Trim(), ignoreCase: true, out LogCategory cat) ? cat : null;
+            return Enum.TryParse<LogCategory>(raw.Trim(), ignoreCase: true, out LogCategory cat) && Enum.IsDefined(cat) ? cat : null;
         }
 
         private static bool IsValidPackId(string id)

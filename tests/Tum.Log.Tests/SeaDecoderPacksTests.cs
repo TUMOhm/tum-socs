@@ -21,6 +21,7 @@ using Tum.Log.Core.Models;
 using Tum.Log.Core.Models.Decoders;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Log.Infrastructure.Decoders.Packs;
+using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure;
@@ -880,7 +881,7 @@ public sealed class SeaDecoderPacksTests
 
                 // Verify live /api/decoders/parse uses built-in FortiGate pack
                 string fgLine = ReadFixtureLines("fortigate-syslog.samples.txt")[0];
-                var parseResp = await client.PostAsJsonAsync("/api/decoders/parse", new ParseLogRequest { RawLog = fgLine });
+                var parseResp = await client.PostAsJsonAsync("/api/decoders/parse", new ParseRawLogRequest { RawLog = fgLine });
                 Assert.Equal(HttpStatusCode.OK, parseResp.StatusCode);
                 string body = await parseResp.Content.ReadAsStringAsync();
                 Assert.Contains("Pack:fortigate-syslog", body, StringComparison.Ordinal);

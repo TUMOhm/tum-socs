@@ -126,6 +126,12 @@ public sealed class DecoderPackService : IDecoderPackService
         string? sanitizedPath = string.IsNullOrEmpty(entry.RequestPath) ? entry.RequestPath : Sanitize(entry.RequestPath);
         string? sanitizedUser = string.IsNullOrEmpty(entry.UserId) ? entry.UserId : Sanitize(entry.UserId);
         string? sanitizedHostname = string.IsNullOrEmpty(decoded.Hostname) ? decoded.Hostname : Sanitize(decoded.Hostname);
+        string? sanitizedApplication = string.IsNullOrEmpty(entry.ApplicationName) ? entry.ApplicationName : Sanitize(entry.ApplicationName);
+        string? sanitizedAction = string.IsNullOrEmpty(decoded.Action) ? decoded.Action : Sanitize(decoded.Action);
+        string sanitizedEventName = Sanitize(entry.EventName);
+        string sanitizedStandardAction = Sanitize(entry.StandardAction);
+        string? sanitizedProtocol = string.IsNullOrEmpty(decoded.Protocol) ? decoded.Protocol : Sanitize(decoded.Protocol);
+        string? sanitizedHttpMethod = string.IsNullOrEmpty(entry.HttpMethod) ? entry.HttpMethod : Sanitize(entry.HttpMethod);
 
         var sanitizedExtracted = new Dictionary<string, string>(decoded.ExtractedFields.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var kvp in decoded.ExtractedFields)
@@ -149,23 +155,23 @@ public sealed class DecoderPackService : IDecoderPackService
             SampleTested = true,
             SampleMatched = true,
             SampleDecoded = true,
-            EventName = entry.EventName,
-            StandardAction = entry.StandardAction,
+            EventName = sanitizedEventName,
+            StandardAction = sanitizedStandardAction,
             Category = entry.Category.ToString(),
             Severity = entry.Severity,
             TimestampUtc = entry.TimestampUtc,
             Hostname = sanitizedHostname,
-            ApplicationName = entry.ApplicationName,
+            ApplicationName = sanitizedApplication,
             ClientIp = entry.ClientIp,
             DestinationIp = decoded.DestinationIp,
             SourcePort = decoded.SourcePort,
             DestinationPort = decoded.DestinationPort,
-            Protocol = decoded.Protocol,
+            Protocol = sanitizedProtocol,
             UserId = sanitizedUser,
-            HttpMethod = entry.HttpMethod,
+            HttpMethod = sanitizedHttpMethod,
             RequestPath = sanitizedPath,
             StatusCode = entry.StatusCode,
-            Action = decoded.Action,
+            Action = sanitizedAction,
             LogSource = compiled.LogSource,
             SanitizedPayload = sanitizedPayload,
             PiiRedactedCount = totalPiiCount,

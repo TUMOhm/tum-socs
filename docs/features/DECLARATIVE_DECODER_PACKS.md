@@ -51,6 +51,8 @@ Any target under `mappings.attributes` is validated against `TumLogAttributes` k
 
 All five primitives are zero-reflection, Native-AOT-compatible, and enforce a `64`-field extraction cap and `2,048`-character value cap.
 
+Pack files are read strictly. A pack is a single YAML document (an optional leading `---` and closing `...`); block-list items share one indentation; flow lists have no empty entries (a trailing comma is allowed); double-quoted values accept only the `\"`, `\`, `\/`, `\t`, `\r` and `\n` escapes, so write regex patterns in single quotes. Attribute destinations must stay unique after trimming, and a `delimited` quote must differ from its delimiter. Values are never truncated inside a UTF-16 surrogate pair.
+
 | Primitive | Options | Behavior |
 | :--- | :--- | :--- |
 | `kv` | `delimiter` (default whitespace), `kv_separator` (default `=`), `quote` (default `"`), `prefix` (optional) | Span-based `key=value` scanner supporting single/double quoting and `\"`/`\\` escapes. Fails closed on unterminated quotes. |
