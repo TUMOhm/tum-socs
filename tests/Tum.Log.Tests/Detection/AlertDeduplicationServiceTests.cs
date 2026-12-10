@@ -5,13 +5,21 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Net.Http;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Ports.Identity;
+using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Detection;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Infrastructure.Detection;
+using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Server.Controllers;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Alerts;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -304,5 +312,89 @@ public sealed class AlertDeduplicationServiceTests : IDisposable
         Assert.Equal(0, await dispatcher.DispatchAlertAsync(CreateAlert(clientIp: "203.0.113.99")));
 
         Assert.Single(inner.Dispatched);
+    }
+
+    private sealed class StubChannelManager : IAlertChannelManagerService
+    {
+        public IReadOnlyList<AlertChannelDto> GetChannels() => Array.Empty<AlertChannelDto>();
+        public (AlertChannelDto? Channel, string? Error) CreateChannel(CreateAlertChannelRequest request) => (null, null);
+        public (AlertChannelDto? Channel, string? Error) UpdateChannel(string id, UpdateAlertChannelRequest request) => (null, null);
+        public (bool Deleted, string? Error) DeleteChannel(string id) => (false, null);
+        public Task<(AlertChannelTestResponse? Result, string? Error)> TestChannelAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<(AlertChannelTestResponse?, string?)>((null, null));
+    }
+
+    [Fact]
+    public async Task AlertsController_DeduplicationAndSuppressionEndpoints_CoverCrudAndErrors()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero));
+        var svc = CreateService(clock);
+        var tenants = new FakeTenantContext { TenantId = "tenant-ctrl" };
+        var channels = new StubChannelManager();
+
+        // 503 when deduplication service is not configured
+        var unconfigured = new AlertsController(channels);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unconfigured.GetActiveGroups()).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unconfigured.GetDeduplicationPolicy()).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await unconfigured.UpdateDeduplicationPolicy(null, CancellationToken.None)).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unconfigured.GetSuppressionRules()).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await unconfigured.CreateSuppressionRule(null, CancellationToken.None)).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await unconfigured.UpdateSuppressionRule("id", null, CancellationToken.None)).StatusCode);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await unconfigured.DeleteSuppressionRule("id", CancellationToken.None)).StatusCode);
+
+        var controller = new AlertsController(channels, svc, tenants)
+        {
+            ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Name, "soc-lead") }, "test"))
+                }
+            }
+        };
+
+        // Policy get + null/invalid/valid update
+        Assert.IsType<OkObjectResult>(controller.GetDeduplicationPolicy());
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateDeduplicationPolicy(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateDeduplicationPolicy(
+            new UpdateAlertDeduplicationPolicyRequest { WindowSeconds = 1 }, CancellationToken.None));
+        var okPolicy = Assert.IsType<OkObjectResult>(await controller.UpdateDeduplicationPolicy(
+            new UpdateAlertDeduplicationPolicyRequest { WindowSeconds = 60, Enabled = true }, CancellationToken.None));
+        Assert.Equal(60, Assert.IsType<AlertDeduplicationPolicyDto>(okPolicy.Value).WindowSeconds);
+
+        // Groups
+        svc.Evaluate("tenant-ctrl", CreateAlert());
+        var groupsRes = Assert.IsType<OkObjectResult>(controller.GetActiveGroups());
+        Assert.Equal(1, Assert.IsType<AlertGroupListResponse>(groupsRes.Value).TotalCount);
+
+        // Suppression CRUD + 400/404
+        Assert.IsType<BadRequestObjectResult>(await controller.CreateSuppressionRule(null, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.CreateSuppressionRule(
+            new CreateAlertSuppressionRuleRequest { Name = "", Reason = "x", ExpiresAtUtc = clock.GetUtcNow().AddHours(1) }, CancellationToken.None));
+
+        var createdRes = Assert.IsType<CreatedResult>(await controller.CreateSuppressionRule(
+            new CreateAlertSuppressionRuleRequest
+            {
+                Name = "Mute Title & Service",
+                Reason = "Known noise",
+                TitlePattern = "HealthCheck",
+                ServiceName = "api-gw",
+                ExpiresAtUtc = clock.GetUtcNow().AddHours(2)
+            }, CancellationToken.None));
+        var createdRule = Assert.IsType<AlertSuppressionRuleDto>(createdRes.Value);
+
+        // Verify TitlePattern + ServiceName evaluation
+        Assert.True(svc.Evaluate("tenant-ctrl", CreateAlert(title: "HealthCheck Ping", host: "api-gw")).IsSuppressed);
+        Assert.False(svc.Evaluate("tenant-ctrl", CreateAlert(title: "Other", host: "api-gw")).IsSuppressed);
+
+        Assert.IsType<OkObjectResult>(controller.GetSuppressionRules());
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateSuppressionRule(createdRule.Id, null, CancellationToken.None));
+        Assert.IsType<NotFoundObjectResult>(await controller.UpdateSuppressionRule("missing", new UpdateAlertSuppressionRuleRequest { Name = "x" }, CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.UpdateSuppressionRule(createdRule.Id, new UpdateAlertSuppressionRuleRequest { Name = "" }, CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await controller.UpdateSuppressionRule(createdRule.Id, new UpdateAlertSuppressionRuleRequest { Enabled = false }, CancellationToken.None));
+
+        Assert.IsType<NotFoundObjectResult>(await controller.DeleteSuppressionRule("missing", CancellationToken.None));
+        Assert.IsType<BadRequestObjectResult>(await controller.DeleteSuppressionRule("", CancellationToken.None));
+        Assert.IsType<OkObjectResult>(await controller.DeleteSuppressionRule(createdRule.Id, CancellationToken.None));
     }
 }
