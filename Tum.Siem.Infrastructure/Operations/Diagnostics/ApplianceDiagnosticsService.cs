@@ -424,6 +424,13 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     /// <summary>Resolves the control-plane store lazily when none was passed to the constructor.</summary>
     internal Func<IControlPlaneStore?>? ControlPlaneStoreFactory { get; init; }
 
+    /// <summary>Why the ClickHouse settings could not be bound (offline CLI only); reported as a failed connectivity check.</summary>
+    internal string? ClickHouseConfigurationError
+    {
+        get => _clickHouseChecker.ConfigurationError;
+        init => _clickHouseChecker.ConfigurationError = value;
+    }
+
     /// <summary>Offline ledger scan. Replaceable so tests can stall it.</summary>
     internal Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> OfflineSnapshotVerifier { get; init; }
         = TamperProofLogChain.VerifyDirectorySnapshotAsync;

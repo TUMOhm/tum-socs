@@ -460,6 +460,66 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(expectedStatus, crl.Status);
     }
 
+    [Theory]
+    [InlineData(true, DiagnosticStatus.Pass)]    // stale CRL already replaced by a fresh one from the same key
+    [InlineData(false, DiagnosticStatus.Fail)]   // the stale CRL is the only one: the listener rejects every client
+    public async Task Syslog_Crl_Expiry_Is_Judged_On_The_Crl_The_Listener_Uses(bool withReplacement, string expectedStatus)
+    {
+        using var ca = new TestCa("Syslog Replaced CRL CA");
+        string tag = withReplacement ? "replaced" : "only";
+        string caPath = WriteFile($"syslog-crlsel-ca-{tag}.pem", ca.ExportPem());
+        using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
+        string certPath = WriteFile($"syslog-crlsel-cert-{tag}.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile($"syslog-crlsel-cert-{tag}.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string pem = new string(PemEncoding.Write("X509 CRL", ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(-2))));
+        if (withReplacement)
+        {
+            pem += "\n" + new string(PemEncoding.Write("X509 CRL", ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(72))));
+        }
+
+        string crlPath = WriteFile($"syslog-crlsel-{tag}.crl", pem);
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "syslog.local", CustomCaBundlePath = caPath, CrlWarnHours = 24 },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = certPath,
+                TlsCertificateKeyPath = keyPath,
+                TlsClientCaPath = caPath,
+                TlsClientCrlPath = crlPath
+            }).RunAsync(CancellationToken.None);
+
+        var crl = checks.Single(c => c.Id == "tls.crl");
+        Assert.Equal(expectedStatus, crl.Status);
+        Assert.Equal(withReplacement ? "2" : "1", crl.Details!["crlsVerified"]);
+    }
+
+    [Fact]
+    public async Task Syslog_Pkcs12_Certificate_Is_Recognised_By_Content_Not_Name()
+    {
+        using var ca = new TestCa("Syslog Pkcs12 Content CA");
+        string caPath = WriteFile("syslog-p12content-ca.pem", ca.ExportPem());
+        using var leaf = ca.IssueServerCert("syslog.p12.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.p12.local"]);
+        string certPath = Path.Combine(_tempRoot, "server.cert");
+        await File.WriteAllBytesAsync(certPath, leaf.Export(X509ContentType.Pfx, "p12-pw"));
+
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "syslog.p12.local", CustomCaBundlePath = caPath },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = certPath,
+                TlsCertificatePassword = "p12-pw",
+                TlsClientCaPath = caPath
+            }).RunAsync(CancellationToken.None);
+
+        var syslog = checks.Single(c => c.Id == "tls.syslog");
+        Assert.Equal(DiagnosticStatus.Pass, syslog.Status);
+        Assert.Equal("true", syslog.Details!["hasPrivateKey"]);
+    }
+
     // =========================================================================
     // 4. WORM Ledger, PostgreSQL Control Plane & Listener Ports
     // =========================================================================
@@ -1010,7 +1070,6 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.False(Directory.Exists(missingDir));
 
         var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
-            CancellationToken.None,
             cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = missingDir,
@@ -1568,18 +1627,41 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             tenantContext: tenantContext);
     }
 
-    [Fact]
-    public async Task Offline_Snapshot_Reports_Unstable_Not_Tampered_When_The_Newest_File_Shrinks_Mid_Scan()
+    /// <summary>
+    /// Writes <paramref name="count"/> chained entries, then moves every line into one ledger file with a fixed name, so a
+    /// test never depends on the appends staying within one UTC date.
+    /// </summary>
+    private async Task<(string Dir, string Newest, string[] Lines)> FixedNameLedgerAsync(string name, int count)
     {
-        string ledgerDir = Path.Combine(_tempRoot, "unstable-ledger");
+        string ledgerDir = Path.Combine(_tempRoot, name);
         var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < count; i++)
         {
             await chain.AppendEntryAsync(new TumLogEntry { EventName = $"e{i}", Severity = "INFO", PayloadSanitized = "p" });
         }
 
-        string newest = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").Single();
-        string[] lines = await File.ReadAllLinesAsync(newest);
+        var files = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").OrderBy(f => f, StringComparer.Ordinal).ToList();
+        var lines = new List<string>();
+        foreach (string file in files)
+        {
+            lines.AddRange((await File.ReadAllLinesAsync(file)).Where(l => l.Length > 0));
+            File.Delete(file);
+        }
+
+        string newest = Path.Combine(ledgerDir, "tumlog_20000102.jsonl");
+        await File.WriteAllTextAsync(newest, string.Concat(lines.Select(l => l + "\n")));
+        return (ledgerDir, newest, lines.ToArray());
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Reports_Unstable_Not_Tampered_When_The_Newest_File_Shrinks_Mid_Scan()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("unstable-ledger", 3);
+        Assert.Equal(3, lines.Length);
+
+        var intact = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact, intact.Status);
+        Assert.Equal(3, intact.EntriesVerified);
 
         // A rolled-back batch: the captured length includes the last line, which is gone before it is read.
         var rolledBack = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
@@ -1588,11 +1670,53 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
 
         // An older file that shrinks is never the writer's rollback: still tampering.
         string older = Path.Combine(ledgerDir, "tumlog_20000101.jsonl");
-        File.Move(newest, older);
+        await File.WriteAllTextAsync(older, string.Concat(lines.Select(l => l + "\n")));
         await File.WriteAllTextAsync(newest, string.Empty);
         var olderShrank = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
             ledgerDir, null, () => File.WriteAllText(older, lines[0] + "\n"), CancellationToken.None);
         Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, olderShrank.Status);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Reports_Unstable_When_The_Newest_File_Shrinks_Just_Before_Its_Tail_Is_Read()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("tail-race-ledger", 3);
+
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            beforeTailRead: () => File.WriteAllText(newest, lines[0] + "\n"));
+
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable, result.Status);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Keeps_Tamper_Verdict_For_A_Break_In_The_Retained_Prefix_Of_A_Rolled_Back_File()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("prefix-break-ledger", 3);
+        string forged = lines[1].Replace("\"e1\"", "\"x1\"", StringComparison.Ordinal);
+        Assert.NotEqual(lines[1], forged);
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + forged + "\n" + lines[2] + "\n");
+
+        // Only the last batch is rolled back; the forged record stays in the bytes the writer never touches.
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, () => File.WriteAllText(newest, lines[0] + "\n" + forged + "\n"), CancellationToken.None);
+
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, result.Status);
+        Assert.Equal(1, result.EntriesVerified);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Counts_Only_Records_That_Verified()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("count-ledger", 2);
+        string forged = lines[1].Replace("\"e1\"", "\"x1\"", StringComparison.Ordinal);
+        Assert.NotEqual(lines[1], forged);
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + forged + "\n");
+
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir);
+
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, result.Status);
+        Assert.Equal(1, result.EntriesVerified);
     }
 
     [Fact]
@@ -1612,7 +1736,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         using var release = new ManualResetEventSlim();
         var stalled = BuildOfflineLedgerService(ledgerDir, (_, _, _) =>
         {
-            release.Wait(TimeSpan.FromSeconds(10));
+            release.Wait(TimeSpan.FromSeconds(10), CancellationToken.None);
             return Task.FromResult(new TamperProofLogChain.OfflineLedgerSnapshotResult(
                 TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact, 0));
         });
@@ -1668,7 +1792,6 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     public async Task Local_Diagnostics_Report_Invalid_Settings_As_A_Failed_Check(string key, string value, string checkId)
     {
         var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
-            CancellationToken.None,
             cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "invalid-settings"),
@@ -1681,6 +1804,47 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
     }
 
+    [Fact]
+    public async Task Local_Diagnostics_Report_An_Unbindable_ClickHouse_Value_As_A_Failed_Check()
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "unbindable-clickhouse"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Storage:ClickHouse:Endpoint"] = "https://clickhouse.invalid:8443",
+                ["Siem:Storage:ClickHouse:BatchSize"] = "not-a-number"
+            }));
+
+        var check = report.Checks.Single(c => c.Id == "clickhouse.connectivity");
+        Assert.Equal(DiagnosticStatus.Fail, check.Status);
+        Assert.Contains("configuration invalid", check.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("not-a-number", check.Message, StringComparison.Ordinal);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+    }
+
+    [Theory]
+    [InlineData("Siem:SnmpTrap")]
+    [InlineData("Siem:Syslog")]
+    public async Task Local_Diagnostics_Do_Not_Construct_Listeners_With_Unparseable_Settings(string section)
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "bad-cidr-" + section.Replace(':', '-')),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                [section + ":UdpPort"] = "50162",
+                [section + ":TenantSources:0:Cidr"] = "not-a-cidr",
+                [section + ":TenantSources:0:TenantId"] = "default"
+            }));
+
+        var ports = report.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal("offline_cli", ports.Details!["mode"]);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+    }
+
     [Theory]
     [InlineData("ORDER BY t TTL toDateTime(t) + toIntervalDay(90) SETTINGS index_granularity = 8192", true, 90)]
     [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 30 DAY TO VOLUME 'cold', toDateTime(t) + INTERVAL 90 DAY DELETE", true, 90)]
@@ -1690,6 +1854,10 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     [InlineData("ORDER BY t TTL t + toIntervalHour(1)", false, null)]
     [InlineData("ORDER BY t TTL t + toIntervalDay(90) WHERE severity = 'DEBUG'", false, null)]
     [InlineData("ORDER BY t TTL t + toIntervalDay(90), t + toIntervalMonth(1)", false, null)]
+    [InlineData("ORDER BY timestamp TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE", true, 90)]
+    [InlineData("ORDER BY t TTL toStartOfMonth(t) + toIntervalDay(90)", false, null)]
+    [InlineData("ORDER BY t TTL t + toIntervalDay(90) DELETE WHERE severity = 'cold RECOMPRESS CODEC'", false, null)]
+    [InlineData("ORDER BY t TTL t + toIntervalDay(90) DELETE WHERE path = 'x TO DISK '", false, null)]
     public void Deletion_Ttl_Is_Told_Apart_From_Move_Rules_And_Unverifiable_Rules(string tail, bool verifiable, int? days)
     {
         Assert.Equal(verifiable, ClickHouseDiagnosticsChecker.TryParseDeleteTtlDays("CREATE TABLE d.x " + tail, out int? actual));
@@ -1791,7 +1959,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Contains("local file", crlCheck.Message, StringComparison.Ordinal);
     }
 
-    private ApplianceDiagnosticsService BuildOfflineLedgerService(
+    private static ApplianceDiagnosticsService BuildOfflineLedgerService(
         string ledgerDir,
         Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> verifier)
         => new(

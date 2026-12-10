@@ -65,8 +65,8 @@ public static class DiagnoseCommand
         TextWriter stderr,
         Func<CancellationToken, Task<DiagnosticsReport>>? localRunner = null,
         HttpClient? remoteHttpClient = null,
-        CancellationToken cancellationToken = default,
-        Func<string, string?>? getEnvironmentVariable = null)
+        Func<string, string?>? getEnvironmentVariable = null,
+        CancellationToken cancellationToken = default)
     {
         Func<string, string?> env = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
         bool asJson = false;
@@ -154,7 +154,7 @@ public static class DiagnoseCommand
             {
                 report = localRunner != null
                     ? await localRunner(cancellationToken).ConfigureAwait(false)
-                    : await RunLocalDiagnosticsAsync(cancellationToken).ConfigureAwait(false);
+                    : await RunLocalDiagnosticsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -181,8 +181,8 @@ public static class DiagnoseCommand
     }
 
     public static async Task<DiagnosticsReport> RunLocalDiagnosticsAsync(
-        CancellationToken cancellationToken = default,
-        Action<IConfigurationBuilder>? configureConfiguration = null)
+        Action<IConfigurationBuilder>? configureConfiguration = null,
+        CancellationToken cancellationToken = default)
     {
         var builder = WebApplication.CreateBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();

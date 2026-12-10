@@ -31,15 +31,31 @@ public sealed partial class ClickHouseDiagnosticsChecker
         RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(100));
 
-    /// <summary>A whole deletion rule whose interval can be checked: <c>column + N days [DELETE]</c>.</summary>
+    /// <summary>
+    /// A whole deletion rule whose interval can be checked: <c>column + N days [DELETE]</c> or
+    /// <c>toDateTime(column) + N days [DELETE]</c> (the writer's form). Any other start point, such as
+    /// <c>toStartOfMonth(column)</c>, shifts when a row expires, so its interval alone proves nothing.
+    /// </summary>
     private static readonly Regex DayDeleteRuleRegex = new(
-        @"^[^+]+\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
+        @"^(?:`?[A-Za-z_][A-Za-z0-9_]*`?|toDateTime\(\s*`?[A-Za-z_][A-Za-z0-9_]*`?\s*\))\s*\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
-    /// <summary>Rules that move or recompress rows and never delete them.</summary>
+    /// <summary>Rules that move or recompress rows and never delete them. Matched on the action part only, literals masked.</summary>
     private static readonly Regex NonDeletingRuleRegex = new(
         @"\s(?:TO\s+(?:DISK|VOLUME)\s+'|RECOMPRESS\s+CODEC\b)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>A quoted literal or identifier, so keywords inside one are not read as the rule's action.</summary>
+    private static readonly Regex QuotedRegex = new(
+        @"'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|""(?:[^""\\]|\\.)*""",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(100));
+
+    /// <summary>Where a rule's condition starts; anything after it is not the action.</summary>
+    private static readonly Regex RuleConditionRegex = new(
+        @"(?:WHERE|GROUP\s+BY)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
@@ -60,8 +76,27 @@ public sealed partial class ClickHouseDiagnosticsChecker
         _tenantContext = tenantContext;
     }
 
+    /// <summary>Set when the settings could not be bound at all; the options then hold defaults and say nothing.</summary>
+    internal string? ConfigurationError { get; set; }
+
     public async Task<IReadOnlyList<DiagnosticCheckResult>> RunAsync(CancellationToken cancellationToken)
     {
+        if (ConfigurationError != null)
+        {
+            return
+            [
+                new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.connectivity",
+                    Name = "ClickHouse Connectivity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Fail,
+                    Message = $"ClickHouse configuration invalid: {ConfigurationError}",
+                    Remediation = "Fix Siem:Storage:ClickHouse settings so every value has the expected type."
+                }
+            ];
+        }
+
         if (!_options.IsConfigured)
         {
             return
@@ -426,7 +461,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
         days = null;
         foreach (string rule in TableTtlRules(createTableQuery ?? string.Empty))
         {
-            if (NonDeletingRuleRegex.IsMatch(rule))
+            if (IsNonDeletingRule(rule))
             {
                 continue;
             }
@@ -443,6 +478,14 @@ public sealed partial class ClickHouseDiagnosticsChecker
         }
 
         return true;
+    }
+
+    /// <summary>True only when the rule's own action moves or recompresses rows; a keyword in a literal or condition does not count.</summary>
+    private static bool IsNonDeletingRule(string rule)
+    {
+        string masked = QuotedRegex.Replace(rule, m => m.Value[0] + string.Empty + m.Value[0]);
+        Match condition = RuleConditionRegex.Match(masked);
+        return NonDeletingRuleRegex.IsMatch(condition.Success ? masked[..condition.Index] : masked);
     }
 
     /// <summary>

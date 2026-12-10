@@ -564,7 +564,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public string ExpectedPrev = GenesisHash;
             public string RollingMerkle = GenesisHash;
             public long EntryCount;
+            public long VerifiedCount;   // records that passed every check; EntryCount also counts the one that broke
             public bool KeyedSeen;
+
+            /// <summary>A copy of the chain state (not the file progress), so a file can be re-scanned from the same point.</summary>
+            public LedgerScanCursor ChainStateCopy() => new(Intact)
+            {
+                ExpectedPrev = ExpectedPrev,
+                RollingMerkle = RollingMerkle,
+                EntryCount = EntryCount,
+                VerifiedCount = VerifiedCount,
+                KeyedSeen = KeyedSeen
+            };
         }
 
         /// <summary>
@@ -703,12 +714,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken = default)
             => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
 
-        // afterFrontier runs once the file lengths are captured, so tests can change the files mid-scan.
+        // afterFrontier runs once the file lengths are captured, and beforeTailRead just before the newest file's tail is
+        // read, so tests can change the files mid-scan.
         internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
             string storageDirectory,
             byte[]? hmacKey,
             Action? afterFrontier,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            Action? beforeTailRead = null)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -745,6 +758,47 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return newest.Exists && newest.Length < frontier[^1].Length;
             }
 
+            async Task<bool> ScanFileAsync(LedgerScanCursor scan, string path, long scanEnd)
+            {
+                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                using var reader = new StreamReader(new LengthLimitedStream(fs, scanEnd), Encoding.UTF8);
+                string? line;
+                while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    CheckLine(scan, hmacKey, line, onEntry: null);
+                    if (!scan.Intact)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            // The newest file was cut back mid-scan. The cut can explain a failure only in the bytes it removed: re-scan the
+            // complete lines that are still there, which the writer never rewrites. A break among them is tampering.
+            async Task<OfflineLedgerSnapshotResult> RolledBackVerdictAsync(LedgerScanCursor before, string path, long capturedLength)
+            {
+                long retainedEnd;
+                try
+                {
+                    retainedEnd = LastLineEnd(path, 0, Math.Min(capturedLength, new FileInfo(path).Length));
+                }
+                catch (Exception ex) when (ex is EndOfStreamException or FileNotFoundException)
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+                }
+
+                return retainedEnd > 0 && !await ScanFileAsync(before, path, retainedEnd).ConfigureAwait(false)
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, before.VerifiedCount)
+                    : new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+            }
+
             for (int i = 0; i < frontier.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -754,20 +808,32 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
+                bool newest = i == frontier.Count - 1;
                 long scanEnd = length;
-                if (i == frontier.Count - 1)
+                if (newest)
                 {
                     if (NewestFileShrank())
                     {
-                        return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, cursor.EntryCount);
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
                     }
 
-                    long lastNewline = LastLineEnd(path, 0, length);
+                    beforeTailRead?.Invoke();
+                    long lastNewline;
+                    try
+                    {
+                        lastNewline = LastLineEnd(path, 0, length);
+                    }
+                    catch (EndOfStreamException) when (NewestFileShrank())
+                    {
+                        // Cut back between the length check and the tail read: the same rollback, caught one step later.
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
+                    }
+
                     if (lastNewline < length)
                     {
                         if (!File.Exists(path))
                         {
-                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
                         }
 
                         long currentLen = new FileInfo(path).Length;
@@ -785,48 +851,34 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
-                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
-                var limited = new LengthLimitedStream(fs, scanEnd);
-                using (var reader = new StreamReader(limited, Encoding.UTF8))
+                var before = newest ? cursor.ChainStateCopy() : null;
+                if (await ScanFileAsync(cursor, path, scanEnd).ConfigureAwait(false))
                 {
-                    string? line;
-                    while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
-                    {
-                        if (string.IsNullOrWhiteSpace(line))
-                        {
-                            continue;
-                        }
-
-                        CheckLine(cursor, hmacKey, line, onEntry: null);
-                        if (!cursor.Intact)
-                        {
-                            return new OfflineLedgerSnapshotResult(
-                                i == frontier.Count - 1 && NewestFileShrank()
-                                    ? OfflineLedgerSnapshotStatus.SnapshotUnstable
-                                    : OfflineLedgerSnapshotStatus.TamperDetected,
-                                cursor.EntryCount);
-                        }
-                    }
+                    continue;
                 }
+
+                return before == null || !NewestFileShrank()
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount)
+                    : await RolledBackVerdictAsync(before, path, scanEnd).ConfigureAwait(false);
             }
 
             // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.
             if (!Directory.Exists(storageDirectory))
             {
-                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
             }
 
             var postFiles = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
             if (postFiles.Count < frontier.Count)
             {
-                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
             }
 
             for (int i = 0; i < frontier.Count; i++)
             {
                 if (!string.Equals(postFiles[i], frontier[i].Path, StringComparison.Ordinal))
                 {
-                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
                 }
 
                 long postLength = new FileInfo(postFiles[i]).Length;
@@ -836,7 +888,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         i == frontier.Count - 1
                             ? OfflineLedgerSnapshotStatus.SnapshotUnstable
                             : OfflineLedgerSnapshotStatus.TamperDetected,
-                        cursor.EntryCount);
+                        cursor.VerifiedCount);
                 }
 
                 if (postLength > frontier[i].Length)
@@ -854,7 +906,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 liveWriterObserved
                     ? OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter
                     : OfflineLedgerSnapshotStatus.VerifiedIntact,
-                cursor.EntryCount);
+                cursor.VerifiedCount);
         }
 
         private void CheckLine(LedgerScanCursor cursor, string line, Action<TumLogEntry>? onEntry)
@@ -890,6 +942,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             cursor.ExpectedPrev = entry.TamperProofHash;
+            if (cursor.Intact)
+            {
+                cursor.VerifiedCount++;
+            }
         }
 
         /// <summary>Opens a ledger file for reading, positioned at <paramref name="offset"/>. Overridable so tests can pause a verify mid-scan.</summary>

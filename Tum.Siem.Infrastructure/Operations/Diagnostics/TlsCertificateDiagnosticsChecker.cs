@@ -517,24 +517,40 @@ public sealed class TlsCertificateDiagnosticsChecker
                         continue;
                     }
 
+                    // Every block's signature is checked. For Syslog, only the CRL the listener actually uses (the newest
+                    // per signing key, see ClientCertificateTrust) is held to its nextUpdate: a stale one it has replaced
+                    // is not the operator's problem. A key whose only CRL is stale still fails.
+                    var deadlines = new List<DateTimeOffset?>(derList.Count);
+                    var inUse = new Dictionary<string, ClientCertificateTrust.Crl>(StringComparer.Ordinal);
                     foreach (byte[] der in derList)
                     {
-                        DateTimeOffset? nextUpdate;
                         if (roots is { Count: > 0 })
                         {
                             var verified = ClientCertificateTrust.ParseAndVerify(der, roots);
-                            nextUpdate = verified.NextUpdate;
                             checkedCrls++;
+                            if (!isSyslogCrl)
+                            {
+                                deadlines.Add(verified.NextUpdate);
+                            }
+                            else if (!inUse.TryGetValue(verified.SignerKeyId, out var existing) || verified.ThisUpdate > existing.ThisUpdate)
+                            {
+                                inUse[verified.SignerKeyId] = verified;
+                            }
                         }
                         else
                         {
-                            (_, nextUpdate) = ParseCrlTimestamps(der);
+                            (_, DateTimeOffset? unverifiedNext) = ParseCrlTimestamps(der);
+                            deadlines.Add(unverifiedNext);
                             unverifiedSignatureCrls++;
                             hasWarn = true;
                             issues.Add($"CRL '{displayLocation}' signature was not verified (no CustomCaBundlePath configured)");
                             remediations.Add("Configure Siem:Diagnostics:CustomCaBundlePath to cryptographically verify CRL signatures.");
                         }
+                    }
 
+                    deadlines.AddRange(inUse.Values.Select(c => c.NextUpdate));
+                    foreach (DateTimeOffset? nextUpdate in deadlines)
+                    {
                         if (nextUpdate is { } next)
                         {
                             if (now >= next)
@@ -682,13 +698,17 @@ public sealed class TlsCertificateDiagnosticsChecker
             }
         }
 
+        // By content as well as by name: the listener loads any file with its password when no key path is set, so a
+        // PKCS#12 named server.cert works there and must be opened with the password here too.
+        byte[] rawBytes = File.ReadAllBytes(path);
         bool isPkcs12 = path.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase) ||
-                        path.EndsWith(".p12", StringComparison.OrdinalIgnoreCase);
+                        path.EndsWith(".p12", StringComparison.OrdinalIgnoreCase) ||
+                        X509Certificate2.GetCertContentType(rawBytes) == X509ContentType.Pkcs12;
 
         if (isPkcs12)
         {
             var collection = new X509Certificate2Collection();
-            collection.Import(path, password, X509KeyStorageFlags.EphemeralKeySet);
+            collection.Import(rawBytes, password, X509KeyStorageFlags.EphemeralKeySet);
             if (collection.Count == 0)
             {
                 return (null, intermediates);
@@ -717,7 +737,6 @@ public sealed class TlsCertificateDiagnosticsChecker
             return (leaf, intermediates);
         }
 
-        byte[] rawBytes = File.ReadAllBytes(path);
         string text = Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF');
         if (text.Contains("-----BEGIN CERTIFICATE-----", StringComparison.Ordinal))
         {

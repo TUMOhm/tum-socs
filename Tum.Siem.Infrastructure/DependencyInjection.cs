@@ -70,10 +70,21 @@ public static class DependencyInjection
         // Registered before AddTumLog so its TryAdd registration of ClickHouseSinkAdapter picks up these options.
         var clickHouseSection = configuration.GetSection(ClickHouseStorageOptions.SectionName);
         services.Configure<ClickHouseStorageOptions>(clickHouseSection);
-        var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
-            ?? new ClickHouseStorageOptions();
-        // The serving host fails fast on invalid settings; offline diagnostics must survive them and report them.
-        bool clickHouseValid = true;
+        // The serving host fails fast on invalid settings; offline diagnostics must survive them and report them. A value
+        // the binder cannot convert (BatchSize=abc) throws here already, so the binding is guarded as well as Validate().
+        ClickHouseStorageOptions clickHouseOptions;
+        string? clickHouseBindingError = null;
+        try
+        {
+            clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>() ?? new ClickHouseStorageOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            clickHouseOptions = new ClickHouseStorageOptions();
+            clickHouseBindingError = $"a value under {ClickHouseStorageOptions.SectionName} has the wrong type and cannot be read.";
+        }
+
+        bool clickHouseValid = clickHouseBindingError == null;
         try
         {
             clickHouseOptions.Validate();
@@ -620,22 +631,28 @@ public static class DependencyInjection
             sp.GetRequiredService<CachedLedgerIntegrityVerifier>(),
             sp.GetRequiredService<TumLogOptions>(),
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
+            // Re-binding the section through IOptions would throw the same binder error the offline check must report.
+            clickHouseBindingError != null
+                ? Options.Create(clickHouseOptions)
+                : sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
             sp.GetRequiredService<IOptions<DiagnosticsOptions>>(),
             sp.GetRequiredService<IConfiguration>(),
             sp.GetRequiredService<IHttpClientFactory>(),
             controlPlaneStore: null,
             sp.GetService<IOptions<SyslogListenerOptions>>(),
-            sp.GetService<SyslogListenerService>(),
+            // Offline, nothing is bound: constructing a listener only parses its settings, and a bad CIDR would throw
+            // before any check runs. The offline port check works from the options alone.
+            offlineDiagnostics ? null : sp.GetService<SyslogListenerService>(),
             sp.GetService<IOptions<SnmpTrapListenerOptions>>(),
-            sp.GetService<SnmpTrapListenerService>(),
+            offlineDiagnostics ? null : sp.GetService<SnmpTrapListenerService>(),
             sp.GetService<IHttpListenerInfoProvider>(),
             sp.GetService<ITenantContext>(),
             sp.GetService<TimeProvider>(),
             sp.GetService<ILogger<ApplianceDiagnosticsService>>())
         {
             // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
-            ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>()
+            ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
+            ClickHouseConfigurationError = clickHouseBindingError
         });
 
         // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
