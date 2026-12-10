@@ -55,6 +55,7 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
                     if (engine.SupportsLogsourceRoutingUpdates)
                     {
                         engine.UpdateLogsourceRouting(_default.GetLogsourceRouting());
+                        engine.UpdateEvaluationSettings(_default.GetEvaluationSettings());
                     }
                     foreach (var rule in _default.GetRules())
                     {
@@ -110,6 +111,13 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
 
     public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
         => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; });
+
+    public SigmaEngineRuntimeMode GetEvaluationSettings() => _default.GetEvaluationSettings();
+
+    public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+        => Everywhere(e => { e.UpdateEvaluationSettings(settings); return true; });
+
+    public SigmaBucketStats GetBucketStats() => _default.GetBucketStats();
 
     public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);
 

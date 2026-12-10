@@ -477,9 +477,19 @@ public sealed class WebAuditMiddleware
             return ($"{method} RBAC user account {(targetUser ?? "directory")}", targetUser != null ? $"user:{targetUser}" : "users");
         }
 
+        if (path.Equals("/api/sigma/engine/config/dry-run", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("Dry-run previewed Sigma engine configuration impact", "sigma:engine-config:dry-run");
+        }
+
         if (path.StartsWith("/api/sigma/engine/config", StringComparison.OrdinalIgnoreCase))
         {
             return ($"{(method == "GET" ? "Inspected" : "Updated")} Sigma engine logsource routing configuration", "sigma:engine-config");
+        }
+
+        if (path.Equals("/api/sigma/explain", StringComparison.OrdinalIgnoreCase))
+        {
+            return ("Ran Sigma sandbox Test & Explain trace", "sigma:explain");
         }
 
         if (path.StartsWith("/api/sigma", StringComparison.OrdinalIgnoreCase))

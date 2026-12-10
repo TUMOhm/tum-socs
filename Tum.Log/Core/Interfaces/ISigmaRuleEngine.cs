@@ -93,5 +93,21 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// </summary>
         void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
             => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime logsource routing updates.");
+
+        /// <summary>
+        /// Gets the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        SigmaEngineRuntimeMode GetEvaluationSettings() => SigmaEngineRuntimeMode.Default;
+
+        /// <summary>
+        /// Atomically replaces the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime evaluation mode updates.");
+
+        /// <summary>
+        /// Computes live rule distribution statistics across the Global Bucket and scoped logsource buckets.
+        /// </summary>
+        SigmaBucketStats GetBucketStats() => new();
     }
 }
