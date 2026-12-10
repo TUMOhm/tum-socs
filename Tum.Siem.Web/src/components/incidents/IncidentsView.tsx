@@ -18,6 +18,13 @@ import {
   MessageSquarePlus,
   FileText,
   Copy,
+  Clock,
+  Sliders,
+  UserCheck,
+  RotateCcw,
+  Play,
+  ShieldCheck,
+  Ban,
 } from 'lucide-react';
 import {
   operationsApi,
@@ -28,12 +35,22 @@ import {
   type IncidentsListResult,
   type IncidentSeverity,
   type IncidentStatus,
+  type IncidentSlaConfig,
+  type IncidentSlaStatus,
+  type IncidentTier,
 } from '../../api/operationsApi';
 import type { TumLogEntry } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { buildIncidentDraftFromEntries } from '../explorer/explorerState';
+import {
+  formatLifecycleStatusLabel,
+  formatReasonCodeLabel,
+  formatSlaStatusLabel,
+  formatSlaTimeLabel,
+  getSlaStampClass,
+} from './incidentWorkflowUtils';
 
 interface IncidentsViewProps {
   lang: Language;
@@ -44,13 +61,16 @@ interface IncidentsViewProps {
   onAnalyzeEvent?: (event: TumLogEntry) => void;
 }
 
-const STATUS_OPTIONS: IncidentStatus[] = [
+const LIFECYCLE_FILTER_OPTIONS: IncidentStatus[] = [
   'open',
   'investigating',
-  'contained',
   'resolved',
   'false_positive',
 ];
+
+const SLA_FILTER_OPTIONS: IncidentSlaStatus[] = ['ok', 'at_risk', 'breached'];
+const TIER_OPTIONS: IncidentTier[] = ['L1', 'L2', 'L3'];
+const SEVERITY_ORDER = ['Critical', 'High', 'Medium', 'Low'] as const;
 
 function mapLogSeverityToIncident(sev?: string): IncidentSeverity {
   const s = (sev ?? '').toLowerCase();
@@ -105,20 +125,24 @@ function getStatusStamp(status: string): string {
   return '';
 }
 
-function formatStatusLabel(status: string, lang: Language): string {
-  switch (status.toLowerCase()) {
-    case 'open':
-      return tr(lang).incidentsOpen;
-    case 'investigating':
-      return tr(lang).incidentsInvestigating;
-    case 'contained':
-      return tr(lang).incidentsContained;
-    case 'resolved':
-      return tr(lang).incidentsResolved;
-    case 'false_positive':
-      return tr(lang).incidentsFalsePositive;
+function formatUtcShort(iso?: string | null): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return `${dt.toISOString().replace('T', ' ').slice(0, 19)} UTC`;
+}
+
+function formatSeverityLabel(sev: string, lang: Language): string {
+  const dict = tr(lang);
+  switch (sev.toLowerCase()) {
+    case 'critical':
+      return dict.incidentsSeverityCritical;
+    case 'high':
+      return dict.incidentsSeverityHigh;
+    case 'medium':
+      return dict.incidentsSeverityMedium;
     default:
-      return status;
+      return dict.incidentsSeverityLow;
   }
 }
 
@@ -160,21 +184,37 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   onClearPrefillEvent,
   onAnalyzeEvent,
 }) => {
+  const dict = tr(lang);
   const canWrite = hasPermission(user, PERMISSIONS.INCIDENTS_WRITE);
   const canDelete = hasPermission(user, PERMISSIONS.INCIDENTS_DELETE);
-  const defaultAssignee = user?.username ?? '';
+  const canReadSla = hasPermission(user, PERMISSIONS.SETTINGS_READ);
+  const canManageSla = hasPermission(user, PERMISSIONS.SETTINGS_MANAGE);
+  const canReassignOthers = canManageSla || canDelete;
+  const currentUsername = user?.username ?? '';
 
   const [data, setData] = useState<IncidentsListResult | null>(null);
-  const [summaryCounts, setSummaryCounts] = useState<{
-    open: number;
-    investigating: number;
-    contained: number;
-    resolved: number;
-  }>({ open: 0, investigating: 0, contained: 0, resolved: 0 });
+  const [summaryCounts, setSummaryCounts] = useState({
+    open: 0,
+    investigating: 0,
+    resolved: 0,
+    falsePositive: 0,
+    slaBreached: 0,
+    slaAtRisk: 0,
+  });
   const [statusFilter, setStatusFilter] = useState<'all' | IncidentStatus>('all');
+  const [slaFilter, setSlaFilter] = useState<'all' | IncidentSlaStatus>('all');
+  const [tierFilter, setTierFilter] = useState<'all' | IncidentTier>('all');
+  const [assigneeFilterMode, setAssigneeFilterMode] = useState<'all' | 'me' | 'unassigned' | 'custom'>('all');
+  const [assigneeFilterInput, setAssigneeFilterInput] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // SLA Policy editor state
+  const [showSlaPanel, setShowSlaPanel] = useState<boolean>(false);
+  const [slaConfig, setSlaConfig] = useState<IncidentSlaConfig | null>(null);
+  const [slaReasonCodesInput, setSlaReasonCodesInput] = useState<string>('');
+  const [savingSla, setSavingSla] = useState<boolean>(false);
 
   const initialPrefill = (() => {
     if (prefillEvents && prefillEvents.length > 1) {
@@ -186,10 +226,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         sourceIp: draft.sourceIp ?? '',
         mitreCsv: '',
         relatedLogIdsCsv: draft.relatedLogIds.join(', '),
-        assignee: defaultAssignee,
+        assignee: currentUsername,
       };
     }
-    if (prefillEvent) return buildPrefillValues(prefillEvent, defaultAssignee);
+    if (prefillEvent) return buildPrefillValues(prefillEvent, currentUsername);
     return null;
   })();
 
@@ -198,38 +238,113 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [title, setTitle] = useState<string>(() => initialPrefill?.title ?? '');
   const [description, setDescription] = useState<string>(() => initialPrefill?.description ?? '');
   const [severity, setSeverity] = useState<IncidentSeverity>(() => initialPrefill?.severity ?? 'high');
-  const [assignee, setAssignee] = useState<string>(() => defaultAssignee);
+  const [assignee, setAssignee] = useState<string>(() => currentUsername);
+  const [createTier, setCreateTier] = useState<string>('');
   const [sourceIp, setSourceIp] = useState<string>(() => initialPrefill?.sourceIp ?? '');
   const [mitreCsv, setMitreCsv] = useState<string>(() => initialPrefill?.mitreCsv ?? '');
   const [relatedLogIdsCsv, setRelatedLogIdsCsv] = useState<string>(() => initialPrefill?.relatedLogIdsCsv ?? '');
   const [creating, setCreating] = useState<boolean>(false);
 
-  // Expanded & inline triage draft state
+  // Expanded & inline workflow state
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [draftStatus, setDraftStatus] = useState<Record<string, IncidentStatus>>({});
   const [draftAssignee, setDraftAssignee] = useState<Record<string, string>>({});
+  const [draftTier, setDraftTier] = useState<Record<string, string>>({});
+  const [draftAssignReason, setDraftAssignReason] = useState<Record<string, string>>({});
   const [draftNote, setDraftNote] = useState<Record<string, string>>({});
-  const [savingId, setSavingId] = useState<string | null>(null);
+  const [closingTarget, setClosingTarget] = useState<{ incidentId: string; status: 'resolved' | 'false_positive' } | null>(null);
+  const [closeReasonCode, setCloseReasonCode] = useState<string>('');
+  const [closeNote, setCloseNote] = useState<string>('');
+  const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [notificationDraft, setNotificationDraft] = useState<{ incidentId: string; text: string } | null>(null);
   const [draftingId, setDraftingId] = useState<string | null>(null);
-  // Only the latest draft request may update the panel or the loading marker; earlier ones finish silently.
   const latestDraftRequest = useRef(0);
 
-  const handleNotificationDraft = async (inc: IncidentItem, form: NotificationForm) => {
-    const request = ++latestDraftRequest.current;
-    setDraftingId(inc.incidentId);
+  const effectiveAssigneeFilter =
+    assigneeFilterMode === 'me'
+      ? currentUsername || undefined
+      : assigneeFilterMode === 'unassigned'
+      ? 'unassigned'
+      : assigneeFilterMode === 'custom'
+      ? assigneeFilterInput.trim() || undefined
+      : undefined;
+
+  const loadIncidents = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await operationsApi.getIncidents({
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        sla: slaFilter === 'all' ? undefined : slaFilter,
+        tier: tierFilter === 'all' ? undefined : tierFilter,
+        assignee: effectiveAssigneeFilter,
+      });
+      setData(res);
+      setSummaryCounts({
+        open: res.openCount,
+        investigating: res.investigatingCount,
+        resolved: res.resolvedCount,
+        falsePositive: res.falsePositiveCount,
+        slaBreached: res.slaBreachedCount,
+        slaAtRisk: res.slaAtRiskCount,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load incidents');
+    } finally {
+      setLoading(false);
+    }
+  }, [statusFilter, slaFilter, tierFilter, effectiveAssigneeFilter]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadIncidents();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadIncidents]);
+
+  const loadSlaConfig = useCallback(async () => {
+    if (!canReadSla) return;
+    try {
+      const cfg = await operationsApi.getIncidentSlaConfig();
+      setSlaConfig(cfg);
+      setSlaReasonCodesInput((cfg.resolutionReasonCodes ?? []).join(', '));
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
+    }
+  }, [canReadSla]);
+
+  const handleToggleSlaPanel = () => {
+    const next = !showSlaPanel;
+    setShowSlaPanel(next);
+    if (next && !slaConfig) {
+      void loadSlaConfig();
+    }
+  };
+
+  const handleSaveSlaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slaConfig || !canManageSla) return;
+    setSavingSla(true);
     setNotice(null);
     try {
-      const draft = await operationsApi.getNotificationDraft(inc.incidentId, form);
-      if (request !== latestDraftRequest.current) return;
-      setNotificationDraft({ incidentId: inc.incidentId, text: formatNotificationDraft(draft) });
+      const reasonCodes = slaReasonCodesInput
+        .split(',')
+        .map((c) => c.trim().toLowerCase())
+        .filter(Boolean);
+      const saved = await operationsApi.updateIncidentSlaConfig({
+        atRiskThresholdPercent: slaConfig.atRiskThresholdPercent,
+        targets: slaConfig.targets,
+        resolutionReasonCodes: reasonCodes,
+      });
+      setSlaConfig(saved);
+      setSlaReasonCodesInput(saved.resolutionReasonCodes.join(', '));
+      setNotice({ type: 'success', text: dict.incidentsSlaPolicySaved });
+      await loadIncidents();
     } catch (err) {
-      if (request !== latestDraftRequest.current) return;
       setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      if (request === latestDraftRequest.current) setDraftingId(null);
+      setSavingSla(false);
     }
   };
 
@@ -248,10 +363,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 sourceIp: draft.sourceIp ?? '',
                 mitreCsv: '',
                 relatedLogIdsCsv: draft.relatedLogIds.join(', '),
-                assignee: defaultAssignee,
+                assignee: currentUsername,
               };
             })()
-          : buildPrefillValues(prefillEvent ?? prefillEvents![0], defaultAssignee);
+          : buildPrefillValues(prefillEvent ?? prefillEvents![0], currentUsername);
       setTitle(pre.title);
       setDescription(pre.description);
       setSeverity(pre.severity);
@@ -262,52 +377,35 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setShowCreateForm(true);
     }, 0);
     return () => clearTimeout(timer);
-  }, [prefillEvent, prefillEvents, defaultAssignee]);
+  }, [prefillEvent, prefillEvents, currentUsername]);
 
-  const loadIncidents = useCallback(async (filter: 'all' | IncidentStatus) => {
-    setLoading(true);
-    setError(null);
+  const handleNotificationDraft = async (inc: IncidentItem, form: NotificationForm) => {
+    const request = ++latestDraftRequest.current;
+    setDraftingId(inc.incidentId);
+    setNotice(null);
     try {
-      const res = await operationsApi.getIncidents(filter === 'all' ? undefined : filter);
-      setData(res);
-      if (filter === 'all') {
-        setSummaryCounts({
-          open: res.openCount,
-          investigating: res.investigatingCount,
-          contained: res.containedCount,
-          resolved: res.resolvedCount,
-        });
-      } else {
-        // Also refresh summary counts without filter when filtered
-        const allRes = await operationsApi.getIncidents();
-        setSummaryCounts({
-          open: allRes.openCount,
-          investigating: allRes.investigatingCount,
-          contained: allRes.containedCount,
-          resolved: allRes.resolvedCount,
-        });
-      }
+      const draft = await operationsApi.getNotificationDraft(inc.incidentId, form);
+      if (request !== latestDraftRequest.current) return;
+      setNotificationDraft({ incidentId: inc.incidentId, text: formatNotificationDraft(draft) });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load incidents');
+      if (request !== latestDraftRequest.current) return;
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setLoading(false);
+      if (request === latestDraftRequest.current) setDraftingId(null);
     }
-  }, []);
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void loadIncidents(statusFilter);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [statusFilter, loadIncidents]);
+  };
 
   const handleExpand = (inc: IncidentItem) => {
     const next = expandedId === inc.incidentId ? null : inc.incidentId;
     setExpandedId(next);
     setConfirmDeleteId(null);
+    if (closingTarget?.incidentId !== next) {
+      setClosingTarget(null);
+    }
     if (next) {
-      setDraftStatus((prev) => ({ ...prev, [inc.incidentId]: inc.status }));
       setDraftAssignee((prev) => ({ ...prev, [inc.incidentId]: inc.assignee }));
+      setDraftTier((prev) => ({ ...prev, [inc.incidentId]: inc.assignedTier ?? '' }));
+      setDraftAssignReason((prev) => ({ ...prev, [inc.incidentId]: prev[inc.incidentId] ?? '' }));
       setDraftNote((prev) => ({ ...prev, [inc.incidentId]: prev[inc.incidentId] ?? '' }));
     }
   };
@@ -331,8 +429,8 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         title: title.trim(),
         description: description.trim(),
         severity,
-        status: 'open',
         assignee: assignee.trim() || undefined,
+        assignedTier: canReassignOthers && createTier ? createTier : undefined,
         sourceIp: sourceIp.trim() || undefined,
         mitreTechniques,
         relatedLogIds,
@@ -343,17 +441,18 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       setSourceIp('');
       setMitreCsv('');
       setRelatedLogIdsCsv('');
+      setCreateTier('');
       setShowCreateForm(false);
       onClearPrefillEvent();
       setNotice({
         type: 'success',
-        text: fmt(tr(lang).incidentsIncidentCaseCreated, { title: created.title }),
+        text: fmt(dict.incidentsIncidentCaseCreated, { title: created.title }),
       });
-      await loadIncidents(statusFilter);
+      await loadIncidents();
       if (created.incidentId) {
         setExpandedId(created.incidentId);
-        setDraftStatus((prev) => ({ ...prev, [created.incidentId]: created.status }));
         setDraftAssignee((prev) => ({ ...prev, [created.incidentId]: created.assignee }));
+        setDraftTier((prev) => ({ ...prev, [created.incidentId]: created.assignedTier ?? '' }));
       }
     } catch (err) {
       setNotice({
@@ -365,29 +464,105 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     }
   };
 
-  const handleSaveTriage = async (inc: IncidentItem) => {
-    setSavingId(inc.incidentId);
+  const handleAssignSelf = async (inc: IncidentItem) => {
+    if (!currentUsername) return;
+    setBusyId(inc.incidentId);
     setNotice(null);
     try {
-      const noteText = (draftNote[inc.incidentId] ?? '').trim();
-      await operationsApi.updateIncident(inc.incidentId, {
-        status: draftStatus[inc.incidentId] ?? inc.status,
-        assignee: draftAssignee[inc.incidentId] ?? inc.assignee,
-        ...(noteText ? { appendNote: noteText } : {}),
+      const updated = await operationsApi.assignIncident(inc.incidentId, {
+        assignedTo: currentUsername,
       });
+      setDraftAssignee((prev) => ({ ...prev, [inc.incidentId]: updated.assignee }));
+      setNotice({
+        type: 'success',
+        text: fmt(dict.incidentsAssignmentUpdated, { incidentId: inc.incidentId }),
+      });
+      await loadIncidents();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAssignAdmin = async (inc: IncidentItem) => {
+    setBusyId(inc.incidentId);
+    setNotice(null);
+    try {
+      const nextAssignee = (draftAssignee[inc.incidentId] ?? '').trim();
+      const nextTier = (draftTier[inc.incidentId] ?? '').trim();
+      const reason = (draftAssignReason[inc.incidentId] ?? '').trim();
+      const updated = await operationsApi.assignIncident(inc.incidentId, {
+        assignedTo: nextAssignee || undefined,
+        clearAssignee: !nextAssignee,
+        assignedTier: nextTier || undefined,
+        clearTier: !nextTier,
+        reason: reason || undefined,
+      });
+      setDraftAssignee((prev) => ({ ...prev, [inc.incidentId]: updated.assignee }));
+      setDraftTier((prev) => ({ ...prev, [inc.incidentId]: updated.assignedTier ?? '' }));
+      setDraftAssignReason((prev) => ({ ...prev, [inc.incidentId]: '' }));
+      setNotice({
+        type: 'success',
+        text: fmt(dict.incidentsAssignmentUpdated, { incidentId: inc.incidentId }),
+      });
+      await loadIncidents();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTransition = async (
+    inc: IncidentItem,
+    targetStatus: IncidentStatus,
+    resolutionReasonCode?: string,
+    note?: string,
+  ) => {
+    setBusyId(inc.incidentId);
+    setNotice(null);
+    try {
+      await operationsApi.transitionIncident(inc.incidentId, {
+        targetStatus,
+        resolutionReasonCode: resolutionReasonCode || undefined,
+        note: note?.trim() || undefined,
+      });
+      setClosingTarget(null);
+      setCloseReasonCode('');
+      setCloseNote('');
+      setNotice({
+        type: 'success',
+        text: fmt(dict.incidentsTransitionUpdated, {
+          incidentId: inc.incidentId,
+          status: formatLifecycleStatusLabel(targetStatus, lang),
+        }),
+      });
+      await loadIncidents();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddNote = async (inc: IncidentItem) => {
+    const content = (draftNote[inc.incidentId] ?? '').trim();
+    if (!content) return;
+    setBusyId(inc.incidentId);
+    setNotice(null);
+    try {
+      await operationsApi.addIncidentNote(inc.incidentId, { content });
       setDraftNote((prev) => ({ ...prev, [inc.incidentId]: '' }));
       setNotice({
         type: 'success',
-        text: fmt(tr(lang).incidentsIncidentUpdated, { incidentId: inc.incidentId }),
+        text: fmt(dict.incidentsNoteAdded, { incidentId: inc.incidentId }),
       });
-      await loadIncidents(statusFilter);
+      await loadIncidents();
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Unable to update incident',
-      });
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : String(err) });
     } finally {
-      setSavingId(null);
+      setBusyId(null);
     }
   };
 
@@ -404,15 +579,15 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       if (expandedId === inc.incidentId) setExpandedId(null);
       setNotice({
         type: 'success',
-        text: fmt(tr(lang).incidentsIncidentDeleted, { incidentId: inc.incidentId }),
+        text: fmt(dict.incidentsIncidentDeleted, { incidentId: inc.incidentId }),
       });
-      await loadIncidents(statusFilter);
+      await loadIncidents();
     } catch (err) {
       setNotice({
         type: 'error',
         text:
           err instanceof ApiError && err.status === 403
-            ? tr(lang).incidentsAdministratorPrivilegesRequiredToDeleteIncidents
+            ? dict.incidentsAdministratorPrivilegesRequiredToDeleteIncidents
             : err instanceof Error
             ? err.message
             : 'Unable to delete incident',
@@ -465,54 +640,58 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   };
 
   const incidents = data?.incidents ?? [];
+  const reasonCodes =
+    data?.resolutionReasonCodes && data.resolutionReasonCodes.length > 0
+      ? data.resolutionReasonCodes
+      : ['remediated', 'mitigated', 'benign_true_positive', 'false_positive_rule', 'duplicate_case', 'unable_to_reproduce'];
 
   return (
     <div className="space-y-5">
-      {/* 4-column Status Summary Strip */}
+      {/* 4-column Status & SLA Summary Strip */}
       <section className="dispatch-surface overflow-hidden grid grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-hairline)]">
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
-          <span className="text-xs text-[var(--ink-secondary)]">{tr(lang).incidentsOpen}</span>
+          <span className="text-xs text-[var(--ink-secondary)]">{dict.incidentsStateNew}</span>
           <div className="text-2xl font-semibold text-[var(--state-critical)] font-tabular mt-1">
             {summaryCounts.open}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(lang).incidentsAwaitingTriage}
+            {dict.incidentsAwaitingTriage}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(lang).incidentsInvestigating}
+            {dict.incidentsInvestigating}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-warning)] font-tabular mt-1">
             {summaryCounts.investigating}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(lang).incidentsActiveForensics}
+            {dict.incidentsActiveForensics}
           </span>
         </div>
 
         <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
           <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(lang).incidentsContained}
-          </span>
-          <div className="text-2xl font-semibold text-[var(--state-info)] font-tabular mt-1">
-            {summaryCounts.contained}
-          </div>
-          <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(lang).incidentsThreatIsolated}
-          </span>
-        </div>
-
-        <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
-          <span className="text-xs text-[var(--ink-secondary)]">
-            {tr(lang).incidentsResolved}
+            {dict.incidentsResolved}
           </span>
           <div className="text-2xl font-semibold text-[var(--state-verified)] font-tabular mt-1">
-            {summaryCounts.resolved}
+            {summaryCounts.resolved + summaryCounts.falsePositive}
           </div>
           <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
-            {tr(lang).incidentsRemediationClosed}
+            {dict.incidentsRemediationClosed}
+          </span>
+        </div>
+
+        <div className="bg-[var(--bg-surface)] px-4 sm:px-5 py-4 min-w-0">
+          <span className="text-xs text-[var(--ink-secondary)]">
+            {dict.incidentsSlaBreachedSummary}
+          </span>
+          <div className="text-2xl font-semibold text-[var(--state-critical)] font-tabular mt-1">
+            {summaryCounts.slaBreached}
+          </div>
+          <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
+            {fmt(dict.incidentsSlaAtRiskSummary, { atRiskCount: summaryCounts.slaAtRisk })}
           </span>
         </div>
       </section>
@@ -541,48 +720,265 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         </div>
       )}
 
-      {/* Filter & Create Header */}
-      <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full">
-          {(['all', ...STATUS_OPTIONS] as const).map((st) => (
+      {/* Filter & Actions Header */}
+      <section className="dispatch-surface px-4 py-3 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Lifecycle State Filter Pills */}
+          <div className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full">
+            {(['all', ...LIFECYCLE_FILTER_OPTIONS] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-2.5 py-1 rounded-[2px] text-[11px] font-tabular cursor-pointer transition-colors ${
+                  statusFilter === st
+                    ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {st === 'all' ? dict.incidentsAll : formatLifecycleStatusLabel(st, lang)}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {canReadSla && (
+              <button
+                type="button"
+                onClick={handleToggleSlaPanel}
+                className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sliders className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
+                <span>{dict.incidentsSlaPolicyButton}</span>
+              </button>
+            )}
+
             <button
-              key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-2.5 py-1 rounded-[2px] text-[11px] font-tabular cursor-pointer transition-colors ${
-                statusFilter === st
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
-                  : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-              }`}
+              onClick={() => void loadIncidents()}
+              disabled={loading}
+              className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {st === 'all' ? (tr(lang).incidentsAll) : st.replace('_', ' ')}
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>{dict.incidentsRefresh}</span>
             </button>
-          ))}
+
+            {canWrite && (
+              <button
+                type="button"
+                onClick={() => setShowCreateForm((v) => !v)}
+                className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                {showCreateForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                <span>{showCreateForm ? dict.incidentsCloseForm : dict.incidentsNewIncident}</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadIncidents(statusFilter)}
-            disabled={loading}
-            className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{tr(lang).incidentsRefresh}</span>
-          </button>
+        {/* Secondary Filters: SLA, Assignee, Tier */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-hairline)] text-xs">
+          <div className="flex items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)]">
+            {(['all', ...SLA_FILTER_OPTIONS] as const).map((sl) => (
+              <button
+                key={sl}
+                type="button"
+                onClick={() => setSlaFilter(sl)}
+                className={`px-2 py-1 rounded-[2px] text-[11px] font-tabular cursor-pointer transition-colors ${
+                  slaFilter === sl
+                    ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {sl === 'all' ? dict.incidentsSlaAll : formatSlaStatusLabel(sl, lang)}
+              </button>
+            ))}
+          </div>
 
-          {canWrite && (
-            <button
-              type="button"
-              onClick={() => setShowCreateForm((v) => !v)}
-              className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-            >
-              {showCreateForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
-              <span>{showCreateForm ? (tr(lang).incidentsCloseForm) : tr(lang).incidentsNewIncident}</span>
-            </button>
+          <select
+            aria-label={dict.incidentsTier}
+            value={tierFilter}
+            onChange={(e) => setTierFilter(e.target.value as 'all' | IncidentTier)}
+            className="px-2.5 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-[11px] font-tabular text-[var(--ink-primary)] focus:outline-none"
+          >
+            <option value="all">{dict.incidentsAllTiers}</option>
+            {TIER_OPTIONS.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={dict.incidentsFilterAssignee}
+            value={assigneeFilterMode}
+            onChange={(e) =>
+              setAssigneeFilterMode(e.target.value as 'all' | 'me' | 'unassigned' | 'custom')
+            }
+            className="px-2.5 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-[11px] font-tabular text-[var(--ink-primary)] focus:outline-none"
+          >
+            <option value="all">{dict.incidentsFilterAssigneeAll}</option>
+            {currentUsername && <option value="me">{dict.incidentsFilterAssignedToMe}</option>}
+            <option value="unassigned">{dict.incidentsUnassigned}</option>
+            <option value="custom">{dict.incidentsAssignee}</option>
+          </select>
+
+          {assigneeFilterMode === 'custom' && (
+            <input
+              type="text"
+              value={assigneeFilterInput}
+              onChange={(e) => setAssigneeFilterInput(e.target.value)}
+              placeholder={dict.incidentsFilterAssigneePlaceholder}
+              className="px-2.5 py-1 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-[11px] text-[var(--ink-primary)] focus:outline-none w-36"
+            />
           )}
         </div>
       </section>
+
+      {/* SLA Policy Configuration Panel (Admin / Settings Permission) */}
+      {showSlaPanel && canReadSla && slaConfig && (
+        <section className="dispatch-surface overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                {dict.incidentsSlaPolicyTitle}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSlaPanel(false)}
+              className="p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <form onSubmit={(e) => void handleSaveSlaConfig(e)} className="p-4 space-y-3.5 text-xs">
+            {!canManageSla && (
+              <div className="text-[11px] text-[var(--ink-muted)]">{dict.incidentsSlaReadOnlyPolicy}</div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                  {dict.incidentsSlaAtRiskThreshold}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={99}
+                  disabled={!canManageSla}
+                  value={slaConfig.atRiskThresholdPercent}
+                  onChange={(e) =>
+                    setSlaConfig((prev) =>
+                      prev ? { ...prev, atRiskThresholdPercent: Number(e.target.value) || 80 } : prev,
+                    )
+                  }
+                  className="w-full px-2.5 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                />
+              </div>
+
+              {SEVERITY_ORDER.map((sev) => {
+                const target = slaConfig.targets[sev] ?? { responseMinutes: 60, resolutionMinutes: 480 };
+                return (
+                  <div key={sev} className="p-2.5 rounded-[3px] bg-[var(--bg-well)] border border-[var(--border-hairline)] space-y-2">
+                    <span className={`stamp uppercase ${getSeverityStamp(sev)}`}>
+                      {formatSeverityLabel(sev, lang)}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="block text-[10px] text-[var(--ink-muted)]">
+                          {dict.incidentsSlaResponseMins}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={43200}
+                          disabled={!canManageSla}
+                          value={target.responseMinutes}
+                          onChange={(e) =>
+                            setSlaConfig((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    targets: {
+                                      ...prev.targets,
+                                      [sev]: {
+                                        ...target,
+                                        responseMinutes: Number(e.target.value) || 1,
+                                      },
+                                    },
+                                  }
+                                : prev,
+                            )
+                          }
+                          className="w-full px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[2px] font-tabular text-xs text-[var(--ink-primary)]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-[var(--ink-muted)]">
+                          {dict.incidentsSlaResolutionMins}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={129600}
+                          disabled={!canManageSla}
+                          value={target.resolutionMinutes}
+                          onChange={(e) =>
+                            setSlaConfig((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    targets: {
+                                      ...prev.targets,
+                                      [sev]: {
+                                        ...target,
+                                        resolutionMinutes: Number(e.target.value) || 1,
+                                      },
+                                    },
+                                  }
+                                : prev,
+                            )
+                          }
+                          className="w-full px-2 py-1 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[2px] font-tabular text-xs text-[var(--ink-primary)]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                {dict.incidentsSlaReasonCodesLabel}
+              </label>
+              <input
+                type="text"
+                disabled={!canManageSla}
+                value={slaReasonCodesInput}
+                onChange={(e) => setSlaReasonCodesInput(e.target.value)}
+                className="w-full px-3 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+              />
+            </div>
+
+            {canManageSla && (
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSla}
+                  className="px-4 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingSla ? dict.incidentsSaving : dict.incidentsSlaSavePolicy}</span>
+                </button>
+              </div>
+            )}
+          </form>
+        </section>
+      )}
 
       {/* Create Incident Form */}
       {showCreateForm && canWrite && (
@@ -591,7 +987,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
             <div className="flex items-center gap-2">
               <Briefcase className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                {tr(lang).incidentsCreateSecurityIncidentCase}
+                {dict.incidentsCreateSecurityIncidentCase}
               </h2>
             </div>
             {prefillEvent && (
@@ -602,7 +998,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                   onClick={onClearPrefillEvent}
                   className="text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                 >
-                  {tr(lang).incidentsClearLink}
+                  {dict.incidentsClearLink}
                 </button>
               </div>
             )}
@@ -610,54 +1006,75 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
           <form onSubmit={(e) => void handleCreateIncident(e)} className="p-4 space-y-3.5 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-              <div className="md:col-span-6">
+              <div className="md:col-span-5">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsIncidentTitle} *
+                  {dict.incidentsIncidentTitle} *
                 </label>
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder={tr(lang).incidentsEGSuspectedSQLInjectionAttempt}
+                  placeholder={dict.incidentsEGSuspectedSQLInjectionAttempt}
                   className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 />
               </div>
 
-              <div className="md:col-span-3">
+              <div className="md:col-span-2">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsSeverity}
+                  {dict.incidentsSeverity}
                 </label>
                 <select
                   value={severity}
                   onChange={(e) => setSeverity(e.target.value as IncidentSeverity)}
                   className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                 >
-                  <option value="critical">Critical</option>
-                  <option value="high">High</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
+                  <option value="critical">{dict.incidentsSeverityCritical}</option>
+                  <option value="high">{dict.incidentsSeverityHigh}</option>
+                  <option value="medium">{dict.incidentsSeverityMedium}</option>
+                  <option value="low">{dict.incidentsSeverityLow}</option>
                 </select>
               </div>
 
               <div className="md:col-span-3">
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsAssignee}
+                  {dict.incidentsAssignee}
                 </label>
                 <input
                   type="text"
                   value={assignee}
                   onChange={(e) => setAssignee(e.target.value)}
-                  placeholder="analyst"
-                  className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
+                  readOnly={!canReassignOthers}
+                  placeholder={currentUsername || 'analyst'}
+                  className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none disabled:opacity-60"
                 />
               </div>
+
+              {canReassignOthers && (
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                    {dict.incidentsTier}
+                  </label>
+                  <select
+                    value={createTier}
+                    onChange={(e) => setCreateTier(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
+                  >
+                    <option value="">{dict.incidentsTierNone}</option>
+                    {TIER_OPTIONS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsSourceIP}
+                  {dict.incidentsSourceIP}
                 </label>
                 <input
                   type="text"
@@ -669,7 +1086,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsMitreTechniquesCommaSeparated}
+                  {dict.incidentsMitreTechniquesCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -681,7 +1098,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                  {tr(lang).incidentsRelatedLogIdsCommaSeparated}
+                  {dict.incidentsRelatedLogIdsCommaSeparated}
                 </label>
                 <input
                   type="text"
@@ -695,13 +1112,13 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
             <div>
               <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                {tr(lang).incidentsDescriptionInitialEvidence}
+                {dict.incidentsDescriptionInitialEvidence}
               </label>
               <textarea
                 rows={4}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder={tr(lang).incidentsRecordObservedEvidenceAndTriageContext}
+                placeholder={dict.incidentsRecordObservedEvidenceAndTriageContext}
                 className="w-full p-3 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none leading-relaxed"
               />
             </div>
@@ -712,16 +1129,14 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                 onClick={() => setShowCreateForm(false)}
                 className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
               >
-                {tr(lang).incidentsCancel}
+                {dict.incidentsCancel}
               </button>
               <button
                 type="submit"
                 disabled={creating}
                 className="px-4 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer disabled:opacity-50"
               >
-                {creating
-                  ? tr(lang).incidentsCreatingCase
-                  : tr(lang).incidentsCreateIncidentCase}
+                {creating ? dict.incidentsCreatingCase : dict.incidentsCreateIncidentCase}
               </button>
             </div>
           </form>
@@ -732,24 +1147,29 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
       <section className="dispatch-surface overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            {fmt(tr(lang).incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
+            {fmt(dict.incidentsSecurityIncidentTriageQueue, { incidentsCount: incidents.length })}
           </h2>
         </div>
 
         <div className="divide-y divide-[var(--border-hairline)]">
           {incidents.length === 0 ? (
             <div className="py-12 px-6 text-center text-xs text-[var(--ink-muted)]">
-              {loading
-                ? tr(lang).incidentsLoadingIncidentCases
-                : tr(lang).incidentsNoIncidentCasesInThisFilter}
+              {loading ? dict.incidentsLoadingIncidentCases : dict.incidentsNoIncidentCasesInThisFilter}
             </div>
           ) : (
             incidents.map((inc) => {
               const isExpanded = expandedId === inc.incidentId;
               const isConfirmDelete = confirmDeleteId === inc.incidentId;
-              const currentStatusDraft = draftStatus[inc.incidentId] ?? inc.status;
+              const isBusy = busyId === inc.incidentId;
               const currentAssigneeDraft = draftAssignee[inc.incidentId] ?? inc.assignee;
+              const currentTierDraft = draftTier[inc.incidentId] ?? (inc.assignedTier ?? '');
+              const currentAssignReasonDraft = draftAssignReason[inc.incidentId] ?? '';
               const currentNoteDraft = draftNote[inc.incidentId] ?? '';
+              const canAnalystSelfAssign =
+                canWrite &&
+                Boolean(currentUsername) &&
+                (!inc.assignee || inc.assignee.toLowerCase() === currentUsername.toLowerCase());
+              const isClosingThis = closingTarget?.incidentId === inc.incidentId;
 
               return (
                 <div key={inc.incidentId}>
@@ -775,39 +1195,90 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                           <span>{inc.incidentId}</span>
                           {inc.sourceIp && <span className="text-[var(--ink-secondary)]">IP: {inc.sourceIp}</span>}
                           <span>
-                            {tr(lang).incidentsAssignee2}{' '}
+                            {dict.incidentsAssignee2}{' '}
                             <strong className="text-[var(--ink-primary)] font-medium">
-                              {inc.assignee || (tr(lang).incidentsUnassigned)}
+                              {inc.assignee || dict.incidentsUnassigned}
                             </strong>
                           </span>
-                          <span>
-                            {new Date(inc.updatedAtUtc).toISOString().replace('T', ' ').slice(0, 19)} UTC
-                          </span>
+                          {inc.assignedTier && (
+                            <span className="stamp stamp-info">{inc.assignedTier}</span>
+                          )}
+                          <span>{formatUtcShort(inc.updatedAtUtc)}</span>
                         </div>
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 pl-6 sm:pl-0 shrink-0">
-                      {inc.mitreTechniques.slice(0, 2).map((tech) => (
-                        <span key={tech} className="stamp">
-                          {tech}
+                      {inc.sla && (
+                        <span
+                          className={`stamp inline-flex items-center gap-1 font-tabular ${getSlaStampClass(
+                            inc.sla.status,
+                          )}`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>
+                            {formatSlaStatusLabel(inc.sla.status, lang)} · {formatSlaTimeLabel(inc.sla, lang)}
+                          </span>
                         </span>
-                      ))}
+                      )}
                       <span className={`stamp uppercase ${getSeverityStamp(inc.severity)}`}>
-                        {inc.severity}
+                        {formatSeverityLabel(inc.severity, lang)}
                       </span>
                       <span className={`stamp uppercase ${getStatusStamp(inc.status)}`}>
-                        {inc.status.replace('_', ' ')}
+                        {formatLifecycleStatusLabel(inc.status, lang)}
                       </span>
                     </div>
                   </button>
 
                   {isExpanded && (
                     <div className="px-4 py-4 bg-[var(--bg-well)] border-t border-[var(--border-hairline)] space-y-4 text-xs">
+                      {/* SLA Status Strip */}
+                      {inc.sla && (
+                        <div className="p-3 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3 font-tabular text-[11px]">
+                          <div className="flex flex-wrap items-center gap-3">
+                            <span>
+                              <span className="text-[var(--ink-muted)]">{dict.incidentsSlaResponseDue}: </span>
+                              <strong className="text-[var(--ink-primary)]">
+                                {formatUtcShort(inc.sla.responseDueUtc)}
+                              </strong>{' '}
+                              <span className={`stamp ${getSlaStampClass(inc.sla.responseStatus)}`}>
+                                {formatSlaStatusLabel(inc.sla.responseStatus, lang)}
+                              </span>
+                            </span>
+                            <span>
+                              <span className="text-[var(--ink-muted)]">{dict.incidentsSlaResolutionDue}: </span>
+                              <strong className="text-[var(--ink-primary)]">
+                                {formatUtcShort(inc.sla.resolutionDueUtc)}
+                              </strong>{' '}
+                              <span className={`stamp ${getSlaStampClass(inc.sla.resolutionStatus)}`}>
+                                {formatSlaStatusLabel(inc.sla.resolutionStatus, lang)}
+                              </span>
+                            </span>
+                          </div>
+                          {inc.sla.breachEscalated && (
+                            <span className="stamp stamp-critical">{dict.incidentsSlaEscalated}</span>
+                          )}
+                        </div>
+                      )}
+
+                      {inc.resolutionReasonCode && (
+                        <div className="px-3 py-2 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] flex flex-wrap items-center gap-2 text-[11px] font-tabular">
+                          <span className="stamp stamp-verified">
+                            {fmt(dict.incidentsResolvedWithReason, {
+                              reason: formatReasonCodeLabel(inc.resolutionReasonCode, lang),
+                            })}
+                          </span>
+                          {inc.resolvedBy && <span className="text-[var(--ink-muted)]">{inc.resolvedBy}</span>}
+                          {inc.resolvedAtUtc && (
+                            <span className="text-[var(--ink-muted)]">{formatUtcShort(inc.resolvedAtUtc)}</span>
+                          )}
+                        </div>
+                      )}
+
                       {inc.description && (
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            {tr(lang).incidentsIncidentDetails}
+                            {dict.incidentsIncidentDetails}
                           </span>
                           <pre className="p-3 rounded-[2px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] font-tabular text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-words">
                             {inc.description}
@@ -819,7 +1290,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            MITRE ATT&amp;CK Techniques
+                            {dict.incidentsMitreLabel}
                           </span>
                           {inc.mitreTechniques.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
@@ -836,7 +1307,7 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
 
                         <div>
                           <span className="text-[11px] text-[var(--ink-muted)] block mb-1">
-                            Related Log IDs
+                            {dict.incidentsRelatedLogsLabel}
                           </span>
                           {inc.relatedLogIds.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
@@ -852,22 +1323,290 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Notes / Timeline */}
+                      {/* Workflow Controls: Lifecycle Transitions + Assignment */}
+                      <div className="p-3.5 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] space-y-4">
+                        {canWrite ? (
+                          <>
+                            {/* Allowed State Transition Buttons */}
+                            <div className="space-y-2">
+                              <span className="text-[11px] text-[var(--ink-secondary)] block">
+                                {dict.incidentsLifecycleActions}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {inc.allowedNextStatuses.includes('investigating') && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleTransition(inc, 'investigating')}
+                                    className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    {inc.status === 'resolved' || inc.status === 'false_positive' ? (
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Play className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {inc.status === 'resolved' || inc.status === 'false_positive'
+                                        ? dict.incidentsReopenCase
+                                        : dict.incidentsStartInvestigation}
+                                    </span>
+                                  </button>
+                                )}
+
+                                {inc.allowedNextStatuses.includes('resolved') && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setClosingTarget({ incidentId: inc.incidentId, status: 'resolved' });
+                                      setCloseReasonCode(reasonCodes[0] ?? 'remediated');
+                                      setCloseNote('');
+                                    }}
+                                    className="px-3 py-1.5 rounded-[3px] bg-[var(--state-verified-tint)] hover:bg-[var(--state-verified)] hover:text-[var(--bg-ground)] text-[var(--state-verified)] border border-[var(--state-verified-border)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    <span>{dict.incidentsResolveCase}</span>
+                                  </button>
+                                )}
+
+                                {inc.allowedNextStatuses.includes('false_positive') && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => {
+                                      setClosingTarget({ incidentId: inc.incidentId, status: 'false_positive' });
+                                      setCloseReasonCode(
+                                        reasonCodes.includes('false_positive_rule')
+                                          ? 'false_positive_rule'
+                                          : reasonCodes[0] ?? '',
+                                      );
+                                      setCloseNote('');
+                                    }}
+                                    className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[var(--ink-primary)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>{dict.incidentsMarkFalsePositive}</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Reason Picker on Close */}
+                              {isClosingThis && closingTarget && (
+                                <div className="mt-2 p-3 rounded-[3px] bg-[var(--bg-well)] border border-[var(--border-strong)] space-y-2.5">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-semibold text-[var(--ink-primary)]">
+                                      {fmt(dict.incidentsCloseCaseTitle, {
+                                        targetState: formatLifecycleStatusLabel(closingTarget.status, lang),
+                                      })}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setClosingTarget(null)}
+                                      className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                    <div>
+                                      <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                                        {dict.incidentsResolutionReason} *
+                                      </label>
+                                      <select
+                                        value={closeReasonCode}
+                                        onChange={(e) => setCloseReasonCode(e.target.value)}
+                                        className="w-full px-2.5 py-2 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
+                                      >
+                                        <option value="">{dict.incidentsSelectResolutionReason}</option>
+                                        {reasonCodes.map((code) => (
+                                          <option key={code} value={code}>
+                                            {formatReasonCodeLabel(code, lang)}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
+                                        {dict.incidentsClosingNoteOptional}
+                                      </label>
+                                      <input
+                                        type="text"
+                                        value={closeNote}
+                                        onChange={(e) => setCloseNote(e.target.value)}
+                                        placeholder={dict.incidentsAddInvestigationFindingsContainmentStepsOr}
+                                        className="w-full px-2.5 py-2 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
+                                      />
+                                    </div>
+                                  </div>
+                                  <div className="flex justify-end gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => setClosingTarget(null)}
+                                      className="px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
+                                    >
+                                      {dict.incidentsCancel}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={!closeReasonCode || isBusy}
+                                      onClick={() =>
+                                        void handleTransition(inc, closingTarget.status, closeReasonCode, closeNote)
+                                      }
+                                      className="px-3.5 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs cursor-pointer disabled:opacity-50"
+                                    >
+                                      {dict.incidentsConfirmClose}
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Assignment Controls */}
+                            <div className="pt-3 border-t border-[var(--border-hairline)] space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] text-[var(--ink-secondary)]">
+                                  {dict.incidentsAssignee} &amp; {dict.incidentsTier}
+                                </span>
+                                {canAnalystSelfAssign &&
+                                  inc.assignee.toLowerCase() !== currentUsername.toLowerCase() && (
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleAssignSelf(inc)}
+                                      className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
+                                      <span>{dict.incidentsAssignToMe}</span>
+                                    </button>
+                                  )}
+                              </div>
+
+                              {canReassignOthers ? (
+                                <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                                  <div className="md:col-span-4">
+                                    <label className="block text-[11px] text-[var(--ink-muted)] mb-1">
+                                      {dict.incidentsAssignee}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={currentAssigneeDraft}
+                                      onChange={(e) =>
+                                        setDraftAssignee((prev) => ({
+                                          ...prev,
+                                          [inc.incidentId]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={dict.incidentsUnassigned}
+                                      className="w-full px-2.5 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                                    />
+                                  </div>
+                                  <div className="md:col-span-2">
+                                    <label className="block text-[11px] text-[var(--ink-muted)] mb-1">
+                                      {dict.incidentsTier}
+                                    </label>
+                                    <select
+                                      value={currentTierDraft}
+                                      onChange={(e) =>
+                                        setDraftTier((prev) => ({
+                                          ...prev,
+                                          [inc.incidentId]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-full px-2 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]"
+                                    >
+                                      <option value="">{dict.incidentsTierNone}</option>
+                                      {TIER_OPTIONS.map((t) => (
+                                        <option key={t} value={t}>
+                                          {t}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="md:col-span-4">
+                                    <label className="block text-[11px] text-[var(--ink-muted)] mb-1">
+                                      {dict.incidentsAssignReason}
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={currentAssignReasonDraft}
+                                      onChange={(e) =>
+                                        setDraftAssignReason((prev) => ({
+                                          ...prev,
+                                          [inc.incidentId]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder={dict.incidentsAssignReasonPlaceholder}
+                                      className="w-full px-2.5 py-1.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] text-xs text-[var(--ink-primary)]"
+                                    />
+                                  </div>
+                                  <div className="md:col-span-2">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => void handleAssignAdmin(inc)}
+                                      className="w-full px-3 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs font-semibold text-[var(--ink-primary)] cursor-pointer disabled:opacity-50"
+                                    >
+                                      {dict.incidentsAssignButton}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="text-[11px] text-[var(--ink-muted)]">
+                                  {dict.incidentsAssignSelfOnlyHint}
+                                </p>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[11px] font-tabular text-[var(--ink-muted)]">
+                            {dict.incidentsReadOnlyAccessIncidentsReadIncidents}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Assignment Audit History */}
+                      {inc.assignmentHistory.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-[var(--ink-muted)] block">
+                            {fmt(dict.incidentsAssignmentHistory, { count: inc.assignmentHistory.length })}
+                          </span>
+                          <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)] font-tabular text-[11px]">
+                            {inc.assignmentHistory.map((h) => (
+                              <div key={h.auditId} className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[var(--ink-primary)]">
+                                  <strong>{h.actor}</strong>:{' '}
+                                  {h.fromAssignee || dict.incidentsUnassigned}
+                                  {h.fromTier ? ` [${h.fromTier}]` : ''} →{' '}
+                                  {h.toAssignee || dict.incidentsUnassigned}
+                                  {h.toTier ? ` [${h.toTier}]` : ''}
+                                  {h.reason ? ` — ${h.reason}` : ''}
+                                </span>
+                                <span className="text-[10px] text-[var(--ink-muted)]">
+                                  {formatUtcShort(h.changedAtUtc)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Append-Only Investigation Notes Timeline */}
                       <div className="space-y-2">
-                        <span className="text-[11px] text-[var(--ink-muted)] block">
-                          {fmt(tr(lang).incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
-                        </span>
-                        {inc.notes.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-[var(--ink-muted)]">
+                            {fmt(dict.incidentsTriageNotesTimeline, { notesCount: inc.notes.length })}
+                          </span>
+                          <span className="text-[10px] text-[var(--ink-muted)]">
+                            {dict.incidentsNotesAppendOnlyHint}
+                          </span>
+                        </div>
+                        {inc.notes.length > 0 ? (
                           <div className="divide-y divide-[var(--border-hairline)] border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)]">
                             {inc.notes.map((n, idx) => (
-                              <div key={`${inc.incidentId}-note-${idx}`} className="px-3 py-2 space-y-0.5">
+                              <div key={n.noteId ?? `${inc.incidentId}-note-${idx}`} className="px-3 py-2 space-y-0.5">
                                 <div className="flex items-center justify-between gap-2 font-tabular text-[10px] text-[var(--ink-muted)]">
                                   <span>{n.author || 'Operator'}</span>
-                                  <span>
-                                    {n.timestampUtc
-                                      ? new Date(n.timestampUtc).toISOString().replace('T', ' ').slice(0, 19)
-                                      : ''}
-                                  </span>
+                                  <span>{formatUtcShort(n.timestampUtc)}</span>
                                 </div>
                                 <p className="text-xs text-[var(--ink-primary)] whitespace-pre-wrap break-words">
                                   {n.content}
@@ -875,193 +1614,136 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
                               </div>
                             ))}
                           </div>
+                        ) : (
+                          <div className="px-3 py-2 border border-[var(--border-hairline)] rounded-[2px] bg-[var(--bg-surface)] text-[11px] text-[var(--ink-muted)]">
+                            {dict.incidentsNoNotesYet}
+                          </div>
                         )}
-                      </div>
 
-                      {/* Inline Triage Controls */}
-                      <div className="p-3.5 rounded-[3px] bg-[var(--bg-surface)] border border-[var(--border-hairline)] space-y-3">
-                        {canWrite ? (
-                          <>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                              <div>
-                                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {tr(lang).incidentsUpdateStatus}
-                                </label>
-                                <select
-                                  value={currentStatusDraft}
-                                  onChange={(e) =>
-                                    setDraftStatus((prev) => ({
-                                      ...prev,
-                                      [inc.incidentId]: e.target.value as IncidentStatus,
-                                    }))
-                                  }
-                                  className="w-full px-2.5 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
-                                >
-                                  {STATUS_OPTIONS.map((opt) => (
-                                    <option key={opt} value={opt}>
-                                      {formatStatusLabel(opt, lang)}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-
-                              <div>
-                                <label className="block text-[11px] text-[var(--ink-secondary)] mb-1">
-                                  {tr(lang).incidentsAssignee}
-                                </label>
-                                <input
-                                  type="text"
-                                  value={currentAssigneeDraft}
-                                  onChange={(e) =>
-                                    setDraftAssignee((prev) => ({
-                                      ...prev,
-                                      [inc.incidentId]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="analyst"
-                                  className="w-full px-3 py-2 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
-                                />
-                              </div>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] text-[var(--ink-secondary)] mb-1 inline-flex items-center gap-1">
-                                <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
-                                <span>{tr(lang).incidentsAppendTriageNote}</span>
-                              </label>
+                        {canWrite && (
+                          <div className="space-y-2 pt-1">
+                            <label className="block text-[11px] text-[var(--ink-secondary)] inline-flex items-center gap-1">
+                              <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-dispatch)]" />
+                              <span>{dict.incidentsAppendTriageNote}</span>
+                            </label>
+                            <div className="flex flex-col sm:flex-row gap-2">
                               <textarea
                                 rows={2}
                                 value={currentNoteDraft}
                                 onChange={(e) =>
                                   setDraftNote((prev) => ({ ...prev, [inc.incidentId]: e.target.value }))
                                 }
-                                placeholder={
-                                  tr(lang).incidentsAddInvestigationFindingsContainmentStepsOr
-                                }
-                                className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
+                                placeholder={dict.incidentsAddInvestigationFindingsContainmentStepsOr}
+                                className="flex-1 p-2.5 bg-[var(--bg-surface)] border border-[var(--border-strong)] focus:border-[var(--accent-dispatch)] rounded-[3px] text-xs text-[var(--ink-primary)] focus:outline-none"
                               />
-                            </div>
-                          </>
-                        ) : (
-                          <div className="text-[11px] font-tabular text-[var(--ink-muted)]">
-                            {tr(lang).incidentsReadOnlyAccessIncidentsReadIncidents}
-                          </div>
-                        )}
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-hairline)]">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {onAnalyzeEvent && (
                               <button
                                 type="button"
-                                onClick={() => handleSendIncidentToAi(inc)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
+                                disabled={isBusy || !currentNoteDraft.trim()}
+                                onClick={() => void handleAddNote(inc)}
+                                className="self-end px-3.5 py-2 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                               >
-                                <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                                <span>{tr(lang).incidentsAnalyzeWithAI}</span>
+                                <MessageSquarePlus className="w-3.5 h-3.5" />
+                                <span>{dict.incidentsAddNoteButton}</span>
                               </button>
-                            )}
-
-                            {(['pdpa', 'csa'] as const).map((form) => (
-                              <button
-                                key={form}
-                                type="button"
-                                onClick={() => void handleNotificationDraft(inc, form)}
-                                disabled={draftingId === inc.incidentId}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
-                              >
-                                <FileText className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
-                                <span>
-                                  {form === 'pdpa'
-                                    ? tr(lang).incidentsPDPCNoticeDraft
-                                    : tr(lang).incidentsNCSANoticeDraft}
-                                </span>
-                              </button>
-                            ))}
-
-                            {canDelete && (
-                              <>
-                                {isConfirmDelete && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
-                                  >
-                                    {tr(lang).incidentsCancel}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => void handleDeleteIncident(inc)}
-                                  disabled={deletingId === inc.incidentId}
-                                  className={`px-3 py-1.5 rounded-[3px] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                                    isConfirmDelete
-                                      ? 'bg-[var(--state-critical)] text-[var(--bg-ground)]'
-                                      : 'bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-[var(--bg-ground)] text-[var(--state-critical)] border border-[var(--state-critical-border)]'
-                                  }`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>
-                                    {isConfirmDelete
-                                      ? tr(lang).incidentsConfirmDelete
-                                      : tr(lang).incidentsDelete}
-                                  </span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-
-                          {canWrite && (
-                            <button
-                              type="button"
-                              onClick={() => void handleSaveTriage(inc)}
-                              disabled={savingId === inc.incidentId}
-                              className="px-4 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)] font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                            >
-                              <Save className="w-3.5 h-3.5" />
-                              <span>
-                                {savingId === inc.incidentId
-                                  ? tr(lang).incidentsSaving
-                                  : tr(lang).incidentsSaveTriageUpdate}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-
-                        {notificationDraft?.incidentId === inc.incidentId && (
-                          <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-[var(--ink-secondary)]">
-                                {tr(lang).incidentsDraftToCopyIntoTheAuthority}
-                              </span>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => void navigator.clipboard.writeText(notificationDraft.text)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer"
-                                >
-                                  <Copy className="w-3.5 h-3.5" />
-                                  <span>{tr(lang).incidentsCopy}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setNotificationDraft(null)}
-                                  aria-label={tr(lang).incidentsCloseDraft}
-                                  className="p-1 rounded-[3px] text-[var(--ink-secondary)] cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
                             </div>
-                            <textarea
-                              readOnly
-                              rows={14}
-                              value={notificationDraft.text}
-                              aria-label={tr(lang).incidentsNotificationDraft}
-                              className="w-full p-2.5 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
-                            />
                           </div>
                         )}
                       </div>
+
+                      {/* Secondary Actions: AI, Notification Drafts, Delete */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-hairline)]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {onAnalyzeEvent && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendIncidentToAi(inc)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer"
+                            >
+                              <Cpu className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
+                              <span>{dict.incidentsAnalyzeWithAI}</span>
+                            </button>
+                          )}
+
+                          {(['pdpa', 'csa'] as const).map((form) => (
+                            <button
+                              key={form}
+                              type="button"
+                              onClick={() => void handleNotificationDraft(inc, form)}
+                              disabled={draftingId === inc.incidentId}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[3px] text-xs font-medium bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] hover:border-[var(--accent-dispatch)] text-[var(--ink-primary)] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
+                              <span>
+                                {form === 'pdpa' ? dict.incidentsPDPCNoticeDraft : dict.incidentsNCSANoticeDraft}
+                              </span>
+                            </button>
+                          ))}
+
+                          {canDelete && (
+                            <>
+                              {isConfirmDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-secondary)] cursor-pointer"
+                                >
+                                  {dict.incidentsCancel}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteIncident(inc)}
+                                disabled={deletingId === inc.incidentId}
+                                className={`px-3 py-1.5 rounded-[3px] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                                  isConfirmDelete
+                                    ? 'bg-[var(--state-critical)] text-[var(--bg-ground)]'
+                                    : 'bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-[var(--bg-ground)] text-[var(--state-critical)] border border-[var(--state-critical-border)]'
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>
+                                  {isConfirmDelete ? dict.incidentsConfirmDelete : dict.incidentsDelete}
+                                </span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {notificationDraft?.incidentId === inc.incidentId && (
+                        <div className="space-y-2 pt-2 border-t border-[var(--border-hairline)]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] text-[var(--ink-secondary)]">
+                              {dict.incidentsDraftToCopyIntoTheAuthority}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void navigator.clipboard.writeText(notificationDraft.text)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] cursor-pointer"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>{dict.incidentsCopy}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setNotificationDraft(null)}
+                                aria-label={dict.incidentsCloseDraft}
+                                className="p-1 rounded-[3px] text-[var(--ink-secondary)] cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          <textarea
+                            readOnly
+                            rows={14}
+                            value={notificationDraft.text}
+                            aria-label={dict.incidentsNotificationDraft}
+                            className="w-full p-2.5 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)] focus:outline-none"
+                          />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

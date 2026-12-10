@@ -327,11 +327,74 @@ export type IncidentStatus =
 
 export type IncidentSeverity = 'critical' | 'high' | 'medium' | 'low' | string;
 
+export type IncidentTier = 'L1' | 'L2' | 'L3' | string;
+
+export type IncidentSlaStatus = 'ok' | 'at_risk' | 'breached' | string;
+
 export interface IncidentNoteEntry {
   noteId?: string;
   timestampUtc?: string;
   author?: string;
   content: string;
+}
+
+export interface IncidentAssignmentAuditEntry {
+  auditId: string;
+  actor: string;
+  changedAtUtc: string;
+  fromAssignee?: string | null;
+  toAssignee?: string | null;
+  fromTier?: string | null;
+  toTier?: string | null;
+  reason?: string | null;
+}
+
+export interface IncidentTransitionAuditEntry {
+  transitionId: string;
+  actor: string;
+  changedAtUtc: string;
+  fromStatus: string;
+  toStatus: string;
+  resolutionReasonCode?: string | null;
+  note?: string | null;
+}
+
+export interface IncidentSlaInfo {
+  status: IncidentSlaStatus;
+  activePhase: 'response' | 'resolution' | 'completed' | string;
+  responseTargetMinutes: number;
+  resolutionTargetMinutes: number;
+  atRiskThresholdPercent: number;
+  responseDueUtc: string;
+  resolutionDueUtc: string;
+  responseMetAtUtc?: string | null;
+  resolutionMetAtUtc?: string | null;
+  responseStatus: string;
+  resolutionStatus: string;
+  remainingSeconds: number;
+  responseBreached: boolean;
+  resolutionBreached: boolean;
+  breachEscalated: boolean;
+  breachEscalatedAtUtc?: string | null;
+}
+
+export interface IncidentSlaTarget {
+  responseMinutes: number;
+  resolutionMinutes: number;
+}
+
+export interface IncidentSlaConfig {
+  atRiskThresholdPercent: number;
+  targets: Record<string, IncidentSlaTarget>;
+  resolutionReasonCodes: string[];
+  updatedBy?: string | null;
+  updatedAtUtc?: string | null;
+}
+
+export interface UpdateIncidentSlaConfigRequest {
+  atRiskThresholdPercent: number;
+  targets: Record<string, IncidentSlaTarget>;
+  resolutionReasonCodes?: string[];
 }
 
 export interface IncidentItem {
@@ -341,10 +404,19 @@ export interface IncidentItem {
   severity: IncidentSeverity;
   status: IncidentStatus;
   assignee: string;
+  assignedTier?: IncidentTier | null;
   sourceIp?: string | null;
+  resolutionReasonCode?: string | null;
+  acknowledgedAtUtc?: string | null;
+  resolvedAtUtc?: string | null;
+  resolvedBy?: string | null;
+  allowedNextStatuses: IncidentStatus[];
+  sla?: IncidentSlaInfo | null;
   mitreTechniques: string[];
   relatedLogIds: string[];
   notes: IncidentNoteEntry[];
+  assignmentHistory: IncidentAssignmentAuditEntry[];
+  transitionHistory: IncidentTransitionAuditEntry[];
   createdAtUtc: string;
   updatedAtUtc: string;
   createdBy?: string | null;
@@ -358,6 +430,17 @@ export interface IncidentsListResult {
   containedCount: number;
   resolvedCount: number;
   falsePositiveCount: number;
+  slaOkCount: number;
+  slaAtRiskCount: number;
+  slaBreachedCount: number;
+  resolutionReasonCodes: string[];
+}
+
+export interface IncidentListFilters {
+  status?: string;
+  assignee?: string;
+  tier?: string;
+  sla?: string;
 }
 
 export interface CreateIncidentRequest {
@@ -366,6 +449,7 @@ export interface CreateIncidentRequest {
   severity: IncidentSeverity;
   status?: IncidentStatus;
   assignee?: string;
+  assignedTier?: IncidentTier;
   sourceIp?: string;
   mitreTechniques?: string[];
   relatedLogIds?: string[];
@@ -374,8 +458,29 @@ export interface CreateIncidentRequest {
 export interface UpdateIncidentRequest {
   status?: IncidentStatus;
   assignee?: string;
+  assignedTier?: IncidentTier;
+  assignmentReason?: string;
+  resolutionReasonCode?: string;
   severity?: IncidentSeverity;
   appendNote?: string;
+}
+
+export interface AssignIncidentRequest {
+  assignedTo?: string;
+  assignedTier?: string;
+  clearAssignee?: boolean;
+  clearTier?: boolean;
+  reason?: string;
+}
+
+export interface TransitionIncidentRequest {
+  targetStatus: IncidentStatus;
+  resolutionReasonCode?: string;
+  note?: string;
+}
+
+export interface AddIncidentNoteRequest {
+  content: string;
 }
 
 /** Pre-filled Thai notification draft (GET /incidents/{id}/notification-draft). The SIEM never sends it. */
@@ -492,6 +597,60 @@ function normalizeIncidentNotes(rawNotes: unknown): IncidentNoteEntry[] {
   });
 }
 
+function normalizeIncidentSla(raw: unknown): IncidentSlaInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  return {
+    status: String(obj.status ?? 'ok').toLowerCase(),
+    activePhase: String(obj.activePhase ?? 'response').toLowerCase(),
+    responseTargetMinutes: typeof obj.responseTargetMinutes === 'number' ? obj.responseTargetMinutes : 60,
+    resolutionTargetMinutes: typeof obj.resolutionTargetMinutes === 'number' ? obj.resolutionTargetMinutes : 480,
+    atRiskThresholdPercent: typeof obj.atRiskThresholdPercent === 'number' ? obj.atRiskThresholdPercent : 80,
+    responseDueUtc: String(obj.responseDueUtc ?? ''),
+    resolutionDueUtc: String(obj.resolutionDueUtc ?? ''),
+    responseMetAtUtc: typeof obj.responseMetAtUtc === 'string' ? obj.responseMetAtUtc : null,
+    resolutionMetAtUtc: typeof obj.resolutionMetAtUtc === 'string' ? obj.resolutionMetAtUtc : null,
+    responseStatus: String(obj.responseStatus ?? 'ok').toLowerCase(),
+    resolutionStatus: String(obj.resolutionStatus ?? 'ok').toLowerCase(),
+    remainingSeconds: typeof obj.remainingSeconds === 'number' ? obj.remainingSeconds : 0,
+    responseBreached: Boolean(obj.responseBreached),
+    resolutionBreached: Boolean(obj.resolutionBreached),
+    breachEscalated: Boolean(obj.breachEscalated),
+    breachEscalatedAtUtc: typeof obj.breachEscalatedAtUtc === 'string' ? obj.breachEscalatedAtUtc : null,
+  };
+}
+
+function normalizeAssignmentHistory(raw: unknown): IncidentAssignmentAuditEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((obj) => ({
+      auditId: String(obj.auditId ?? ''),
+      actor: String(obj.actor ?? 'system'),
+      changedAtUtc: String(obj.changedAtUtc ?? ''),
+      fromAssignee: typeof obj.fromAssignee === 'string' ? obj.fromAssignee : null,
+      toAssignee: typeof obj.toAssignee === 'string' ? obj.toAssignee : null,
+      fromTier: typeof obj.fromTier === 'string' ? obj.fromTier : null,
+      toTier: typeof obj.toTier === 'string' ? obj.toTier : null,
+      reason: typeof obj.reason === 'string' ? obj.reason : null,
+    }));
+}
+
+function normalizeTransitionHistory(raw: unknown): IncidentTransitionAuditEntry[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+    .map((obj) => ({
+      transitionId: String(obj.transitionId ?? ''),
+      actor: String(obj.actor ?? 'system'),
+      changedAtUtc: String(obj.changedAtUtc ?? ''),
+      fromStatus: String(obj.fromStatus ?? ''),
+      toStatus: String(obj.toStatus ?? ''),
+      resolutionReasonCode: typeof obj.resolutionReasonCode === 'string' ? obj.resolutionReasonCode : null,
+      note: typeof obj.note === 'string' ? obj.note : null,
+    }));
+}
+
 function normalizeIncident(raw: Record<string, unknown>): IncidentItem {
   const toStringList = (val: unknown): string[] =>
     Array.isArray(val) ? val.map((x) => String(x)).filter(Boolean) : [];
@@ -502,10 +661,19 @@ function normalizeIncident(raw: Record<string, unknown>): IncidentItem {
     severity: String(raw.severity ?? 'medium').toLowerCase(),
     status: String(raw.status ?? 'open').toLowerCase(),
     assignee: String(raw.assignedTo ?? raw.assignee ?? ''),
+    assignedTier: typeof raw.assignedTier === 'string' && raw.assignedTier ? raw.assignedTier : null,
     sourceIp: typeof raw.sourceIp === 'string' ? raw.sourceIp : null,
+    resolutionReasonCode: typeof raw.resolutionReasonCode === 'string' ? raw.resolutionReasonCode : null,
+    acknowledgedAtUtc: typeof raw.acknowledgedAtUtc === 'string' ? raw.acknowledgedAtUtc : null,
+    resolvedAtUtc: typeof raw.resolvedAtUtc === 'string' ? raw.resolvedAtUtc : null,
+    resolvedBy: typeof raw.resolvedBy === 'string' ? raw.resolvedBy : null,
+    allowedNextStatuses: toStringList(raw.allowedNextStatuses).map((s) => s.toLowerCase()),
+    sla: normalizeIncidentSla(raw.sla),
     mitreTechniques: toStringList(raw.mitreTechniques),
     relatedLogIds: toStringList(raw.relatedLogIds),
     notes: normalizeIncidentNotes(raw.notes),
+    assignmentHistory: normalizeAssignmentHistory(raw.assignmentHistory),
+    transitionHistory: normalizeTransitionHistory(raw.transitionHistory),
     createdAtUtc: String(raw.createdAtUtc ?? new Date().toISOString()),
     updatedAtUtc: String(raw.updatedAtUtc ?? raw.createdAtUtc ?? new Date().toISOString()),
     createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : null,
@@ -862,8 +1030,17 @@ export const operationsApi = {
   },
 
   // --- Security Incidents ---
-  async getIncidents(status?: string): Promise<IncidentsListResult> {
-    const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+  async getIncidents(filters?: string | IncidentListFilters): Promise<IncidentsListResult> {
+    const params = new URLSearchParams();
+    if (typeof filters === 'string') {
+      if (filters && filters !== 'all') params.set('status', filters);
+    } else if (filters) {
+      if (filters.status && filters.status !== 'all') params.set('status', filters.status);
+      if (filters.assignee && filters.assignee !== 'all') params.set('assignee', filters.assignee);
+      if (filters.tier && filters.tier !== 'all') params.set('tier', filters.tier);
+      if (filters.sla && filters.sla !== 'all') params.set('sla', filters.sla);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const res = await authorizedFetch(`${API_BASE}/incidents${qs}`, {
       headers: { ...getAuthHeader() },
     });
@@ -877,6 +1054,9 @@ export const operationsApi = {
       ? (envelope.incidents as unknown[])
       : [];
     const incidents = rawList.map((item) => normalizeIncident((item ?? {}) as Record<string, unknown>));
+    const resolutionReasonCodes = Array.isArray(envelope.resolutionReasonCodes)
+      ? envelope.resolutionReasonCodes.map((c) => String(c)).filter(Boolean)
+      : [];
 
     return {
       incidents,
@@ -901,6 +1081,19 @@ export const operationsApi = {
         typeof envelope.falsePositiveCount === 'number'
           ? envelope.falsePositiveCount
           : incidents.filter((i) => i.status === 'false_positive').length,
+      slaOkCount:
+        typeof envelope.slaOkCount === 'number'
+          ? envelope.slaOkCount
+          : incidents.filter((i) => i.sla?.status === 'ok').length,
+      slaAtRiskCount:
+        typeof envelope.slaAtRiskCount === 'number'
+          ? envelope.slaAtRiskCount
+          : incidents.filter((i) => i.sla?.status === 'at_risk').length,
+      slaBreachedCount:
+        typeof envelope.slaBreachedCount === 'number'
+          ? envelope.slaBreachedCount
+          : incidents.filter((i) => i.sla?.status === 'breached').length,
+      resolutionReasonCodes,
     };
   },
 
@@ -913,6 +1106,7 @@ export const operationsApi = {
         description: req.description,
         severity: canonicalSeverity(req.severity),
         assignedTo: req.assignee || undefined,
+        assignedTier: req.assignedTier || undefined,
         sourceIp: req.sourceIp || undefined,
         mitreTechniques: req.mitreTechniques ?? [],
         relatedLogIds: req.relatedLogIds ?? [],
@@ -927,6 +1121,9 @@ export const operationsApi = {
     const payload: Record<string, unknown> = {};
     if (req.status !== undefined) payload.status = req.status;
     if (req.assignee !== undefined) payload.assignedTo = req.assignee;
+    if (req.assignedTier !== undefined) payload.assignedTier = req.assignedTier;
+    if (req.assignmentReason !== undefined) payload.assignmentReason = req.assignmentReason;
+    if (req.resolutionReasonCode !== undefined) payload.resolutionReasonCode = req.resolutionReasonCode;
     if (req.severity !== undefined) payload.severity = canonicalSeverity(req.severity);
     if (req.appendNote !== undefined && req.appendNote.trim()) {
       payload.appendNote = req.appendNote.trim();
@@ -940,6 +1137,52 @@ export const operationsApi = {
     const data = await handleResponse<Record<string, unknown>>(res);
     const inner = (data.incident as Record<string, unknown> | undefined) ?? data;
     return normalizeIncident(inner);
+  },
+
+  async assignIncident(incidentId: string, req: AssignIncidentRequest): Promise<IncidentItem> {
+    const res = await authorizedFetch(`${API_BASE}/incidents/${encodeURIComponent(incidentId)}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(req),
+    });
+    const data = await handleResponse<Record<string, unknown>>(res);
+    return normalizeIncident(data);
+  },
+
+  async transitionIncident(incidentId: string, req: TransitionIncidentRequest): Promise<IncidentItem> {
+    const res = await authorizedFetch(`${API_BASE}/incidents/${encodeURIComponent(incidentId)}/transition`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(req),
+    });
+    const data = await handleResponse<Record<string, unknown>>(res);
+    return normalizeIncident(data);
+  },
+
+  async addIncidentNote(incidentId: string, req: AddIncidentNoteRequest): Promise<IncidentItem> {
+    const res = await authorizedFetch(`${API_BASE}/incidents/${encodeURIComponent(incidentId)}/notes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(req),
+    });
+    const data = await handleResponse<Record<string, unknown>>(res);
+    return normalizeIncident(data);
+  },
+
+  async getIncidentSlaConfig(): Promise<IncidentSlaConfig> {
+    const res = await authorizedFetch(`${API_BASE}/incidents/sla-config`, {
+      headers: { ...getAuthHeader() },
+    });
+    return handleResponse<IncidentSlaConfig>(res);
+  },
+
+  async updateIncidentSlaConfig(req: UpdateIncidentSlaConfigRequest): Promise<IncidentSlaConfig> {
+    const res = await authorizedFetch(`${API_BASE}/incidents/sla-config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(req),
+    });
+    return handleResponse<IncidentSlaConfig>(res);
   },
 
   async deleteIncident(incidentId: string): Promise<void> {
