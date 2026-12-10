@@ -1,0 +1,560 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Tum.Siem.Application.Contracts.Operations;
+using Tum.Siem.Application.Ports.Identity;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Ingestion;
+using Tum.Siem.Infrastructure.Tenancy;
+
+namespace Tum.Siem.Infrastructure.Operations.Diagnostics;
+
+/// <summary>
+/// Diagnostic checks for ClickHouse columnar storage: connectivity, disk capacity from <c>system.disks</c>,
+/// and table TTL parity with configured <c>RetentionDays</c> and <c>OtTelemetryRetentionDays</c> from <c>system.tables</c>.
+/// </summary>
+public sealed partial class ClickHouseDiagnosticsChecker
+{
+    public const string CategoryName = "clickhouse";
+    private const int MaxResponseBytes = 2 * 1024 * 1024;
+
+    private static readonly Regex IdentifierRegex = new(
+        @"^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+        RegexOptions.Compiled,
+        TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex TtlIntervalRegex = new(
+        @"\bTTL\b[\s\S]*?(?:\+\s*INTERVAL\s+(\d{1,6})\s+DAY\b|\+\s*toIntervalDay\(\s*(\d{1,6})\s*\))",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(200));
+
+    private static readonly Regex HasTtlRegex = new(
+        @"\bTTL\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        TimeSpan.FromMilliseconds(100));
+
+    private readonly ClickHouseStorageOptions _options;
+    private readonly DiagnosticsOptions _diagnosticsOptions;
+    private readonly Func<HttpClient> _httpClientFactory;
+    private readonly ITenantContext? _tenantContext;
+
+    public ClickHouseDiagnosticsChecker(
+        ClickHouseStorageOptions options,
+        DiagnosticsOptions diagnosticsOptions,
+        Func<HttpClient> httpClientFactory,
+        ITenantContext? tenantContext = null)
+    {
+        _options = options ?? throw new ArgumentNullException(nameof(options));
+        _diagnosticsOptions = diagnosticsOptions ?? throw new ArgumentNullException(nameof(diagnosticsOptions));
+        _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
+        _tenantContext = tenantContext;
+    }
+
+    public async Task<IReadOnlyList<DiagnosticCheckResult>> RunAsync(CancellationToken cancellationToken)
+    {
+        if (!_options.IsConfigured)
+        {
+            return
+            [
+                new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.connectivity",
+                    Name = "ClickHouse Connectivity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Skipped,
+                    Message = "ClickHouse columnar storage is not configured; using in-memory recent query store.",
+                    Remediation = "Set Siem:Storage:ClickHouse:Endpoint to enable ClickHouse columnar storage."
+                }
+            ];
+        }
+
+        string safeEndpoint = SanitizeEndpoint(_options.Endpoint);
+        try
+        {
+            _options.Validate();
+        }
+        catch (InvalidOperationException ex)
+        {
+            return
+            [
+                new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.connectivity",
+                    Name = "ClickHouse Connectivity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Fail,
+                    Message = $"ClickHouse configuration invalid for '{safeEndpoint}': {ex.Message}",
+                    Remediation = "Fix Siem:Storage:ClickHouse settings (use https:// or set AllowInsecureTransport=true on private networks)."
+                }
+            ];
+        }
+
+        var results = new List<DiagnosticCheckResult>(3);
+        TimeSpan timeout = TimeSpan.FromSeconds(Math.Clamp(_diagnosticsOptions.ProbeTimeoutSeconds, 1, 30));
+
+        // 1. Connectivity
+        var connResult = await CheckConnectivityAsync(safeEndpoint, timeout, cancellationToken).ConfigureAwait(false);
+        results.Add(connResult);
+        if (connResult.Status == DiagnosticStatus.Fail)
+        {
+            return results;
+        }
+
+        // 2. Disk usage (system.disks)
+        results.Add(await CheckDisksAsync(timeout, cancellationToken).ConfigureAwait(false));
+
+        // 3. Table TTL parity (system.tables)
+        results.Add(await CheckTableTtlAsync(timeout, cancellationToken).ConfigureAwait(false));
+
+        return results;
+    }
+
+    private async Task<DiagnosticCheckResult> CheckConnectivityAsync(
+        string safeEndpoint,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            string body = await QueryReadOnlyAsync("SELECT 1 FORMAT TabSeparated", timeout, cancellationToken).ConfigureAwait(false);
+            sw.Stop();
+            if (body.Trim() == "1")
+            {
+                return new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.connectivity",
+                    Name = "ClickHouse Connectivity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Pass,
+                    Message = $"Connected to ClickHouse at {safeEndpoint} (database '{_options.Database}').",
+                    DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                    Details = new Dictionary<string, string>
+                    {
+                        ["endpoint"] = safeEndpoint,
+                        ["database"] = _options.Database
+                    }
+                };
+            }
+
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.connectivity",
+                Name = "ClickHouse Connectivity",
+                Category = CategoryName,
+                Status = DiagnosticStatus.Fail,
+                Message = $"ClickHouse at {safeEndpoint} returned an unexpected health probe response.",
+                Remediation = "Verify the ClickHouse HTTP endpoint and credentials in Siem:Storage:ClickHouse.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            string reason = ex is OperationCanceledException ? $"timed out after {timeout.TotalSeconds:F0}s" : ex.GetType().Name;
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.connectivity",
+                Name = "ClickHouse Connectivity",
+                Category = CategoryName,
+                Status = DiagnosticStatus.Fail,
+                Message = $"ClickHouse at {safeEndpoint} is unreachable ({reason}).",
+                Remediation = "Verify the ClickHouse container/service is running, reachable on port 8123/8443, and credentials are valid.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = new Dictionary<string, string>
+                {
+                    ["endpoint"] = safeEndpoint
+                }
+            };
+        }
+    }
+
+    private async Task<DiagnosticCheckResult> CheckDisksAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            string body = await QueryReadOnlyAsync(
+                "SELECT name, path, free_space, total_space FROM system.disks FORMAT JSONEachRow",
+                timeout,
+                cancellationToken).ConfigureAwait(false);
+            sw.Stop();
+
+            var disks = ParseDiskRows(body);
+            if (disks.Count == 0)
+            {
+                return new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.disk",
+                    Name = "ClickHouse Disk Capacity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Warn,
+                    Message = "ClickHouse system.disks returned no disk rows.",
+                    Remediation = "Grant SELECT on system.disks to the configured ClickHouse user to monitor storage capacity.",
+                    DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+                };
+            }
+
+            double warnPct = Math.Clamp(_diagnosticsOptions.ClickHouseDiskWarnPercent, 1.0, 99.0);
+            double failPct = Math.Clamp(_diagnosticsOptions.ClickHouseDiskFailPercent, warnPct, 100.0);
+
+            DiskRow worst = disks[0];
+            foreach (var d in disks)
+            {
+                if (d.UsedPercent > worst.UsedPercent)
+                {
+                    worst = d;
+                }
+            }
+
+            string status = worst.UsedPercent >= failPct
+                ? DiagnosticStatus.Fail
+                : worst.UsedPercent >= warnPct
+                    ? DiagnosticStatus.Warn
+                    : DiagnosticStatus.Pass;
+
+            string? remediation = status switch
+            {
+                DiagnosticStatus.Fail => "ClickHouse storage is critically full. Expand the data volume or verify TTL pruning is running.",
+                DiagnosticStatus.Warn => "ClickHouse storage is above warning threshold. Plan volume expansion before ingestion stalls.",
+                _ => null
+            };
+
+            string freeGiB = FormatGiB(worst.FreeSpace);
+            string usedGiB = FormatGiB(worst.UsedSpace);
+            string totalGiB = FormatGiB(worst.TotalSpace);
+
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.disk",
+                Name = "ClickHouse Disk Capacity",
+                Category = CategoryName,
+                Status = status,
+                Message = $"Disk '{worst.Name}' ({worst.Path}): {usedGiB} used / {totalGiB} total ({worst.UsedPercent:F1}% used, {freeGiB} free).",
+                Remediation = remediation,
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = new Dictionary<string, string>
+                {
+                    ["diskCount"] = disks.Count.ToString(CultureInfo.InvariantCulture),
+                    ["diskName"] = worst.Name,
+                    ["dataPath"] = worst.Path,
+                    ["freeBytes"] = worst.FreeSpace.ToString(CultureInfo.InvariantCulture),
+                    ["usedBytes"] = worst.UsedSpace.ToString(CultureInfo.InvariantCulture),
+                    ["totalBytes"] = worst.TotalSpace.ToString(CultureInfo.InvariantCulture),
+                    ["usedPercent"] = worst.UsedPercent.ToString("F1", CultureInfo.InvariantCulture)
+                }
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.disk",
+                Name = "ClickHouse Disk Capacity",
+                Category = CategoryName,
+                Status = DiagnosticStatus.Fail,
+                Message = $"Failed to inspect ClickHouse system.disks ({ex.GetType().Name}).",
+                Remediation = "Verify the ClickHouse user has read access to system.disks.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+            };
+        }
+    }
+
+    private async Task<DiagnosticCheckResult> CheckTableTtlAsync(TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            string database = _options.Database;
+            string tenantId = _tenantContext?.TenantId ?? TenantIds.Default;
+            string logTable = tenantId == TenantIds.Default
+                ? _options.Table
+                : TenantClickHouse.TableName(_options.Table, tenantId);
+            string otTable = ClickHouseOtTelemetryStore.TableFor(tenantId);
+
+            if (!IdentifierRegex.IsMatch(database) || !IdentifierRegex.IsMatch(logTable) || !IdentifierRegex.IsMatch(otTable))
+            {
+                return new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.ttl",
+                    Name = "ClickHouse Table TTL Parity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Fail,
+                    Message = "Configured ClickHouse database or table identifier is invalid.",
+                    Remediation = "Use plain alphanumeric/underscore identifiers in Siem:Storage:ClickHouse:Database and Table.",
+                    DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+                };
+            }
+
+            string sql = $"SELECT name, create_table_query FROM system.tables WHERE database = '{database}' AND name IN ('{logTable}', '{otTable}') FORMAT JSONEachRow";
+            string body = await QueryReadOnlyAsync(sql, timeout, cancellationToken).ConfigureAwait(false);
+            sw.Stop();
+
+            var tables = ParseTableCreateQueries(body);
+            int expectedLogDays = _options.RetentionDays > 0 ? Math.Max(90, _options.RetentionDays) : 0;
+            int expectedOtDays = _options.OtTelemetryRetentionDays > 0 ? _options.OtTelemetryRetentionDays : 90;
+
+            var issues = new List<string>();
+            var remediations = new List<string>();
+            var details = new Dictionary<string, string>
+            {
+                ["database"] = database,
+                ["logTable"] = logTable,
+                ["configuredRetentionDays"] = expectedLogDays.ToString(CultureInfo.InvariantCulture),
+                ["otTable"] = otTable,
+                ["configuredOtRetentionDays"] = expectedOtDays.ToString(CultureInfo.InvariantCulture)
+            };
+
+            bool hasFailure = false;
+            bool hasWarning = false;
+
+            if (!tables.TryGetValue(logTable, out string? logCreateSql))
+            {
+                hasWarning = true;
+                details["actualLogTtlDays"] = "table_missing";
+                issues.Add($"log table '{database}.{logTable}' does not exist yet");
+                remediations.Add("Wait for the replicator to create the table on first batch or run schema provisioning.");
+            }
+            else
+            {
+                int? actualLogDays = ParseTtlDays(logCreateSql);
+                details["actualLogTtlDays"] = actualLogDays?.ToString(CultureInfo.InvariantCulture) ?? "none";
+
+                if (expectedLogDays == 0)
+                {
+                    if (actualLogDays.HasValue)
+                    {
+                        hasFailure = true;
+                        issues.Add($"'{database}.{logTable}' has TTL {actualLogDays.Value}d but RetentionDays is 0 (disabled)");
+                        remediations.Add($"Run ALTER TABLE {database}.{logTable} REMOVE TTL or update RetentionDays.");
+                    }
+                }
+                else if (actualLogDays != expectedLogDays)
+                {
+                    hasFailure = true;
+                    string actualText = actualLogDays.HasValue ? $"{actualLogDays.Value}d" : "none";
+                    issues.Add($"'{database}.{logTable}' TTL is {actualText} (expected {expectedLogDays}d)");
+                    remediations.Add($"Run ALTER TABLE {database}.{logTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedLogDays} DAY DELETE.");
+                }
+            }
+
+            if (tables.TryGetValue(otTable, out string? otCreateSql))
+            {
+                int? actualOtDays = ParseTtlDays(otCreateSql);
+                details["actualOtTtlDays"] = actualOtDays?.ToString(CultureInfo.InvariantCulture) ?? "none";
+
+                if (actualOtDays != expectedOtDays)
+                {
+                    hasFailure = true;
+                    string actualText = actualOtDays.HasValue ? $"{actualOtDays.Value}d" : "none";
+                    issues.Add($"'{database}.{otTable}' TTL is {actualText} (expected {expectedOtDays}d)");
+                    remediations.Add($"Run ALTER TABLE {database}.{otTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedOtDays} DAY.");
+                }
+            }
+            else
+            {
+                details["actualOtTtlDays"] = "table_not_created";
+            }
+
+            string status = hasFailure ? DiagnosticStatus.Fail : hasWarning ? DiagnosticStatus.Warn : DiagnosticStatus.Pass;
+            string message = status == DiagnosticStatus.Pass
+                ? $"Table TTL matches configuration ({logTable}: {(expectedLogDays > 0 ? $"{expectedLogDays}d" : "disabled")}" +
+                  (tables.ContainsKey(otTable) ? $", {otTable}: {expectedOtDays}d)." : ").")
+                : "ClickHouse TTL mismatch: " + string.Join("; ", issues) + ".";
+
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.ttl",
+                Name = "ClickHouse Table TTL Parity",
+                Category = CategoryName,
+                Status = status,
+                Message = message,
+                Remediation = remediations.Count > 0 ? string.Join(" ", remediations) : null,
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "clickhouse.ttl",
+                Name = "ClickHouse Table TTL Parity",
+                Category = CategoryName,
+                Status = DiagnosticStatus.Fail,
+                Message = $"Failed to inspect ClickHouse table TTL from system.tables ({ex.GetType().Name}).",
+                Remediation = "Verify the ClickHouse user has read access to system.tables.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+            };
+        }
+    }
+
+    /// <summary>
+    /// Extracts the day interval from a ClickHouse <c>CREATE TABLE</c> TTL clause, supporting both
+    /// <c>INTERVAL N DAY</c> and ClickHouse's canonicalized <c>toIntervalDay(N)</c> form.
+    /// </summary>
+    public static int? ParseTtlDays(string? createTableQuery)
+    {
+        if (string.IsNullOrWhiteSpace(createTableQuery) || !HasTtlRegex.IsMatch(createTableQuery))
+        {
+            return null;
+        }
+
+        Match match = TtlIntervalRegex.Match(createTableQuery);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        string raw = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int days) ? days : null;
+    }
+
+    private async Task<string> QueryReadOnlyAsync(string sql, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(timeout);
+
+        string url = $"{_options.Endpoint!.Trim().TrimEnd('/')}/?readonly=1&cancel_http_readonly_queries_on_client_close=1";
+        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(sql, Encoding.UTF8, "text/plain")
+        };
+
+        if (!string.IsNullOrEmpty(_options.Username) || !string.IsNullOrEmpty(_options.Password))
+        {
+            byte[] authBytes = Encoding.UTF8.GetBytes($"{_options.Username}:{_options.Password}");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(authBytes));
+        }
+
+        HttpClient client = _httpClientFactory();
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+
+        await using Stream stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        byte[] buffer = new byte[8192];
+        int total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false);
+            if (read == 0)
+            {
+                break;
+            }
+
+            total += read;
+            if (total > MaxResponseBytes)
+            {
+                throw new InvalidDataException("ClickHouse diagnostic response exceeded size limit.");
+            }
+
+            ms.Write(buffer, 0, read);
+        }
+
+        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+    }
+
+    private static string SanitizeEndpoint(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint))
+        {
+            return "(unset)";
+        }
+
+        if (Uri.TryCreate(endpoint.Trim(), UriKind.Absolute, out var uri))
+        {
+            return $"{uri.Scheme}://{uri.Host}{(uri.IsDefaultPort ? string.Empty : ":" + uri.Port)}";
+        }
+
+        return "(invalid-uri)";
+    }
+
+    private static string FormatGiB(long bytes)
+    {
+        double gib = bytes / (1024.0 * 1024.0 * 1024.0);
+        return $"{gib.ToString("F2", CultureInfo.InvariantCulture)} GiB";
+    }
+
+    private sealed record DiskRow(string Name, string Path, long FreeSpace, long TotalSpace)
+    {
+        public long UsedSpace => Math.Max(0, TotalSpace - FreeSpace);
+        public double UsedPercent => TotalSpace > 0 ? Math.Round((double)UsedSpace / TotalSpace * 100.0, 1) : 0.0;
+    }
+
+    private static List<DiskRow> ParseDiskRows(string jsonEachRow)
+    {
+        var result = new List<DiskRow>();
+        foreach (string rawLine in jsonEachRow.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            using var doc = JsonDocument.Parse(rawLine);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var root = doc.RootElement;
+            string name = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "default" : "default";
+            string path = root.TryGetProperty("path", out var pathProp) ? pathProp.GetString() ?? string.Empty : string.Empty;
+            long freeSpace = ReadInt64(root, "free_space");
+            long totalSpace = ReadInt64(root, "total_space");
+            result.Add(new DiskRow(name, path, freeSpace, totalSpace));
+        }
+
+        return result;
+    }
+
+    private static Dictionary<string, string> ParseTableCreateQueries(string jsonEachRow)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (string rawLine in jsonEachRow.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            using var doc = JsonDocument.Parse(rawLine);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            var root = doc.RootElement;
+            string? name = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() : null;
+            string? createQuery = root.TryGetProperty("create_table_query", out var queryProp) ? queryProp.GetString() : null;
+            if (!string.IsNullOrWhiteSpace(name) && createQuery != null)
+            {
+                result[name] = createQuery;
+            }
+        }
+
+        return result;
+    }
+
+    private static long ReadInt64(JsonElement obj, string propertyName)
+    {
+        if (!obj.TryGetProperty(propertyName, out var prop))
+        {
+            return 0;
+        }
+
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out long numeric))
+        {
+            return numeric;
+        }
+
+        if (prop.ValueKind == JsonValueKind.String &&
+            long.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+        {
+            return parsed;
+        }
+
+        return 0;
+    }
+}

@@ -28,6 +28,7 @@ using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
 using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Infrastructure.Operations.Diagnostics;
 using Tum.Siem.Infrastructure.Operations.Snmp;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Infrastructure.Persistence;
@@ -528,21 +529,29 @@ public static class DependencyInjection
 
         // 5. Syslog receiver (registered ONLY when Siem:Syslog:UdpPort and/or TcpPort is configured)
         var syslogSection = configuration.GetSection(SyslogListenerOptions.SectionName);
+        services.Configure<SyslogListenerOptions>(syslogSection);
         if ((syslogSection.Get<SyslogListenerOptions>() ?? new SyslogListenerOptions()).IsEnabled)
         {
-            services.Configure<SyslogListenerOptions>(syslogSection);
             services.AddSingleton<SyslogListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SyslogListenerService>());
         }
 
         // 5.5 SNMP Trap receiver (registered ONLY when Siem:SnmpTrap:UdpPort is configured)
         var snmpSection = configuration.GetSection(SnmpTrapListenerOptions.SectionName);
+        services.Configure<SnmpTrapListenerOptions>(snmpSection);
         if ((snmpSection.Get<SnmpTrapListenerOptions>() ?? new SnmpTrapListenerOptions()).IsEnabled)
         {
-            services.Configure<SnmpTrapListenerOptions>(snmpSection);
             services.AddSingleton<SnmpTrapListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SnmpTrapListenerService>());
         }
+
+        // 5.6 Appliance self-diagnostics engine (on-demand checks for GET /api/diagnostics and --diagnose)
+        services.Configure<DiagnosticsOptions>(configuration.GetSection(DiagnosticsOptions.SectionName));
+        services.TryAddSingleton<CachedLedgerIntegrityVerifier>();
+        services.AddHttpClient(ApplianceDiagnosticsService.ClickHouseHttpClientName);
+        services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+        services.AddSingleton<IApplianceDiagnosticsService, ApplianceDiagnosticsService>();
 
         // Clock integrity for WORM timestamps: poll Siem:NtpServerHost (disable with Siem:NtpCheckEnabled=false).
         if (!string.IsNullOrWhiteSpace(siemOptions.NtpServerHost) && configuration.GetValue("Siem:NtpCheckEnabled", true))
