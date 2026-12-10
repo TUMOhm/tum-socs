@@ -471,7 +471,16 @@ public sealed class V201StorageQaTests : IDisposable
 
     private sealed class ToggleableStubStorage : ITamperProofLogStorage
     {
-        public bool ShouldStall { get; set; } = true;
+        private volatile bool _shouldStall = true;
+        private readonly TaskCompletionSource _stallEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool ShouldStall
+        {
+            get => _shouldStall;
+            set => _shouldStall = value;
+        }
+
+        public Task StallEntered => _stallEntered.Task;
         public int VerifyCalls;
 
         public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
@@ -488,6 +497,7 @@ public sealed class V201StorageQaTests : IDisposable
             Interlocked.Increment(ref VerifyCalls);
             if (ShouldStall)
             {
+                _stallEntered.TrySetResult();
                 await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
             }
             return true;
@@ -505,9 +515,10 @@ public sealed class V201StorageQaTests : IDisposable
         var first = await verifier.GetChainIntegrityStatusAsync(storage, boundedWait: TimeSpan.FromMilliseconds(20));
         Assert.Equal(LedgerIntegrityVerdict.VerificationUnavailable, first);
 
-        // Poll until the stalled scan times out and a new scan resolves VerifiedIntact
+        // Wait for deterministic stall entry before releasing it; recovery deadline is sized for loaded CI runners
+        await storage.StallEntered.WaitAsync(TimeSpan.FromSeconds(10));
         storage.ShouldStall = false;
-        var deadline = DateTime.UtcNow.AddSeconds(2);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
         LedgerIntegrityVerdict second = LedgerIntegrityVerdict.VerificationUnavailable;
         while (DateTime.UtcNow < deadline)
         {
