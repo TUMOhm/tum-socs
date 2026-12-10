@@ -1002,27 +1002,24 @@ public sealed class DeclarativeDecoderPacksTests
         }
 
         var router = new AhoCorasickRouter(packs);
+        Assert.Equal(DecoderPackLimits.MaxLiteralsPerPack, router.OutputNodeCount);
         string repeatedLine = new string('a', LogDecoderPipeline.MaxRawLogLength);
 
-        // Warm-up once
-        var first = router.MatchCandidates(repeatedLine);
-        Assert.Equal(DecoderPackLimits.MaxPacksPerDirectory, first.Count);
-        for (int i = 1; i < first.Count; i++)
-        {
-            int cmp = first[i - 1].Priority.CompareTo(first[i].Priority);
-            if (cmp == 0) cmp = string.Compare(first[i - 1].Id, first[i].Id, StringComparison.Ordinal);
-            Assert.True(cmp < 0, "Candidate order must strictly preserve (Priority, Id).");
-        }
-
-        // 5 full 32KB scans must stay well under 250ms (without dedup, 5 * 134M output visits takes >1s)
-        var sw = Stopwatch.StartNew();
+        // Each unique output state must be visited at most once per scan regardless of repeated 32KB hits,
+        // while strictly preserving candidate count and (Priority, Id) order.
         for (int run = 0; run < 5; run++)
         {
-            var hits = router.MatchCandidates(repeatedLine);
+            var hits = router.MatchCandidates(repeatedLine, out int outputStateVisits);
             Assert.Equal(DecoderPackLimits.MaxPacksPerDirectory, hits.Count);
+            Assert.Equal(router.OutputNodeCount, outputStateVisits);
+
+            for (int i = 1; i < hits.Count; i++)
+            {
+                int cmp = hits[i - 1].Priority.CompareTo(hits[i].Priority);
+                if (cmp == 0) cmp = string.Compare(hits[i - 1].Id, hits[i].Id, StringComparison.Ordinal);
+                Assert.True(cmp < 0, "Candidate order must strictly preserve (Priority, Id).");
+            }
         }
-        sw.Stop();
-        Assert.True(sw.ElapsedMilliseconds < 250, $"Repeated state outputs took {sw.ElapsedMilliseconds}ms for 5x32KB scans.");
     }
 
     [Fact]
@@ -1236,6 +1233,381 @@ public sealed class DeclarativeDecoderPacksTests
                 try { Directory.Delete(rootDir, true); } catch { }
             }
         }
+    }
+
+    [Fact]
+    public void ReviewR3_JsonPack_ExactCaseTakesPrecedenceBeforeCaseInsensitiveFallback()
+    {
+        const string yaml = """
+            id: json-case-precedence
+            version: "1.0.0"
+            vendor: CaseVendor
+            logsource:
+              product: casevendor
+              service: json
+            match:
+              literals:
+                - '"tag":"case"'
+            parse:
+              primitive: json
+            mappings:
+              keep_unmapped: true
+              message: msg
+              user_id: MSG
+              hostname: a.b
+              action: A.B
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(yaml, "case.yml", out var pack, out var errors), string.Join("; ", errors));
+
+        // 1. Both exact spellings present with distinct values -> each destination gets its exact property
+        string bothExact = """{"tag":"case","msg":"hello world","MSG":"alice","a":{"b":"lower-host"},"A":{"B":"upper-act"}}""";
+        Assert.True(pack!.TryDecode(bothExact, out var d1));
+        Assert.NotNull(d1);
+        Assert.Equal("hello world", d1!.Message);
+        Assert.Equal("alice", d1.UserId);
+        Assert.Equal("lower-host", d1.Hostname);
+        Assert.Equal("upper-act", d1.Action);
+
+        // 2. Single spelling (lowercase only) -> case-insensitive fallback still resolves MSG / A.B
+        string onlyLower = """{"tag":"case","msg":"only-lower","a":{"b":"only-lower-host"}}""";
+        Assert.True(pack.TryDecode(onlyLower, out var d2));
+        Assert.NotNull(d2);
+        Assert.Equal("only-lower", d2!.Message);
+        Assert.Equal("only-lower", d2.UserId);
+        Assert.Equal("only-lower-host", d2.Hostname);
+        Assert.Equal("only-lower-host", d2.Action);
+
+        // 3. Single spelling (uppercase only) -> case-insensitive fallback still resolves msg / a.b
+        string onlyUpper = """{"tag":"case","MSG":"only-upper","A":{"B":"only-upper-act"}}""";
+        Assert.True(pack.TryDecode(onlyUpper, out var d3));
+        Assert.NotNull(d3);
+        Assert.Equal("only-upper", d3!.Message);
+        Assert.Equal("only-upper", d3.UserId);
+        Assert.Equal("only-upper-act", d3.Hostname);
+        Assert.Equal("only-upper-act", d3.Action);
+    }
+
+    [Fact]
+    public void ReviewR3_JsonDecode_RawLoneUtf16Surrogate_ReturnsFalseWithoutThrowing()
+    {
+        const string yaml = """
+            id: json-utf16-boundary
+            version: "1.0.0"
+            vendor: UtfVendor
+            logsource:
+              product: utfvendor
+              service: json
+            match:
+              literals:
+                - '"tag":"utf"'
+            parse:
+              primitive: json
+            mappings:
+              message: msg
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(yaml, "utf.yml", out var pack, out var errors), string.Join("; ", errors));
+        var builtIn = new GenericJsonDecoder();
+
+        string loneHigh = $"{{\"tag\":\"utf\",\"msg\":\"bad{(char)0xD800}char\"}}";
+        string loneLow = $"{{\"tag\":\"utf\",\"msg\":\"bad{(char)0xDC00}char\"}}";
+        string validPair = "{\"tag\":\"utf\",\"msg\":\"hi \U0001F600\"}";
+
+        Assert.False(builtIn.TryDecode(loneHigh, out var bHigh));
+        Assert.Null(bHigh);
+        Assert.False(builtIn.TryDecode(loneLow, out var bLow));
+        Assert.Null(bLow);
+
+        Assert.False(pack!.TryDecode(loneHigh, out var pHigh));
+        Assert.Null(pHigh);
+        Assert.False(pack.TryDecode(loneLow, out var pLow));
+        Assert.Null(pLow);
+
+        Assert.True(builtIn.TryDecode(validPair, out var bGood));
+        Assert.Equal("hi \U0001F600", bGood!.Message);
+        Assert.True(pack.TryDecode(validPair, out var pGood));
+        Assert.Equal("hi \U0001F600", pGood!.Message);
+    }
+
+    [Fact]
+    public void ReviewR3_GenericJsonDecoder_DuplicateFields_PreservesLastWinsPrecedence()
+    {
+        var builtIn = new GenericJsonDecoder();
+
+        Assert.True(builtIn.TryDecode("""{"message":"first","message":"last"}""", out var dupExact));
+        Assert.Equal("last", dupExact!.Message);
+
+        Assert.True(builtIn.TryDecode("""{"Message":"first","message":"last"}""", out var dupCase));
+        Assert.Equal("last", dupCase!.Message);
+
+        Assert.True(builtIn.TryDecode("""{"a.b":"first","a":{"b":"last"}}""", out var dupDotted));
+        Assert.Equal("last", dupDotted!.ExtractedFields["a.b"]);
+
+        Assert.True(builtIn.TryDecode("""{"code":1,"code":2,"message":"ok"}""", out var dupNum));
+        Assert.Equal("2", dupNum!.ExtractedFields["code"]);
+    }
+
+    [Fact]
+    public void ReviewR3_JsonPackParser_ExceedsMaxPackLines_RejectedWithFileTooLarge()
+    {
+        const string compactJson = """{"id":"json-lines-cap","version":"1.0.0","vendor":"LineVendor","logsource":{"product":"line","service":"svc"},"match":{"literals":["LINE"]},"parse":{"primitive":"kv"}}""";
+
+        // 1,000 blank lines + 1 JSON line = 1,001 lines (> MaxPackLines = 1,000) while well below 64 KiB
+        string overLimit = new string('\n', DecoderPackLimits.MaxPackLines) + compactJson;
+        Assert.True(Encoding.UTF8.GetByteCount(overLimit) < DecoderPackLimits.MaxPackFileBytes);
+        Assert.False(CompiledDecoderPack.TryCompile(overLimit, "over.json", out var badPack, out var badErrors));
+        Assert.Null(badPack);
+        Assert.Contains(badErrors, e => e.Code == "FILE_TOO_LARGE");
+
+        // Boundary: exactly MaxPackLines (999 blank lines + 1 JSON line = 1,000 lines) must succeed
+        string atLimit = new string('\n', DecoderPackLimits.MaxPackLines - 1) + compactJson;
+        Assert.True(CompiledDecoderPack.TryCompile(atLimit, "at.json", out var okPack, out var okErrors), string.Join("; ", okErrors));
+        Assert.NotNull(okPack);
+    }
+
+    [Fact]
+    public void ReviewR3_PackParser_RawLoneUtf16Surrogate_ReturnsValidationErrorWithoutThrowing()
+    {
+        string jsonLoneHigh = $"{{\"id\":\"utf-bad\",\"version\":\"1.0.0\",\"vendor\":\"Utf\",\"description\":\"bad{(char)0xD800}\",\"logsource\":{{\"product\":\"u\",\"service\":\"s\"}},\"match\":{{\"literals\":[\"X\"]}},\"parse\":{{\"primitive\":\"kv\"}}}}";
+        string jsonLoneLow = $"{{\"id\":\"utf-bad\",\"version\":\"1.0.0\",\"vendor\":\"Utf\",\"description\":\"bad{(char)0xDC00}\",\"logsource\":{{\"product\":\"u\",\"service\":\"s\"}},\"match\":{{\"literals\":[\"X\"]}},\"parse\":{{\"primitive\":\"kv\"}}}}";
+        string jsonValidPair = "{\"id\":\"utf-ok\",\"version\":\"1.0.0\",\"vendor\":\"Utf\",\"description\":\"ok \U0001F600\",\"logsource\":{\"product\":\"u\",\"service\":\"s\"},\"match\":{\"literals\":[\"X\"]},\"parse\":{\"primitive\":\"kv\"}}";
+        string yamlLoneHigh = $"id: utf-yaml-bad\nversion: \"1.0.0\"\nvendor: Utf\ndescription: \"bad{(char)0xD800}\"\nlogsource:\n  product: u\n  service: s\nmatch:\n  literals:\n    - \"X\"\nparse:\n  primitive: kv\n";
+
+        Assert.False(CompiledDecoderPack.TryCompile(jsonLoneHigh, "lone-high.json", out var p1, out var e1));
+        Assert.Null(p1);
+        Assert.Contains(e1, e => e.Code == "INVALID_ENCODING");
+
+        Assert.False(CompiledDecoderPack.TryCompile(jsonLoneLow, "lone-low.json", out var p2, out var e2));
+        Assert.Null(p2);
+        Assert.Contains(e2, e => e.Code == "INVALID_ENCODING");
+
+        Assert.False(CompiledDecoderPack.TryCompile(yamlLoneHigh, "lone-high.yml", out var p3, out var e3));
+        Assert.Null(p3);
+        Assert.Contains(e3, e => e.Code == "INVALID_ENCODING");
+
+        Assert.True(CompiledDecoderPack.TryCompile(jsonValidPair, "valid-pair.json", out var pGood, out var eGood), string.Join("; ", eGood));
+        Assert.Equal("ok \U0001F600", pGood!.Description);
+    }
+
+    [Fact]
+    public void ReviewR3_PackParser_DuplicateNormalizedDestinationAcrossShorthandAndBlock_RejectedInJsonAndYaml()
+    {
+        const string jsonShorthandFirst = """
+            {
+              "id": "dup-norm-json-1",
+              "version": "1.0.0",
+              "vendor": "DupVendor",
+              "logsource": { "product": "dup", "service": "svc" },
+              "match": { "literals": ["DUP"] },
+              "parse": { "primitive": "kv" },
+              "mappings": {
+                "message": "a",
+                "normalized": { "message": "b" }
+              }
+            }
+            """;
+
+        const string jsonBlockFirst = """
+            {
+              "id": "dup-norm-json-2",
+              "version": "1.0.0",
+              "vendor": "DupVendor",
+              "logsource": { "product": "dup", "service": "svc" },
+              "match": { "literals": ["DUP"] },
+              "parse": { "primitive": "kv" },
+              "mappings": {
+                "normalized": { "message": "b" },
+                "message": "a"
+              }
+            }
+            """;
+
+        const string yamlShorthandFirst = """
+            id: dup-norm-yaml-1
+            version: "1.0.0"
+            vendor: DupVendor
+            logsource:
+              product: dup
+              service: svc
+            match:
+              literals:
+                - "DUP"
+            parse:
+              primitive: kv
+            mappings:
+              message: a
+              normalized:
+                message: b
+            """;
+
+        const string yamlBlockFirst = """
+            id: dup-norm-yaml-2
+            version: "1.0.0"
+            vendor: DupVendor
+            logsource:
+              product: dup
+              service: svc
+            match:
+              literals:
+                - "DUP"
+            parse:
+              primitive: kv
+            mappings:
+              normalized:
+                message: b
+              message: a
+            """;
+
+        foreach (var (text, file) in new[]
+        {
+            (jsonShorthandFirst, "j1.json"),
+            (jsonBlockFirst, "j2.json"),
+            (yamlShorthandFirst, "y1.yml"),
+            (yamlBlockFirst, "y2.yml")
+        })
+        {
+            Assert.False(CompiledDecoderPack.TryCompile(text, file, out var pack, out var errs), $"Expected {file} to be rejected.");
+            Assert.Null(pack);
+            Assert.Contains(errs, e => e.Code == "DUPLICATE_KEY");
+        }
+
+        // Intentional fallback via a single list must still compile and work in both formats
+        const string validFallbackYaml = """
+            id: fallback-list-yaml
+            version: "1.0.0"
+            vendor: DupVendor
+            logsource:
+              product: dup
+              service: svc
+            match:
+              literals:
+                - "DUP"
+            parse:
+              primitive: kv
+            mappings:
+              message: [a, b]
+            """;
+        Assert.True(CompiledDecoderPack.TryCompile(validFallbackYaml, "fb.yml", out var fbPack, out var fbErrs), string.Join("; ", fbErrs));
+        Assert.True(fbPack!.TryDecode("DUP b=from_b", out var fbDecoded));
+        Assert.Equal("from_b", fbDecoded!.Message);
+    }
+
+    [Fact]
+    public void ReviewR3_DelimitedPack_NonStrictExceeding129Columns_StillValidatesTrailingQuotes()
+    {
+        const string csvPackYaml = """
+            id: non-strict-wide-csv
+            version: "1.0.0"
+            vendor: WideVendor
+            logsource:
+              product: widevendor
+              service: csv
+            match:
+              literals:
+                - "WIDEREC"
+            parse:
+              primitive: delimited
+              delimiter: ","
+              strict_columns: false
+              headers:
+                - tag
+                - src
+            mappings:
+              client_ip: src
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(csvPackYaml, "wide.yml", out var pack, out var errors), string.Join("; ", errors));
+
+        string prefix135Cols = "WIDEREC,198.51.100.42" + string.Concat(Enumerable.Repeat(",x", 133));
+        string badSuffix = prefix135Cols + ",\"unclosed_quote_beyond_129";
+        string goodSuffix = prefix135Cols + ",\"properly_closed\"";
+
+        Assert.False(pack!.TryDecode(badSuffix, out var badResult));
+        Assert.Null(badResult);
+
+        Assert.True(pack.TryDecode(goodSuffix, out var goodResult));
+        Assert.NotNull(goodResult);
+        Assert.Equal("198.51.100.42", goodResult!.ClientIp);
+    }
+
+    [Fact]
+    public void ReviewR3_JsonPack_TruncatesExtractedValuesToMaxValueLength()
+    {
+        const string yaml = """
+            id: json-value-cap
+            version: "1.0.0"
+            vendor: CapVendor
+            logsource:
+              product: capvendor
+              service: json
+            match:
+              literals:
+                - '"tag":"cap"'
+            parse:
+              primitive: json
+            mappings:
+              keep_unmapped: true
+              message: msg
+            """;
+
+        Assert.True(CompiledDecoderPack.TryCompile(yaml, "cap.yml", out var pack, out var errors), string.Join("; ", errors));
+
+        string oversized = new string('z', TumLogAttributes.MaxValueLength + 1);
+        string rawJson = $"{{\"tag\":\"cap\",\"msg\":\"{oversized}\",\"extra\":\"{oversized}\"}}";
+
+        Assert.True(pack!.TryDecode(rawJson, out var packDecoded));
+        Assert.NotNull(packDecoded);
+        Assert.Equal(TumLogAttributes.MaxValueLength, packDecoded!.Message.Length);
+        Assert.Equal(TumLogAttributes.MaxValueLength, packDecoded.ExtractedFields["extra"].Length);
+
+        // Surrogate pair straddling the 2,048-char boundary must not leave a dangling high surrogate
+        string straddlingEmoji = new string('z', TumLogAttributes.MaxValueLength - 1) + "\U0001F600";
+        string emojiJson = $"{{\"tag\":\"cap\",\"msg\":\"{straddlingEmoji}\"}}";
+        Assert.True(pack.TryDecode(emojiJson, out var emojiDecoded));
+        Assert.Equal(TumLogAttributes.MaxValueLength - 1, emojiDecoded!.Message.Length);
+
+        // Built-in GenericJsonDecoder remains unchanged
+        var builtIn = new GenericJsonDecoder();
+        Assert.True(builtIn.TryDecode(rawJson, out var builtInDecoded));
+        Assert.Equal(oversized.Length, builtInDecoded!.Message.Length);
+    }
+
+    [Fact]
+    public void ReviewR3_DecoderPackService_SanitizesMappedHostnameInPreview()
+    {
+        const string tsvPackYaml = """
+            id: strict-tsv-hostname-pii
+            version: "1.0.0"
+            vendor: TsvVendor
+            priority: 30
+            logsource:
+              product: tsvvendor
+              service: exporter
+            match:
+              literals:
+                - "TSVREC"
+            parse:
+              primitive: delimited
+              delimiter: "\t"
+              strict_columns: true
+              headers:
+                - col1
+                - col2
+                - col3
+            mappings:
+              keep_unmapped: true
+              hostname: col2
+            """;
+
+        var service = new DecoderPackService(new DecoderPackStore());
+        var preview = service.ValidateAndTest(tsvPackYaml, "TSVREC\talice@example.com\t");
+
+        Assert.True(preview.Valid && preview.SampleMatched && preview.SampleDecoded, preview.FailureReason ?? string.Empty);
+        Assert.NotNull(preview.Hostname);
+        Assert.DoesNotContain("alice@example.com", preview.Hostname!, StringComparison.OrdinalIgnoreCase);
+        Assert.True(preview.PiiRedactedCount > 0);
+        Assert.Contains("EmailAddress", preview.RedactedPiiTypes);
     }
 
     private static async Task<bool> WaitUntilAsync(Func<bool> predicate, TimeSpan timeout)

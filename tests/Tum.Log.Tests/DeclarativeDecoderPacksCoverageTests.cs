@@ -668,7 +668,7 @@ public sealed class DeclarativeDecoderPacksCoverageTests
         Assert.False(CompiledDecoderPack.TryCompile(MakeRegexPack(tooManyGroups), "r6.json", out _, out var r6Errs));
         Assert.Contains(r6Errs, e => e.Code == "TOO_MANY_FIELDS");
 
-        Assert.True(CompiledDecoderPack.TryCompile(MakeRegexPack("HELLO (?<val>\\S+)", timeoutMs: 50, ignoreCase: true), "r7.json", out var rx, out var r7Errs), string.Join("; ", r7Errs));
+        Assert.True(CompiledDecoderPack.TryCompile(MakeRegexPack("HELLO (?<val>\\S+)", timeoutMs: DecoderPackLimits.MaxRegexTimeoutMs, ignoreCase: true), "r7.json", out var rx, out var r7Errs), string.Join("; ", r7Errs));
         Assert.Equal("regex", rx!.PrimitiveName);
         Assert.False(rx.TryDecode("NOMATCH", out _));
         Assert.True(rx.TryDecode($"hello {longVal}", out var rxDec));

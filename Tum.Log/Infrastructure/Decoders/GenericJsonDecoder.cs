@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Core.Models;
@@ -118,7 +119,8 @@ namespace Tum.Log.Infrastructure.Decoders
             Dictionary<string, string> target,
             int maxKeys,
             int maxDepth,
-            IReadOnlyList<string[]>? priorityPathGroups = null)
+            IReadOnlyList<string[]>? priorityPathGroups = null,
+            int? maxValueLength = null)
         {
             if (string.IsNullOrEmpty(trimmedJson) || trimmedJson.Length < 2 || trimmedJson[0] != '{' || trimmedJson[^1] != '}')
             {
@@ -135,8 +137,10 @@ namespace Tum.Log.Infrastructure.Decoders
 
                 // Extract at most one usable source path per mapped destination so fallback aliases
                 // cannot exhaust the field budget before other destinations or unmapped flattening.
+                HashSet<string>? protectedKeys = null;
                 if (priorityPathGroups is { Count: > 0 })
                 {
+                    protectedKeys = new HashSet<string>(target.Comparer);
                     for (int g = 0; g < priorityPathGroups.Count && target.Count < maxKeys; g++)
                     {
                         string[] group = priorityPathGroups[g];
@@ -148,41 +152,87 @@ namespace Tum.Log.Infrastructure.Decoders
                                 break;
                             }
 
-                            if (TryResolveDottedPath(doc.RootElement, path, out string? resolved) && !string.IsNullOrWhiteSpace(resolved))
+                            if (TryResolveDottedPath(doc.RootElement, path, out string? resolvedKey, out string? resolved) &&
+                                resolvedKey is not null &&
+                                resolved is not null)
                             {
-                                target[path] = resolved;
-                                break;
+                                string capped = TruncateValue(resolved, maxValueLength);
+                                if (!string.IsNullOrWhiteSpace(capped))
+                                {
+                                    target[resolvedKey] = capped;
+                                    protectedKeys.Add(resolvedKey);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
 
-                FlattenObject(doc.RootElement, prefix: string.Empty, depth: 0, maxKeys, maxDepth, target);
+                FlattenObject(doc.RootElement, prefix: string.Empty, depth: 0, maxKeys, maxDepth, target, protectedKeys, maxValueLength);
                 return target.Count > 0;
             }
-            catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException { InnerException: EncoderFallbackException })
             {
                 target.Clear();
                 return false;
             }
         }
 
-        internal static bool TryResolveDottedPath(JsonElement root, string dottedPath, out string? value)
+        internal static bool TryResolveDottedPath(JsonElement root, string dottedPath, out string? resolvedKey, out string? value)
         {
+            resolvedKey = null;
             value = null;
             if (string.IsNullOrWhiteSpace(dottedPath) || root.ValueKind != JsonValueKind.Object)
             {
                 return false;
             }
 
-            // Fast exact top-level property match (supports JSON keys containing literal dots, e.g. "logsource.product").
-            if (TryGetPropertyCaseInsensitive(root, dottedPath, out JsonElement direct))
+            // 1. Exact top-level property match (supports JSON keys containing literal dots, e.g. "logsource.product").
+            if (root.TryGetProperty(dottedPath, out JsonElement exactDirect) && TryExtractScalar(exactDirect, out value))
             {
-                return TryExtractScalar(direct, out value);
+                resolvedKey = dottedPath;
+                return true;
             }
 
+            // 2. Exact nested dotted path traversal before falling back to case-insensitive matching.
+            if (dottedPath.IndexOf('.') >= 0 && TryResolveNestedPath(root, dottedPath, ignoreCase: false, out resolvedKey, out value))
+            {
+                return true;
+            }
+
+            // 3. Case-insensitive top-level property match.
+            if (TryGetPropertyCaseInsensitive(root, dottedPath, out string? actualTopName, out JsonElement ciDirect) &&
+                actualTopName is not null &&
+                TryExtractScalar(ciDirect, out value))
+            {
+                resolvedKey = actualTopName;
+                return true;
+            }
+
+            // 4. Case-insensitive nested dotted path traversal (preferring exact segment match at each hop).
+            if (dottedPath.IndexOf('.') >= 0 && TryResolveNestedPath(root, dottedPath, ignoreCase: true, out resolvedKey, out value))
+            {
+                return true;
+            }
+
+            resolvedKey = null;
+            value = null;
+            return false;
+        }
+
+        private static bool TryResolveNestedPath(
+            JsonElement root,
+            string dottedPath,
+            bool ignoreCase,
+            out string? resolvedKey,
+            out string? value)
+        {
+            resolvedKey = null;
+            value = null;
             JsonElement current = root;
+            StringBuilder? actualPath = ignoreCase ? new StringBuilder(dottedPath.Length) : null;
             int start = 0;
+
             while (start < dottedPath.Length)
             {
                 if (current.ValueKind != JsonValueKind.Object)
@@ -192,9 +242,33 @@ namespace Tum.Log.Infrastructure.Decoders
 
                 int dot = dottedPath.IndexOf('.', start);
                 string segment = dot < 0 ? dottedPath.Substring(start) : dottedPath.Substring(start, dot - start);
-                if (segment.Length == 0 || !TryGetPropertyCaseInsensitive(current, segment, out JsonElement next))
+                if (segment.Length == 0)
                 {
                     return false;
+                }
+
+                JsonElement next;
+                string matchedSegment;
+                if (current.TryGetProperty(segment, out next))
+                {
+                    matchedSegment = segment;
+                }
+                else if (ignoreCase && TryGetPropertyCaseInsensitive(current, segment, out string? actualName, out next) && actualName is not null)
+                {
+                    matchedSegment = actualName;
+                }
+                else
+                {
+                    return false;
+                }
+
+                if (actualPath is not null)
+                {
+                    if (actualPath.Length > 0)
+                    {
+                        actualPath.Append('.');
+                    }
+                    actualPath.Append(matchedSegment);
                 }
 
                 current = next;
@@ -206,27 +280,31 @@ namespace Tum.Log.Infrastructure.Decoders
                 start = dot + 1;
             }
 
-            return TryExtractScalar(current, out value);
-        }
-
-        private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out JsonElement value)
-        {
-            if (obj.TryGetProperty(name, out value))
+            if (!TryExtractScalar(current, out value))
             {
-                return true;
+                return false;
             }
 
+            resolvedKey = actualPath is not null ? actualPath.ToString() : dottedPath;
+            return true;
+        }
+
+        private static bool TryGetPropertyCaseInsensitive(JsonElement obj, string name, out string? actualName, out JsonElement value)
+        {
+            actualName = null;
+            value = default;
+            bool found = false;
             foreach (JsonProperty prop in obj.EnumerateObject())
             {
                 if (prop.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
                 {
+                    actualName = prop.Name;
                     value = prop.Value;
-                    return true;
+                    found = true;
                 }
             }
 
-            value = default;
-            return false;
+            return found;
         }
 
         private static bool TryExtractScalar(JsonElement element, out string? value)
@@ -247,13 +325,31 @@ namespace Tum.Log.Infrastructure.Decoders
             }
         }
 
+        private static string TruncateValue(string value, int? maxValueLength)
+        {
+            if (!maxValueLength.HasValue || value.Length <= maxValueLength.Value)
+            {
+                return value;
+            }
+
+            int cut = maxValueLength.Value;
+            if (cut > 0 && char.IsHighSurrogate(value[cut - 1]))
+            {
+                cut--;
+            }
+
+            return value.Substring(0, cut);
+        }
+
         private static void FlattenObject(
             JsonElement obj,
             string prefix,
             int depth,
             int maxKeys,
             int maxDepth,
-            Dictionary<string, string> target)
+            Dictionary<string, string> target,
+            HashSet<string>? protectedKeys,
+            int? maxValueLength)
         {
             if (depth >= maxDepth || target.Count >= maxKeys)
             {
@@ -271,21 +367,25 @@ namespace Tum.Log.Infrastructure.Decoders
                 switch (prop.Value.ValueKind)
                 {
                     case JsonValueKind.Object:
-                        FlattenObject(prop.Value, key, depth + 1, maxKeys, maxDepth, target);
+                        FlattenObject(prop.Value, key, depth + 1, maxKeys, maxDepth, target, protectedKeys, maxValueLength);
                         break;
                     case JsonValueKind.String:
                         string? str = prop.Value.GetString();
-                        if (!string.IsNullOrWhiteSpace(str) && !target.ContainsKey(key))
+                        if (!string.IsNullOrWhiteSpace(str) && (protectedKeys is null || !protectedKeys.Contains(key)))
                         {
-                            target[key] = str;
+                            string capped = TruncateValue(str, maxValueLength);
+                            if (!string.IsNullOrWhiteSpace(capped))
+                            {
+                                target[key] = capped;
+                            }
                         }
                         break;
                     case JsonValueKind.Number:
                     case JsonValueKind.True:
                     case JsonValueKind.False:
-                        if (!target.ContainsKey(key))
+                        if (protectedKeys is null || !protectedKeys.Contains(key))
                         {
-                            target[key] = prop.Value.ToString();
+                            target[key] = TruncateValue(prop.Value.ToString(), maxValueLength);
                         }
                         break;
                 }
