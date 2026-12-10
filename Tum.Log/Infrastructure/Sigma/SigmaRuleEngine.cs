@@ -247,6 +247,46 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         /// <inheritdoc />
+        public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        {
+            ArgumentNullException.ThrowIfNull(routing);
+            ArgumentNullException.ThrowIfNull(settings);
+            var validatedRouting = SigmaLogsourceRoutingConfig.Create(
+                routing.Aliases,
+                routing.GlobalBucketProducts,
+                _routingLimits);
+            var validatedMode = SigmaEngineRuntimeMode.Create(
+                settings.Mode,
+                settings.ForceAuditLinear,
+                settings.HybridLinearThreshold,
+                settings.GlobalBucketWarningThreshold);
+
+            lock (_lock)
+            {
+                _options.Mode = validatedMode.Mode;
+                _options.ForceAuditLinear = validatedMode.ForceAuditLinear;
+                _options.HybridLinearThreshold = validatedMode.HybridLinearThreshold;
+                _options.GlobalBucketWarningThreshold = validatedMode.GlobalBucketWarningThreshold;
+                var rulesArray = _rules.ToArray();
+                var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, validatedRouting);
+                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validatedRouting, validatedMode);
+            }
+        }
+
+        /// <inheritdoc />
+        public SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot()
+        {
+            lock (_lock)
+            {
+                var snapshot = _snapshot;
+                var rules = _rules.Select(r => r.Rule.ShallowCopy())
+                    .Concat(_correlations.Rules.Select(r => r.ShallowCopy()))
+                    .ToList();
+                return new SigmaEngineDiagnosticSnapshot(rules.AsReadOnly(), snapshot.Routing, snapshot.RuntimeMode);
+            }
+        }
+
+        /// <inheritdoc />
         public SigmaBucketStats GetBucketStats()
         {
             var snapshot = _snapshot;

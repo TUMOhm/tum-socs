@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { authorizedFetch, notifySessionExpired } from './oidcApi';
+import { authorizedFetch } from './oidcApi';
 import { ApiError } from './operationsApi';
 
 const API_BASE = '/api';
@@ -17,11 +17,8 @@ function getAuthHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Session expiry on 401 is handled by authorizedFetch, which only expires the session the request belonged to.
 async function handleResponse<T>(res: Response): Promise<T> {
-  if (res.status === 401) {
-    notifySessionExpired();
-  }
-
   if (!res.ok) {
     let errorDetail = `HTTP Error ${res.status}: ${res.statusText}`;
     try {

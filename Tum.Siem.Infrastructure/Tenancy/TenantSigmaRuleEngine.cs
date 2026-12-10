@@ -117,6 +117,11 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
         => Everywhere(e => { e.UpdateEvaluationSettings(settings); return true; });
 
+    public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        => Everywhere(e => { e.UpdateEngineConfiguration(routing, settings); return true; });
+
+    public SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot() => _default.GetDiagnosticSnapshot();
+
     public SigmaBucketStats GetBucketStats() => _default.GetBucketStats();
 
     public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);

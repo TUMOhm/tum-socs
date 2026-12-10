@@ -84,7 +84,7 @@ The same `PUT`/import payloads also accept `mode` (`Hybrid`, `Indexed`, `Linear`
 
 ## 4. Sandbox Test & Explain Trace & Dry-Run Impact Preview
 
-Both endpoints are off the ingestion path: ingestion never calls the tracer, nothing is written to the WORM ledger, and the pasted log is not stored.
+Both endpoints are off the ingestion path: ingestion never calls the tracer, and neither the pasted log nor the trace or preview result is persisted. Like other `/api/sigma` mutations, each `POST` is still request-audited: the web audit trail mirrors actor, route and status metadata (not the request body) into the WORM ledger.
 
 | Action | Route | Permission Policy | Notes |
 | :--- | :--- | :--- | :--- |

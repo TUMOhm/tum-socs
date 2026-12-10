@@ -18,6 +18,7 @@ import {
   aliasRowsToMap,
   applyEnginePreset,
   createEngineDraftFromConfig,
+  duplicateAliasKeys,
   parseProductList,
   resolveEnginePreset,
   summarizeBucketStats,
@@ -80,8 +81,11 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
   }, [adopt]);
 
   // Live impact preview of unsaved advanced edits (dry run, never persisted).
+  const duplicateAliases = duplicateAliasKeys(rows);
+  const aliasError = duplicateAliases.length > 0 ? fmt(t.sigmaEngineAliasDuplicate, { keys: duplicateAliases.join(', ') }) : null;
+
   useEffect(() => {
-    if (!draft?.advancedEdited) return;
+    if (!draft?.advancedEdited || aliasError) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       sigmaEngineApi
@@ -106,7 +110,7 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [draft]);
+  }, [draft, aliasError]);
 
   const run = async (action: () => Promise<SigmaEngineConfig>) => {
     setBusy(true);
@@ -244,7 +248,7 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
             </p>
           </div>
 
-          {preview && draft.advancedEdited && (
+          {preview && draft.advancedEdited && !aliasError && (
             <div className="px-3 py-2 rounded-[3px] border border-[var(--border-strong)] text-xs space-y-1">
               <p className="font-semibold">{t.sigmaEngineImpactTitle}</p>
               <p>
@@ -328,6 +332,11 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
                 >
                   {t.sigmaEngineAliasAdd}
                 </button>
+                {aliasError && (
+                  <p role="alert" className="text-[var(--state-critical)] break-words">
+                    {aliasError}
+                  </p>
+                )}
               </fieldset>
 
               <label className="block space-y-1">
@@ -348,7 +357,7 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
                 <button
                   type="button"
                   className={buttonClass}
-                  disabled={disabled || !draft.advancedEdited}
+                  disabled={disabled || !draft.advancedEdited || aliasError !== null}
                   onClick={() =>
                     void save({
                       hybridLinearThreshold: draft.hybridLinearThreshold,

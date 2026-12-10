@@ -127,6 +127,26 @@ public sealed class SigmaExplainTests
     }
 
     [Fact]
+    public void Trace_AliasThatDoesNotRouteTheEvent_IsNotSuggested()
+    {
+        // One alias map serves every dimension: win -> windows also turns service 'win' into 'windows', and
+        // win -> w-in turns product 'win' into 'w-in', so neither alias routes this event to the rule.
+        var result = Trace(Engine(Rule("r", "windows", "w-in")), Entry("win", "win"), ruleId: "r");
+
+        Assert.NotEmpty(result.LogsourceStage.MissedReasons);
+        Assert.Empty(result.LogsourceStage.SuggestedAliases);
+    }
+
+    [Fact]
+    public void Trace_AliasThatRoutesTheEvent_IsStillSuggestedWithMultipleDimensions()
+    {
+        var result = Trace(Engine(Rule("r", "windows", "w-in")), Entry("win", "w-in"), ruleId: "r");
+
+        var suggestion = Assert.Single(result.LogsourceStage.SuggestedAliases);
+        Assert.Equal(("product", "win", "windows"), (suggestion.Dimension, suggestion.From, suggestion.To));
+    }
+
+    [Fact]
     public void Trace_MissingRequiredField_ListsIt()
     {
         var engine = Engine(Rule("ip", field: "ClientIp", value: "10.0.0.1"));
@@ -314,6 +334,78 @@ public sealed class SigmaExplainTests
         Assert.Equal(rules.Count, preview.EventImpact!.MatchedCountBefore);
         Assert.Empty(preview.EventImpact.NewlyMatchedRules);
         Assert.Empty(preview.EventImpact.NoLongerMatchedRules);
+    }
+
+    [Fact]
+    public async Task DryRun_PaddedAliasKey_ReplacesTheExistingEntry()
+    {
+        var engine = Engine(Rule("w", "windows"));
+        engine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["win"] = "windows" }, null, SigmaLogsourceRoutingLimits.Default));
+        var service = new SigmaExplainService(engine, ledgerStorage: new RecordingLedger());
+
+        var preview = await service.DryRunConfigAsync(new SigmaEngineDryRunRequest
+        {
+            AddAlias = new SigmaAliasPatchDto { From = " WIN ", To = "windows" }
+        }, false);
+
+        Assert.Equal("windows", Assert.Single(preview.EffectiveLogsourceAliases, kv => kv.Key == "win").Value);
+        Assert.Single(preview.EffectiveLogsourceAliases);
+    }
+
+    [Fact]
+    public async Task Service_RawLogPreview_ShowsTheHostnameTheRuleEvaluates()
+    {
+        var engine = Engine(Rule("h", field: "Hostname", value: "alpha"));
+        var service = new SigmaExplainService(engine, ledgerStorage: new RecordingLedger());
+
+        var result = await service.ExplainAsync(new SigmaExplainRequest
+        {
+            RawLog = "{\"host\":\"alpha\",\"hostname\":\"beta\",\"message\":\"probe\",\"tag\":\"kept\"}"
+        }, false);
+
+        Assert.Equal(1, result.MatchedRuleCount);
+        var fields = result.DecoderStage.ExtractedFields;
+        Assert.Equal("alpha", fields.First(kv => string.Equals(kv.Key, "hostname", StringComparison.OrdinalIgnoreCase)).Value);
+        Assert.Equal("kept", fields.First(kv => string.Equals(kv.Key, "tag", StringComparison.OrdinalIgnoreCase)).Value);
+    }
+
+    [Fact]
+    public void Engine_DiagnosticSnapshot_NeverMixesRoutingAndModeFromTwoUpdates()
+    {
+        var engine = Engine(Rule("w", "windows"));
+        var aliased = SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["linux"] = "windows" }, null, SigmaLogsourceRoutingLimits.Default);
+        var indexed = SigmaEngineRuntimeMode.Create(SigmaEvaluationMode.Indexed, false, 0, 25);
+        var linear = SigmaEngineRuntimeMode.Create(SigmaEvaluationMode.Linear, false, 0, 25);
+        engine.UpdateEngineConfiguration(aliased, indexed);
+
+        using var stop = new CancellationTokenSource();
+        var writer = Task.Run(() =>
+        {
+            for (int i = 0; i < 2000; i++)
+            {
+                if (i % 2 == 0) engine.UpdateEngineConfiguration(SigmaLogsourceRoutingConfig.Empty, linear);
+                else engine.UpdateEngineConfiguration(aliased, indexed);
+            }
+            stop.Cancel();
+        });
+
+        int reads = 0;
+        while (!stop.IsCancellationRequested || reads == 0)
+        {
+            var state = engine.GetDiagnosticSnapshot();
+            bool hasAlias = state.Routing.Aliases.Count == 1;
+            Assert.Equal(hasAlias, state.RuntimeMode.Mode == SigmaEvaluationMode.Indexed);
+            reads++;
+        }
+        writer.GetAwaiter().GetResult();
+
+        // The config pair is published together and the snapshot copies rule state.
+        var snapshot = engine.GetDiagnosticSnapshot();
+        engine.SetRuleEnabled("w", false);
+        Assert.True(Assert.Single(snapshot.Rules).Enabled);
+        Assert.False(Assert.Single(engine.GetDiagnosticSnapshot().Rules).Enabled);
     }
 
     [Theory]

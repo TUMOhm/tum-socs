@@ -108,11 +108,13 @@ public sealed class SigmaExplainService : ISigmaExplainService
                 ? TimeSpan.FromMilliseconds(request.TimeoutMs.Value)
                 : SigmaExplainTracer.DefaultTimeout);
 
+        // Rules, routing and mode come from one engine state, so a concurrent config change cannot mix them.
+        var engineState = _sigmaEngine.GetDiagnosticSnapshot();
         var traceResult = SigmaExplainTracer.Trace(
             entry,
-            _sigmaEngine.GetRules(),
-            _sigmaEngine.GetLogsourceRouting(),
-            _sigmaEngine.GetEvaluationSettings(),
+            engineState.Rules,
+            engineState.Routing,
+            engineState.RuntimeMode,
             _sigmaEngine.GetLogsourceRoutingLimits(),
             ruleIdFilter: request.RuleId,
             maxRules: maxRules,
@@ -156,8 +158,10 @@ public sealed class SigmaExplainService : ISigmaExplainService
             throw new ArgumentException("Provide at most one of 'rawLog' or 'eventId' for event impact preview.", nameof(request));
         }
 
-        var currentRouting = _sigmaEngine.GetLogsourceRouting();
-        var currentMode = _sigmaEngine.GetEvaluationSettings();
+        // One engine state is the baseline for both sides of the preview.
+        var engineState = _sigmaEngine.GetDiagnosticSnapshot();
+        var currentRouting = engineState.Routing;
+        var currentMode = engineState.RuntimeMode;
         var limits = _sigmaEngine.GetLogsourceRoutingLimits();
 
         var mergedAliases = request.LogsourceAliases != null
@@ -171,7 +175,8 @@ public sealed class SigmaExplainService : ISigmaExplainService
                 throw new ArgumentException("addAlias requires non-empty 'from' and 'to' values.", nameof(request));
             }
 
-            mergedAliases[request.AddAlias.From] = request.AddAlias.To;
+            // Same key normalization as routing validation, so a padded key replaces its existing entry.
+            mergedAliases[request.AddAlias.From.Trim().ToLowerInvariant()] = request.AddAlias.To;
         }
 
         IEnumerable<string> proposedGlobals = request.GlobalBucketProducts != null
@@ -213,7 +218,7 @@ public sealed class SigmaExplainService : ISigmaExplainService
         }
 
         var preview = SigmaExplainTracer.PreviewConfigImpact(
-            _sigmaEngine.GetRules(),
+            engineState.Rules,
             currentRouting,
             currentMode,
             proposedRouting!,
@@ -399,8 +404,10 @@ public sealed class SigmaExplainService : ISigmaExplainService
             }
         }
 
-        AddRange(decodedFields);
+        // Entry attributes hold the typed values the rules evaluate (e.g. Hostname taken from 'host'),
+        // so they win over a same-named raw decoder field.
         AddRange(entryAttributes);
+        AddRange(decodedFields);
         return result;
     }
 

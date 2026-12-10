@@ -408,7 +408,7 @@ public sealed class WebAuditMiddleware
         return "Informational";
     }
 
-    private static (string Description, string? TargetResource) DescribeAction(
+    internal static (string Description, string? TargetResource) DescribeAction(
         string method,
         string path,
         string? maskedQuery,
@@ -477,9 +477,13 @@ public sealed class WebAuditMiddleware
             return ($"{method} RBAC user account {(targetUser ?? "directory")}", targetUser != null ? $"user:{targetUser}" : "users");
         }
 
-        if (path.Equals("/api/sigma/engine/config/dry-run", StringComparison.OrdinalIgnoreCase))
+        // ASP.NET Core routes accept a trailing slash, so compare the diagnostic routes without it.
+        string routePath = path.Length > 1 ? path.TrimEnd('/') : path;
+        if (routePath.Equals("/api/sigma/engine/config/dry-run", StringComparison.OrdinalIgnoreCase))
         {
-            return ("Dry-run previewed Sigma engine configuration impact", "sigma:engine-config:dry-run");
+            return (statusCode < 400
+                ? "Dry-run previewed Sigma engine configuration impact"
+                : $"Sigma engine configuration dry-run failed (HTTP {statusCode})", "sigma:engine-config:dry-run");
         }
 
         if (path.StartsWith("/api/sigma/engine/config", StringComparison.OrdinalIgnoreCase))
@@ -487,9 +491,11 @@ public sealed class WebAuditMiddleware
             return ($"{(method == "GET" ? "Inspected" : "Updated")} Sigma engine logsource routing configuration", "sigma:engine-config");
         }
 
-        if (path.Equals("/api/sigma/explain", StringComparison.OrdinalIgnoreCase))
+        if (routePath.Equals("/api/sigma/explain", StringComparison.OrdinalIgnoreCase))
         {
-            return ("Ran Sigma sandbox Test & Explain trace", "sigma:explain");
+            return (statusCode < 400
+                ? "Ran Sigma sandbox Test & Explain trace"
+                : $"Sigma sandbox Test & Explain request failed (HTTP {statusCode})", "sigma:explain");
         }
 
         if (path.StartsWith("/api/sigma", StringComparison.OrdinalIgnoreCase))

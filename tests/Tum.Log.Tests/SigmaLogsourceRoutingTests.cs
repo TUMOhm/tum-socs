@@ -651,6 +651,40 @@ public sealed partial class SigmaLogsourceRoutingTests
         }
     }
 
+    [Fact]
+    public async Task ConfigService_PublishesRoutingAndModeInOneEngineUpdate()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_atomic_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+            var engine = new UpdateRecordingEngine(new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed }));
+            var svc = new SigmaEngineConfigService(engine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger);
+
+            await svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                Mode = "Linear",
+                LogsourceAliases = new Dictionary<string, string> { ["linux"] = "windows" }
+            }, "alice.admin");
+
+            var restarted = new UpdateRecordingEngine(new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed }));
+            new SigmaEngineConfigService(restarted, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger)
+                .RestorePersistedConfig();
+
+            Assert.Equal(new[] { "both" }, engine.Calls);
+            Assert.Equal(new[] { "both" }, restarted.Calls);
+            Assert.Equal(SigmaEvaluationMode.Linear, restarted.GetEvaluationSettings().Mode);
+            Assert.Equal("windows", restarted.GetLogsourceRouting().Aliases["linux"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
     // =========================================================================
     // 6. Full In-Process HTTP API: RBAC, Export/Import, Audit, Restart, Tenancy
     // =========================================================================
@@ -1770,6 +1804,41 @@ public sealed partial class SigmaLogsourceRoutingTests
         public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
         public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
         public void ClearRules() => inner.ClearRules();
+    }
+
+    private sealed class UpdateRecordingEngine(SigmaRuleEngine inner) : ISigmaRuleEngine
+    {
+        public List<string> Calls { get; } = new();
+        public int ActiveRuleCount => inner.ActiveRuleCount;
+        public IReadOnlyList<SigmaRule> GetRules() => inner.GetRules();
+        public bool RemoveRule(string ruleId) => inner.RemoveRule(ruleId);
+        public bool SetRuleEnabled(string ruleId, bool enabled) => inner.SetRuleEnabled(ruleId, enabled);
+        public void RegisterRule(SigmaRule rule) => inner.RegisterRule(rule);
+        public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
+        public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
+        public void ClearRules() => inner.ClearRules();
+        public bool SupportsLogsourceRoutingUpdates => true;
+        public SigmaLogsourceRoutingConfig GetLogsourceRouting() => inner.GetLogsourceRouting();
+        public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => inner.GetLogsourceRoutingLimits();
+        public SigmaEngineRuntimeMode GetEvaluationSettings() => inner.GetEvaluationSettings();
+
+        public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
+        {
+            Calls.Add("routing");
+            inner.UpdateLogsourceRouting(config);
+        }
+
+        public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+        {
+            Calls.Add("mode");
+            inner.UpdateEvaluationSettings(settings);
+        }
+
+        public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        {
+            Calls.Add("both");
+            inner.UpdateEngineConfiguration(routing, settings);
+        }
     }
 
     private sealed class DelegateLedgerStub(Func<TumLogEntry, CancellationToken, Task<TamperProofReceipt>> onAppend) : ITamperProofLogStorage

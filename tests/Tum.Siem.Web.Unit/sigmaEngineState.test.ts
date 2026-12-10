@@ -6,14 +6,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   aliasRowsToMap,
+  applyAliasSuggestion,
   applyEnginePreset,
   classifyRuleTraceOutcome,
   createEngineDraftFromConfig,
+  duplicateAliasKeys,
   flattenConditionTree,
   formatLogSourceTags,
+  loadRecentExplainEvents,
   mergeAliasSuggestion,
   parseProductList,
   resolveEnginePreset,
+  resolvePlatformFixCapability,
   summarizeBucketStats,
   updateAdvancedEngineDraft,
 } from '../../Tum.Siem.Web/src/components/rules/sigmaEngineState.ts';
@@ -53,6 +57,18 @@ test('alias rows and product lists drop blanks; suggestions merge lowercase', ()
   assert.deepEqual(mergeAliasSuggestion({ a: 'b' }, { from: 'KUBE', to: 'Kubernetes' }), { a: 'b', kube: 'kubernetes' });
   assert.equal(formatLogSourceTags({ product: 'linux', category: null }), 'product=linux');
   assert.equal(formatLogSourceTags({}), '—');
+});
+
+test('alias rows that normalize to the same key are reported as duplicates', () => {
+  const rows = [
+    { from: 'K8S', to: 'kubernetes' },
+    { from: ' k8s ', to: 'openshift' },
+    { from: 'kube', to: 'kubernetes' },
+    { from: '', to: 'x' },
+  ];
+  assert.deepEqual(duplicateAliasKeys(rows), ['k8s']);
+  assert.deepEqual(duplicateAliasKeys(rows.slice(1)), []);
+  assert.deepEqual(duplicateAliasKeys([]), []);
 });
 
 test('bucket summary sorts by count and warns at the threshold', () => {
@@ -97,4 +113,70 @@ test('rule trace outcomes and the condition tree render in order', () => {
     [['and', 0], ['selector', 1]]
   );
   assert.deepEqual(flattenConditionTree(null), []);
+});
+
+test('recent events for Explain come from the ledger window, not the timestamp-sorted query API', async () => {
+  const calls: number[] = [];
+  const events = await loadRecentExplainEvents({
+    getLiveEvents: async (limit: number) => {
+      calls.push(limit);
+      return [{ logId: 'a' }] as never;
+    },
+  });
+  assert.deepEqual(calls, [50]);
+  assert.deepEqual(events, [{ logId: 'a' }]);
+});
+
+test('a saved alias fix is reported even when the trace refresh fails', async () => {
+  const saved: Record<string, string>[] = [];
+  const outcome = await applyAliasSuggestion(
+    {
+      getConfig: async () => ({ logsourceAliases: { a: 'b' } }) as never,
+      updateConfig: async (p: { logsourceAliases?: Record<string, string> }) => {
+        saved.push(p.logsourceAliases ?? {});
+        return {} as never;
+      },
+    },
+    { from: 'Win', to: 'windows' },
+    async () => {
+      throw new Error('No recent stored event found');
+    }
+  );
+  assert.deepEqual(saved, [{ a: 'b', win: 'windows' }]);
+  assert.equal(outcome.refreshError, 'No recent stored event found');
+
+  const ok = await applyAliasSuggestion(
+    { getConfig: async () => ({ logsourceAliases: {} }) as never, updateConfig: async () => ({}) as never },
+    { from: 'x', to: 'y' },
+    async () => {}
+  );
+  assert.equal(ok.refreshError, null);
+
+  await assert.rejects(
+    applyAliasSuggestion(
+      {
+        getConfig: async () => ({ logsourceAliases: {} }) as never,
+        updateConfig: async () => {
+          throw new Error('forbidden');
+        },
+      },
+      { from: 'x', to: 'y' },
+      async () => {}
+    ),
+    /forbidden/
+  );
+});
+
+test('alias fixes are offered only when the server grants platform engine configuration', async () => {
+  let probes = 0;
+  const probe = (result: 'ok' | 'denied') => async () => {
+    probes += 1;
+    if (result === 'denied') throw Object.assign(new Error('Platform Administrator Required'), { status: 403 });
+    return {} as never;
+  };
+  assert.equal(await resolvePlatformFixCapability(true, probe('ok')), true);
+  assert.equal(await resolvePlatformFixCapability(true, probe('denied')), false);
+  assert.equal(probes, 2);
+  assert.equal(await resolvePlatformFixCapability(false, probe('ok')), false);
+  assert.equal(probes, 2);
 });

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+import type { TumLogEntry } from '../../types/siem';
 import type {
   SigmaAliasSuggestion,
   SigmaBucketStats,
@@ -10,6 +11,7 @@ import type {
   SigmaEvaluationModeName,
   SigmaLogSourceTags,
   SigmaRuleEvaluationTrace,
+  UpdateSigmaEngineConfigPayload,
 } from '../../api/sigmaEngineApi';
 
 export type EnginePresetId = 'balanced' | 'accuracy' | 'throughput' | 'custom';
@@ -255,6 +257,68 @@ export function aliasRowsToMap(rows: readonly { from: string; to: string }[]): R
   return Object.fromEntries(
     rows.map((r) => [r.from.trim().toLowerCase(), r.to.trim().toLowerCase()]).filter(([from, to]) => from && to)
   );
+}
+
+/** Explain looks stored events up in the newest ledger entries, so the picker reads the same window. */
+export const RECENT_EXPLAIN_EVENT_LIMIT = 50;
+
+export function loadRecentExplainEvents(api: {
+  getLiveEvents: (limit: number) => Promise<TumLogEntry[]>;
+}): Promise<TumLogEntry[]> {
+  return api.getLiveEvents(RECENT_EXPLAIN_EVENT_LIMIT);
+}
+
+/**
+ * Merges the suggestion into the latest alias map and saves it. A failed trace refresh afterwards is
+ * returned instead of thrown, because the alias is already persisted and active.
+ */
+export async function applyAliasSuggestion(
+  api: {
+    getConfig: () => Promise<Pick<SigmaEngineConfig, 'logsourceAliases'>>;
+    updateConfig: (payload: UpdateSigmaEngineConfigPayload) => Promise<unknown>;
+  },
+  suggestion: Pick<SigmaAliasSuggestion, 'from' | 'to'>,
+  refresh: () => Promise<void>
+): Promise<{ refreshError: string | null }> {
+  // The PUT replaces the whole alias map, so merge into the latest one.
+  const config = await api.getConfig();
+  await api.updateConfig({ logsourceAliases: mergeAliasSuggestion(config.logsourceAliases, suggestion) });
+  try {
+    await refresh();
+    return { refreshError: null };
+  } catch (err) {
+    return { refreshError: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Engine configuration is platform-only on the server, which a role check cannot see; the config read
+ * answers 403 for other tenants. Any failure hides the fix (fail closed); the server enforces it again.
+ */
+export async function resolvePlatformFixCapability(
+  roleAllows: boolean,
+  probe: () => Promise<unknown>
+): Promise<boolean> {
+  if (!roleAllows) return false;
+  try {
+    await probe();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Normalized alias keys that appear in more than one complete editor row; aliasRowsToMap would silently keep only the last. */
+export function duplicateAliasKeys(rows: readonly { from: string; to: string }[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const r of rows) {
+    const from = r.from.trim().toLowerCase();
+    if (!from || !r.to.trim()) continue;
+    if (seen.has(from)) duplicates.add(from);
+    seen.add(from);
+  }
+  return [...duplicates];
 }
 
 export function parseProductList(text: string): string[] {

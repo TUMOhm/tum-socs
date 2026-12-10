@@ -98,6 +98,14 @@ namespace Tum.Trust.Security.Core.Models.Sigma
     }
 
     /// <summary>
+    /// Detection rules, logsource routing and runtime evaluation settings captured from one engine state.
+    /// </summary>
+    public sealed record SigmaEngineDiagnosticSnapshot(
+        IReadOnlyList<SigmaRule> Rules,
+        SigmaLogsourceRoutingConfig Routing,
+        SigmaEngineRuntimeMode RuntimeMode);
+
+    /// <summary>
     /// Immutable, validated runtime evaluation strategy and threshold settings stored inside the engine's atomic snapshot.
     /// </summary>
     public sealed record SigmaEngineRuntimeMode

@@ -236,6 +236,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 suggestedAliases,
                 seenSuggestions);
 
+            if (suggestedAliases.Count > 0)
+            {
+                // One alias map serves every dimension (and rule tags), so a suggestion that is valid on its own can
+                // still leave the event unrouted. Keep only suggestions that make an intended rule newly eligible.
+                string? intendedRuleId = string.IsNullOrWhiteSpace(ruleIdFilter) ? null : ruleIdFilter.Trim();
+                var currentCandidates = new HashSet<SigmaRule>(
+                    index.GetCandidates(rawProd, rawSvc, rawCat), ReferenceEqualityComparer.Instance);
+                suggestedAliases.RemoveAll(s => !AliasRoutesNewRule(
+                    s, detectionRules, routing, effectiveLimits, rawProd, rawSvc, rawCat, currentCandidates, intendedRuleId));
+            }
+
             if (!hasEntryTags)
             {
                 missedReasons.Add("Event carries no logsource tags (product/service/category); engine falls back to linear evaluation.");
@@ -712,6 +723,40 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     });
                 }
             }
+        }
+
+        private static bool AliasRoutesNewRule(
+            SigmaAliasSuggestion suggestion,
+            IReadOnlyList<SigmaRule> detectionRules,
+            SigmaLogsourceRoutingConfig activeRouting,
+            SigmaLogsourceRoutingLimits limits,
+            string? rawProd,
+            string? rawSvc,
+            string? rawCat,
+            HashSet<SigmaRule> currentCandidates,
+            string? intendedRuleId)
+        {
+            var merged = new Dictionary<string, string>(activeRouting.Aliases, StringComparer.Ordinal)
+            {
+                [suggestion.From] = suggestion.To
+            };
+            if (!SigmaLogsourceRoutingConfig.TryCreate(merged, activeRouting.GlobalBucketProducts, limits, out var proposed, out _) ||
+                proposed == null)
+            {
+                return false;
+            }
+
+            var proposedIndex = SigmaLogsourceIndex<SigmaRule>.Build(detectionRules, r => r.LogSource, proposed);
+            foreach (var rule in proposedIndex.GetCandidates(rawProd, rawSvc, rawCat))
+            {
+                if (!currentCandidates.Contains(rule) &&
+                    (intendedRuleId == null || string.Equals(rule.Id, intendedRuleId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool CanAddAliasSafely(

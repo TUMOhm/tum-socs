@@ -211,8 +211,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                 {
                     if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
                     {
-                        _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
-                        _sigmaEngine.UpdateEvaluationSettings(_bootRuntimeMode);
+                        _sigmaEngine.UpdateEngineConfiguration(_bootDefaults, _bootRuntimeMode);
                         reverted = true;
                     }
                     _source = "defaults";
@@ -328,8 +327,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             {
                 if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
                 {
-                    _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
-                    _sigmaEngine.UpdateEvaluationSettings(_bootRuntimeMode);
+                    _sigmaEngine.UpdateEngineConfiguration(_bootDefaults, _bootRuntimeMode);
                     reverted = true;
                 }
                 _source = "defaults";
@@ -406,8 +404,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             return false;
         }
 
-        _sigmaEngine.UpdateLogsourceRouting(validated!);
-        _sigmaEngine.UpdateEvaluationSettings(validatedMode!);
+        _sigmaEngine.UpdateEngineConfiguration(validated!, validatedMode!);
         _source = "persisted";
         _hasCommittedConfig = true;
         _lastAppliedRevision = persisted.Revision;
@@ -777,8 +774,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             // Phase 3: Commit the audited configuration (clears PendingEdit and advances Revision).
             PersistRawLocked(committedSerialized, safeActor, now);
 
-            _sigmaEngine.UpdateLogsourceRouting(nextRouting);
-            _sigmaEngine.UpdateEvaluationSettings(nextMode);
+            _sigmaEngine.UpdateEngineConfiguration(nextRouting, nextMode);
             _source = "persisted";
             _hasCommittedConfig = true;
             _lastAppliedRevision = nextRevision;

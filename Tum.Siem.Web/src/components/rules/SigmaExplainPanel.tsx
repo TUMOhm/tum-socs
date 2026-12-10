@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { siemApi } from '../../api/siemApi';
 import {
   SIGMA_EXPLAIN_DOCS_URL,
@@ -15,18 +15,20 @@ import {
 import type { TumLogEntry } from '../../types/siem';
 import { fmt, tr, type Language, type TranslationKey } from '../../i18n/translations';
 import {
+  applyAliasSuggestion,
   classifyRuleTraceOutcome,
   flattenConditionTree,
   formatAliasArrow,
   formatLogSourceTags,
-  mergeAliasSuggestion,
+  loadRecentExplainEvents,
+  resolvePlatformFixCapability,
   type RuleTraceOutcome,
 } from './sigmaEngineState';
 
 interface SigmaExplainPanelProps {
   lang: Language;
   canReadLogs: boolean;
-  /** Platform administrator with settings:manage; the server enforces it again. */
+  /** Administrator with settings:manage; the panel also confirms platform scope with the server, which enforces it again. */
   canApplyFix: boolean;
 }
 
@@ -46,7 +48,7 @@ const OUTCOME_KEYS: Record<RuleTraceOutcome, TranslationKey> = {
 };
 
 /** Sandbox "Test & Explain": renders the four engine stages for one pasted log or recent event. */
-export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canReadLogs, canApplyFix }) => {
+export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canReadLogs, canApplyFix: roleAllowsFix }) => {
   const t = tr(lang);
   const [source, setSource] = useState<'paste' | 'recent'>('paste');
   const [rawLog, setRawLog] = useState('');
@@ -59,6 +61,18 @@ export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canR
   const [result, setResult] = useState<SigmaExplainResponse | null>(null);
   const [traced, setTraced] = useState<SigmaExplainRequest | null>(null);
   const [fix, setFix] = useState<{ suggestion: SigmaAliasSuggestion; preview: SigmaEngineDryRunResponse } | null>(null);
+  const [canApplyFix, setCanApplyFix] = useState(false);
+
+  // The engine config API is platform-only; tenant administrators get 403 there, so ask the server once.
+  useEffect(() => {
+    let cancelled = false;
+    void resolvePlatformFixCapability(roleAllowsFix, () => sigmaEngineApi.getConfig()).then((allowed) => {
+      if (!cancelled) setCanApplyFix(allowed);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [roleAllowsFix]);
 
   const guard = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -80,10 +94,26 @@ export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canR
     setTraced(request);
   };
 
+  const reloadRecent = async () => setEvents(await loadRecentExplainEvents(siemApi));
+
   const pickRecent = () => {
     setSource('recent');
-    void guard(async () => setEvents((await siemApi.queryLogs('*', 50)).items));
+    void guard(reloadRecent);
   };
+
+  const runTrace = (request: SigmaExplainRequest) =>
+    guard(async () => {
+      try {
+        await trace(request);
+      } catch (err) {
+        // The selected event left the recent ledger window; refresh the picker so it is not offered again.
+        if (request.eventId && (err as { status?: number }).status === 404) {
+          setEventId('');
+          await reloadRecent().catch(() => undefined);
+        }
+        throw err;
+      }
+    });
 
   const input: SigmaExplainRequest = source === 'paste' ? { rawLog } : { eventId };
   const ready = source === 'paste' ? rawLog.trim() !== '' : eventId !== '';
@@ -100,11 +130,11 @@ export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canR
 
   const applyFix = (suggestion: SigmaAliasSuggestion) =>
     void guard(async () => {
-      // The PUT replaces the whole alias map, so merge into the latest one.
-      const config = await sigmaEngineApi.getConfig();
-      await sigmaEngineApi.updateConfig({ logsourceAliases: mergeAliasSuggestion(config.logsourceAliases, suggestion) });
-      if (traced) await trace(traced);
+      const { refreshError } = await applyAliasSuggestion(sigmaEngineApi, suggestion, async () => {
+        if (traced) await trace(traced);
+      });
       setNotice(t.sigmaExplainFixApplied);
+      if (refreshError) setError(fmt(t.sigmaExplainFixRefreshFailed, { error: refreshError }));
     });
 
   const decoder = result?.decoderStage;
@@ -164,7 +194,7 @@ export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canR
           type="button"
           className={buttonClass}
           disabled={busy || !ready}
-          onClick={() => void guard(() => trace({ ...input, ruleId: ruleId.trim() || undefined }))}
+          onClick={() => void runTrace({ ...input, ruleId: ruleId.trim() || undefined })}
         >
           {busy ? t.sigmaExplainRunning : t.sigmaExplainRun}
         </button>
