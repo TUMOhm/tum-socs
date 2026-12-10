@@ -340,6 +340,7 @@ export interface IncidentItem {
   description: string;
   severity: IncidentSeverity;
   status: IncidentStatus;
+  category?: string | null;
   assignee: string;
   sourceIp?: string | null;
   mitreTechniques: string[];
@@ -536,6 +537,7 @@ function normalizeIncident(raw: Record<string, unknown>): IncidentItem {
     description: String(raw.description ?? ''),
     severity: String(raw.severity ?? 'medium').toLowerCase(),
     status: String(raw.status ?? 'open').toLowerCase(),
+    category: typeof raw.category === 'string' && raw.category.trim() ? raw.category.trim() : null,
     assignee: String(raw.assignedTo ?? raw.assignee ?? ''),
     sourceIp: typeof raw.sourceIp === 'string' ? raw.sourceIp : null,
     mitreTechniques: toStringList(raw.mitreTechniques),
