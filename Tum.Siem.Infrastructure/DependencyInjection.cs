@@ -21,6 +21,7 @@ using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Application.Ports.System;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Audit;
 using Tum.Siem.Infrastructure.Dashboard;
 using Tum.Siem.Infrastructure.Detection;
@@ -28,6 +29,7 @@ using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
 using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Infrastructure.Operations.NetFlow;
 using Tum.Siem.Infrastructure.Operations.Snmp;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Infrastructure.Persistence;
@@ -388,17 +390,40 @@ public static class DependencyInjection
                     schema: Tum.Siem.Infrastructure.Tenancy.TenantStores.SchemaName(tenant));
         string TenantDir(string tenant) => Tum.Siem.Infrastructure.Tenancy.TenantRoutedLedger.TenantDirectory(storageDirectory, tenant);
 
+        services.Configure<ExternalNotificationOptions>(configuration.GetSection(ExternalNotificationOptions.SectionName));
+        services.AddHttpClient(AlertChannelManagerService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+            {
+                var opts = sp.GetService<IOptions<ExternalNotificationOptions>>()?.Value ?? new ExternalNotificationOptions();
+                return OutboundHttpSecurity.CreateSsrfProtectedHandler((host, ip) =>
+                {
+                    if (OutboundHttpSecurity.IsHostAllowlisted(host, opts.AllowedHosts))
+                    {
+                        return true;
+                    }
+
+                    if (opts.AllowedHosts.Count > 0)
+                    {
+                        return false;
+                    }
+
+                    return !opts.BlockPrivateIps || !OutboundHttpSecurity.IsPrivateOrLoopbackAddress(ip);
+                });
+            });
+
         services.AddSingleton<IAlertChannelManagerService>(sp => Tenanted<IAlertChannelManagerService>(sp,
             new AlertChannelManagerService(
                 sp.GetRequiredService<TumLogOptions>(),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
-                sp.GetService<IControlPlaneStore>()),
+                sp.GetService<IControlPlaneStore>(),
+                sp.GetService<IOptions<ExternalNotificationOptions>>()),
             tenant => new AlertChannelManagerService(
                 sp.GetRequiredService<TumLogOptions>().WithStorageDirectory(TenantDir(tenant)),
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
-                TenantStore(sp, tenant))));
+                TenantStore(sp, tenant),
+                sp.GetService<IOptions<ExternalNotificationOptions>>())));
         // Shared release manifest provider: caches a successful load forever and retries failed loads at most once per 60s.
         services.AddSingleton(sp => new AgentReleaseManifestProvider(
             () => AgentReleaseManifest.Load(
@@ -569,6 +594,17 @@ public static class DependencyInjection
             services.AddHostedService(sp => sp.GetRequiredService<SnmpTrapListenerService>());
         }
 
+        // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
+        var netFlowSection = configuration.GetSection(NetFlowListenerOptions.SectionName);
+        var netFlowOptions = netFlowSection.Get<NetFlowListenerOptions>() ?? new NetFlowListenerOptions();
+        if (netFlowOptions.IsEnabled)
+        {
+            netFlowOptions.Validate();
+            services.Configure<NetFlowListenerOptions>(netFlowSection);
+            services.AddSingleton<NetFlowListenerService>();
+            services.AddHostedService(sp => sp.GetRequiredService<NetFlowListenerService>());
+        }
+
         // Clock integrity for WORM timestamps: poll Siem:NtpServerHost (disable with Siem:NtpCheckEnabled=false).
         if (!string.IsNullOrWhiteSpace(siemOptions.NtpServerHost) && configuration.GetValue("Siem:NtpCheckEnabled", true))
         {
@@ -581,17 +617,31 @@ public static class DependencyInjection
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
         services.AddSingleton<IAlertDeduplicationService, AlertDeduplicationService>();
+        services.TryAddSingleton<ISmtpDeliveryClient, SystemNetSmtpDeliveryClient>();
+        services.AddSingleton<IExternalNotificationService>(sp => new ExternalNotificationService(
+            sp.GetRequiredService<IAlertChannelManagerService>(),
+            sp.GetRequiredService<IHttpClientFactory>(),
+            directHttpClient: null,
+            sp.GetService<ISmtpDeliveryClient>(),
+            sp.GetService<ITamperProofLogStorage>(),
+            sp.GetService<IOptions<ExternalNotificationOptions>>(),
+            sp.GetRequiredService<ILogger<ExternalNotificationService>>(),
+            sp.GetService<TimeProvider>()));
         services.AddSingleton<SensorSilenceMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<SensorSilenceMonitor>());
         if (services.LastOrDefault(d => d.ServiceType == typeof(IAlertDispatcher)) is { } dispatcher)
         {
             services.Remove(dispatcher);
             services.AddSingleton(sp => new AlertStormShield(
-                (IAlertDispatcher)(dispatcher.ImplementationInstance
-                    ?? dispatcher.ImplementationFactory?.Invoke(sp)
-                    ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!))));
+                new ExternalNotificationDispatcher(
+                    (IAlertDispatcher)(dispatcher.ImplementationInstance
+                        ?? dispatcher.ImplementationFactory?.Invoke(sp)
+                        ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!)),
+                    sp.GetRequiredService<IExternalNotificationService>(),
+                    sp.GetService<ITenantContext>())));
             // SOAR playbooks react to every alert after it went out through the shield;
-            // AlertDeduplicatingDispatcher sits in front to enforce scoped suppression & time-window dedup.
+            // ExternalNotificationDispatcher sits inside AlertStormShield so suppressed repeats stay suppressed
+            // and storm summaries reach external channels; AlertDeduplicatingDispatcher sits in front.
             services.AddSingleton<IAlertDispatcher>(sp => new AlertDeduplicatingDispatcher(
                 new SoarTriggerDispatcher(
                     sp.GetRequiredService<AlertStormShield>(),
