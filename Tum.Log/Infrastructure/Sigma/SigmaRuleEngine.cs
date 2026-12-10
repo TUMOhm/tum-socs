@@ -209,6 +209,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public SigmaEngineOptions Options => _options;
 
         /// <inheritdoc />
+        public bool SupportsLogsourceRoutingUpdates => true;
+
+        /// <inheritdoc />
         public SigmaLogsourceRoutingConfig GetLogsourceRouting() => _snapshot.Routing;
 
         /// <inheritdoc />
@@ -357,7 +360,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // Replay the whole retained history in append order (the order live processing saw), not sorted by time
             // and not cut to a horizon: a threshold group's reset phase depends on every earlier match, so any shorter
             // replay can leave a different pending state than live processing did (a continuous burst shows it).
+            // Reset windows first so a deferred re-warmup (e.g. after startup config restore) never double-counts.
             // ponytail: O(ledger) evaluation at start-up; persist correlation state instead if that gets too slow.
+            _correlations.ResetWindows();
             int replayed = 0;
             foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
             {

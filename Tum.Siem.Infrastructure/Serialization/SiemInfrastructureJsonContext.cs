@@ -43,6 +43,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(List<CanaryTokenDto>))]
 [JsonSerializable(typeof(List<TumLogEntry>))]
 [JsonSerializable(typeof(SigmaEngineConfigService.PersistedSigmaEngineConfig))]
+[JsonSerializable(typeof(SigmaEngineConfigService.PendingSigmaEngineConfigEdit))]
 // Endpoint
 [JsonSerializable(typeof(List<AgentFleetService.PersistedAgentRecord>))]
 [JsonSerializable(typeof(AgentFleetService.BootstrapAgentConfig))]

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the Apache License, Version 2.0. See Tum.Log/LICENSE for license information.
 
+using System;
 using System.Collections.Generic;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Core.Models.Sigma;
@@ -71,6 +72,12 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         void ClearRules();
 
         /// <summary>
+        /// Indicates whether this engine implementation applies runtime logsource routing updates via
+        /// <see cref="UpdateLogsourceRouting"/>.
+        /// </summary>
+        bool SupportsLogsourceRoutingUpdates => false;
+
+        /// <summary>
         /// Gets the active 1-hop logsource alias map and extra global-bucket product configuration.
         /// </summary>
         SigmaLogsourceRoutingConfig GetLogsourceRouting() => SigmaLogsourceRoutingConfig.Empty;
@@ -84,6 +91,7 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// Atomically replaces the active 1-hop logsource alias map and extra global-bucket products,
         /// rebuilding the logsource index snapshot so concurrent evaluations never observe a partial state.
         /// </summary>
-        void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config) { }
+        void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime logsource routing updates.");
     }
 }

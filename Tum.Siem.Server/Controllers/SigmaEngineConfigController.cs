@@ -20,20 +20,27 @@ using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Server.Middleware;
 using Tum.Siem.Server.Serialization;
+using Tum.Trust.Security.Core.Models.Sigma;
 
 namespace Tum.Siem.Server.Controllers;
 
 /// <summary>
-/// Administrator-only runtime Sigma engine logsource routing configuration API
+/// Platform-administrator-only runtime Sigma engine logsource routing configuration API
 /// (1-hop logsource alias map, extra global-bucket products, and validated JSON export/import).
 /// </summary>
-[Authorize]
+[Authorize(Roles = "Admin")]
 [ApiController]
 [Route("api/sigma/engine/config")]
 [Produces("application/json")]
 public sealed class SigmaEngineConfigController : ControllerBase
 {
-    private const long MaxConfigPayloadBytes = 256 * 1024;
+    // Finite request body limit derived from the maximum serialized indented export size at the absolute hard caps
+    // (6 bytes per UTF-16 code unit for worst-case \uXXXX JSON escaping, plus indentation/punctuation/envelope overhead).
+    private const long MaxEscapedTokenBytes = SigmaEngineOptions.AbsoluteMaxLogsourceValueLength * 6L;
+    internal const long MaxConfigPayloadBytes =
+        (SigmaEngineOptions.AbsoluteMaxLogsourceAliases * ((MaxEscapedTokenBytes * 2L) + 16L)) +
+        (SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts * (MaxEscapedTokenBytes + 16L)) +
+        4096L;
     private const string ExportFileName = "sigma-engine-config.json";
 
     private static readonly JsonSerializerOptions ExportJsonOptions = new()
@@ -90,6 +97,15 @@ public sealed class SigmaEngineConfigController : ControllerBase
             {
                 Title = "Control-Plane Persistence Unavailable",
                 Detail = "PostgreSQL control-plane persistence is unavailable. Operation failed closed.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+        catch (IOException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Persistence Storage Unavailable",
+                Detail = ex.Message,
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
@@ -161,6 +177,15 @@ public sealed class SigmaEngineConfigController : ControllerBase
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
+        catch (NotSupportedException ex)
+        {
+            return StatusCode(StatusCodes.Status501NotImplemented, new ProblemDetails
+            {
+                Title = "Runtime Routing Updates Not Supported",
+                Detail = ex.Message,
+                Status = StatusCodes.Status501NotImplemented
+            });
+        }
     }
 
     /// <summary>
@@ -190,6 +215,15 @@ public sealed class SigmaEngineConfigController : ControllerBase
             {
                 Title = "Control-Plane Persistence Unavailable",
                 Detail = "PostgreSQL control-plane persistence is unavailable. Operation failed closed.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+        catch (IOException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Persistence Storage Unavailable",
+                Detail = ex.Message,
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
@@ -260,6 +294,15 @@ public sealed class SigmaEngineConfigController : ControllerBase
                 Title = "Persistence or Audit Storage Unavailable",
                 Detail = ex.Message,
                 Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+        catch (NotSupportedException ex)
+        {
+            return StatusCode(StatusCodes.Status501NotImplemented, new ProblemDetails
+            {
+                Title = "Runtime Routing Updates Not Supported",
+                Detail = ex.Message,
+                Status = StatusCodes.Status501NotImplemented
             });
         }
     }

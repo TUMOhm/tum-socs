@@ -52,7 +52,10 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
                 {
                     // Seeded under the catalog lock, so no rule or routing change can slip between copy and registration.
                     engine = _newEngine();
-                    engine.UpdateLogsourceRouting(_default.GetLogsourceRouting());
+                    if (engine.SupportsLogsourceRoutingUpdates)
+                    {
+                        engine.UpdateLogsourceRouting(_default.GetLogsourceRouting());
+                    }
                     foreach (var rule in _default.GetRules())
                     {
                         engine.RegisterRule(rule);
@@ -98,6 +101,8 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     }
 
     public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
+
+    public bool SupportsLogsourceRoutingUpdates => _default.SupportsLogsourceRoutingUpdates;
 
     public SigmaLogsourceRoutingConfig GetLogsourceRouting() => _default.GetLogsourceRouting();
 

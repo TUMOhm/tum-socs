@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -29,7 +30,8 @@ namespace Tum.Siem.Infrastructure.Detection;
 /// <summary>
 /// Manages runtime Sigma logsource routing configuration (1-hop alias map and extra global-bucket products)
 /// with PostgreSQL control-plane persistence (or atomic JSON fallback), boot-time hard-cap enforcement,
-/// WORM audit logging, and atomic index snapshot swaps across all tenant engines.
+/// two-phase audited commits to the WORM ledger, multi-replica revision sync, startup outage recovery,
+/// and atomic index snapshot swaps across all tenant engines.
 /// </summary>
 public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
 {
@@ -46,13 +48,28 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    internal sealed class PendingSigmaEngineConfigEdit
+    {
+        public string ChangeId { get; set; } = string.Empty;
+        public string AuditEventName { get; set; } = string.Empty;
+        public Dictionary<string, string> LogsourceAliases { get; set; } = new();
+        public List<string> GlobalBucketProducts { get; set; } = new();
+        public DateTimeOffset UpdatedAtUtc { get; set; }
+        public string? UpdatedBy { get; set; }
+    }
+
     internal sealed class PersistedSigmaEngineConfig
     {
-        public int SchemaVersion { get; set; } = SupportedSchemaVersion;
+        public int? SchemaVersion { get; set; }
+        public bool? HasCommittedConfig { get; set; }
+        public long Revision { get; set; }
         public Dictionary<string, string> LogsourceAliases { get; set; } = new();
         public List<string> GlobalBucketProducts { get; set; } = new();
         public DateTimeOffset? UpdatedAtUtc { get; set; }
         public string? UpdatedBy { get; set; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public PendingSigmaEngineConfigEdit? PendingEdit { get; set; }
     }
 
     private readonly ISigmaRuleEngine _sigmaEngine;
@@ -61,9 +78,15 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
     private readonly ILogger<SigmaEngineConfigService> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly string _fallbackFilePath;
+    private readonly SigmaLogsourceRoutingConfig _bootDefaults;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private bool _restored;
+    private volatile bool _pendingStartupRestore;
+    private bool _hasCommittedConfig;
+    private long _lastAppliedRevision;
+    private string? _lastAppliedRawJson;
+    private DateTimeOffset? _lastAppliedUpdatedAtUtc;
     private string _source = "defaults";
     private DateTimeOffset? _updatedAtUtc;
     private string? _updatedBy;
@@ -82,6 +105,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _controlPlaneStore = controlPlaneStore;
         _ledgerStorage = ledgerStorage;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _bootDefaults = _sigmaEngine.GetLogsourceRouting();
 
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -89,13 +113,23 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _fallbackFilePath = Path.Combine(storageDir, FallbackFileName);
     }
 
+    /// <summary>
+    /// Indicates whether a shared control-plane store is configured (multi-replica sync eligible).
+    /// </summary>
+    internal bool HasSharedControlPlaneStore => _controlPlaneStore != null;
+
+    /// <summary>
+    /// Indicates whether startup restore failed due to a store or file I/O outage and is awaiting recovery.
+    /// </summary>
+    public bool IsStartupRestorePending => _pendingStartupRestore;
+
     /// <inheritdoc />
     public void RestorePersistedConfig()
     {
         _gate.Wait();
         try
         {
-            TryRestoreCoreLocked(throwOnStoreError: false);
+            SyncFromStoreLocked(throwOnStoreError: false, allowCorrelationReplay: false);
         }
         finally
         {
@@ -103,11 +137,30 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         }
     }
 
-    private void TryRestoreCoreLocked(bool throwOnStoreError)
+    /// <summary>
+    /// Checks the backing store for a newer committed configuration revision (multi-replica sync) or
+    /// completes a deferred startup restore after a store/file outage. Returns <c>true</c> when the live
+    /// engine routing was updated.
+    /// </summary>
+    public bool TrySyncFromStore(bool replayCorrelationsIfPending = true)
     {
-        if (_restored)
+        _gate.Wait();
+        try
         {
-            return;
+            return SyncFromStoreLocked(throwOnStoreError: false, allowCorrelationReplay: replayCorrelationsIfPending);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private bool SyncFromStoreLocked(bool throwOnStoreError, bool allowCorrelationReplay)
+    {
+        // In single-node file mode, once restored we do not re-read disk on every request.
+        if (_controlPlaneStore == null && _restored)
+        {
+            return false;
         }
 
         string? json;
@@ -123,16 +176,46 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             }
             catch (ControlPlanePersistenceException ex) when (!throwOnStoreError)
             {
+                if (!_restored)
+                {
+                    _pendingStartupRestore = true;
+                }
+
                 _logger.LogWarning(
                     ex,
-                    "Control-plane store unavailable while restoring Sigma engine config at startup; keeping validated boot defaults until store recovers.");
-                return;
+                    "Control-plane store unavailable while syncing Sigma engine config; keeping active routing until store recovers.");
+                return false;
+            }
+
+            if (_restored &&
+                string.Equals(record?.SettingValueJson, _lastAppliedRawJson, StringComparison.Ordinal) &&
+                record?.UpdatedAtUtc == _lastAppliedUpdatedAtUtc)
+            {
+                return false;
             }
 
             if (record == null || string.IsNullOrWhiteSpace(record.SettingValueJson))
             {
+                bool reverted = false;
+                if (_hasCommittedConfig || string.Equals(_source, "persisted", StringComparison.Ordinal))
+                {
+                    if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
+                    {
+                        _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
+                        reverted = true;
+                    }
+                    _source = "defaults";
+                    _updatedAtUtc = null;
+                    _updatedBy = null;
+                    _hasCommittedConfig = false;
+                    _lastAppliedRevision = 0;
+                }
+
+                _lastAppliedRawJson = record?.SettingValueJson;
+                _lastAppliedUpdatedAtUtc = record?.UpdatedAtUtc;
                 _restored = true;
-                return;
+                _pendingStartupRestore = false;
+                return reverted;
             }
 
             json = record.SettingValueJson;
@@ -144,14 +227,40 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             if (!File.Exists(_fallbackFilePath))
             {
                 _restored = true;
-                return;
+                _pendingStartupRestore = false;
+                return false;
             }
 
-            json = File.ReadAllText(_fallbackFilePath, Encoding.UTF8);
+            try
+            {
+                json = File.ReadAllText(_fallbackFilePath, Encoding.UTF8);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!throwOnStoreError)
+                {
+                    if (!_restored)
+                    {
+                        _pendingStartupRestore = true;
+                    }
+
+                    _logger.LogError(ex, "Persisted Sigma engine configuration fallback file could not be read; keeping validated boot defaults.");
+                    return false;
+                }
+
+                if (ex is IOException)
+                {
+                    throw;
+                }
+
+                throw new IOException("Persisted Sigma engine configuration fallback file could not be read.", ex);
+            }
+
             if (string.IsNullOrWhiteSpace(json))
             {
                 _restored = true;
-                return;
+                _pendingStartupRestore = false;
+                return false;
             }
         }
 
@@ -163,23 +272,66 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         catch (JsonException ex)
         {
             _logger.LogError(ex, "Persisted Sigma engine configuration could not be parsed; keeping validated boot defaults.");
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
             _restored = true;
-            return;
+            _pendingStartupRestore = false;
+            return false;
         }
 
         if (persisted == null)
         {
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
             _restored = true;
-            return;
+            _pendingStartupRestore = false;
+            return false;
         }
 
         if (persisted.SchemaVersion != SupportedSchemaVersion)
         {
             _logger.LogError(
-                "Persisted Sigma engine configuration has unsupported schemaVersion={SchemaVersion}; keeping validated boot defaults.",
+                "Persisted Sigma engine configuration has missing or unsupported schemaVersion={SchemaVersion}; keeping validated boot defaults.",
                 persisted.SchemaVersion);
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
             _restored = true;
-            return;
+            _pendingStartupRestore = false;
+            return false;
+        }
+
+        if (persisted.PendingEdit != null)
+        {
+            _logger.LogWarning(
+                "Detected interrupted uncommitted Sigma engine configuration edit (changeId={ChangeId}); ignoring unaudited pending state and retaining last committed configuration.",
+                LogText.Sanitize(persisted.PendingEdit.ChangeId));
+        }
+
+        // Legacy v1 records without hasCommittedConfig are treated as committed; explicit false means
+        // an interrupted/rolled-back first write with no committed configuration yet.
+        bool recordHasCommitted = persisted.HasCommittedConfig ?? true;
+        if (!recordHasCommitted)
+        {
+            bool reverted = false;
+            if (_hasCommittedConfig || string.Equals(_source, "persisted", StringComparison.Ordinal))
+            {
+                if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
+                {
+                    _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
+                    reverted = true;
+                }
+                _source = "defaults";
+                _updatedAtUtc = null;
+                _updatedBy = null;
+                _hasCommittedConfig = false;
+            }
+
+            _lastAppliedRevision = persisted.Revision;
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
+            _restored = true;
+            _pendingStartupRestore = false;
+            return reverted;
         }
 
         var limits = _sigmaEngine.GetLogsourceRoutingLimits();
@@ -193,20 +345,67 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             _logger.LogError(
                 "Persisted Sigma engine configuration failed validation against current boot-time limits ({Error}); keeping validated boot defaults.",
                 LogText.Sanitize(error));
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
             _restored = true;
-            return;
+            _pendingStartupRestore = false;
+            return false;
+        }
+
+        if (!_sigmaEngine.SupportsLogsourceRoutingUpdates)
+        {
+            _logger.LogError("Active Sigma rule engine does not support runtime logsource routing updates; keeping boot routing.");
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
+            _restored = true;
+            _pendingStartupRestore = false;
+            return false;
+        }
+
+        bool wasStartupRestorePending = _pendingStartupRestore;
+        if (!wasStartupRestorePending &&
+            _hasCommittedConfig &&
+            persisted.Revision == _lastAppliedRevision &&
+            RoutingEquals(_sigmaEngine.GetLogsourceRouting(), validated!))
+        {
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
+            _restored = true;
+            return false;
         }
 
         _sigmaEngine.UpdateLogsourceRouting(validated!);
         _source = "persisted";
+        _hasCommittedConfig = true;
+        _lastAppliedRevision = persisted.Revision;
         _updatedAtUtc = persisted.UpdatedAtUtc ?? storeUpdatedAt;
         _updatedBy = persisted.UpdatedBy ?? storeUpdatedBy;
+        _lastAppliedRawJson = json;
+        _lastAppliedUpdatedAtUtc = storeUpdatedAt;
         _restored = true;
+        _pendingStartupRestore = false;
+
+        if (wasStartupRestorePending && allowCorrelationReplay && _ledgerStorage != null)
+        {
+            try
+            {
+                int replayed = _sigmaEngine.WarmUpCorrelations(_ledgerStorage.ReadSealedEntries(), _timeProvider.GetUtcNow());
+                _logger.LogInformation(
+                    "Recovered deferred startup Sigma logsource routing and rebuilt correlation windows from {ReplayedCount} sealed ledger entries.",
+                    replayed);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Restored Sigma logsource routing after startup outage, but correlation re-warmup encountered an error.");
+            }
+        }
 
         _logger.LogInformation(
-            "Restored persisted Sigma logsource routing config (aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
+            "Restored persisted Sigma logsource routing config (revision={Revision}, aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
+            persisted.Revision,
             validated!.Aliases.Count,
             validated.GlobalBucketProducts.Count);
+        return true;
     }
 
     /// <inheritdoc />
@@ -215,7 +414,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _gate.Wait();
         try
         {
-            TryRestoreCoreLocked(throwOnStoreError: true);
+            SyncFromStoreLocked(throwOnStoreError: true, allowCorrelationReplay: true);
             return BuildResponseLocked();
         }
         finally
@@ -230,7 +429,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _gate.Wait();
         try
         {
-            TryRestoreCoreLocked(throwOnStoreError: true);
+            SyncFromStoreLocked(throwOnStoreError: true, allowCorrelationReplay: true);
             var routing = _sigmaEngine.GetLogsourceRouting();
             return new SigmaEngineConfigExportDto
             {
@@ -313,6 +512,11 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         string actionVerb,
         CancellationToken cancellationToken)
     {
+        if (!_sigmaEngine.SupportsLogsourceRoutingUpdates)
+        {
+            throw new NotSupportedException("The active Sigma rule engine does not support runtime logsource routing updates.");
+        }
+
         string safeActor = string.IsNullOrWhiteSpace(actor)
             ? "admin"
             : LogText.Sanitize(actor.Trim());
@@ -324,7 +528,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            TryRestoreCoreLocked(throwOnStoreError: true);
+            SyncFromStoreLocked(throwOnStoreError: true, allowCorrelationReplay: true);
             var previousRouting = _sigmaEngine.GetLogsourceRouting();
             var limits = _sigmaEngine.GetLogsourceRoutingLimits();
 
@@ -345,27 +549,62 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                 throw new ArgumentException(validationError ?? "Invalid Sigma logsource routing configuration.");
             }
 
+            // Read exact current persisted state fail-closed BEFORE any upsert so rollback never loses a prior row.
+            string? previousPersistedJson = ReadRawPersistedLocked();
+            DateTimeOffset? previousUpdatedAt = _updatedAtUtc;
+            string? previousUpdatedBy = _updatedBy;
+            bool previousHadCommitted = _hasCommittedConfig;
+            long nextRevision = _lastAppliedRevision + 1;
+
             DateTimeOffset now = _timeProvider.GetUtcNow();
             string auditSummary = BuildAuditSummary(safeActor, actionVerb, previousRouting, nextRouting!);
 
-            string? previousPersistedJson = TryReadRawPersistedLocked();
-            DateTimeOffset? previousUpdatedAt = _updatedAtUtc;
-            string? previousUpdatedBy = _updatedBy;
-
-            var persisted = new PersistedSigmaEngineConfig
+            var committedRecord = new PersistedSigmaEngineConfig
             {
                 SchemaVersion = SupportedSchemaVersion,
+                HasCommittedConfig = true,
+                Revision = nextRevision,
                 LogsourceAliases = new Dictionary<string, string>(nextRouting!.Aliases, StringComparer.Ordinal),
                 GlobalBucketProducts = nextRouting.GlobalBucketProducts.ToList(),
                 UpdatedAtUtc = now,
-                UpdatedBy = safeActor
+                UpdatedBy = safeActor,
+                PendingEdit = null
             };
-
-            string serialized = AotJson.Serialize(persisted, IndentedJsonOptions);
-            PersistRawLocked(serialized, safeActor, now);
+            string committedSerialized = AotJson.Serialize(committedRecord, IndentedJsonOptions);
 
             if (_ledgerStorage != null)
             {
+                // Phase 1: Stage pending edit while keeping the last committed value intact in the stored record.
+                // If the process stops before WORM audit completes, startup ignores PendingEdit and keeps committed state.
+                var stagedRecord = new PersistedSigmaEngineConfig
+                {
+                    SchemaVersion = SupportedSchemaVersion,
+                    HasCommittedConfig = previousHadCommitted,
+                    Revision = _lastAppliedRevision,
+                    LogsourceAliases = previousHadCommitted
+                        ? new Dictionary<string, string>(previousRouting.Aliases, StringComparer.Ordinal)
+                        : new Dictionary<string, string>(StringComparer.Ordinal),
+                    GlobalBucketProducts = previousHadCommitted
+                        ? previousRouting.GlobalBucketProducts.ToList()
+                        : new List<string>(),
+                    UpdatedAtUtc = previousHadCommitted ? previousUpdatedAt : null,
+                    UpdatedBy = previousHadCommitted ? previousUpdatedBy : null,
+                    PendingEdit = new PendingSigmaEngineConfigEdit
+                    {
+                        ChangeId = Guid.NewGuid().ToString("N"),
+                        AuditEventName = auditEventName,
+                        LogsourceAliases = new Dictionary<string, string>(nextRouting.Aliases, StringComparer.Ordinal),
+                        GlobalBucketProducts = nextRouting.GlobalBucketProducts.ToList(),
+                        UpdatedAtUtc = now,
+                        UpdatedBy = safeActor
+                    }
+                };
+                string stagedSerialized = AotJson.Serialize(stagedRecord, IndentedJsonOptions);
+                PersistRawLocked(stagedSerialized, previousUpdatedBy ?? safeActor, previousUpdatedAt ?? now);
+
+                // Phase 2: Seal WORM audit entry. If canceled before the ledger accepts the append (OperationCanceledException),
+                // roll back synchronously without the canceled token and rethrow cancellation. If the ledger accepts the append
+                // and completes normally, finish committing and applying even if the request token later signaled cancellation.
                 try
                 {
                     await _ledgerStorage.AppendEntryAsync(new TumLogEntry
@@ -379,7 +618,13 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                         TimestampUtc = now
                     }, cancellationToken).ConfigureAwait(false);
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (OperationCanceledException)
+                {
+                    _logger.LogWarning("Sigma engine config WORM audit append '{EventName}' was canceled before sealing; rolling back staged edit.", auditEventName);
+                    TryRollbackPersistedLocked(previousPersistedJson, previousUpdatedBy, previousUpdatedAt);
+                    throw;
+                }
+                catch (Exception ex)
                 {
                     _logger.LogError(ex, "Failed to append WORM audit entry '{EventName}'; aborting Sigma engine config change.", auditEventName);
                     TryRollbackPersistedLocked(previousPersistedJson, previousUpdatedBy, previousUpdatedAt);
@@ -387,16 +632,27 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                 }
             }
 
+            // Phase 3: Commit the audited configuration (clears PendingEdit and advances Revision).
+            PersistRawLocked(committedSerialized, safeActor, now);
+
             _sigmaEngine.UpdateLogsourceRouting(nextRouting);
             _source = "persisted";
+            _hasCommittedConfig = true;
+            _lastAppliedRevision = nextRevision;
             _updatedAtUtc = now;
             _updatedBy = safeActor;
+            _lastAppliedRawJson = committedSerialized;
+            _lastAppliedUpdatedAtUtc = _controlPlaneStore != null
+                ? now
+                : null;
             _restored = true;
+            _pendingStartupRestore = false;
 
             _logger.LogInformation(
-                "Sigma logsource routing config {Action} by {Actor} (aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
+                "Sigma logsource routing config {Action} by {Actor} (revision={Revision}, aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
                 actionVerb,
                 safeActor,
+                nextRevision,
                 nextRouting.Aliases.Count,
                 nextRouting.GlobalBucketProducts.Count);
 
@@ -434,20 +690,25 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         };
     }
 
-    private string? TryReadRawPersistedLocked()
+    private string? ReadRawPersistedLocked()
     {
-        try
+        if (_controlPlaneStore != null)
         {
-            if (_controlPlaneStore != null)
-            {
-                return _controlPlaneStore.LoadSettingJson(SettingKey)?.SettingValueJson;
-            }
-
-            return File.Exists(_fallbackFilePath) ? File.ReadAllText(_fallbackFilePath, Encoding.UTF8) : null;
+            return _controlPlaneStore.LoadSettingJson(SettingKey)?.SettingValueJson;
         }
-        catch
+
+        if (!File.Exists(_fallbackFilePath))
         {
             return null;
+        }
+
+        try
+        {
+            return File.ReadAllText(_fallbackFilePath, Encoding.UTF8);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            throw new IOException("Persisted Sigma engine configuration fallback file could not be read.", ex);
         }
     }
 
@@ -476,11 +737,41 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         {
             if (previousJson != null)
             {
-                PersistRawLocked(previousJson, previousBy ?? "system", previousAt ?? _timeProvider.GetUtcNow());
+                DateTimeOffset ts = previousAt ?? _timeProvider.GetUtcNow();
+                PersistRawLocked(previousJson, previousBy ?? "system", ts);
+                _lastAppliedRawJson = previousJson;
+                _lastAppliedUpdatedAtUtc = _controlPlaneStore != null ? ts : null;
+                return;
             }
-            else if (_controlPlaneStore == null && File.Exists(_fallbackFilePath))
+
+            if (_controlPlaneStore != null)
+            {
+                if (_controlPlaneStore.DeleteSettingJson(SettingKey))
+                {
+                    _lastAppliedRawJson = null;
+                    _lastAppliedUpdatedAtUtc = null;
+                    return;
+                }
+
+                // Fallback for custom stores that do not override DeleteSettingJson: clear PendingEdit
+                // and mark HasCommittedConfig = false so startup restores boot defaults instead of rejected values.
+                var emptyUncommitted = new PersistedSigmaEngineConfig
+                {
+                    SchemaVersion = SupportedSchemaVersion,
+                    HasCommittedConfig = false,
+                    Revision = 0,
+                    PendingEdit = null
+                };
+                string markerJson = AotJson.Serialize(emptyUncommitted, IndentedJsonOptions);
+                DateTimeOffset now = _timeProvider.GetUtcNow();
+                _controlPlaneStore.UpsertSettingJson(SettingKey, markerJson, "system", now);
+                _lastAppliedRawJson = markerJson;
+                _lastAppliedUpdatedAtUtc = now;
+            }
+            else if (File.Exists(_fallbackFilePath))
             {
                 File.Delete(_fallbackFilePath);
+                _lastAppliedRawJson = null;
             }
         }
         catch (Exception ex)
@@ -544,5 +835,33 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         }
 
         return "[" + string.Join(", ", items.Take(MaxAuditSummaryItems)) + $", ... (+{items.Count - MaxAuditSummaryItems} more)]";
+    }
+
+    private static bool RoutingEquals(SigmaLogsourceRoutingConfig left, SigmaLogsourceRoutingConfig right)
+    {
+        if (left.Aliases.Count != right.Aliases.Count ||
+            left.GlobalBucketProducts.Count != right.GlobalBucketProducts.Count)
+        {
+            return false;
+        }
+
+        foreach (var kvp in left.Aliases)
+        {
+            if (!right.Aliases.TryGetValue(kvp.Key, out string? otherValue) ||
+                !string.Equals(kvp.Value, otherValue, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        for (int i = 0; i < left.GlobalBucketProducts.Count; i++)
+        {
+            if (!string.Equals(left.GlobalBucketProducts[i], right.GlobalBucketProducts[i], StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

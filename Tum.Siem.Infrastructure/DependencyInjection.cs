@@ -284,13 +284,15 @@ public static class DependencyInjection
             sp.GetRequiredService<IConfiguration>(),
             sp.GetService<IControlPlaneStore>()));
         services.AddSingleton<ISigmaRuleLoaderService, SigmaRuleLoaderService>();
-        services.AddSingleton<ISigmaEngineConfigService>(sp => new SigmaEngineConfigService(
+        services.AddSingleton<SigmaEngineConfigService>(sp => new SigmaEngineConfigService(
             sp.GetRequiredService<ISigmaRuleEngine>(),
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
             sp.GetRequiredService<ILogger<SigmaEngineConfigService>>(),
             sp.GetService<IControlPlaneStore>(),
             sp.GetRequiredService<ITamperProofLogStorage>(),
             sp.GetService<TimeProvider>()));
+        services.AddSingleton<ISigmaEngineConfigService>(sp => sp.GetRequiredService<SigmaEngineConfigService>());
+        services.AddHostedService<SigmaEngineConfigSyncWorker>();
         services.AddSingleton<IPurpleRuleSynthesisService, PurpleRuleSynthesisService>();
         services.AddSingleton<ISigmaBacktestService, SigmaBacktestService>();
         services.AddSingleton<IDigitalReceiptService, DigitalReceiptService>();

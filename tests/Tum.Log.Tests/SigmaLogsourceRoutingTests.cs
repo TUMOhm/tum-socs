@@ -27,6 +27,7 @@ using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Application.Ports.Detection;
 using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Persistence;
+using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Infrastructure.Detection;
@@ -44,6 +45,21 @@ namespace Tum.Log.Tests;
 
 public sealed class SigmaLogsourceRoutingTests
 {
+    private static readonly string[] ExpectedNormalizedGlobals = ["baseline_app", "custom_global"];
+    private static readonly string[] EmptyStringGlobal = [""];
+    private static readonly string[] WildcardGlobal = ["*"];
+    private static readonly string[] ControlCharGlobal = ["bad\0prod"];
+    private static readonly string[] ExactBoundaryGlobals = ["prod1234", "p2"];
+    private static readonly string[] OverCapGlobals = ["g1", "g2", "g3"];
+    private static readonly string[] OverLengthGlobal = ["123456789"];
+    private static readonly string[] CorpEdrGlobal = ["CORP_EDR"];
+    private static readonly string[] ExpectedCorpBaselineGlobal = ["corp_baseline"];
+    private static readonly string[] ExpectedBootGlobal = ["boot_global"];
+    private static readonly string[] ExpectedBuiltInTumlog = ["tumlog"];
+    private static readonly string[] ExpectedCustomGlobal = ["custom_global"];
+    private static readonly string[] ExpectedFileGlobal = ["file_global"];
+    private static readonly string[] DelegatedSettingsPermissions = [SiemPermissions.SettingsRead, SiemPermissions.SettingsManage];
+
     private static SigmaRule MakeRule(string id, string? product, string? service = null, string? category = null, string needle = "alert-payload")
     {
         return new SigmaRule
@@ -107,7 +123,7 @@ public sealed class SigmaLogsourceRoutingTests
         Assert.Equal("kubernetes", config.Aliases["k8s"]);
         Assert.Equal("kubernetes", config.Aliases["kube"]);
         Assert.Equal("kube-apiserver", config.Aliases["kube_api"]);
-        Assert.Equal(new[] { "baseline_app", "custom_global" }, config.GlobalBucketProducts);
+        Assert.Equal(ExpectedNormalizedGlobals, config.GlobalBucketProducts);
     }
 
     [Fact]
@@ -234,13 +250,13 @@ public sealed class SigmaLogsourceRoutingTests
             null, SigmaLogsourceRoutingLimits.Default, out _, out _));
 
         Assert.False(SigmaLogsourceRoutingConfig.TryCreate(
-            null, new[] { "" }, SigmaLogsourceRoutingLimits.Default, out _, out _));
+            null, EmptyStringGlobal, SigmaLogsourceRoutingLimits.Default, out _, out _));
 
         Assert.False(SigmaLogsourceRoutingConfig.TryCreate(
-            null, new[] { "*" }, SigmaLogsourceRoutingLimits.Default, out _, out _));
+            null, WildcardGlobal, SigmaLogsourceRoutingLimits.Default, out _, out _));
 
         Assert.False(SigmaLogsourceRoutingConfig.TryCreate(
-            null, new[] { "bad\0prod" }, SigmaLogsourceRoutingLimits.Default, out _, out _));
+            null, ControlCharGlobal, SigmaLogsourceRoutingLimits.Default, out _, out _));
     }
 
     [Fact]
@@ -251,7 +267,7 @@ public sealed class SigmaLogsourceRoutingTests
         // Exact boundary passes
         Assert.True(SigmaLogsourceRoutingConfig.TryCreate(
             new Dictionary<string, string> { ["12345678"] = "abcdefgh", ["k2"] = "v2" },
-            new[] { "prod1234", "p2" },
+            ExactBoundaryGlobals,
             limits,
             out var exact,
             out string? exactErr), exactErr);
@@ -266,7 +282,7 @@ public sealed class SigmaLogsourceRoutingTests
 
         // Global products count cap exceeded
         Assert.False(SigmaLogsourceRoutingConfig.TryCreate(
-            null, new[] { "g1", "g2", "g3" }, limits, out _, out string? globalCountErr));
+            null, OverCapGlobals, limits, out _, out string? globalCountErr));
         Assert.Contains("maximum", globalCountErr, StringComparison.OrdinalIgnoreCase);
 
         // Key string length exceeded
@@ -283,7 +299,7 @@ public sealed class SigmaLogsourceRoutingTests
 
         // Global product length exceeded
         Assert.False(SigmaLogsourceRoutingConfig.TryCreate(
-            null, new[] { "123456789" }, limits, out _, out string? prodLenErr));
+            null, OverLengthGlobal, limits, out _, out string? prodLenErr));
         Assert.Contains("length", prodLenErr, StringComparison.OrdinalIgnoreCase);
 
         // Invalid boot limits fail closed
@@ -377,7 +393,7 @@ public sealed class SigmaLogsourceRoutingTests
         // Promote corp_edr to global bucket + alias edr_short -> corp_edr
         engine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
             new Dictionary<string, string> { ["edr_short"] = "corp_edr" },
-            new[] { "CORP_EDR" }));
+            CorpEdrGlobal));
 
         var afterPromote = engine.Evaluate(windowsEvent).Select(m => m.RuleId).ToHashSet(StringComparer.Ordinal);
         Assert.Contains("tumlog-rule", afterPromote);
@@ -420,40 +436,67 @@ public sealed class SigmaLogsourceRoutingTests
             Array.Empty<string>());
 
         var entry = MakeTaggedEntry(product: "src");
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        const int readerCount = 4;
+        const int targetUpdates = 100;
+        const int minEvaluationsPerReader = 50;
+
+        using var hangGuard = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var allReady = new CountdownEvent(readerCount + 1);
+        using var startSignal = new ManualResetEventSlim(false);
+        using var writerDone = new ManualResetEventSlim(false);
         var anomalies = new ConcurrentQueue<string>();
         int evaluations = 0;
         int updates = 0;
 
-        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        var readers = Enumerable.Range(0, readerCount).Select(_ => Task.Run(() =>
         {
-            while (!cts.IsCancellationRequested)
+            allReady.Signal();
+            startSignal.Wait(hangGuard.Token);
+
+            int localEvals = 0;
+            while (!hangGuard.IsCancellationRequested &&
+                   (!writerDone.IsSet || localEvals < minEvaluationsPerReader))
             {
                 var matches = engine.Evaluate(entry);
+                localEvals++;
                 Interlocked.Increment(ref evaluations);
                 if (matches.Count != 1 || (matches[0].RuleId != "rule-alpha" && matches[0].RuleId != "rule-beta"))
                 {
                     anomalies.Enqueue($"Observed torn/partial match set: [{string.Join(",", matches.Select(m => m.RuleId))}]");
                 }
             }
-        })).ToArray();
+        }, hangGuard.Token)).ToArray();
 
         var writer = Task.Run(() =>
         {
-            bool toggle = false;
-            while (!cts.IsCancellationRequested)
+            try
             {
-                toggle = !toggle;
-                engine.UpdateLogsourceRouting(toggle ? configBeta : configAlpha);
-                Interlocked.Increment(ref updates);
+                allReady.Signal();
+                startSignal.Wait(hangGuard.Token);
+
+                bool toggle = false;
+                for (int i = 0; i < targetUpdates && !hangGuard.IsCancellationRequested; i++)
+                {
+                    toggle = !toggle;
+                    engine.UpdateLogsourceRouting(toggle ? configBeta : configAlpha);
+                    Interlocked.Increment(ref updates);
+                }
             }
-        });
+            finally
+            {
+                writerDone.Set();
+            }
+        }, hangGuard.Token);
+
+        Assert.True(allReady.Wait(TimeSpan.FromSeconds(10)), "Workers did not reach ready barrier in time.");
+        startSignal.Set();
 
         await Task.WhenAll(readers.Append(writer));
 
+        Assert.False(hangGuard.IsCancellationRequested, "Concurrency check timed out before completing target progress.");
         Assert.Empty(anomalies);
-        Assert.True(evaluations > 100, $"Expected >100 concurrent evaluations, got {evaluations}");
-        Assert.True(updates > 20, $"Expected >20 concurrent updates, got {updates}");
+        Assert.Equal(targetUpdates, updates);
+        Assert.True(evaluations >= readerCount * minEvaluationsPerReader, $"Expected >={readerCount * minEvaluationsPerReader} concurrent evaluations, got {evaluations}");
     }
 
     // =========================================================================
@@ -531,7 +574,7 @@ public sealed class SigmaLogsourceRoutingTests
             Assert.Equal("persisted", updated.Config.Source);
             Assert.Equal("alice.admin", updated.Config.UpdatedBy);
             Assert.Equal("kubernetes", updated.Config.LogsourceAliases["k8s"]);
-            Assert.Equal(new[] { "corp_baseline" }, updated.Config.GlobalBucketProducts);
+            Assert.Equal(ExpectedCorpBaselineGlobal, updated.Config.GlobalBucketProducts);
 
             // Control-plane record written under sigma.engine.config
             var stored = store.LoadSettingJson(SigmaEngineConfigService.SettingKey);
@@ -662,8 +705,8 @@ public sealed class SigmaLogsourceRoutingTests
                 Assert.NotNull(initial);
                 Assert.Equal("defaults", initial!.Source);
                 Assert.Equal("boot_canon", initial.LogsourceAliases["boot_alias"]);
-                Assert.Equal(new[] { "boot_global" }, initial.GlobalBucketProducts);
-                Assert.Equal(new[] { "tumlog" }, initial.BuiltInGlobalBucketProducts);
+                Assert.Equal(ExpectedBootGlobal, initial.GlobalBucketProducts);
+                Assert.Equal(ExpectedBuiltInTumlog, initial.BuiltInGlobalBucketProducts);
                 Assert.Equal(3, initial.Limits.MaxLogsourceAliases);
                 Assert.Equal(2, initial.Limits.MaxGlobalBucketProducts);
                 Assert.Equal(24, initial.Limits.MaxLogsourceValueLength);
@@ -702,7 +745,7 @@ public sealed class SigmaLogsourceRoutingTests
                 Assert.Equal("persisted", updated!.Source);
                 Assert.Equal("kubernetes", updated.LogsourceAliases["k8s"]);
                 Assert.Equal("kubernetes", updated.LogsourceAliases["kube"]);
-                Assert.Equal(new[] { "custom_global" }, updated.GlobalBucketProducts);
+                Assert.Equal(ExpectedCustomGlobal, updated.GlobalBucketProducts);
 
                 // 6. Export JSON
                 var exportResp = await host1.Admin.GetAsync("/api/sigma/engine/config/export");
@@ -748,7 +791,7 @@ public sealed class SigmaLogsourceRoutingTests
                 var imported = await importResp.Content.ReadFromJsonAsync<SigmaEngineConfigResponse>();
                 Assert.Equal("kubernetes", imported!.LogsourceAliases["k8s"]);
                 Assert.Equal("kubernetes", imported.LogsourceAliases["kube"]);
-                Assert.Equal(new[] { "custom_global" }, imported.GlobalBucketProducts);
+                Assert.Equal(ExpectedCustomGlobal, imported.GlobalBucketProducts);
 
                 // 8. Verify WORM audit entries recorded for update and import
                 var ledger = host1.Services.GetRequiredService<ITamperProofLogStorage>();
@@ -776,20 +819,20 @@ public sealed class SigmaLogsourceRoutingTests
                 ["Sigma:Engine:LogsourceAliases:boot_alias"] = "boot_canon"
             }))
             {
-                var restored = await host2.Admin.GetFromJsonAsync<SigmaEngineConfigResponse>("/api/sigma/engine/config");
-                Assert.NotNull(restored);
-                Assert.Equal("persisted", restored!.Source);
-                Assert.Equal("kubernetes", restored.LogsourceAliases["k8s"]);
-                Assert.Equal("kubernetes", restored.LogsourceAliases["kube"]);
-                Assert.Equal(new[] { "custom_global" }, restored.GlobalBucketProducts);
-                Assert.DoesNotContain("boot_alias", restored.LogsourceAliases.Keys);
-
-                // Engine itself already has the restored aliases active immediately after startup
+                // Verify startup restored routing into the engine BEFORE any configuration GET can trigger a lazy sync.
                 var sigmaEngine = host2.Services.GetRequiredService<ISigmaRuleEngine>();
                 sigmaEngine.RegisterRule(MakeRule("post-restart-k8s", product: "k8s"));
                 Assert.Contains(
                     sigmaEngine.Evaluate(MakeTaggedEntry(product: "kubernetes")),
                     m => m.RuleId == "post-restart-k8s");
+
+                var restored = await host2.Admin.GetFromJsonAsync<SigmaEngineConfigResponse>("/api/sigma/engine/config");
+                Assert.NotNull(restored);
+                Assert.Equal("persisted", restored!.Source);
+                Assert.Equal("kubernetes", restored.LogsourceAliases["k8s"]);
+                Assert.Equal("kubernetes", restored.LogsourceAliases["kube"]);
+                Assert.Equal(ExpectedCustomGlobal, restored.GlobalBucketProducts);
+                Assert.DoesNotContain("boot_alias", restored.LogsourceAliases.Keys);
 
                 // Fail-closed 503 when PostgreSQL control-plane store becomes unavailable
                 sharedStore.SimulateFailure = true;
@@ -836,12 +879,795 @@ public sealed class SigmaLogsourceRoutingTests
                 ["Sigma:Engine:HybridLinearThreshold"] = "0"
             }))
             {
+                // Check engine routing before the first configuration GET.
+                var sigmaEngine = host2.Services.GetRequiredService<ISigmaRuleEngine>();
+                Assert.Equal("kubernetes", sigmaEngine.GetLogsourceRouting().Aliases["k8s"]);
+
                 var restored = await host2.Admin.GetFromJsonAsync<SigmaEngineConfigResponse>("/api/sigma/engine/config");
                 Assert.NotNull(restored);
                 Assert.Equal("persisted", restored!.Source);
                 Assert.Equal("kubernetes", restored.LogsourceAliases["k8s"]);
-                Assert.Equal(new[] { "file_global" }, restored.GlobalBucketProducts);
+                Assert.Equal(ExpectedFileGlobal, restored.GlobalBucketProducts);
             }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    // =========================================================================
+    // 7. Review Regression Tests (Routing, Persistence, Concurrency, Security)
+    // =========================================================================
+
+    [Fact]
+    public void GlobalBucket_KeepsTumlogRulesGlobal_WhenTumlogIsAliasedToLocal()
+    {
+        var engine = new SigmaRuleEngine(new SigmaEngineOptions
+        {
+            Mode = SigmaEvaluationMode.Indexed,
+            HybridLinearThreshold = 0
+        });
+
+        engine.RegisterRule(MakeRule("tumlog-baseline", product: "tumlog", category: "webserver"));
+        engine.RegisterRule(MakeRule("aliased-to-tumlog", product: "my_tum", category: "webserver"));
+        engine.RegisterRule(MakeRule("linux-scoped", product: "linux", category: "process_creation"));
+
+        // Alias `tumlog -> local` with NO extra globalBucketProducts: baseline `tumlog` rule must stay global.
+        engine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["tumlog"] = "local" },
+            Array.Empty<string>()));
+
+        var windowsEvent = MakeTaggedEntry(product: "windows", category: "process_creation");
+        var matched = engine.Evaluate(windowsEvent).Select(m => m.RuleId).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("tumlog-baseline", matched);
+        Assert.DoesNotContain("linux-scoped", matched);
+
+        // Alias `my_tum -> tumlog` also resolves into the global bucket.
+        engine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["my_tum"] = "tumlog" },
+            Array.Empty<string>()));
+
+        var matchedAfterTargetTumlog = engine.Evaluate(windowsEvent).Select(m => m.RuleId).ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("tumlog-baseline", matchedAfterTargetTumlog);
+        Assert.Contains("aliased-to-tumlog", matchedAfterTargetTumlog);
+    }
+
+    [Fact]
+    public async Task EngineWithoutRoutingSupport_RemainsUsableForEvaluate_AndFailsUpdateBeforePersistOrAudit()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_unsup_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var inner = new SigmaRuleEngine();
+            inner.RegisterRule(MakeRule("eval-rule", product: "tumlog"));
+            ISigmaRuleEngine unsupportedEngine = new NoRoutingSupportEngineStub(inner);
+
+            // Engine without routing support remains fully usable for evaluation and default reads.
+            Assert.False(unsupportedEngine.SupportsLogsourceRoutingUpdates);
+            Assert.Empty(unsupportedEngine.GetLogsourceRouting().Aliases);
+            Assert.Equal(SigmaLogsourceRoutingLimits.Default, unsupportedEngine.GetLogsourceRoutingLimits());
+            Assert.Single(unsupportedEngine.Evaluate(MakeTaggedEntry(product: "windows")));
+            Assert.Throws<NotSupportedException>(() => unsupportedEngine.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Empty));
+
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var svc = new SigmaEngineConfigService(
+                unsupportedEngine,
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                NullLogger<SigmaEngineConfigService>.Instance,
+                store,
+                ledger);
+
+            // Service fails closed BEFORE persisting or writing a WORM audit entry.
+            await Assert.ThrowsAsync<NotSupportedException>(() => svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "admin"));
+
+            Assert.Equal(0, store.UpsertSettingCount);
+            Assert.Null(store.LoadSettingJson(SigmaEngineConfigService.SettingKey));
+            Assert.Empty(ledger.ReadSealedEntries());
+
+            // Also verify HTTP controller maps NotSupportedException to 501 Not Implemented.
+            using var host = await TestHost.StartAsync(
+                tempDir,
+                store,
+                tenancyEnabled: false,
+                configureServices: services => services.Replace(ServiceDescriptor.Singleton<ISigmaRuleEngine>(unsupportedEngine)));
+
+            var putResp = await host.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            });
+            Assert.Equal(HttpStatusCode.NotImplemented, putResp.StatusCode);
+
+            var importResp = await host.Admin.PostAsJsonAsync("/api/sigma/engine/config/import", new ImportSigmaEngineConfigRequest
+            {
+                SchemaVersion = 1,
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" },
+                GlobalBucketProducts = new List<string>()
+            });
+            Assert.Equal(HttpStatusCode.NotImplemented, importResp.StatusCode);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Restore_RejectsUnversionedStoredConfig_AndKeepsBootDefaults()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_unver_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var opts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0,
+                LogsourceAliases = new Dictionary<string, string> { ["boot_a"] = "boot_b" }
+            };
+
+            // 1. Unversioned JSON in fallback file (omits schemaVersion) must NOT overwrite boot defaults.
+            string fallbackPath = Path.Combine(tempDir, SigmaEngineConfigService.FallbackFileName);
+            File.WriteAllText(fallbackPath, """{"logsourceAliases":{},"globalBucketProducts":[]}""", Encoding.UTF8);
+
+            var fileEngine = new SigmaRuleEngine(opts);
+            var fileSvc = new SigmaEngineConfigService(
+                fileEngine,
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                NullLogger<SigmaEngineConfigService>.Instance);
+            fileSvc.RestorePersistedConfig();
+
+            Assert.Equal("defaults", fileSvc.GetConfig().Source);
+            Assert.Equal("boot_b", fileEngine.GetLogsourceRouting().Aliases["boot_a"]);
+
+            // 2. Unversioned JSON in control-plane store must also be rejected.
+            var store = new InMemoryControlPlaneStoreStub();
+            store.UpsertSettingJson(
+                SigmaEngineConfigService.SettingKey,
+                """{"logsourceAliases":{},"globalBucketProducts":[]}""",
+                "external",
+                DateTimeOffset.UtcNow);
+
+            var pgEngine = new SigmaRuleEngine(opts);
+            var pgSvc = new SigmaEngineConfigService(
+                pgEngine,
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                NullLogger<SigmaEngineConfigService>.Instance,
+                store);
+            pgSvc.RestorePersistedConfig();
+
+            Assert.Equal("defaults", pgSvc.GetConfig().Source);
+            Assert.Equal("boot_b", pgEngine.GetLogsourceRouting().Aliases["boot_a"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void FallbackFile_UnreadableAtStartup_DoesNotCrash_AndRetriesOnceReadable()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_lock_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string fallbackPath = Path.Combine(tempDir, SigmaEngineConfigService.FallbackFileName);
+            File.WriteAllText(
+                fallbackPath,
+                """{"schemaVersion":1,"hasCommittedConfig":true,"revision":1,"logsourceAliases":{"k8s":"kubernetes"},"globalBucketProducts":["corp_global"]}""",
+                Encoding.UTF8);
+
+            var opts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0,
+                LogsourceAliases = new Dictionary<string, string> { ["boot_a"] = "boot_b" }
+            };
+            var engine = new SigmaRuleEngine(opts);
+            var svc = new SigmaEngineConfigService(
+                engine,
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                NullLogger<SigmaEngineConfigService>.Instance);
+
+            // Lock fallback file exclusively to induce IOException on Windows (and validate non-crashing startup).
+            using (var exclusiveLock = new FileStream(fallbackPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                svc.RestorePersistedConfig();
+
+                if (OperatingSystem.IsWindows())
+                {
+                    // On Windows, FileShare.None blocks File.ReadAllText: startup kept boot defaults and marked restore pending.
+                    Assert.True(svc.IsStartupRestorePending);
+                    Assert.Equal("boot_b", engine.GetLogsourceRouting().Aliases["boot_a"]);
+                    Assert.Throws<IOException>(() => svc.GetConfig());
+                }
+            }
+
+            // Once unlocked, retry restores the persisted file cleanly.
+            svc.TrySyncFromStore();
+            Assert.False(svc.IsStartupRestorePending);
+            Assert.Equal("persisted", svc.GetConfig().Source);
+            Assert.Equal("kubernetes", engine.GetLogsourceRouting().Aliases["k8s"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RollbackReadFailure_AbortsMutationBeforeUpsert()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_rbfail_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var engine = new SigmaRuleEngine();
+            var svc = new SigmaEngineConfigService(
+                engine,
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                NullLogger<SigmaEngineConfigService>.Instance,
+                store,
+                ledger);
+
+            // Seed initial committed config.
+            await svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "alice");
+
+            int upsertsBefore = store.UpsertSettingCount;
+            store.SimulateLoadFailure = true;
+
+            await Assert.ThrowsAsync<ControlPlanePersistenceException>(() => svc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["win"] = "windows" }
+            }, "alice"));
+
+            // Must abort before any upsert occurs and preserve live routing.
+            Assert.Equal(upsertsBefore, store.UpsertSettingCount);
+            Assert.Equal("kubernetes", engine.GetLogsourceRouting().Aliases["k8s"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task FirstWrite_AuditFailure_DeletesPostgresRow_AndFreshServiceRestoresDefaults()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_fwfail_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub { SupportDelete = true };
+            var failingLedger = new FailingLedgerStub();
+            var opts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0,
+                LogsourceAliases = new Dictionary<string, string> { ["boot_a"] = "boot_b" }
+            };
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+
+            var engine1 = new SigmaRuleEngine(opts);
+            var svc1 = new SigmaEngineConfigService(engine1, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, failingLedger);
+            svc1.RestorePersistedConfig();
+
+            await Assert.ThrowsAsync<IOException>(() => svc1.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["bad"] = "rejected" }
+            }, "alice"));
+
+            // PostgreSQL row was deleted and fresh service keeps boot defaults.
+            Assert.Null(store.LoadSettingJson(SigmaEngineConfigService.SettingKey));
+            Assert.True(store.DeleteSettingCount >= 1);
+
+            var engine2 = new SigmaRuleEngine(opts);
+            var svc2 = new SigmaEngineConfigService(engine2, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, failingLedger);
+            svc2.RestorePersistedConfig();
+            Assert.Equal("defaults", svc2.GetConfig().Source);
+            Assert.Equal("boot_b", engine2.GetLogsourceRouting().Aliases["boot_a"]);
+            Assert.DoesNotContain("bad", engine2.GetLogsourceRouting().Aliases.Keys);
+
+            // Also verify fallback tombstone when a store does not override DeleteSettingJson (SupportDelete = false).
+            var noDeleteStore = new InMemoryControlPlaneStoreStub { SupportDelete = false };
+            var engine3 = new SigmaRuleEngine(opts);
+            var svc3 = new SigmaEngineConfigService(engine3, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, noDeleteStore, failingLedger);
+            svc3.RestorePersistedConfig();
+
+            await Assert.ThrowsAsync<IOException>(() => svc3.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["bad"] = "rejected" }
+            }, "alice"));
+
+            var engine4 = new SigmaRuleEngine(opts);
+            var svc4 = new SigmaEngineConfigService(engine4, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, noDeleteStore, failingLedger);
+            svc4.RestorePersistedConfig();
+            Assert.Equal("defaults", svc4.GetConfig().Source);
+            Assert.Equal("boot_b", engine4.GetLogsourceRouting().Aliases["boot_a"]);
+            Assert.DoesNotContain("bad", engine4.GetLogsourceRouting().Aliases.Keys);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task InterruptedPendingEdit_BeforeAuditCompletes_NeverActivatesUnauditedConfigOnRestart()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_crash_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var opts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0,
+                LogsourceAliases = new Dictionary<string, string> { ["boot_a"] = "boot_b" }
+            };
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+
+            // Case 1: First-write crash after Phase 1 (pending staged, audit never ran).
+            var firstWriteStore = new InMemoryControlPlaneStoreStub();
+            firstWriteStore.UpsertSettingJson(
+                SigmaEngineConfigService.SettingKey,
+                """
+                {
+                  "schemaVersion": 1,
+                  "hasCommittedConfig": false,
+                  "revision": 0,
+                  "logsourceAliases": {},
+                  "globalBucketProducts": [],
+                  "pendingEdit": {
+                    "changeId": "crash1",
+                    "auditEventName": "SIGMA.ENGINE.CONFIG_UPDATED",
+                    "logsourceAliases": { "unaudited": "evil" },
+                    "globalBucketProducts": [ "unaudited_global" ],
+                    "updatedAtUtc": "2026-12-10T00:00:00Z",
+                    "updatedBy": "alice"
+                  }
+                }
+                """,
+                "alice",
+                DateTimeOffset.UtcNow);
+
+            var engine1 = new SigmaRuleEngine(opts);
+            var svc1 = new SigmaEngineConfigService(engine1, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, firstWriteStore);
+            svc1.RestorePersistedConfig();
+
+            Assert.Equal("defaults", svc1.GetConfig().Source);
+            Assert.Equal("boot_b", engine1.GetLogsourceRouting().Aliases["boot_a"]);
+            Assert.DoesNotContain("unaudited", engine1.GetLogsourceRouting().Aliases.Keys);
+
+            // Case 2: Update crash after Phase 1 (committed k8s->kubernetes preserved, pending win->windows ignored).
+            var updateStore = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var writerEngine = new SigmaRuleEngine(opts);
+            var writerSvc = new SigmaEngineConfigService(writerEngine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, updateStore, ledger);
+            await writerSvc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "alice");
+
+            // Capture the staged JSON by interrupting inside ledger append (snapshot without rollback).
+            string? stagedJsonSnapshot = null;
+            var crashCapturingLedger = new DelegateLedgerStub((entry, ct) =>
+            {
+                stagedJsonSnapshot = updateStore.LoadSettingJson(SigmaEngineConfigService.SettingKey)?.SettingValueJson;
+                throw new IOException("Simulated crash before audit completes.");
+            });
+            var crashingSvc = new SigmaEngineConfigService(writerEngine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, updateStore, crashCapturingLedger);
+            await Assert.ThrowsAsync<IOException>(() => crashingSvc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["win"] = "windows" }
+            }, "alice"));
+
+            Assert.NotNull(stagedJsonSnapshot);
+            Assert.Contains("pendingEdit", stagedJsonSnapshot!, StringComparison.Ordinal);
+
+            // Put the exact crashed Phase-1 record into a fresh store and simulate restart.
+            var crashedStore = new InMemoryControlPlaneStoreStub();
+            crashedStore.UpsertSettingJson(SigmaEngineConfigService.SettingKey, stagedJsonSnapshot!, "alice", DateTimeOffset.UtcNow);
+
+            var restartedEngine = new SigmaRuleEngine(opts);
+            var restartedSvc = new SigmaEngineConfigService(restartedEngine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, crashedStore, ledger);
+            restartedSvc.RestorePersistedConfig();
+
+            Assert.Equal("persisted", restartedSvc.GetConfig().Source);
+            Assert.Equal("kubernetes", restartedEngine.GetLogsourceRouting().Aliases["k8s"]);
+            Assert.DoesNotContain("win", restartedEngine.GetLogsourceRouting().Aliases.Keys);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task AuditCancellation_BeforeLedgerSeals_RollsBackEdit_AndAfterLedgerSeals_CompletesCommit()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_cancel_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+
+            // Case 1: Cancellation thrown before ledger seals -> rolls back staged write & propagates OperationCanceledException.
+            var store1 = new InMemoryControlPlaneStoreStub();
+            var cancelBeforeSealLedger = new DelegateLedgerStub((_, ct) =>
+                Task.FromCanceled<TamperProofReceipt>(new CancellationToken(canceled: true)));
+
+            var engine1 = new SigmaRuleEngine();
+            var svc1 = new SigmaEngineConfigService(engine1, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store1, cancelBeforeSealLedger);
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => svc1.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "alice"));
+
+            Assert.Null(store1.LoadSettingJson(SigmaEngineConfigService.SettingKey));
+            Assert.Empty(engine1.GetLogsourceRouting().Aliases);
+
+            // Case 2: Ledger accepts & seals the entry while the request token becomes canceled mid-call -> must commit and apply.
+            var store2 = new InMemoryControlPlaneStoreStub();
+            using var midCallCts = new CancellationTokenSource();
+            var sealThenCancelLedger = new DelegateLedgerStub((entry, _) =>
+            {
+                midCallCts.Cancel();
+                return Task.FromResult(new TamperProofReceipt
+                {
+                    LogId = entry.LogId,
+                    EntryHashSha256 = "sealed-hash"
+                });
+            });
+
+            var engine2 = new SigmaRuleEngine();
+            var svc2 = new SigmaEngineConfigService(engine2, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store2, sealThenCancelLedger);
+
+            var result = await svc2.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "alice", midCallCts.Token);
+
+            Assert.Equal("persisted", result.Config.Source);
+            Assert.Equal("kubernetes", engine2.GetLogsourceRouting().Aliases["k8s"]);
+            Assert.Contains("\"k8s\": \"kubernetes\"", store2.LoadSettingJson(SigmaEngineConfigService.SettingKey)!.SettingValueJson, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task MultiReplica_ReplicaBAppliesCommittedUpdateFromReplicaA_ViaSyncWorkerAndGet()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_replica_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var sharedStore = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var engineOpts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0
+            };
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+
+            var engineA = new SigmaRuleEngine(engineOpts);
+            var engineB = new SigmaRuleEngine(engineOpts);
+            engineB.RegisterRule(MakeRule("k8s-rule", product: "k8s"));
+            engineB.RegisterRule(MakeRule("pod-rule", product: "pod"));
+
+            var replicaA = new SigmaEngineConfigService(engineA, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, sharedStore, ledger);
+            var replicaB = new SigmaEngineConfigService(engineB, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, sharedStore, ledger);
+
+            // Both replicas restore initial empty state.
+            replicaA.RestorePersistedConfig();
+            replicaB.RestorePersistedConfig();
+            Assert.Empty(engineB.Evaluate(MakeTaggedEntry(product: "kubernetes")));
+
+            // Start Replica B's background sync worker with a fast poll interval.
+            using var worker = new SigmaEngineConfigSyncWorker(
+                replicaB,
+                NullLogger<SigmaEngineConfigSyncWorker>.Instance,
+                recoveryPollInterval: TimeSpan.FromMilliseconds(30),
+                replicaPollInterval: TimeSpan.FromMilliseconds(30));
+            await worker.StartAsync(CancellationToken.None);
+
+            try
+            {
+                // Replica A commits revision 1 (`k8s -> kubernetes`).
+                await replicaA.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+                {
+                    LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+                }, "admin.a");
+
+                // Wait for Replica B's background worker to apply revision 1 without any GET or restart.
+                bool synced = false;
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+                while (DateTimeOffset.UtcNow < deadline)
+                {
+                    if (engineB.Evaluate(MakeTaggedEntry(product: "kubernetes")).Any(m => m.RuleId == "k8s-rule"))
+                    {
+                        synced = true;
+                        break;
+                    }
+
+                    await Task.Delay(25);
+                }
+
+                Assert.True(synced, "Replica B did not apply Replica A's committed routing update via background sync.");
+
+                // Replica A commits revision 2 (`pod -> kubernetes`); Replica B's GET immediately reflects it.
+                await replicaA.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+                {
+                    LogsourceAliases = new Dictionary<string, string> { ["pod"] = "kubernetes" }
+                }, "admin.a");
+
+                var replicaBConfig = replicaB.GetConfig();
+                Assert.Equal("kubernetes", replicaBConfig.LogsourceAliases["pod"]);
+                Assert.DoesNotContain("k8s", replicaBConfig.LogsourceAliases.Keys);
+                Assert.Contains(engineB.Evaluate(MakeTaggedEntry(product: "kubernetes")), m => m.RuleId == "pod-rule");
+            }
+            finally
+            {
+                await worker.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task StartupOutage_BackgroundWorkerRecoversRouting_AndRebuildsCorrelations()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_outage_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            var ledger = new TamperProofLogChain(new TumLogOptions { StorageDirectory = tempDir });
+            var siemOpts = Options.Create(new SiemServerOptions { StorageDirectory = tempDir });
+            var engineOpts = new SigmaEngineOptions
+            {
+                Mode = SigmaEvaluationMode.Indexed,
+                HybridLinearThreshold = 0
+            };
+
+            // Seed committed `k8s -> kubernetes` alias into PostgreSQL store before outage.
+            var seedEngine = new SigmaRuleEngine(engineOpts);
+            var seedSvc = new SigmaEngineConfigService(seedEngine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger);
+            await seedSvc.UpdateConfigAsync(new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string> { ["k8s"] = "kubernetes" }
+            }, "admin");
+
+            // Seal 2 historical `kubernetes` failure events into WORM before restart (threshold = 3).
+            var now = DateTimeOffset.UtcNow;
+            for (int i = 0; i < 2; i++)
+            {
+                var sealedEvt = MakeTaggedEntry(product: "kubernetes", payload: "auth-failed");
+                sealedEvt.TimestampUtc = now.AddMinutes(-(2 - i));
+                sealedEvt.ClientIp = "10.9.9.1";
+                await ledger.AppendEntryAsync(sealedEvt);
+            }
+
+            // Simulate PostgreSQL outage during startup!
+            store.SimulateFailure = true;
+            var engine = new SigmaRuleEngine(engineOpts);
+            var svc = new SigmaEngineConfigService(engine, siemOpts, NullLogger<SigmaEngineConfigService>.Instance, store, ledger);
+
+            // Startup runs RestorePersistedConfig (fails softly, marks pending), loads rules, warms correlations on boot defaults.
+            svc.RestorePersistedConfig();
+            Assert.True(svc.IsStartupRestorePending);
+
+            engine.RegisterRule(MakeRule("k8s-auth-fail", product: "k8s", needle: "auth-failed"));
+            engine.RegisterRule(new SigmaRule
+            {
+                Id = "k8s-brute-force",
+                Title = "K8s Brute Force",
+                Correlation = new SigmaCorrelation
+                {
+                    Type = SigmaCorrelationType.EventCount,
+                    Rules = new List<string> { "k8s-auth-fail" },
+                    GroupBy = new List<string> { "ClientIp" },
+                    Timespan = TimeSpan.FromMinutes(5),
+                    Condition = new SigmaCorrelationCondition { Gte = 3 }
+                }
+            });
+            engine.WarmUpCorrelations(ledger.ReadSealedEntries(), now);
+
+            // While store is still down, k8s alias is not active.
+            Assert.Empty(engine.Evaluate(MakeTaggedEntry(product: "kubernetes", payload: "auth-failed")));
+
+            // Bring PostgreSQL back online and run background sync worker.
+            store.SimulateFailure = false;
+            using var worker = new SigmaEngineConfigSyncWorker(
+                svc,
+                NullLogger<SigmaEngineConfigSyncWorker>.Instance,
+                recoveryPollInterval: TimeSpan.FromMilliseconds(30),
+                replicaPollInterval: TimeSpan.FromMilliseconds(100));
+            await worker.StartAsync(CancellationToken.None);
+
+            try
+            {
+                var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+                while (DateTimeOffset.UtcNow < deadline && svc.IsStartupRestorePending)
+                {
+                    await Task.Delay(25);
+                }
+
+                Assert.False(svc.IsStartupRestorePending);
+                Assert.Equal("kubernetes", engine.GetLogsourceRouting().Aliases["k8s"]);
+
+                // 3rd event (1 live + 2 re-warmed from sealed ledger) must immediately fire the correlation rule!
+                var thirdEvent = MakeTaggedEntry(product: "kubernetes", payload: "auth-failed");
+                thirdEvent.TimestampUtc = now.AddSeconds(1);
+                thirdEvent.ClientIp = "10.9.9.1";
+                var matches = engine.Evaluate(thirdEvent);
+                var corrMatch = Assert.Single(matches, m => m.RuleId == "k8s-brute-force");
+                Assert.True(corrMatch.IsCorrelation);
+                Assert.Equal(3, corrMatch.CorrelatedValue);
+            }
+            finally
+            {
+                await worker.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Api_DeniesNonAdminWithDelegatedSettingsPermissions()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_deleg_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var host = await TestHost.StartAsync(tempDir, store: null, tenancyEnabled: false);
+
+            // Create a platform-tenant SOCAnalyst explicitly granted settings:read and settings:manage.
+            await host.CreateUserAsync(
+                "delegated.analyst",
+                AdminUserRoles.SocAnalyst,
+                tenantId: null,
+                permissions: DelegatedSettingsPermissions);
+            using var delegatedClient = await host.LoginAsync("delegated.analyst", "TestPass!2026");
+
+            // Must be denied 403 Forbidden on all 4 endpoints because Administrator role is required.
+            Assert.Equal(HttpStatusCode.Forbidden, (await delegatedClient.GetAsync("/api/sigma/engine/config")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await delegatedClient.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest { LogsourceAliases = new() })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await delegatedClient.GetAsync("/api/sigma/engine/config/export")).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await delegatedClient.PostAsJsonAsync("/api/sigma/engine/config/import", new ImportSigmaEngineConfigRequest { SchemaVersion = 1, LogsourceAliases = new(), GlobalBucketProducts = new() })).StatusCode);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Api_ExportImportRoundTrip_AtMaxSupportedCaps_Succeeds()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_maxcap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            using var host = await TestHost.StartAsync(tempDir, store: null, tenancyEnabled: false, extraConfig: new Dictionary<string, string?>
+            {
+                ["Sigma:Engine:MaxLogsourceAliases"] = SigmaEngineOptions.AbsoluteMaxLogsourceAliases.ToString(),
+                ["Sigma:Engine:MaxGlobalBucketProducts"] = SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts.ToString(),
+                ["Sigma:Engine:MaxLogsourceValueLength"] = SigmaEngineOptions.DefaultMaxLogsourceValueLength.ToString()
+            });
+
+            string target64 = new('t', SigmaEngineOptions.DefaultMaxLogsourceValueLength);
+            var maxAliases = new Dictionary<string, string>(SigmaEngineOptions.AbsoluteMaxLogsourceAliases, StringComparer.Ordinal);
+            for (int i = 0; i < SigmaEngineOptions.AbsoluteMaxLogsourceAliases; i++)
+            {
+                maxAliases[$"a{i:D4}"] = target64;
+            }
+
+            var maxGlobals = new List<string>(SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts);
+            for (int i = 0; i < SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts; i++)
+            {
+                maxGlobals.Add($"glob_{i:D3}");
+            }
+
+            var putResp = await host.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = maxAliases,
+                GlobalBucketProducts = maxGlobals
+            });
+            Assert.Equal(HttpStatusCode.OK, putResp.StatusCode);
+
+            var exportResp = await host.Admin.GetAsync("/api/sigma/engine/config/export");
+            Assert.Equal(HttpStatusCode.OK, exportResp.StatusCode);
+            string exportedJson = await exportResp.Content.ReadAsStringAsync();
+
+            // Verify exported payload exceeds the old 256 KB limit.
+            Assert.True(Encoding.UTF8.GetByteCount(exportedJson) > 256 * 1024, "Expected max-cap export to exceed 256 KB.");
+
+            // Clear then round-trip import the full export.
+            var clearResp = await host.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest
+            {
+                LogsourceAliases = new Dictionary<string, string>(),
+                GlobalBucketProducts = new List<string>()
+            });
+            Assert.Equal(HttpStatusCode.OK, clearResp.StatusCode);
+
+            using var importBody = new StringContent(exportedJson, Encoding.UTF8, "application/json");
+            var importResp = await host.Admin.PostAsync("/api/sigma/engine/config/import", importBody);
+            Assert.Equal(HttpStatusCode.OK, importResp.StatusCode);
+
+            var imported = await importResp.Content.ReadFromJsonAsync<SigmaEngineConfigResponse>();
+            Assert.NotNull(imported);
+            Assert.Equal(SigmaEngineOptions.AbsoluteMaxLogsourceAliases, imported!.LogsourceAliases.Count);
+            Assert.Equal(SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts, imported.GlobalBucketProducts.Count);
+            Assert.Equal(target64, imported.LogsourceAliases["a4095"]);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Api_ErrorPaths_FailClosedWithExpectedStatusCodes()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sigma_cfg_errs_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var store = new InMemoryControlPlaneStoreStub();
+            using var host = await TestHost.StartAsync(tempDir, store, tenancyEnabled: false);
+
+            // Empty PUT (neither field provided) -> 400
+            var emptyPut = await host.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest());
+            Assert.Equal(HttpStatusCode.BadRequest, emptyPut.StatusCode);
+
+            // Incomplete import (missing globalBucketProducts) -> 400
+            var incompleteImport = await host.Admin.PostAsJsonAsync("/api/sigma/engine/config/import", new ImportSigmaEngineConfigRequest
+            {
+                SchemaVersion = 1,
+                LogsourceAliases = new Dictionary<string, string>()
+            });
+            Assert.Equal(HttpStatusCode.BadRequest, incompleteImport.StatusCode);
+
+            // Control-plane failure -> 503 on GET, GET /export, PUT, and POST /import
+            store.SimulateFailure = true;
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Admin.GetAsync("/api/sigma/engine/config")).StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Admin.GetAsync("/api/sigma/engine/config/export")).StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest { LogsourceAliases = new() })).StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.Admin.PostAsJsonAsync("/api/sigma/engine/config/import", new ImportSigmaEngineConfigRequest { SchemaVersion = 1, LogsourceAliases = new(), GlobalBucketProducts = new() })).StatusCode);
+            store.SimulateFailure = false;
+
+            // WORM IOException -> 503 on PUT and POST /import
+            using var failingLedgerHost = await TestHost.StartAsync(
+                tempDir,
+                store,
+                tenancyEnabled: false,
+                configureServices: services => services.Replace(ServiceDescriptor.Singleton<ITamperProofLogStorage>(new FailingLedgerStub())));
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await failingLedgerHost.Admin.PutAsJsonAsync("/api/sigma/engine/config", new UpdateSigmaEngineConfigRequest { LogsourceAliases = new() })).StatusCode);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, (await failingLedgerHost.Admin.PostAsJsonAsync("/api/sigma/engine/config/import", new ImportSigmaEngineConfigRequest { SchemaVersion = 1, LogsourceAliases = new(), GlobalBucketProducts = new() })).StatusCode);
         }
         finally
         {
@@ -852,6 +1678,36 @@ public sealed class SigmaLogsourceRoutingTests
     // =========================================================================
     // Test Helpers (strictly inside tests/)
     // =========================================================================
+
+    private sealed class NoRoutingSupportEngineStub(ISigmaRuleEngine inner) : ISigmaRuleEngine
+    {
+        public int ActiveRuleCount => inner.ActiveRuleCount;
+        public IReadOnlyList<SigmaRule> GetRules() => inner.GetRules();
+        public bool RemoveRule(string ruleId) => inner.RemoveRule(ruleId);
+        public bool SetRuleEnabled(string ruleId, bool enabled) => inner.SetRuleEnabled(ruleId, enabled);
+        public void RegisterRule(SigmaRule rule) => inner.RegisterRule(rule);
+        public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
+        public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
+        public void ClearRules() => inner.ClearRules();
+    }
+
+    private sealed class DelegateLedgerStub(Func<TumLogEntry, CancellationToken, Task<TamperProofReceipt>> onAppend) : ITamperProofLogStorage
+    {
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => onAppend(entry, cancellationToken);
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TumLogEntry>>(Array.Empty<TumLogEntry>());
+
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(true);
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult("[]");
+
+        public IEnumerable<TumLogEntry> ReadSealedEntries()
+            => Array.Empty<TumLogEntry>();
+    }
 
     private sealed class MutableTenantContext : ITenantContext
     {
@@ -886,6 +1742,10 @@ public sealed class SigmaLogsourceRoutingTests
 
         public string BackendName => ControlPlanePersistenceOptions.PostgresBackendName;
         public bool SimulateFailure { get; set; }
+        public bool SimulateLoadFailure { get; set; }
+        public bool SupportDelete { get; set; } = true;
+        public int UpsertSettingCount { get; private set; }
+        public int DeleteSettingCount { get; private set; }
 
         private void Guard(string op)
         {
@@ -919,6 +1779,10 @@ public sealed class SigmaLogsourceRoutingTests
             lock (_gate)
             {
                 Guard(nameof(LoadSettingJson));
+                if (SimulateLoadFailure)
+                {
+                    throw new ControlPlanePersistenceException("Simulated load failure in LoadSettingJson.");
+                }
                 return _settings.TryGetValue(settingKey, out var record) ? record : null;
             }
         }
@@ -928,6 +1792,7 @@ public sealed class SigmaLogsourceRoutingTests
             lock (_gate)
             {
                 Guard(nameof(UpsertSettingJson));
+                UpsertSettingCount++;
                 _settings[settingKey] = new ControlPlaneSettingRecord
                 {
                     SettingKey = settingKey,
@@ -935,6 +1800,21 @@ public sealed class SigmaLogsourceRoutingTests
                     UpdatedBy = updatedBy,
                     UpdatedAtUtc = updatedAtUtc
                 };
+            }
+        }
+
+        public bool DeleteSettingJson(string settingKey)
+        {
+            lock (_gate)
+            {
+                Guard(nameof(DeleteSettingJson));
+                if (!SupportDelete)
+                {
+                    return false;
+                }
+
+                DeleteSettingCount++;
+                return _settings.Remove(settingKey);
             }
         }
 
@@ -975,7 +1855,8 @@ public sealed class SigmaLogsourceRoutingTests
             string storageDir,
             IControlPlaneStore? store,
             bool tenancyEnabled,
-            Dictionary<string, string?>? extraConfig = null)
+            Dictionary<string, string?>? extraConfig = null,
+            Action<IServiceCollection>? configureServices = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -1003,6 +1884,7 @@ public sealed class SigmaLogsourceRoutingTests
             {
                 builder.Services.Replace(ServiceDescriptor.Singleton<IControlPlaneStore>(store));
             }
+            configureServices?.Invoke(builder.Services);
 
             builder.Services.AddMvcCore().AddApplicationPart(typeof(SigmaEngineConfigController).Assembly);
             var app = builder.Build();
@@ -1010,18 +1892,31 @@ public sealed class SigmaLogsourceRoutingTests
             await app.StartAsync();
 
             var anon = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            var host = new TestHost(app, await LoginCoreAsync(app, "admin", "SigmaCfgAdmin!2026"), anon);
-            return host;
+            HttpClient admin;
+            try
+            {
+                admin = await LoginCoreAsync(app, "admin", "SigmaCfgAdmin!2026");
+            }
+            catch
+            {
+                anon.Dispose();
+                await app.StopAsync();
+                await app.DisposeAsync();
+                throw;
+            }
+
+            return new TestHost(app, admin, anon);
         }
 
-        public async Task CreateUserAsync(string username, string role, string? tenantId)
+        public async Task CreateUserAsync(string username, string role, string? tenantId, IReadOnlyList<string>? permissions = null)
         {
             var resp = await Admin.PostAsJsonAsync("/api/users", new CreateUserRequest
             {
                 Username = username,
                 Password = "TestPass!2026",
                 Role = role,
-                TenantId = tenantId
+                TenantId = tenantId,
+                Permissions = permissions
             });
             Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
         }
@@ -1036,15 +1931,23 @@ public sealed class SigmaLogsourceRoutingTests
         private static async Task<HttpClient> LoginCoreAsync(WebApplication app, string username, string password)
         {
             var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
-            var resp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest
+            try
             {
-                Username = username,
-                Password = password
-            });
-            resp.EnsureSuccessStatusCode();
-            var login = (await resp.Content.ReadFromJsonAsync<LoginResponse>())!;
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.Token);
-            return client;
+                var resp = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest
+                {
+                    Username = username,
+                    Password = password
+                });
+                resp.EnsureSuccessStatusCode();
+                var login = (await resp.Content.ReadFromJsonAsync<LoginResponse>())!;
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", login.Token);
+                return client;
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
         }
 
         public void Dispose()

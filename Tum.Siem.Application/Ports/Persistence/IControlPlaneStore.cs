@@ -51,6 +51,7 @@ public interface IControlPlaneStore
     // System Settings
     ControlPlaneSettingRecord? LoadSettingJson(string settingKey);
     void UpsertSettingJson(string settingKey, string jsonValue, string? updatedBy, DateTimeOffset updatedAtUtc);
+    bool DeleteSettingJson(string settingKey) => false;
 
     // AI Provider Config & Analysis History
     ControlPlaneAiConfigRecord? LoadAiConfig(string configId = "default");

@@ -130,14 +130,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var compiled = rules[i];
                 var ls = logSourceSelector(compiled);
-                string? product = ResolveAlias(NormalizeTag(ls?.Product), aliases);
+                string? normalizedProduct = NormalizeTag(ls?.Product);
+                string? product = ResolveAlias(normalizedProduct, aliases);
                 string? service = ResolveAlias(NormalizeTag(ls?.Service), aliases);
                 string? category = ResolveAlias(NormalizeTag(ls?.Category), aliases);
 
-                // Critical invariant: untyped rules, `product: tumlog`, and configured extra global-bucket products
-                // always enter the Global Bucket so baseline rules are never skipped.
+                // Critical invariant: untyped rules, `product: tumlog` (even when `tumlog` is itself aliased),
+                // and configured extra global-bucket products (or aliases targeting them) always enter the
+                // Global Bucket so baseline rules are never skipped.
                 bool isGlobal =
                     (product == null && service == null && category == null) ||
+                    string.Equals(normalizedProduct, SigmaLogsourceRoutingConfig.BuiltInGlobalProduct, StringComparison.Ordinal) ||
                     (product != null && globalProducts.Contains(product));
 
                 if (isGlobal)
