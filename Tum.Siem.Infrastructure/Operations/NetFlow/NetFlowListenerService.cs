@@ -1,0 +1,512 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
+using System.Threading.Channels;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Identity;
+using Tum.Siem.Application.Ports.Ingestion;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Ingestion;
+using Tum.Trust.Security.Core.Models.Logging;
+
+namespace Tum.Siem.Infrastructure.Operations.NetFlow;
+
+/// <summary>
+/// Receives NetFlow (v5/v9) and IPFIX (v10) datagrams over UDP and ingests parsed flow records
+/// through <see cref="IEventIngestionPipeline"/>. Network receive and parsing/ingestion are decoupled
+/// by a bounded queue: UDP drops (and counts) on overflow or oversized datagrams.
+/// </summary>
+public sealed class NetFlowListenerService : BackgroundService, IDisposable
+{
+    private const int IngestBatchSize = 1024;
+    private const int UdpReceiveBufferBytes = 8 * 1024 * 1024;
+    private static readonly TimeSpan ShutdownDrainTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly NetFlowListenerOptions _options;
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ILogger<NetFlowListenerService> _logger;
+    private readonly ITenantContext? _tenantContext;
+    private readonly NetFlowTemplateCache _templateCache;
+    private readonly Channel<QueuedNetFlowDatagram> _queue;
+    private readonly QueueByteBudget _byteBudget;
+    private readonly IReadOnlyList<(IPNetwork Range, string TenantId)> _tenantSources;
+    private readonly CancellationTokenSource _drainCts = new();
+
+    private UdpClient? _udp;
+    private int _executionState; // 0: never started, 1: ExecuteAsync owns the CTS, 2: disposed before start
+    private int _drainCtsDisposed;
+    private long _receivedPackets;
+    private long _ingestedFlows;
+    private long _droppedPackets;
+    private long _malformedPackets;
+    private long _failedSeals;
+    private long _unprocessedSealedMessages;
+    private long _abortedOnShutdown;
+
+    public NetFlowListenerService(
+        IOptions<NetFlowListenerOptions> options,
+        IServiceScopeFactory scopeFactory,
+        ILogger<NetFlowListenerService> logger,
+        ITenantContext? tenantContext = null,
+        IConfiguration? configuration = null)
+    {
+        _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+        _options.Validate();
+        _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _tenantContext = tenantContext;
+
+        bool tenancyEnabled = configuration != null
+            && bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyFlag)
+            && tenancyFlag;
+
+        // The binder can silently skip old CIDR-keyed dictionary values when binding a list.
+        // Reject that shape before an exporter can fall through to the default tenant.
+        var configuredSources = configuration?.GetSection($"{NetFlowListenerOptions.SectionName}:TenantSources");
+        if (configuredSources?.Value != null ||
+            configuredSources?.GetChildren().Any(entry => entry.Value != null || entry["Cidr"] == null || entry["TenantId"] == null) == true)
+        {
+            throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources requires a list of {{ Cidr, TenantId }} entries.");
+        }
+
+        _tenantSources = ParseTenantSources(_options.TenantSources, tenancyEnabled);
+        _templateCache = new NetFlowTemplateCache(_options);
+        _queue = Channel.CreateBounded<QueuedNetFlowDatagram>(new BoundedChannelOptions(Math.Max(1, _options.QueueCapacity))
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait
+        });
+        _byteBudget = new QueueByteBudget(Math.Max(1, _options.MaxQueueBytes));
+    }
+
+    /// <summary>Bound UDP endpoint, once started (useful when the configured port is 0).</summary>
+    public IPEndPoint? UdpEndpoint { get; private set; }
+
+    /// <summary>Total UDP datagrams received from the socket.</summary>
+    public long ReceivedPackets => Interlocked.Read(ref _receivedPackets);
+
+    /// <summary>Flow records handed to the ingestion pipeline and processed cleanly (including post-seal resumes).</summary>
+    public long IngestedFlows => Interlocked.Read(ref _ingestedFlows);
+
+    /// <summary>UDP datagrams discarded because the queue/byte budget was full or the datagram exceeded <see cref="NetFlowListenerOptions.MaxDatagramBytes"/>.</summary>
+    public long DroppedPackets => Interlocked.Read(ref _droppedPackets);
+
+    /// <summary>UDP datagrams rejected by <see cref="NetFlowParser"/> as malformed, truncated, or exceeding record limits.</summary>
+    public long MalformedPackets => Interlocked.Read(ref _malformedPackets);
+
+    /// <summary>Flow records whose pipeline ingest failed before the WORM ledger sealed them.</summary>
+    public long FailedSeals => Interlocked.Read(ref _failedSeals);
+
+    /// <summary>Flow records sealed in the WORM ledger whose post-seal detection/processing could not finish.</summary>
+    public long UnprocessedSealedMessages => Interlocked.Read(ref _unprocessedSealedMessages);
+
+    /// <summary>Accepted datagrams or unsubmitted flows dropped when the shutdown drain deadline elapsed.</summary>
+    public long AbortedOnShutdown => Interlocked.Read(ref _abortedOnShutdown);
+
+    /// <summary>Bad ranges, invalid tenant IDs, or non-default tenants when tenancy is disabled fail startup loudly.</summary>
+    private static List<(IPNetwork Range, string TenantId)> ParseTenantSources(
+        IReadOnlyList<NetFlowTenantSource>? sources,
+        bool tenancyEnabled)
+    {
+        var parsed = new List<(IPNetwork Range, string TenantId)>();
+        if (sources == null)
+        {
+            return parsed;
+        }
+
+        foreach (var source in sources)
+        {
+            var cidr = source.Cidr;
+            var rawTenantId = source.TenantId;
+            if (!IPNetwork.TryParse(cidr?.Trim(), out var range))
+            {
+                throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources: '{cidr}' is not a CIDR range.");
+            }
+
+            string tenant = TenantIds.Normalize(rawTenantId);
+            if (!TenantIds.IsValid(tenant))
+            {
+                throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources: '{rawTenantId}' is not a valid tenant id.");
+            }
+
+            if (!tenancyEnabled && !string.Equals(tenant, TenantIds.Default, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"{NetFlowListenerOptions.SectionName}:TenantSources: non-default tenant '{tenant}' cannot be configured when Siem:Tenancy:Enabled is not true.");
+            }
+
+            // Peers arrive as plain IPv4 (mapped ones are unmapped in TenantFor), so ::ffff:a.b.c.d/n becomes a.b.c.d/(n-96).
+            if (range.BaseAddress.IsIPv4MappedToIPv6 && range.PrefixLength >= 96)
+            {
+                range = new IPNetwork(range.BaseAddress.MapToIPv4(), range.PrefixLength - 96);
+            }
+
+            parsed.Add((range, tenant));
+        }
+
+        return parsed.OrderByDescending(s => s.Range.PrefixLength).ToList();
+    }
+
+    /// <summary>Indexes 0..count-1 split into runs of consecutive items with the same tenant, in order.</summary>
+    public static List<(string Tenant, List<int> Indexes)> TenantRuns(int count, Func<int, string> tenantOf)
+    {
+        var runs = new List<(string Tenant, List<int> Indexes)>();
+        for (int i = 0; i < count; i++)
+        {
+            string tenant = tenantOf(i);
+            if (runs.Count == 0 || runs[^1].Tenant != tenant || runs[^1].Indexes.Count == EventIngestionPipeline.MaxBatchSize)
+            {
+                runs.Add((tenant, new List<int>()));
+            }
+
+            runs[^1].Indexes.Add(i);
+        }
+
+        return runs;
+    }
+
+    /// <summary>The tenant an exporter belongs to (most specific matching range), or the default tenant.</summary>
+    public string TenantFor(IPAddress peer)
+    {
+        IPAddress address = peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
+        foreach (var (range, tenant) in _tenantSources)
+        {
+            if (range.Contains(address))
+            {
+                return tenant;
+            }
+        }
+
+        return _tenantContext?.TenantId is { Length: > 0 } current ? current : TenantIds.Default;
+    }
+
+    /// <summary>Binds the UDP socket before the host reports started, so a port conflict fails start-up loudly.</summary>
+    public override Task StartAsync(CancellationToken cancellationToken)
+    {
+        var address = IPAddress.Parse(_options.BindAddress.Trim());
+        if (_options.UdpPort is { } udpPort)
+        {
+            (_udp, UdpEndpoint) = UdpListenerSupport.BindUdpClient(
+                address, udpPort, UdpReceiveBufferBytes, _logger, "NetFlow");
+        }
+
+        return base.StartAsync(cancellationToken);
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (Interlocked.CompareExchange(ref _executionState, 1, 0) != 0) return;
+        try
+        {
+            await SuperviseAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            DisposeDrainCtsOnce();
+        }
+    }
+
+    private async Task SuperviseAsync(CancellationToken stoppingToken)
+    {
+        using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var receiveTask = ReceiveUdpAsync(receiveCts.Token);
+        var consumer = ConsumeAsync(_drainCts.Token);
+
+        try
+        {
+            await Task.WhenAny(receiveTask, consumer).ConfigureAwait(false);
+        }
+        finally
+        {
+            await receiveCts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await receiveTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (receiveCts.IsCancellationRequested)
+            {
+            }
+
+            _queue.Writer.TryComplete();
+
+            try
+            {
+                await consumer.WaitAsync(ShutdownDrainTimeout, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                await _drainCts.CancelAsync().ConfigureAwait(false);
+                DrainUnstartedQueuedItems();
+                _ = consumer.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            catch (OperationCanceledException) when (_drainCts.IsCancellationRequested)
+            {
+                DrainUnstartedQueuedItems();
+            }
+        }
+    }
+
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        _udp?.Dispose();
+    }
+
+    public override void Dispose()
+    {
+        if (Interlocked.CompareExchange(ref _executionState, 2, 0) == 0)
+        {
+            DisposeDrainCtsOnce();
+        }
+
+        _udp?.Dispose();
+        base.Dispose();
+    }
+
+    private void DisposeDrainCtsOnce()
+    {
+        if (Interlocked.Exchange(ref _drainCtsDisposed, 1) == 0)
+        {
+            _drainCts.Dispose();
+        }
+    }
+
+    private void DrainUnstartedQueuedItems()
+    {
+        long left = 0;
+        long abortedBytes = 0;
+        while (_queue.Reader.TryRead(out var dropped))
+        {
+            left++;
+            abortedBytes += dropped.Payload.Length;
+        }
+
+        if (abortedBytes > 0)
+        {
+            _byteBudget.Release(abortedBytes);
+        }
+
+        if (left > 0)
+        {
+            long aborted = Interlocked.Add(ref _abortedOnShutdown, left);
+            _logger.LogWarning(
+                "NetFlow shutdown drain exceeded {Timeout}s; {Aborted} queued items were not ingested.",
+                ShutdownDrainTimeout.TotalSeconds,
+                aborted);
+        }
+    }
+
+    private Task ReceiveUdpAsync(CancellationToken stoppingToken)
+    {
+        if (_udp == null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return UdpListenerSupport.RunUdpReceiveLoop(
+            _udp.Client,
+            _options.MaxDatagramBytes,
+            (payload, peer, peerPort) => TryEnqueueUdp(payload, new IPEndPoint(peer, peerPort)),
+            RecordDrop,
+            () => Interlocked.Increment(ref _receivedPackets),
+            _logger,
+            "NetFlow",
+            "tum-netflow-udp-rx",
+            stoppingToken);
+    }
+
+    private async Task ConsumeAsync(CancellationToken drainToken)
+    {
+        var batch = new List<QueuedNetFlowDatagram>(IngestBatchSize);
+        while (await _queue.Reader.WaitToReadAsync(drainToken).ConfigureAwait(false))
+        {
+            batch.Clear();
+            long batchBytes = 0;
+            while (batch.Count < IngestBatchSize && _queue.Reader.TryRead(out var datagram))
+            {
+                batch.Add(datagram);
+                batchBytes += datagram.Payload.Length;
+            }
+
+            if (batchBytes > 0)
+            {
+                _byteBudget.Release(batchBytes);
+            }
+
+            var entries = new List<TumLogEntry>(batch.Count);
+            var peers = new List<IPAddress>(batch.Count);
+
+            foreach (var datagram in batch)
+            {
+                var parseResult = NetFlowParser.Parse(datagram.Payload, datagram.Peer.Address, _templateCache,
+                    _options.MaxDatagramBytes, _options.MaxRecordsPerPacket, datagram.Peer.Port);
+                if (!parseResult.Success)
+                {
+                    long malformed = Interlocked.Increment(ref _malformedPackets);
+                    if (malformed == 1 || malformed % 1000 == 0)
+                    {
+                        _logger.LogWarning(
+                            "Rejected malformed NetFlow/IPFIX datagram from {Peer} ({ErrorCode}: {ErrorMessage}); {Malformed} total.",
+                            datagram.Peer,
+                            parseResult.ErrorCode,
+                            parseResult.ErrorMessage,
+                            malformed);
+                    }
+                    continue;
+                }
+
+                for (int i = 0; i < parseResult.Entries.Count; i++)
+                {
+                    entries.Add(parseResult.Entries[i]);
+                    peers.Add(datagram.Peer.Address);
+                }
+            }
+
+            if (entries.Count == 0)
+            {
+                continue;
+            }
+
+            int pending = entries.Count;
+            try
+            {
+                await using var scope = _scopeFactory.CreateAsyncScope();
+                var pipeline = scope.ServiceProvider.GetRequiredService<IEventIngestionPipeline>();
+
+                drainToken.ThrowIfCancellationRequested();
+
+                foreach (var (tenant, indexes) in TenantRuns(entries.Count, i => TenantFor(peers[i])))
+                {
+                    drainToken.ThrowIfCancellationRequested();
+                    pending -= indexes.Count;
+
+                    using var tenantScope = TenantScope.Use(tenant);
+                    var tenantBatch = new List<TumLogEntry>(indexes.Count);
+                    for (int i = 0; i < indexes.Count; i++)
+                    {
+                        tenantBatch.Add(entries[indexes[i]]);
+                    }
+
+                    var results = await pipeline.IngestBatchAsync(tenantBatch, drainToken).ConfigureAwait(false);
+                    for (int r = 0; r < results.Count; r++)
+                    {
+                        if (results[r].Error is not { } error)
+                        {
+                            Interlocked.Increment(ref _ingestedFlows);
+                            continue;
+                        }
+
+                        if (results[r].SealedEntry is not null)
+                        {
+                            Interlocked.Increment(ref _unprocessedSealedMessages);
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref _failedSeals);
+                            _logger.LogError(error, "Failed to ingest NetFlow event from {Peer} before sealing in ledger.", peers[indexes[r]]);
+                        }
+                    }
+
+                    for (int r = 0; r < results.Count; r++)
+                    {
+                        if (results[r].Error is not { } error || results[r].SealedEntry is not { } sealedEntry) continue;
+                        while (!await UdpListenerSupport.TryResumeSealedAsync(
+                                   pipeline, tenantBatch[r], sealedEntry, peers[indexes[r]], error, _logger, "NetFlow", drainToken).ConfigureAwait(false))
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(1), drainToken).ConfigureAwait(false);
+                        }
+
+                        Interlocked.Decrement(ref _unprocessedSealedMessages);
+                        Interlocked.Increment(ref _ingestedFlows);
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (drainToken.IsCancellationRequested)
+            {
+                if (pending > 0)
+                {
+                    Interlocked.Add(ref _abortedOnShutdown, pending);
+                }
+                throw;
+            }
+        }
+    }
+
+    private bool TryEnqueueUdp(byte[] payload, IPEndPoint peer)
+    {
+        long bytes = payload.Length;
+        if (!_byteBudget.TryAcquire(bytes))
+        {
+            return false;
+        }
+
+        if (_queue.Writer.TryWrite(new QueuedNetFlowDatagram(payload, peer)))
+        {
+            return true;
+        }
+
+        _byteBudget.Release(bytes);
+        return false;
+    }
+
+    private void RecordDrop(string reason)
+    {
+        long dropped = Interlocked.Increment(ref _droppedPackets);
+        if (dropped == 1 || dropped % 1000 == 0)
+        {
+            _logger.LogWarning("Dropped NetFlow UDP datagram ({Reason}); {Dropped} dropped in total.", reason, dropped);
+        }
+    }
+
+    private readonly record struct QueuedNetFlowDatagram(byte[] Payload, IPEndPoint Peer);
+
+    /// <summary>
+    /// Byte budget bounding queued NetFlow datagram payloads. Rejects datagrams exceeding the remaining
+    /// budget even when the queue is empty (<c>bytes &gt; limit - used</c>).
+    /// </summary>
+    private sealed class QueueByteBudget
+    {
+        private readonly long _limit;
+        private readonly object _gate = new();
+        private long _used;
+
+        public QueueByteBudget(long limit) => _limit = Math.Max(1, limit);
+
+        public bool TryAcquire(long bytes)
+        {
+            if (bytes <= 0)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                if (bytes > _limit - _used)
+                {
+                    return false;
+                }
+
+                _used += bytes;
+                return true;
+            }
+        }
+
+        public void Release(long bytes)
+        {
+            lock (_gate)
+            {
+                _used = Math.Max(0, _used - bytes);
+            }
+        }
+    }
+}

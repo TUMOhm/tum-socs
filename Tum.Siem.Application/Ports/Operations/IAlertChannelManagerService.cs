@@ -2,10 +2,12 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Domain.Entities.Operations;
 
 namespace Tum.Siem.Application.Ports.Operations;
 
@@ -18,6 +20,11 @@ public interface IAlertChannelManagerService
     /// Lists all configured alert channels with masked endpoint URLs.
     /// </summary>
     IReadOnlyList<AlertChannelDto> GetChannels();
+
+    /// <summary>
+    /// Returns enabled channels with routing filters and credentials for internal dispatchers.
+    /// </summary>
+    IReadOnlyList<DispatchableAlertChannel> GetEnabledDispatchChannels() => Array.Empty<DispatchableAlertChannel>();
 
     /// <summary>
     /// Validates (including SSRF checks), creates, and atomically persists a new alert channel.

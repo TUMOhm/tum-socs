@@ -50,8 +50,12 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
             {
                 if (!_engines.TryGetValue(tenant, out var engine))
                 {
-                    // Seeded under the catalog lock, so no rule change can slip between the copy and registration.
+                    // Seeded under the catalog lock, so no rule or routing change can slip between copy and registration.
                     engine = _newEngine();
+                    if (engine.SupportsLogsourceRoutingUpdates)
+                    {
+                        engine.UpdateLogsourceRouting(_default.GetLogsourceRouting());
+                    }
                     foreach (var rule in _default.GetRules())
                     {
                         engine.RegisterRule(rule);
@@ -97,6 +101,15 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     }
 
     public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
+
+    public bool SupportsLogsourceRoutingUpdates => _default.SupportsLogsourceRoutingUpdates;
+
+    public SigmaLogsourceRoutingConfig GetLogsourceRouting() => _default.GetLogsourceRouting();
+
+    public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => _default.GetLogsourceRoutingLimits();
+
+    public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
+        => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; });
 
     public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);
 
