@@ -53,9 +53,9 @@ namespace Tum.Log.Infrastructure.Decoders
 
             return raw.Trim().ToLowerInvariant() switch
             {
-                "very-high" or "critical" or "fatal" or "emerg" or "alert" => "Critical",
-                "high" or "error" or "err" => "Error",
-                "medium" or "warning" or "warn" => "Warning",
+                "very-high" or "critical" or "fatal" or "emerg" or "emergency" or "alert" => "Critical",
+                "high" or "error" or "err" or "malicious" => "Error",
+                "medium" or "warning" or "warn" or "suspicious" => "Warning",
                 "debug" => "Debug",
                 "trace" => "Trace",
                 _ => "Information"
@@ -70,12 +70,14 @@ namespace Tum.Log.Infrastructure.Decoders
             if (!string.IsNullOrWhiteSpace(action))
             {
                 string act = action.Trim().ToLowerInvariant();
-                if (act is "block" or "blocked" or "deny" or "denied" or "drop" or "dropped" or "quarantine")
+                if (act is "block" or "blocked" or "deny" or "denied" or "drop" or "dropped" or "quarantine"
+                    or "reject" or "rejected" or "reset-both" or "reset-client" or "reset-server"
+                    or "prevent" or "prevented" or "kill" or "killed")
                 {
                     return ($"{prefix}.ACTION.BLOCK", LogCategory.SecurityThreat);
                 }
 
-                if (act is "allow" or "allowed" or "permit" or "pass")
+                if (act is "allow" or "allowed" or "accept" or "accepted" or "permit" or "permitted" or "pass")
                 {
                     return ($"{prefix}.ACTION.ALLOW", LogCategory.AuditTrail);
                 }

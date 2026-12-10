@@ -235,11 +235,6 @@ namespace Tum.Log.Infrastructure.Decoders
 
             while (start < dottedPath.Length)
             {
-                if (current.ValueKind != JsonValueKind.Object)
-                {
-                    return false;
-                }
-
                 int dot = dottedPath.IndexOf('.', start);
                 string segment = dot < 0 ? dottedPath.Substring(start) : dottedPath.Substring(start, dot - start);
                 if (segment.Length == 0)
@@ -249,13 +244,27 @@ namespace Tum.Log.Infrastructure.Decoders
 
                 JsonElement next;
                 string matchedSegment;
-                if (current.TryGetProperty(segment, out next))
+                if (current.ValueKind == JsonValueKind.Object)
                 {
-                    matchedSegment = segment;
+                    if (current.TryGetProperty(segment, out next))
+                    {
+                        matchedSegment = segment;
+                    }
+                    else if (ignoreCase && TryGetPropertyCaseInsensitive(current, segment, out string? actualName, out next) && actualName is not null)
+                    {
+                        matchedSegment = actualName;
+                    }
+                    else
+                    {
+                        return false;
+                    }
                 }
-                else if (ignoreCase && TryGetPropertyCaseInsensitive(current, segment, out string? actualName, out next) && actualName is not null)
+                else if (current.ValueKind == JsonValueKind.Array &&
+                         int.TryParse(segment, NumberStyles.None, CultureInfo.InvariantCulture, out int arrIndex) &&
+                         arrIndex >= 0 && arrIndex < 64 && arrIndex < current.GetArrayLength())
                 {
-                    matchedSegment = actualName;
+                    next = current[arrIndex];
+                    matchedSegment = segment;
                 }
                 else
                 {

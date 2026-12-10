@@ -1,0 +1,4 @@
+<134>Apr 15 10:17:00 mt-edge01 system,info,account user netadmin logged in from 192.0.2.20 via winbox
+<131>Apr 15 10:17:10 mt-edge01 system,error,critical login failure for user admin from 203.0.113.88 via ssh
+<134>Apr 15 10:17:20 mt-edge01 l2tp,ppp,info somchai.k logged in, 192.0.2.200 from 203.0.113.44
+<131>Apr 15 10:17:30 mt-edge01 ovpn,ppp,error <203.0.113.77>: user badactor authentication failed

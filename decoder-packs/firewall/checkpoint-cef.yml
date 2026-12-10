@@ -1,0 +1,48 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: checkpoint-cef
+version: "1.0.0"
+vendor: Check Point
+name: Check Point Security Gateway (CEF)
+description: Decodes Check Point Log Exporter CEF firewall, VPN, and SmartDefense IPS telemetry.
+priority: 32
+format: CheckPoint-CEF
+
+logsource:
+  product: checkpoint
+  service: firewall
+  category: firewall
+
+match:
+  literals:
+    - "CEF:0|Check Point|"
+    - "CEF:0|CheckPoint|"
+  condition: any
+  ignore_case: true
+
+parse:
+  primitive: cef_leef
+  variant: cef
+
+mappings:
+  client_ip: [src, sourceAddress]
+  destination_ip: [dst, destinationAddress]
+  source_port: spt
+  destination_port: dpt
+  protocol: proto
+  user_id: [suser, duser, src_user_name]
+  hostname: [dvchost, orig, shost]
+  application_name: [app, cef_product]
+  action: [act, deviceAction]
+  severity: cef_severity
+  event_name: [cef_name, cef_signature_id]
+  message: [msg, cef_name]
+  attributes:
+    rule_name: [rule_name, cs1]
+    rule_uid: rule_uid
+    in_zone: inzone
+    out_zone: outzone
+    cef_product: cef_product
+    cef_signature_id: cef_signature_id

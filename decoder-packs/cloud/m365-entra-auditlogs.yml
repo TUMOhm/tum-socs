@@ -1,0 +1,40 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: m365-entra-auditlogs
+version: "1.0.0"
+vendor: Microsoft
+name: Microsoft Entra ID AuditLogs (JSON)
+description: Decodes Microsoft 365 / Entra ID AuditLogs diagnostic JSON directory and role management telemetry.
+priority: 32
+format: EntraID-AuditLogs-JSON
+
+logsource:
+  product: azure
+  service: auditlogs
+  category: audit
+
+match:
+  literals:
+    - "\"AuditLogs\""
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: [time, activityDateTime, properties.activityDateTime]
+  client_ip: [properties.initiatedBy.user.ipAddress, callerIpAddress, initiatedBy.user.ipAddress]
+  user_id: [properties.initiatedBy.user.userPrincipalName, properties.initiatedBy.app.displayName, initiatedBy.user.userPrincipalName, identity]
+  application_name: [properties.loggedByService, properties.category, loggedByService]
+  action: [properties.result, resultType, result]
+  severity: level
+  event_name: [properties.activityDisplayName, operationName, activityDisplayName]
+  message: [properties.resultReason, resultDescription, properties.activityDisplayName, operationName]
+  attributes:
+    tenant_id: tenantId
+    target_user: [properties.targetResources.0.userPrincipalName, targetResources.0.userPrincipalName]
+    target_resource: [properties.targetResources.0.displayName, targetResources.0.displayName]
+    target_type: [properties.targetResources.0.type, targetResources.0.type]
+    audit_category: [properties.category, category]
+    correlation_id: [correlationId, properties.correlationId]

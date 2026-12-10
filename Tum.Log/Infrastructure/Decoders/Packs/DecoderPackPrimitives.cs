@@ -65,6 +65,28 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 span = span.Slice(idx + _prefix.Length);
             }
+            else if (span.Length >= 3 && span[0] == '<')
+            {
+                // Skip leading RFC syslog <PRI> header (1..3 ASCII digits) when directly attached to the first KV key.
+                int closeIdx = span.Slice(1, Math.Min(4, span.Length - 1)).IndexOf('>');
+                if (closeIdx >= 1)
+                {
+                    bool allDigits = true;
+                    for (int i = 1; i <= closeIdx; i++)
+                    {
+                        if (!char.IsAsciiDigit(span[i]))
+                        {
+                            allDigits = false;
+                            break;
+                        }
+                    }
+
+                    if (allDigits)
+                    {
+                        span = span.Slice(closeIdx + 2);
+                    }
+                }
+            }
 
             int pos = 0;
             int len = span.Length;

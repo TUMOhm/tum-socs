@@ -1,0 +1,52 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: checkpoint-syslog-kv
+version: "1.0.0"
+vendor: Check Point
+name: Check Point Security Gateway (Syslog KV)
+description: Decodes Check Point Log Exporter key-value syslog messages for firewall rules, VPN, and SmartDefense IPS.
+priority: 32
+format: CheckPoint-Syslog-KV
+
+logsource:
+  product: checkpoint
+  service: firewall
+  category: firewall
+
+match:
+  literals:
+    - "CheckPoint:"
+    - "VPN-1 & FireWall-1"
+    - "originsicname="
+    - "Security Gateway/Management"
+  condition: any
+  exclude_literals:
+    - "CEF:0|"
+
+parse:
+  primitive: kv
+
+mappings:
+  timestamp: time
+  hostname: [origin, orig, hostname]
+  client_ip: [src, src_ip]
+  destination_ip: [dst, dst_ip]
+  source_port: [s_port, spt, src_port]
+  destination_port: [service, dpt, dst_port]
+  protocol: [proto, protocol]
+  user_id: [src_user_name, user, dst_user_name]
+  application_name: [app, product]
+  action: action
+  severity: severity
+  event_name: [attack, protection_name]
+  message: [msg, protection_name, attack]
+  attributes:
+    rule_name: [rule_name, rule]
+    rule_uid: rule_uid
+    product: product
+    in_interface: ifname
+    in_zone: inzone
+    out_zone: outzone
+    log_uid: loguid

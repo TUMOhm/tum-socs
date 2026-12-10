@@ -1,0 +1,52 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: sophos-firewall-kv
+version: "1.0.0"
+vendor: Sophos
+name: Sophos Firewall SFOS (KV Syslog)
+description: Decodes Sophos Firewall (XG/XGS SFOS) key-value syslog messages for firewall rules, IPS, and system events.
+priority: 32
+format: Sophos-SFOS-KV
+
+logsource:
+  product: sophos
+  service: xg
+  category: firewall
+
+match:
+  literals:
+    - "device_name="
+    - "log_component="
+  condition: all
+
+parse:
+  primitive: kv
+
+mappings:
+  timestamp: timestamp
+  hostname: device_name
+  client_ip: src_ip
+  destination_ip: dst_ip
+  source_port: src_port
+  destination_port: dst_port
+  protocol: protocol
+  user_id: [user_name, user]
+  application_name: [application, log_component]
+  action: [action, log_subtype, status]
+  severity: [severity, priority]
+  event_name: [signature_msg, log_component]
+  message: [message, reason, signature_msg]
+  attributes:
+    rule_name: [fw_rule_name, fw_rule_id]
+    rule_id: fw_rule_id
+    log_id: log_id
+    log_type: log_type
+    log_component: log_component
+    log_subtype: log_subtype
+    device_model: device_model
+    in_interface: in_interface
+    out_interface: out_interface
+    BytesReceived: recv_bytes
+    bytes_sent: sent_bytes

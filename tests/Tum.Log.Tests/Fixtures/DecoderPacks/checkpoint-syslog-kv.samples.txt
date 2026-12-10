@@ -1,0 +1,2 @@
+<134>Apr 15 10:24:30 cp-gw-bkk-01 CheckPoint: action="Drop" src=203.0.113.88 dst=198.51.100.10 s_port=55123 service=3389 proto=TCP product="VPN-1 & FireWall-1" rule_name="Block_Inbound_RDP" severity="High" origin=cp-gw-bkk-01 src_user_name=badactor ifname=eth0 inzone=External outzone=DMZ time=1776248670
+<134>1 2026-04-15T10:24:45Z cp-gw-bkk-01 CheckPoint - - - action="Accept" src=192.0.2.35 dst=198.51.100.80 s_port=52100 service=443 proto=TCP product="VPN-1 & FireWall-1" rule_name="Allow_HTTPS_Out" severity="Low" src_user_name=arisa.t app=HTTPS

@@ -1,0 +1,1 @@
+<14>Apr 15 10:03:00 pa-fw01 1,2026/04/15 10:03:00,001801000001,SYSTEM,auth,2560,2026/04/15 10:03:00,vsys1,auth-fail,admin-profile,0,0,authd,high,"failed authentication for user 'soc.admin'. Reason: Invalid credentials From: 203.0.113.99.",700020,0x0,0,0,0,0,vsys1,pa-bkk-01

@@ -1,0 +1,45 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: m365-entra-signinlogs
+version: "1.0.0"
+vendor: Microsoft
+name: Microsoft Entra ID SignInLogs (JSON)
+description: Decodes Microsoft 365 / Entra ID SignInLogs diagnostic JSON telemetry exported via Event Hub or Log Analytics.
+priority: 32
+format: EntraID-SignInLogs-JSON
+
+logsource:
+  product: azure
+  service: signinlogs
+  category: authentication
+
+match:
+  literals:
+    - "\"SignInLogs\""
+    - "\"NonInteractiveUserSignInLogs\""
+    - "\"ServicePrincipalSignInLogs\""
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: [time, createdDateTime, properties.createdDateTime]
+  client_ip: [properties.ipAddress, callerIpAddress, ipAddress]
+  user_id: [properties.userPrincipalName, userPrincipalName, identity]
+  hostname: [properties.deviceDetail.displayName, deviceDetail.displayName]
+  application_name: [properties.appDisplayName, appDisplayName, properties.resourceDisplayName]
+  action: [properties.conditionalAccessStatus, resultType, properties.status.errorCode]
+  severity: [properties.riskLevelDuringSignIn, properties.riskLevelAggregated, level]
+  event_name: [operationName, category]
+  message: [properties.status.failureReason, resultDescription, operationName]
+  attributes:
+    tenant_id: [tenantId, properties.homeTenantId]
+    error_code: [properties.status.errorCode, resultType]
+    client_app: [properties.clientAppUsed, clientAppUsed]
+    risk_level: [properties.riskLevelDuringSignIn, riskLevelDuringSignIn]
+    conditional_access: [properties.conditionalAccessStatus, conditionalAccessStatus]
+    rule_name: [properties.appliedConditionalAccessPolicies.0.displayName, appliedConditionalAccessPolicies.0.displayName]
+    correlation_id: [correlationId, properties.correlationId]

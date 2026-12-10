@@ -953,7 +953,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return dto;
             }
 
-            // Unix epoch seconds or milliseconds fallback
+            // Unix epoch seconds, milliseconds, or nanoseconds fallback
             if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long epoch))
             {
                 try
@@ -965,6 +965,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     if (epoch is >= 946_684_800_000 and <= 4_102_444_800_000)
                     {
                         return DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+                    }
+                    if (epoch is >= 946_684_800_000_000_000L and <= 4_102_444_800_000_000_000L)
+                    {
+                        return DateTimeOffset.FromUnixTimeMilliseconds(epoch / 1_000_000L);
                     }
                 }
                 catch (ArgumentOutOfRangeException)

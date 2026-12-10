@@ -1,0 +1,2 @@
+<134>Apr 15 10:16:00 mt-edge01 dhcp,info dhcp-lan assigned 192.0.2.110 for 00:00:5E:00:53:10 laptop-bkk-01
+<132>Apr 15 10:16:30 mt-edge01 dhcp,warning dhcp-lan deassigned 192.0.2.110 for 00:00:5E:00:53:10 laptop-bkk-01

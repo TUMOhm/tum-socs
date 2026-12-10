@@ -1,0 +1,113 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: paloalto-panos-threat
+version: "1.0.0"
+vendor: Palo Alto Networks
+name: Palo Alto PAN-OS Threat (CSV Syslog)
+description: Decodes Palo Alto Networks PAN-OS THREAT CSV syslog records (IPS, spyware, virus, vulnerability, URL filtering).
+priority: 32
+format: PAN-OS-Threat-CSV
+category: SecurityThreat
+
+logsource:
+  product: paloalto
+  service: threat
+  category: firewall
+
+match:
+  literals:
+    - ",THREAT,"
+  exclude_literals:
+    - "CEF:0|"
+
+parse:
+  primitive: delimited
+  delimiter: ","
+  min_columns: 35
+  headers:
+    - future_use_1
+    - receive_time
+    - serial_number
+    - log_type
+    - subtype
+    - future_use_2
+    - generated_time
+    - src_ip
+    - dst_ip
+    - nat_src_ip
+    - nat_dst_ip
+    - rule_name
+    - src_user
+    - dst_user
+    - application
+    - vsys
+    - from_zone
+    - to_zone
+    - inbound_if
+    - outbound_if
+    - log_action
+    - future_use_3
+    - session_id
+    - repeat_count
+    - src_port
+    - dst_port
+    - nat_src_port
+    - nat_dst_port
+    - flags
+    - protocol
+    - action
+    - misc
+    - threat_id
+    - url_category
+    - severity
+    - direction
+    - seqno
+    - action_flags
+    - src_loc
+    - dst_loc
+    - future_use_4
+    - content_type
+    - pcap_id
+    - file_digest
+    - cloud
+    - url_idx
+    - user_agent
+    - file_type
+    - xff
+    - referer
+    - sender
+    - subject
+    - recipient
+    - report_id
+    - dg_hier_l1
+    - dg_hier_l2
+    - dg_hier_l3
+    - dg_hier_l4
+    - vsys_name
+    - device_name
+
+mappings:
+  timestamp: [generated_time, receive_time]
+  client_ip: src_ip
+  destination_ip: dst_ip
+  source_port: src_port
+  destination_port: dst_port
+  protocol: protocol
+  user_id: [src_user, dst_user]
+  hostname: [device_name, serial_number]
+  application_name: application
+  action: action
+  severity: severity
+  event_name: [threat_id, subtype]
+  message: [misc, threat_id]
+  attributes:
+    rule_name: rule_name
+    threat_id: threat_id
+    subtype: subtype
+    from_zone: from_zone
+    to_zone: to_zone
+    direction: direction
+    serial_number: serial_number
+    url_category: url_category

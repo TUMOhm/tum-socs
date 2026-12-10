@@ -1,0 +1,5 @@
+<166>Apr 15 10:23:00 asa-bkk-01 %ASA-6-113004: AAA user authentication Successful : server = 192.0.2.5 : user = somchai.k
+<166>Apr 15 10:23:05 asa-bkk-01 %ASA-6-113005: AAA user authentication Rejected : reason = AAA failure : server = 192.0.2.5 : user = badactor : user IP = 203.0.113.88
+<164>Apr 15 10:23:10 asa-bkk-01 %ASA-4-113019: Group = CorpVPN, Username = somchai.k, IP = 203.0.113.44, Session disconnected. Session Type: SSL, Duration: 0h:45m:12s, Bytes xmt: 102400, Bytes rcv: 512000, Reason: User Requested
+<166>Apr 15 10:23:15 asa-bkk-01 %ASA-6-605004: Login denied from 203.0.113.88/52110 to management:192.0.2.1/ssh for user "admin"
+<166>Apr 15 10:23:20 asa-bkk-01 %ASA-6-605005: Login permitted from 192.0.2.20/52112 to management:192.0.2.1/ssh for user "netadmin"
