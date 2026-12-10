@@ -459,7 +459,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
                 throw new InvalidDataException("ClickHouse diagnostic response exceeded size limit.");
             }
 
-            ms.Write(buffer, 0, read);
+            await ms.WriteAsync(buffer.AsMemory(0, read), cts.Token).ConfigureAwait(false);
         }
 
         return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);

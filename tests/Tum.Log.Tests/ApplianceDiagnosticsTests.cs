@@ -19,19 +19,26 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Application.Contracts.Persistence;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Operations;
 using Tum.Siem.Infrastructure.Operations.Diagnostics;
+using Tum.Siem.Infrastructure.Operations.Snmp;
 using Tum.Siem.Infrastructure.Operations.Syslog;
 using Tum.Siem.Server.Cli;
 using Tum.Siem.Server.Controllers;
@@ -50,6 +57,8 @@ namespace Tum.Trust.Security.Tests;
 /// </summary>
 public sealed class ApplianceDiagnosticsTests : IDisposable
 {
+    private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
+
     private readonly string _tempRoot;
 
     public ApplianceDiagnosticsTests()
@@ -319,6 +328,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         string caPath = WriteFile("ca.pem", ca.ExportPem());
         using var leaf = ca.IssueServerCert("siem.test.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.test.local"]);
         string certPath = WriteFile("https.pem", leaf.ExportCertificatePem());
+        string keyPath = WriteFile("https.key", leaf.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
 
         var checker = new TlsCertificateDiagnosticsChecker(
             new DiagnosticsOptions
@@ -331,7 +341,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             httpListenerInfo: new StubHttpListenerInfo(
                 bound: ["https://0.0.0.0:5200"],
                 configured: ["https://0.0.0.0:5200"],
-                certs: [new ConfiguredTlsCertificateInfo("default", certPath, null, null, null)]));
+                certs: [new ConfiguredTlsCertificateInfo("default", certPath, keyPath, null, null)]));
 
         var checks = await checker.RunAsync(CancellationToken.None);
 
@@ -361,6 +371,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             DateTimeOffset.UtcNow.AddDays(daysUntilExpiry),
             ["*.expiry.local"]);
         string certPath = WriteFile($"leaf-exp-{daysUntilExpiry}.pem", leaf.ExportCertificatePem());
+        string keyPath = WriteFile($"leaf-exp-{daysUntilExpiry}.key", leaf.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
 
         var checker = new TlsCertificateDiagnosticsChecker(
             new DiagnosticsOptions
@@ -372,7 +383,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             },
             new SiemServerOptions(),
             httpListenerInfo: new StubHttpListenerInfo(
-                certs: [new ConfiguredTlsCertificateInfo("default", certPath, null, null, null)]));
+                certs: [new ConfiguredTlsCertificateInfo("default", certPath, keyPath, null, null)]));
 
         var checks = await checker.RunAsync(CancellationToken.None);
         var https = checks.Single(c => c.Id == "tls.https");
@@ -389,6 +400,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         string trustedCaPath = WriteFile("trusted-ca.pem", trustedCa.ExportPem());
         using var leaf = rogueCa.IssueServerCert("wrong.host.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(60), ["wrong.host.local"]);
         string certPath = WriteFile("bad-leaf.pem", leaf.ExportCertificatePem());
+        string keyPath = WriteFile("bad-leaf.key", leaf.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
 
         var checker = new TlsCertificateDiagnosticsChecker(
             new DiagnosticsOptions
@@ -398,7 +410,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             },
             new SiemServerOptions(),
             httpListenerInfo: new StubHttpListenerInfo(
-                certs: [new ConfiguredTlsCertificateInfo("default", certPath, null, null, null)]));
+                certs: [new ConfiguredTlsCertificateInfo("default", certPath, keyPath, null, null)]));
 
         var checks = await checker.RunAsync(CancellationToken.None);
         var https = checks.Single(c => c.Id == "tls.https");
@@ -420,6 +432,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         string caPath = WriteFile($"syslog-ca-{hoursUntilNextUpdate}.pem", ca.ExportPem());
         using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
         string certPath = WriteFile($"syslog-cert-{hoursUntilNextUpdate}.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile($"syslog-cert-{hoursUntilNextUpdate}.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
         byte[] crlDer = ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(hoursUntilNextUpdate));
         string crlPath = WriteFile($"syslog-{hoursUntilNextUpdate}.crl", new string(PemEncoding.Write("X509 CRL", crlDer)));
 
@@ -434,6 +447,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             {
                 TlsPort = 6514,
                 TlsCertificatePath = certPath,
+                TlsCertificateKeyPath = keyPath,
                 TlsClientCaPath = caPath,
                 TlsClientCrlPath = crlPath
             });
@@ -697,7 +711,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
                 Assert.DoesNotContain("DiagAdmin!2026", body, StringComparison.Ordinal);
                 Assert.DoesNotContain("diag-rbac-integration-signing-key", body, StringComparison.Ordinal);
 
-                var parsed = JsonSerializer.Deserialize<DiagnosticsReport>(body, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                var parsed = JsonSerializer.Deserialize<DiagnosticsReport>(body, WebJsonOptions);
                 Assert.NotNull(parsed);
                 Assert.True(parsed!.Checks.Count >= 5);
                 Assert.Contains(parsed.Checks, c => c.Id == "worm.ledger" && c.Status == DiagnosticStatus.Pass);
@@ -743,12 +757,12 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         stdout = new StringWriter();
         int failExit = await DiagnoseCommand.RunAsync(["--json"], stdout, stderr, _ => Task.FromResult(failReport));
         Assert.Equal(1, failExit);
-        var parsedJson = JsonSerializer.Deserialize<DiagnosticsReport>(stdout.ToString(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var parsedJson = JsonSerializer.Deserialize<DiagnosticsReport>(stdout.ToString(), WebJsonOptions);
         Assert.NotNull(parsedJson);
         Assert.Equal(DiagnosticStatus.Fail, parsedJson!.OverallStatus);
 
         // Remote --url mode -> exit 1 on failing report
-        string remoteJson = JsonSerializer.Serialize(failReport, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        string remoteJson = JsonSerializer.Serialize(failReport, WebJsonOptions);
         using var remoteClient = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(remoteJson, Encoding.UTF8, "application/json")
@@ -765,10 +779,751 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     // =========================================================================
+    // 8. Regression Tests for Review Findings & Security Invariants
+    // =========================================================================
+
+    [Fact]
+    public async Task Offline_Cli_Mode_Reports_Configured_Listeners_As_Unverified_Instead_Of_Unbound()
+    {
+        string ledgerDir = Path.Combine(_tempRoot, "offline-listeners");
+        Directory.CreateDirectory(ledgerDir);
+
+        // Offline CLI mode with configured syslog/SNMP/HTTP/dedicated OTLP ports -> Warn (unverified), NOT Fail
+        var svc = BuildDiagnosticsService(
+            ledgerDir: ledgerDir,
+            diagnosticsOptions: new DiagnosticsOptions { OtlpEnabled = true, OtlpPort = 4318 },
+            syslogOptions: new SyslogListenerOptions { UdpPort = 5514, TcpPort = 5514, TlsPort = 6514 },
+            syslogListener: null,
+            snmpOptions: new SnmpTrapListenerOptions { UdpPort = 1162 },
+            snmpListener: null,
+            httpListenerInfo: new StubHttpListenerInfo(configured: ["https://0.0.0.0:5200"]));
+
+        var offlineReport = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        var offlineCheck = offlineReport.Checks.Single(c => c.Id == "listeners.ports");
+
+        Assert.Equal(DiagnosticStatus.Warn, offlineCheck.Status);
+        Assert.Equal("offline_cli", offlineCheck.Details!["mode"]);
+        Assert.Equal("unverified_offline (5514)", offlineCheck.Details["syslogUdp"]);
+        Assert.Equal("unverified_offline (5514)", offlineCheck.Details["syslogTcp"]);
+        Assert.Equal("unverified_offline (6514)", offlineCheck.Details["syslogTls"]);
+        Assert.Equal("unverified_offline (1162)", offlineCheck.Details["snmpUdp"]);
+        Assert.Equal("unverified_offline (4318/v1/logs)", offlineCheck.Details["otlp"]);
+        Assert.Contains("unverified", offlineCheck.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Live host mode STILL fails closed when configured ports are unbound
+        var liveReport = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.LiveHost);
+        var liveCheck = liveReport.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Fail, liveCheck.Status);
+        Assert.Contains("not bound", liveCheck.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Tls_Listener_Certificates_Require_Matching_Private_Key_While_Additional_Certs_Allow_Public_Only()
+    {
+        using var ca = new TestCa("Key Check CA");
+        string caPath = WriteFile("key-check-ca.pem", ca.ExportPem());
+        using var serverCert = ca.IssueServerCert("siem.keycheck.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.keycheck.local"]);
+        using var otherCert = ca.IssueServerCert("other.keycheck.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["other.keycheck.local"]);
+
+        string pubCertPath = WriteFile("pub-only.pem", serverCert.ExportCertificatePem());
+        string combinedPemPath = WriteFile("combined.pem",
+            serverCert.ExportCertificatePem() + "\n" + serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string wrongKeyPath = WriteFile("wrong.key", otherCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string pfxPath = Path.Combine(_tempRoot, "syslog-with-key.pfx");
+        await File.WriteAllBytesAsync(pfxPath, serverCert.Export(X509ContentType.Pfx, "test-pfx-pw"));
+
+        // 1. Syslog public PEM with no KeyPath -> Fail (SyslogListenerService rejects certificates without private key)
+        var syslogNoKey = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local" },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = pubCertPath,
+                TlsClientCaPath = caPath
+            }).RunAsync(CancellationToken.None);
+        var syslogNoKeyCheck = syslogNoKey.Single(c => c.Id == "tls.syslog");
+        Assert.Equal(DiagnosticStatus.Fail, syslogNoKeyCheck.Status);
+        Assert.Equal("false", syslogNoKeyCheck.Details!["hasPrivateKey"]);
+        Assert.Contains("private key", syslogNoKeyCheck.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Syslog combined PEM without TlsCertificateKeyPath -> Fail (SyslogListenerService requires KeyPath for PEM or PKCS#12)
+        var syslogCombined = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local" },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = combinedPemPath,
+                TlsClientCaPath = caPath
+            }).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, syslogCombined.Single(c => c.Id == "tls.syslog").Status);
+
+        // 3. Syslog PEM with mismatched private key -> Fail
+        var syslogWrongKey = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local" },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = pubCertPath,
+                TlsCertificateKeyPath = wrongKeyPath,
+                TlsClientCaPath = caPath
+            }).RunAsync(CancellationToken.None);
+        var wrongKeyCheck = syslogWrongKey.Single(c => c.Id == "tls.syslog");
+        Assert.Equal(DiagnosticStatus.Fail, wrongKeyCheck.Status);
+        Assert.Contains("does not match", wrongKeyCheck.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 4. Syslog PKCS#12 with embedded private key -> Pass
+        var syslogPfx = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local" },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = pfxPath,
+                TlsCertificatePassword = "test-pfx-pw",
+                TlsClientCaPath = caPath
+            }).RunAsync(CancellationToken.None);
+        var pfxCheck = syslogPfx.Single(c => c.Id == "tls.syslog");
+        Assert.Equal(DiagnosticStatus.Pass, pfxCheck.Status);
+        Assert.Equal("true", pfxCheck.Details!["hasPrivateKey"]);
+
+        // 5. HTTPS public PEM with no KeyPath -> Fail; HTTPS combined PEM -> Pass; Additional public-only cert -> Pass
+        var httpsNoKey = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                ExpectedHostName = "siem.keycheck.local",
+                CustomCaBundlePath = caPath,
+                AdditionalCertificates =
+                [
+                    new DiagnosticCertificateTarget
+                    {
+                        Name = "Upstream Peer",
+                        Path = pubCertPath,
+                        ExpectedHostName = "siem.keycheck.local"
+                    }
+                ]
+            },
+            new SiemServerOptions(),
+            httpListenerInfo: new StubHttpListenerInfo(certs:
+            [
+                new ConfiguredTlsCertificateInfo("publicOnly", pubCertPath, null, null, null),
+                new ConfiguredTlsCertificateInfo("combinedPem", combinedPemPath, null, null, null)
+            ])).RunAsync(CancellationToken.None);
+
+        Assert.Equal(DiagnosticStatus.Fail, httpsNoKey.Single(c => c.Id == "tls.https.publiconly").Status);
+        Assert.Equal(DiagnosticStatus.Pass, httpsNoKey.Single(c => c.Id == "tls.https.combinedpem").Status);
+        Assert.Equal(DiagnosticStatus.Pass, httpsNoKey.Single(c => c.Id == "tls.cert.upstream-peer").Status);
+    }
+
+    [Fact]
+    public async Task Tls_Crl_Fails_When_Required_Trust_Roots_Missing_Or_Empty_And_Warns_When_Optional_Unverified()
+    {
+        using var ca = new TestCa("CRL Trust CA");
+        using var rogueCa = new TestCa("Rogue CRL CA");
+        string caPath = WriteFile("crl-trust-ca.pem", ca.ExportPem());
+        string emptyCaPath = WriteFile("empty-ca.pem", "not a certificate");
+        byte[] crlDer = ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(72));
+        string crlPath = WriteFile("valid-future.crl", new string(PemEncoding.Write("X509 CRL", crlDer)));
+        byte[] rogueCrlDer = rogueCa.CreateCrl(DateTimeOffset.UtcNow.AddHours(72));
+        string rogueCrlPath = WriteFile("rogue-future.crl", new string(PemEncoding.Write("X509 CRL", rogueCrlDer)));
+
+        // 1. Syslog CRL with missing TlsClientCaPath -> Fail (never Pass on timestamps alone)
+        var missingCaChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions(),
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsClientCaPath = Path.Combine(_tempRoot, "no-such-ca.pem"),
+                TlsClientCrlPath = crlPath
+            }).RunAsync(CancellationToken.None);
+        var missingCaCrl = missingCaChecks.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Fail, missingCaCrl.Status);
+        Assert.Equal("0", missingCaCrl.Details!["crlsVerified"]);
+
+        // 2. Syslog CRL with empty TlsClientCaPath -> Fail
+        var emptyCaChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions(),
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsClientCaPath = emptyCaPath,
+                TlsClientCrlPath = crlPath
+            }).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, emptyCaChecks.Single(c => c.Id == "tls.crl").Status);
+
+        // 3. Syslog CRL signed by untrusted CA -> Fail
+        var rogueChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions(),
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsClientCaPath = caPath,
+                TlsClientCrlPath = rogueCrlPath
+            }).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, rogueChecks.Single(c => c.Id == "tls.crl").Status);
+
+        // 4. Optional CRL without CustomCaBundlePath -> Warn (explicitly unverified signature, crlsVerified = 0)
+        var optionalUnverified = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { CrlPathsOrUrls = [crlPath] },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+        var unverifiedCrl = optionalUnverified.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Warn, unverifiedCrl.Status);
+        Assert.Equal("0", unverifiedCrl.Details!["crlsVerified"]);
+        Assert.Equal("1", unverifiedCrl.Details["crlsSignatureUnverified"]);
+        Assert.Contains("signature was not verified", unverifiedCrl.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 5. Optional CRL with configured but missing/empty CustomCaBundlePath -> Fail
+        var optionalBadCa = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                CustomCaBundlePath = emptyCaPath,
+                CrlPathsOrUrls = [crlPath]
+            },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, optionalBadCa.Single(c => c.Id == "tls.crl").Status);
+
+        // 6. Optional CRL with valid CustomCaBundlePath -> Pass (signature verified)
+        var optionalVerified = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                CustomCaBundlePath = caPath,
+                CrlPathsOrUrls = [crlPath]
+            },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+        var verifiedCrl = optionalVerified.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Pass, verifiedCrl.Status);
+        Assert.Equal("1", verifiedCrl.Details!["crlsVerified"]);
+    }
+
+    [Fact]
+    public async Task Local_Cli_Diagnostics_Does_Not_Create_Missing_Ledger_Directory_And_Reports_Fail()
+    {
+        string missingDir = Path.Combine(_tempRoot, "missing-worm-dir-never-create");
+        Assert.False(Directory.Exists(missingDir));
+
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            CancellationToken.None,
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = missingDir,
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:Syslog:UdpPort"] = "5514"
+            }));
+
+        Assert.False(Directory.Exists(missingDir), "Local CLI diagnostics must never create a missing ledger directory.");
+
+        var worm = report.Checks.Single(c => c.Id == "worm.ledger");
+        Assert.Equal(DiagnosticStatus.Fail, worm.Status);
+        Assert.Equal("false", worm.Details!["directoryExists"]);
+
+        // Also verifies Finding 1 end-to-end through DiagnoseCommand.RunLocalDiagnosticsAsync:
+        var listeners = report.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Warn, listeners.Status);
+        Assert.Equal("unverified_offline (5514)", listeners.Details!["syslogUdp"]);
+    }
+
+    [Fact]
+    public async Task Offline_Ledger_Snapshot_Verifier_Handles_Live_Appends_Hmac_Key_And_Tampering()
+    {
+        string ledgerDir = Path.Combine(_tempRoot, "offline-snapshot-ledger");
+        byte[] hmacKey = RandomNumberGenerator.GetBytes(32);
+
+        // Write valid entries using a real live TamperProofLogChain instance
+        var liveChain = new TamperProofLogChain(new TumLogOptions
+        {
+            StorageDirectory = ledgerDir,
+            LedgerHmacKey = hmacKey
+        });
+        for (int i = 0; i < 5; i++)
+        {
+            await liveChain.AppendEntryAsync(new TumLogEntry
+            {
+                EventName = $"diag.event.{i}",
+                Severity = "INFO",
+                PayloadSanitized = $"payload-{i}"
+            });
+        }
+
+        // 1. Offline CLI diagnostics with matching HMAC key -> Pass (no separate startup-head comparison)
+        var svc = BuildDiagnosticsService(ledgerDir: ledgerDir, ledgerHmacKey: hmacKey);
+        var passReport = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        var passWorm = passReport.Checks.Single(c => c.Id == "worm.ledger");
+        Assert.Equal(DiagnosticStatus.Pass, passWorm.Status);
+        Assert.Equal("offline_snapshot", passWorm.Details!["verificationMode"]);
+        Assert.Equal("5", passWorm.Details["entriesVerified"]);
+
+        // 2. Concurrent valid appends from the live writer NEVER cause a false TamperDetected verdict
+        using var cts = new CancellationTokenSource();
+        var writerTask = Task.Run(async () =>
+        {
+            for (int i = 0; i < 40 && !cts.IsCancellationRequested; i++)
+            {
+                await liveChain.AppendEntryAsync(new TumLogEntry
+                {
+                    EventName = $"concurrent.event.{i}",
+                    Severity = "INFO",
+                    PayloadSanitized = $"live-append-{i}"
+                });
+                await Task.Delay(2);
+            }
+        });
+
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            var snap = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir, hmacKey);
+            Assert.NotEqual(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, snap.Status);
+        }
+
+        await writerTask;
+
+        // 3. Wrong/missing HMAC key on v3 ledger -> Fail (TamperDetected)
+        var wrongKeySvc = BuildDiagnosticsService(ledgerDir: ledgerDir, ledgerHmacKey: null);
+        var wrongKeyReport = await wrongKeySvc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.Equal(DiagnosticStatus.Fail, wrongKeyReport.Checks.Single(c => c.Id == "worm.ledger").Status);
+
+        // 4. Genuine tampering on disk -> Fail (TamperDetected)
+        string ledgerFile = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").Single();
+        await File.AppendAllTextAsync(ledgerFile, "{\"corrupt\":true\n");
+        var tamperedReport = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.Equal(DiagnosticStatus.Fail, tamperedReport.Checks.Single(c => c.Id == "worm.ledger").Status);
+        Assert.Contains("broken or tampered", tamperedReport.Checks.Single(c => c.Id == "worm.ledger").Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task DiagnoseCommand_Rejects_Insecure_Flag_Cleartext_Http_With_Token_And_Invalid_Remote_Payloads()
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        // 1. --insecure is rejected (exit 2)
+        int insecureExit = await DiagnoseCommand.RunAsync(["--url", "https://siem.local:5200", "--insecure"], stdout, stderr);
+        Assert.Equal(2, insecureExit);
+        Assert.Contains("--ca-cert", stderr.ToString());
+
+        // 2. Plain http:// with TUM_SIEM_TOKEN is rejected BEFORE sending any HTTP request
+        int requestsSent = 0;
+        using var spyClient = new HttpClient(new StubHttpHandler(_ =>
+        {
+            Interlocked.Increment(ref requestsSent);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        stderr = new StringWriter();
+        int httpCredExit = await DiagnoseCommand.RunAsync(
+            ["--url", "http://127.0.0.1:5200"],
+            stdout,
+            stderr,
+            remoteHttpClient: spyClient,
+            getEnvironmentVariable: key => key == DiagnoseCommand.TokenEnvVar ? "secret-admin-bearer-token" : null);
+        Assert.Equal(1, httpCredExit);
+        Assert.Equal(0, requestsSent);
+        Assert.Contains("http://", stderr.ToString());
+
+        // 3. Invalid --cert-sha256 format -> exit 2
+        stderr = new StringWriter();
+        int badPinExit = await DiagnoseCommand.RunAsync(["--url", "https://siem.local:5200", "--cert-sha256", "not-hex"], stdout, stderr);
+        Assert.Equal(2, badPinExit);
+
+        // 4. Remote HTTP 200 with '{}' or empty checks or contradicting summary -> exit 1 (never exit 0!)
+        string[] invalidPayloads =
+        [
+            "{}",
+            """{"overallStatus":"pass","generatedAtUtc":"2026-12-10T00:00:00Z","engine":"TUM","summary":{"totalChecks":0},"checks":[]}""",
+            """{"overallStatus":"pass","generatedAtUtc":"2026-12-10T00:00:00Z","engine":"TUM","summary":{"totalChecks":1,"passedCount":1,"failCount":0},"checks":[{"id":"worm.ledger","status":"fail","message":"broken"}]}""",
+            """{"overallStatus":"pass","generatedAtUtc":"2026-12-10T00:00:00Z","engine":"TUM","summary":{"totalChecks":1,"passedCount":1},"checks":[{"id":"worm.ledger","status":"bogus","message":"bad"}]}"""
+        ];
+
+        foreach (string payload in invalidPayloads)
+        {
+            using var badClient = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(payload, Encoding.UTF8, "application/json")
+            }));
+            stdout = new StringWriter();
+            stderr = new StringWriter();
+            int exit = await DiagnoseCommand.RunAsync(
+                ["--url", "https://siem.local:5200"],
+                stdout,
+                stderr,
+                remoteHttpClient: badClient,
+                getEnvironmentVariable: _ => null);
+            Assert.Equal(1, exit);
+            Assert.Equal(string.Empty, stdout.ToString());
+        }
+    }
+
+    [Fact]
+    public async Task DiagnoseCommand_Authenticates_SelfSigned_Https_With_CaCert_Or_Sha256_Pin_Before_Sending_Token()
+    {
+        using var ca = new TestCa("Loopback Test CA");
+        using var wrongCa = new TestCa("Wrong Loopback CA");
+        string caPath = WriteFile("loopback-ca.pem", ca.ExportPem());
+        string wrongCaPath = WriteFile("wrong-loopback-ca.pem", wrongCa.ExportPem());
+
+        using var serverCert = ca.IssueServerCert(
+            "localhost",
+            DateTimeOffset.UtcNow.AddDays(-1),
+            DateTimeOffset.UtcNow.AddDays(30),
+            ["localhost"],
+            [IPAddress.Loopback]);
+        // Export and re-import as PKCS#12 so Kestrel SslStream can use the private key on Windows and Linux.
+        using var kestrelCert = new X509Certificate2(serverCert.Export(X509ContentType.Pkcs12));
+        string expectedPin = Convert.ToHexString(kestrelCert.GetCertHash(HashAlgorithmName.SHA256));
+        string wrongPin = new string('0', 64);
+
+        var receivedTokens = new List<string>();
+        var validReport = MakeReport(DiagnosticStatus.Pass,
+            new DiagnosticCheckResult { Id = "worm.ledger", Name = "WORM", Category = "worm", Status = DiagnosticStatus.Pass, Message = "Intact" });
+        string reportJson = JsonSerializer.Serialize(validReport, WebJsonOptions);
+
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            k.Listen(IPAddress.Loopback, 0, lo => lo.UseHttps(kestrelCert));
+        });
+
+        await using var app = builder.Build();
+        app.MapGet("/api/diagnostics", (HttpContext ctx) =>
+        {
+            if (ctx.Request.Headers.TryGetValue("Authorization", out var auth))
+            {
+                receivedTokens.Add(auth.ToString());
+            }
+
+            return Results.Content(reportJson, "application/json; charset=utf-8");
+        });
+
+        await app.StartAsync();
+        try
+        {
+            string httpsUrl = app.Urls.First();
+            const string adminToken = "pinned-https-admin-token-42";
+            Func<string, string?> envWithToken = key => key == DiagnoseCommand.TokenEnvVar ? adminToken : null;
+
+            // 1. Wrong CA -> TLS fails before sending token!
+            var stderr = new StringWriter();
+            int wrongCaExit = await DiagnoseCommand.RunAsync(
+                ["--url", httpsUrl, "--ca-cert", wrongCaPath],
+                new StringWriter(),
+                stderr,
+                getEnvironmentVariable: envWithToken);
+            Assert.Equal(1, wrongCaExit);
+            Assert.Empty(receivedTokens);
+
+            // 2. Wrong SHA-256 pin -> TLS fails before sending token!
+            int wrongPinExit = await DiagnoseCommand.RunAsync(
+                ["--url", httpsUrl, "--cert-sha256", wrongPin],
+                new StringWriter(),
+                new StringWriter(),
+                getEnvironmentVariable: envWithToken);
+            Assert.Equal(1, wrongPinExit);
+            Assert.Empty(receivedTokens);
+
+            // 3. Valid --ca-cert -> peer authenticated, token sent, exit 0
+            var stdout = new StringWriter();
+            int caExit = await DiagnoseCommand.RunAsync(
+                ["--url", httpsUrl, "--ca-cert", caPath, "--json"],
+                stdout,
+                new StringWriter(),
+                getEnvironmentVariable: envWithToken);
+            Assert.Equal(0, caExit);
+            Assert.Single(receivedTokens);
+            Assert.Equal($"Bearer {adminToken}", receivedTokens[0]);
+
+            // 4. Valid --cert-sha256 (colon-delimited) -> peer authenticated, exit 0
+            string colonPin = string.Join(":", Enumerable.Range(0, 32).Select(i => expectedPin.Substring(i * 2, 2)));
+            int pinExit = await DiagnoseCommand.RunAsync(
+                ["--url", httpsUrl, "--cert-sha256", colonPin],
+                new StringWriter(),
+                new StringWriter(),
+                getEnvironmentVariable: envWithToken);
+            Assert.Equal(0, pinExit);
+            Assert.Equal(2, receivedTokens.Count);
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    // =========================================================================
+    // 9. Coverage & Edge-Case Tests (ServerHttpListenerInfoProvider, Checkers, CLI)
+    // =========================================================================
+
+    [Fact]
+    public void ServerHttpListenerInfoProvider_Reads_Bound_Addresses_Urls_And_Kestrel_Certificates()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ASPNETCORE_URLS"] = "https://0.0.0.0:5200",
+                ["Kestrel:Certificates:Default:Path"] = "/certs/default.pem",
+                ["Kestrel:Certificates:Default:KeyPath"] = "/certs/default.key",
+                ["Kestrel:Endpoints:Api:Url"] = "https://siem.example.com:8443",
+                ["Kestrel:Endpoints:Api:Certificate:Path"] = "/certs/api.pfx",
+                ["Kestrel:Endpoints:Api:Certificate:Password"] = "secret",
+                ["Kestrel:Endpoints:Wildcard:Url"] = "https://0.0.0.0:9443",
+                ["Kestrel:Endpoints:Wildcard:Certificate:Path"] = "/certs/wild.pem",
+                ["Kestrel:Endpoints:NoCert:Url"] = "http://127.0.0.1:8080"
+            })
+            .Build();
+
+        var features = new FeatureCollection();
+        var addrFeature = new ServerAddressesFeature();
+        addrFeature.Addresses.Add("https://127.0.0.1:5200");
+        features.Set<IServerAddressesFeature>(addrFeature);
+
+        var provider = new ServerHttpListenerInfoProvider(config, new StubServer(features));
+
+        Assert.Equal(["https://127.0.0.1:5200"], provider.GetBoundHttpAddresses());
+        Assert.Contains("https://0.0.0.0:5200", provider.GetConfiguredHttpUrls());
+        Assert.Contains("https://siem.example.com:8443", provider.GetConfiguredHttpUrls());
+
+        var certs = provider.GetConfiguredHttpCertificates();
+        Assert.Equal(3, certs.Count);
+        Assert.Contains(certs, c => c.Name == "default" && c.KeyPath == "/certs/default.key" && c.ExpectedHostName == null);
+        Assert.Contains(certs, c => c.Name == "Api" && c.ExpectedHostName == "siem.example.com");
+        Assert.Contains(certs, c => c.Name == "Wildcard" && c.ExpectedHostName == null);
+
+        // Null server -> empty bound addresses
+        var offlineProvider = new ServerHttpListenerInfoProvider(config, server: null);
+        Assert.Empty(offlineProvider.GetBoundHttpAddresses());
+    }
+
+    [Fact]
+    public async Task ClickHouse_Checker_Covers_Invalid_Config_Empty_Disks_Zero_Retention_And_Errors()
+    {
+        // 1. Invalid configuration (non-loopback http with credentials without AllowInsecureTransport) -> Fail
+        var invalidConfig = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://clickhouse.remote:8123", Username = "admin", Password = "secret", AllowInsecureTransport = false },
+            new DiagnosticsOptions(),
+            () => new HttpClient(new StubHttpHandler(_ => TextResponse("1\n")))).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, Assert.Single(invalidConfig).Status);
+
+        // 2. Unexpected SELECT 1 payload -> Fail
+        var unexpectedSelect = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123" },
+            new DiagnosticsOptions(),
+            () => new HttpClient(new StubHttpHandler(_ => TextResponse("unexpected\n")))).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, Assert.Single(unexpectedSelect).Status);
+
+        // 3. Empty system.disks -> Warn; RetentionDays=0 with no TTL & missing OT table -> Pass; Basic Auth attached
+        bool sawBasicAuth = false;
+        var handler3 = new StubHttpHandler(req =>
+        {
+            if (req.Headers.Authorization?.Scheme == "Basic") sawBasicAuth = true;
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            if (sql.Contains("system.disks", StringComparison.Ordinal)) return TextResponse("\n");
+            return TextResponse("{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE tum_siem.tum_security_logs ENGINE = ReplacingMergeTree() ORDER BY timestamp\"}\n");
+        });
+        var checks3 = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions
+            {
+                Endpoint = "http://127.0.0.1:8123",
+                Username = "diag",
+                Password = "pw",
+                RetentionDays = 0
+            },
+            new DiagnosticsOptions(),
+            () => new HttpClient(handler3)).RunAsync(CancellationToken.None);
+        Assert.True(sawBasicAuth);
+        Assert.Equal(DiagnosticStatus.Warn, checks3.Single(c => c.Id == "clickhouse.disk").Status);
+        Assert.Equal(DiagnosticStatus.Pass, checks3.Single(c => c.Id == "clickhouse.ttl").Status);
+
+        // 4. RetentionDays=0 when table still has TTL -> Fail; multiple disks picks worst
+        var handler4 = new StubHttpHandler(req =>
+        {
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            if (sql.Contains("system.disks", StringComparison.Ordinal))
+            {
+                return TextResponse(
+                    "{\"name\":\"d1\",\"path\":\"/d1\",\"free_space\":900,\"total_space\":1000}\n" +
+                    "{\"name\":\"d2\",\"path\":\"/d2\",\"free_space\":150,\"total_space\":1000}\n");
+            }
+            return TextResponse("{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE x ENGINE = MergeTree TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE\"}\n");
+        });
+        var checks4 = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = 0 },
+            new DiagnosticsOptions(),
+            () => new HttpClient(handler4)).RunAsync(CancellationToken.None);
+        Assert.Equal("d2", checks4.Single(c => c.Id == "clickhouse.disk").Details!["diskName"]);
+        Assert.Equal(DiagnosticStatus.Fail, checks4.Single(c => c.Id == "clickhouse.ttl").Status);
+
+        // 5. Missing log table -> Warn; invalid identifier -> Fail; exception in disks/tables -> Fail
+        var missingTableHandler = new StubHttpHandler(req =>
+        {
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            if (sql.Contains("system.disks", StringComparison.Ordinal)) throw new HttpRequestException("disks failed");
+            return TextResponse("\n");
+        });
+        var checks5 = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = 90 },
+            new DiagnosticsOptions(),
+            () => new HttpClient(missingTableHandler)).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, checks5.Single(c => c.Id == "clickhouse.disk").Status);
+        Assert.Equal(DiagnosticStatus.Warn, checks5.Single(c => c.Id == "clickhouse.ttl").Status);
+
+        var badIdChecks = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", Database = "bad-db;DROP", Table = "tum_security_logs" },
+            new DiagnosticsOptions(),
+            () => new HttpClient(new StubHttpHandler(_ => TextResponse("1\n")))).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, badIdChecks.Single(c => c.Id == "clickhouse.ttl").Status);
+
+        // 6. ParseTtlDays boundary cases
+        Assert.Null(ClickHouseDiagnosticsChecker.ParseTtlDays(null));
+        Assert.Null(ClickHouseDiagnosticsChecker.ParseTtlDays("CREATE TABLE x (a Int32) ENGINE = MergeTree"));
+        Assert.Null(ClickHouseDiagnosticsChecker.ParseTtlDays("CREATE TABLE x TTL timestamp + INTERVAL 1 HOUR"));
+    }
+
+    [Fact]
+    public async Task Tls_Checker_Covers_Missing_Files_Ip_San_Remote_Crl_Der_And_Default_Host_Resolution()
+    {
+        using var ca = new TestCa("Edge Case CA");
+        string caPath = WriteFile("edge-ca.pem", ca.ExportPem());
+        using var futureCert = ca.IssueServerCert(
+            "10.0.0.5",
+            DateTimeOffset.UtcNow.AddDays(5),
+            DateTimeOffset.UtcNow.AddDays(90),
+            [],
+            [IPAddress.Parse("10.0.0.5")]);
+        string futureCertPath = WriteFile("future.pem", futureCert.ExportCertificatePem());
+        string futureKeyPath = WriteFile("future.key", futureCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string corruptPath = WriteFile("corrupt.pem", "not-a-valid-cert");
+        byte[] derCrl = ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(48));
+        string derCrlPath = Path.Combine(_tempRoot, "binary.crl");
+        await File.WriteAllBytesAsync(derCrlPath, derCrl);
+        string emptyCrlPath = WriteFile("empty.crl", "-----BEGIN SOMETHING ELSE-----\nAA==\n-----END SOMETHING ELSE-----\n");
+
+        // 1. No HTTPS cert configured (with https:// URL) -> Warn
+        var noHttps = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions(),
+            new SiemServerOptions { PublicBaseUrl = "https://siem.public.local:5200" },
+            httpListenerInfo: new StubHttpListenerInfo(configured: ["https://0.0.0.0:5200"])).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Warn, noHttps.Single(c => c.Id == "tls.https").Status);
+
+        // 2. Empty path, missing cert, missing key, corrupt cert, future NotBefore, IP SAN match
+        var edgeChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                CustomCaBundlePath = caPath,
+                AdditionalCertificates =
+                [
+                    new DiagnosticCertificateTarget { Name = "Empty", Path = "   " },
+                    new DiagnosticCertificateTarget { Name = "Missing", Path = Path.Combine(_tempRoot, "missing.pem") },
+                    new DiagnosticCertificateTarget { Name = "MissingKey", Path = futureCertPath, KeyPath = Path.Combine(_tempRoot, "missing.key") },
+                    new DiagnosticCertificateTarget { Name = "Corrupt", Path = corruptPath },
+                    new DiagnosticCertificateTarget { Name = "Future", Path = futureCertPath, KeyPath = futureKeyPath, ExpectedHostName = "10.0.0.5" }
+                ]
+            },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+
+        Assert.Equal(DiagnosticStatus.Fail, edgeChecks.Single(c => c.Id == "tls.cert.empty").Status);
+        Assert.Equal(DiagnosticStatus.Fail, edgeChecks.Single(c => c.Id == "tls.cert.missing").Status);
+        Assert.Equal(DiagnosticStatus.Fail, edgeChecks.Single(c => c.Id == "tls.cert.missingkey").Status);
+        Assert.Equal(DiagnosticStatus.Fail, edgeChecks.Single(c => c.Id == "tls.cert.corrupt").Status);
+        var futureCheck = edgeChecks.Single(c => c.Id == "tls.cert.future");
+        Assert.Equal(DiagnosticStatus.Fail, futureCheck.Status);
+        Assert.Equal("true", futureCheck.Details!["sanMatch"]); // IP SAN matched!
+        Assert.Contains("not valid until", futureCheck.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 3. SAN matching edge cases (IP mismatch, multi-label wildcard rejection, empty expected host)
+        Assert.False(TlsCertificateDiagnosticsChecker.CertificateMatchesHost(futureCert, "10.0.0.6"));
+        Assert.True(TlsCertificateDiagnosticsChecker.CertificateMatchesHost(futureCert, ""));
+        using var wildCert = ca.IssueServerCert("*.corp.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(60), ["*.corp.local"]);
+        Assert.True(TlsCertificateDiagnosticsChecker.CertificateMatchesHost(wildCert, "a.corp.local"));
+        Assert.False(TlsCertificateDiagnosticsChecker.CertificateMatchesHost(wildCert, "a.b.corp.local"));
+
+        // 4. Remote HTTP CRL fetch + DER CRL + missing CRL + empty CRL blocks
+        var remoteCrlHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(derCrl)
+        });
+        var remoteCrlChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                CustomCaBundlePath = caPath,
+                CrlPathsOrUrls = ["https://ca.example.local/root.crl", derCrlPath]
+            },
+            new SiemServerOptions(),
+            crlHttpClientFactory: () => new HttpClient(remoteCrlHandler)).RunAsync(CancellationToken.None);
+        var crlPass = remoteCrlChecks.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Pass, crlPass.Status);
+        Assert.Equal("2", crlPass.Details!["crlsVerified"]);
+
+        var badCrlChecks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                CustomCaBundlePath = caPath,
+                CrlPathsOrUrls = [Path.Combine(_tempRoot, "does-not-exist.crl"), emptyCrlPath]
+            },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Fail, badCrlChecks.Single(c => c.Id == "tls.crl").Status);
+    }
+
+    [Fact]
+    public async Task Clock_And_DiagnoseCommand_Cover_Unsynchronized_Stratum_Help_And_Error_Branches()
+    {
+        // Unsynchronized NTP stratum 0 -> Fail
+        using var unsyncNtp = new FakeSntpServer();
+        var serveTask = unsyncNtp.ServeOnceAsync(TimeSpan.Zero, stratum: 0, leap: 3);
+        var unsyncResult = await new ClockDiagnosticsChecker(
+            new SiemServerOptions { NtpServerHost = "127.0.0.1" },
+            new DiagnosticsOptions { NtpPort = unsyncNtp.Port, NtpTimeoutMs = 2_000 },
+            ntpCheckEnabled: true).RunAsync(CancellationToken.None);
+        await serveTask;
+        Assert.Equal(DiagnosticStatus.Fail, unsyncResult.Status);
+
+        // Disabled NTP check -> Warn
+        var disabledResult = await new ClockDiagnosticsChecker(
+            new SiemServerOptions { NtpServerHost = "pool.ntp.org" },
+            new DiagnosticsOptions(),
+            ntpCheckEnabled: false).RunAsync(CancellationToken.None);
+        Assert.Equal(DiagnosticStatus.Warn, disabledResult.Status);
+
+        // DiagnoseCommand: IsInvocation, --help, invalid --url, remote 500, local exception, long check id truncation
+        Assert.True(DiagnoseCommand.IsInvocation(["--diagnose"]));
+        Assert.True(DiagnoseCommand.IsInvocation(["diagnose", "--json"]));
+        Assert.False(DiagnoseCommand.IsInvocation(["--other"]));
+        Assert.False(DiagnoseCommand.IsInvocation(Array.Empty<string>()));
+
+        var helpOut = new StringWriter();
+        Assert.Equal(0, await DiagnoseCommand.RunAsync(["--help"], helpOut, new StringWriter()));
+        Assert.Contains("--ca-cert", helpOut.ToString());
+
+        Assert.Equal(2, await DiagnoseCommand.RunAsync(["--url", "ftp://invalid.local"], new StringWriter(), new StringWriter()));
+
+        using var errClient = new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+        Assert.Equal(1, await DiagnoseCommand.RunAsync(["--url", "https://siem.local:5200"], new StringWriter(), new StringWriter(), remoteHttpClient: errClient, getEnvironmentVariable: _ => null));
+
+        Assert.Equal(1, await DiagnoseCommand.RunAsync(Array.Empty<string>(), new StringWriter(), new StringWriter(), _ => throw new InvalidOperationException("boom")));
+
+        var longIdOut = new StringWriter();
+        var longIdReport = MakeReport(DiagnosticStatus.Pass, new DiagnosticCheckResult
+        {
+            Id = "this.check.identifier.is.longer.than.thirty.two.characters",
+            Name = "Long",
+            Category = "test",
+            Status = DiagnosticStatus.Pass,
+            Message = "OK"
+        });
+        await DiagnoseCommand.WriteHumanTableAsync(longIdReport, longIdOut);
+        Assert.Contains("...", longIdOut.ToString());
+    }
+
+    // =========================================================================
     // Test Helpers & Doubles (Strictly inside tests/)
     // =========================================================================
 
-    private ApplianceDiagnosticsService BuildDiagnosticsService(
+    private static ApplianceDiagnosticsService BuildDiagnosticsService(
         string ledgerDir,
         ITamperProofLogStorage? storage = null,
         CachedLedgerIntegrityVerifier? verifier = null,
@@ -779,9 +1534,13 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         IControlPlaneStore? controlPlaneStore = null,
         SyslogListenerOptions? syslogOptions = null,
         SyslogListenerService? syslogListener = null,
-        IHttpListenerInfoProvider? httpListenerInfo = null)
+        SnmpTrapListenerOptions? snmpOptions = null,
+        SnmpTrapListenerService? snmpListener = null,
+        IHttpListenerInfoProvider? httpListenerInfo = null,
+        ITenantContext? tenantContext = null,
+        byte[]? ledgerHmacKey = null)
     {
-        var tumLogOpts = new TumLogOptions { StorageDirectory = ledgerDir };
+        var tumLogOpts = new TumLogOptions { StorageDirectory = ledgerDir, LedgerHmacKey = ledgerHmacKey };
         var siemOpts = siemOptions ?? new SiemServerOptions { StorageDirectory = ledgerDir, NtpServerHost = string.Empty };
         var chOpts = clickHouseOptions ?? new ClickHouseStorageOptions();
         var diagOpts = diagnosticsOptions ?? new DiagnosticsOptions();
@@ -800,7 +1559,10 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             controlPlaneStore: controlPlaneStore,
             syslogOptions: syslogOptions,
             syslogListener: syslogListener,
-            httpListenerInfo: httpListenerInfo);
+            snmpOptions: snmpOptions,
+            snmpListener: snmpListener,
+            httpListenerInfo: httpListenerInfo,
+            tenantContext: tenantContext);
     }
 
     private string WriteFile(string relativeName, string content)
@@ -863,6 +1625,14 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         public IReadOnlyList<ConfiguredTlsCertificateInfo> GetConfiguredHttpCertificates() => certs ?? Array.Empty<ConfiguredTlsCertificateInfo>();
     }
 
+    private sealed class StubServer(IFeatureCollection features) : IServer
+    {
+        public IFeatureCollection Features { get; } = features;
+        public Task StartAsync<TContext>(IHttpApplication<TContext> application, CancellationToken cancellationToken) where TContext : notnull => Task.CompletedTask;
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public void Dispose() { }
+    }
+
     private sealed class FakeSntpServer : IDisposable
     {
         private readonly UdpClient _udp = new(new IPEndPoint(IPAddress.Loopback, 0));
@@ -900,7 +1670,12 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
 
         public string ExportPem() => Certificate.ExportCertificatePem();
 
-        public X509Certificate2 IssueServerCert(string cn, DateTimeOffset notBefore, DateTimeOffset notAfter, IEnumerable<string> dnsSans)
+        public X509Certificate2 IssueServerCert(
+            string cn,
+            DateTimeOffset notBefore,
+            DateTimeOffset notAfter,
+            IEnumerable<string> dnsSans,
+            IEnumerable<IPAddress>? ipSans = null)
         {
             using var leafKey = RSA.Create(2048);
             var req = new CertificateRequest($"CN={cn}", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -911,6 +1686,13 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             foreach (string dns in dnsSans)
             {
                 san.AddDnsName(dns);
+            }
+            if (ipSans != null)
+            {
+                foreach (var ip in ipSans)
+                {
+                    san.AddIpAddress(ip);
+                }
             }
             req.CertificateExtensions.Add(san.Build());
             byte[] serial = RandomNumberGenerator.GetBytes(12);

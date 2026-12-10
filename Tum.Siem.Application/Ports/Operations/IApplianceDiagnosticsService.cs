@@ -13,4 +13,7 @@ namespace Tum.Siem.Application.Ports.Operations;
 public interface IApplianceDiagnosticsService
 {
     Task<DiagnosticsReport> RunDiagnosticsAsync(CancellationToken cancellationToken = default);
+
+    Task<DiagnosticsReport> RunDiagnosticsAsync(DiagnosticsExecutionMode mode, CancellationToken cancellationToken = default)
+        => RunDiagnosticsAsync(cancellationToken);
 }

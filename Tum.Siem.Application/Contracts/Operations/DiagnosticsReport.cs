@@ -4,6 +4,16 @@
 
 namespace Tum.Siem.Application.Contracts.Operations;
 
+/// <summary>Execution context for appliance self-diagnostics.</summary>
+public enum DiagnosticsExecutionMode
+{
+    /// <summary>Running inside an active host process where listeners and ledger are live.</summary>
+    LiveHost = 0,
+
+    /// <summary>Running from the local CLI without starting the web/listener host.</summary>
+    OfflineCli = 1
+}
+
 /// <summary>Canonical status values for individual appliance diagnostic checks.</summary>
 public static class DiagnosticStatus
 {

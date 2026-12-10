@@ -93,7 +93,9 @@ public sealed class TlsCertificateDiagnosticsChecker
                     cert.KeyPath,
                     cert.Password,
                     cert.ExpectedHostName ?? defaultExpectedHost,
-                    _diagnosticsOptions.CustomCaBundlePath));
+                    _diagnosticsOptions.CustomCaBundlePath,
+                    requirePrivateKey: true,
+                    allowCombinedPemKey: true));
             }
         }
 
@@ -123,7 +125,9 @@ public sealed class TlsCertificateDiagnosticsChecker
                 defaultExpectedHost,
                 !string.IsNullOrWhiteSpace(_syslogOptions.TlsClientCaPath)
                     ? _syslogOptions.TlsClientCaPath
-                    : _diagnosticsOptions.CustomCaBundlePath));
+                    : _diagnosticsOptions.CustomCaBundlePath,
+                requirePrivateKey: true,
+                allowCombinedPemKey: false));
         }
 
         // 3. Additional configured certificate files
@@ -140,7 +144,9 @@ public sealed class TlsCertificateDiagnosticsChecker
                     extra.KeyPath,
                     extra.Password,
                     !string.IsNullOrWhiteSpace(extra.ExpectedHostName) ? extra.ExpectedHostName.Trim() : defaultExpectedHost,
-                    !string.IsNullOrWhiteSpace(extra.CaBundlePath) ? extra.CaBundlePath : _diagnosticsOptions.CustomCaBundlePath));
+                    !string.IsNullOrWhiteSpace(extra.CaBundlePath) ? extra.CaBundlePath : _diagnosticsOptions.CustomCaBundlePath,
+                    requirePrivateKey: false,
+                    allowCombinedPemKey: true));
             }
         }
 
@@ -157,7 +163,9 @@ public sealed class TlsCertificateDiagnosticsChecker
         string? keyPath,
         string? password,
         string? expectedHostName,
-        string? caBundlePath)
+        string? caBundlePath,
+        bool requirePrivateKey,
+        bool allowCombinedPemKey)
     {
         var sw = Stopwatch.StartNew();
 
@@ -191,9 +199,7 @@ public sealed class TlsCertificateDiagnosticsChecker
             };
         }
 
-        bool isPemExt = certPath.EndsWith(".pem", StringComparison.OrdinalIgnoreCase) ||
-                        certPath.EndsWith(".crt", StringComparison.OrdinalIgnoreCase);
-        if (isPemExt && !string.IsNullOrWhiteSpace(keyPath) && !File.Exists(keyPath))
+        if (!string.IsNullOrWhiteSpace(keyPath) && !File.Exists(keyPath))
         {
             sw.Stop();
             return new DiagnosticCheckResult
@@ -212,7 +218,7 @@ public sealed class TlsCertificateDiagnosticsChecker
         var intermediates = new X509Certificate2Collection();
         try
         {
-            (leaf, intermediates) = LoadCertificateChain(certPath, password);
+            (leaf, intermediates) = LoadCertificateChain(certPath, keyPath, password, requirePrivateKey, allowCombinedPemKey);
             if (leaf == null)
             {
                 sw.Stop();
@@ -240,6 +246,14 @@ public sealed class TlsCertificateDiagnosticsChecker
             bool hasWarn = false;
             var issues = new List<string>();
             var remediations = new List<string>();
+
+            // Check 0: Listener private key presence & usability
+            if (requirePrivateKey && !leaf.HasPrivateKey)
+            {
+                hasFail = true;
+                issues.Add("certificate has no usable private key");
+                remediations.Add("Configure the matching private key file (KeyPath / TlsCertificateKeyPath) or use a PKCS#12 bundle containing the private key.");
+            }
 
             // Check 1: Expiry
             if (now < notBefore)
@@ -305,6 +319,11 @@ public sealed class TlsCertificateDiagnosticsChecker
                 ["sanMatch"] = sanMatch ? "true" : "false",
                 ["chainValid"] = chainValid ? "true" : "false"
             };
+            if (requirePrivateKey || !string.IsNullOrWhiteSpace(keyPath))
+            {
+                details["hasPrivateKey"] = leaf.HasPrivateKey ? "true" : "false";
+            }
+
             if (!string.IsNullOrWhiteSpace(expectedHostName))
             {
                 details["expectedHostName"] = expectedHostName;
@@ -322,17 +341,20 @@ public sealed class TlsCertificateDiagnosticsChecker
                 Details = details
             };
         }
-        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or FormatException)
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or FormatException)
         {
             sw.Stop();
+            string reason = ex is ArgumentException || (ex is CryptographicException && !string.IsNullOrWhiteSpace(keyPath))
+                ? "private key does not match or could not be loaded"
+                : ex.GetType().Name;
             return new DiagnosticCheckResult
             {
                 Id = id,
                 Name = displayName,
                 Category = CategoryName,
                 Status = DiagnosticStatus.Fail,
-                Message = $"Unable to load certificate '{Path.GetFileName(certPath)}' ({ex.GetType().Name}).",
-                Remediation = "Verify certificate format (PEM or PKCS#12), file permissions, and certificate password configuration.",
+                Message = $"Unable to load certificate '{Path.GetFileName(certPath)}' ({reason}).",
+                Remediation = "Verify certificate format (PEM or PKCS#12), matching private key, file permissions, and certificate password configuration.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
             };
         }
@@ -387,6 +409,7 @@ public sealed class TlsCertificateDiagnosticsChecker
         bool hasFail = false;
         bool hasWarn = false;
         int checkedCrls = 0;
+        int unverifiedSignatureCrls = 0;
         var issues = new List<string>();
         var remediations = new List<string>();
 
@@ -422,10 +445,48 @@ public sealed class TlsCertificateDiagnosticsChecker
                 string? caPath = isSyslogCrl
                     ? _syslogOptions?.TlsClientCaPath
                     : _diagnosticsOptions.CustomCaBundlePath;
-                if (!string.IsNullOrWhiteSpace(caPath) && File.Exists(caPath))
+
+                if (isSyslogCrl)
                 {
+                    if (string.IsNullOrWhiteSpace(caPath) || !File.Exists(caPath))
+                    {
+                        hasFail = true;
+                        issues.Add($"Syslog CRL '{displayLocation}' cannot be verified because Siem:Syslog:TlsClientCaPath is missing");
+                        remediations.Add("Configure an existing PEM CA bundle in Siem:Syslog:TlsClientCaPath so CRL signatures can be verified.");
+                        continue;
+                    }
+
                     roots = new X509Certificate2Collection();
-                    roots.ImportFromPem(File.ReadAllText(caPath, Encoding.UTF8).TrimStart('\uFEFF'));
+                    string caPem = await File.ReadAllTextAsync(caPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+                    roots.ImportFromPem(caPem.TrimStart('\uFEFF'));
+                    if (roots.Count == 0)
+                    {
+                        hasFail = true;
+                        issues.Add($"Syslog CRL '{displayLocation}' cannot be verified because Siem:Syslog:TlsClientCaPath contains no certificates");
+                        remediations.Add("Populate Siem:Syslog:TlsClientCaPath with the issuing CA certificate(s).");
+                        continue;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(caPath))
+                {
+                    if (!File.Exists(caPath))
+                    {
+                        hasFail = true;
+                        issues.Add($"CRL '{displayLocation}' cannot be verified because CustomCaBundlePath '{Path.GetFileName(caPath)}' was not found");
+                        remediations.Add("Configure a valid PEM CA bundle in Siem:Diagnostics:CustomCaBundlePath.");
+                        continue;
+                    }
+
+                    roots = new X509Certificate2Collection();
+                    string caPem = await File.ReadAllTextAsync(caPath, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
+                    roots.ImportFromPem(caPem.TrimStart('\uFEFF'));
+                    if (roots.Count == 0)
+                    {
+                        hasFail = true;
+                        issues.Add($"CRL '{displayLocation}' cannot be verified because CustomCaBundlePath contains no certificates");
+                        remediations.Add("Populate Siem:Diagnostics:CustomCaBundlePath with the issuing CA certificate(s).");
+                        continue;
+                    }
                 }
 
                 try
@@ -446,13 +507,17 @@ public sealed class TlsCertificateDiagnosticsChecker
                         {
                             var verified = ClientCertificateTrust.ParseAndVerify(der, roots);
                             nextUpdate = verified.NextUpdate;
+                            checkedCrls++;
                         }
                         else
                         {
                             (_, nextUpdate) = ParseCrlTimestamps(der);
+                            unverifiedSignatureCrls++;
+                            hasWarn = true;
+                            issues.Add($"CRL '{displayLocation}' signature was not verified (no CustomCaBundlePath configured)");
+                            remediations.Add("Configure Siem:Diagnostics:CustomCaBundlePath to cryptographically verify CRL signatures.");
                         }
 
-                        checkedCrls++;
                         if (nextUpdate is { } next)
                         {
                             if (now >= next)
@@ -495,6 +560,16 @@ public sealed class TlsCertificateDiagnosticsChecker
             ? $"Verified {checkedCrls} CRL(s) across {targets.Count} configured source(s); all current."
             : string.Join("; ", issues) + ".";
 
+        var details = new Dictionary<string, string>
+        {
+            ["sourcesConfigured"] = targets.Count.ToString(CultureInfo.InvariantCulture),
+            ["crlsVerified"] = checkedCrls.ToString(CultureInfo.InvariantCulture)
+        };
+        if (unverifiedSignatureCrls > 0)
+        {
+            details["crlsSignatureUnverified"] = unverifiedSignatureCrls.ToString(CultureInfo.InvariantCulture);
+        }
+
         return new DiagnosticCheckResult
         {
             Id = "tls.crl",
@@ -504,11 +579,7 @@ public sealed class TlsCertificateDiagnosticsChecker
             Message = message,
             Remediation = remediations.Count > 0 ? string.Join(" ", remediations.Distinct(StringComparer.Ordinal)) : null,
             DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
-            Details = new Dictionary<string, string>
-            {
-                ["sourcesConfigured"] = targets.Count.ToString(CultureInfo.InvariantCulture),
-                ["crlsVerified"] = checkedCrls.ToString(CultureInfo.InvariantCulture)
-            }
+            Details = details
         };
     }
 
@@ -543,15 +614,59 @@ public sealed class TlsCertificateDiagnosticsChecker
                 throw new InvalidDataException("Remote CRL response exceeded maximum size.");
             }
 
-            ms.Write(buffer, 0, read);
+            await ms.WriteAsync(buffer.AsMemory(0, read), cts.Token).ConfigureAwait(false);
         }
 
         return ms.ToArray();
     }
 
-    private static (X509Certificate2? Leaf, X509Certificate2Collection Intermediates) LoadCertificateChain(string path, string? password)
+    private static (X509Certificate2? Leaf, X509Certificate2Collection Intermediates) LoadCertificateChain(
+        string path,
+        string? keyPath,
+        string? password,
+        bool requirePrivateKey,
+        bool allowCombinedPemKey)
     {
         var intermediates = new X509Certificate2Collection();
+
+        // Explicit PEM private key: validate that the key parses and cryptographically matches the certificate.
+        if (!string.IsNullOrWhiteSpace(keyPath))
+        {
+            X509Certificate2 leafWithKey = string.IsNullOrEmpty(password)
+                ? X509Certificate2.CreateFromPemFile(path, keyPath)
+                : X509Certificate2.CreateFromEncryptedPemFile(path, password, keyPath);
+
+            try
+            {
+                string certText = File.ReadAllText(path, Encoding.UTF8).TrimStart('\uFEFF');
+                var bundle = new X509Certificate2Collection();
+                bundle.ImportFromPem(certText);
+                foreach (var cert in bundle)
+                {
+                    if (!string.Equals(cert.Thumbprint, leafWithKey.Thumbprint, StringComparison.OrdinalIgnoreCase))
+                    {
+                        intermediates.Add(cert);
+                    }
+                    else
+                    {
+                        cert.Dispose();
+                    }
+                }
+
+                return (leafWithKey, intermediates);
+            }
+            catch
+            {
+                leafWithKey.Dispose();
+                foreach (var intermediate in intermediates)
+                {
+                    intermediate.Dispose();
+                }
+
+                throw;
+            }
+        }
+
         bool isPkcs12 = path.EndsWith(".pfx", StringComparison.OrdinalIgnoreCase) ||
                         path.EndsWith(".p12", StringComparison.OrdinalIgnoreCase);
 
@@ -591,6 +706,48 @@ public sealed class TlsCertificateDiagnosticsChecker
         string text = Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF');
         if (text.Contains("-----BEGIN CERTIFICATE-----", StringComparison.Ordinal))
         {
+            bool hasEmbeddedKey = allowCombinedPemKey &&
+                (text.Contains("-----BEGIN PRIVATE KEY-----", StringComparison.Ordinal) ||
+                 text.Contains("-----BEGIN RSA PRIVATE KEY-----", StringComparison.Ordinal) ||
+                 text.Contains("-----BEGIN EC PRIVATE KEY-----", StringComparison.Ordinal) ||
+                 text.Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal));
+
+            if (requirePrivateKey && hasEmbeddedKey)
+            {
+                X509Certificate2 leafWithKey = string.IsNullOrEmpty(password)
+                    ? X509Certificate2.CreateFromPem(text, text)
+                    : X509Certificate2.CreateFromEncryptedPem(text, text, password);
+
+                try
+                {
+                    var bundle = new X509Certificate2Collection();
+                    bundle.ImportFromPem(text);
+                    foreach (var cert in bundle)
+                    {
+                        if (!string.Equals(cert.Thumbprint, leafWithKey.Thumbprint, StringComparison.OrdinalIgnoreCase))
+                        {
+                            intermediates.Add(cert);
+                        }
+                        else
+                        {
+                            cert.Dispose();
+                        }
+                    }
+
+                    return (leafWithKey, intermediates);
+                }
+                catch
+                {
+                    leafWithKey.Dispose();
+                    foreach (var intermediate in intermediates)
+                    {
+                        intermediate.Dispose();
+                    }
+
+                    throw;
+                }
+            }
+
             var collection = new X509Certificate2Collection();
             collection.ImportFromPem(text);
             if (collection.Count == 0)

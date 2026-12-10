@@ -36,7 +36,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     private readonly ClickHouseDiagnosticsChecker _clickHouseChecker;
     private readonly ClockDiagnosticsChecker _clockChecker;
     private readonly TlsCertificateDiagnosticsChecker _tlsChecker;
-    private readonly ITamperProofLogStorage _ledgerStorage;
+    private readonly Func<ITamperProofLogStorage> _ledgerStorageFactory;
     private readonly CachedLedgerIntegrityVerifier _integrityVerifier;
     private readonly TumLogOptions _tumLogOptions;
     private readonly SiemServerOptions _siemOptions;
@@ -50,6 +50,46 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     private readonly ITenantContext? _tenantContext;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ApplianceDiagnosticsService> _logger;
+
+    public ApplianceDiagnosticsService(
+        Func<ITamperProofLogStorage> ledgerStorageFactory,
+        CachedLedgerIntegrityVerifier integrityVerifier,
+        TumLogOptions tumLogOptions,
+        IOptions<SiemServerOptions> siemOptions,
+        IOptions<ClickHouseStorageOptions> clickHouseOptions,
+        IOptions<DiagnosticsOptions> diagnosticsOptions,
+        IConfiguration configuration,
+        IHttpClientFactory httpClientFactory,
+        IControlPlaneStore? controlPlaneStore = null,
+        IOptions<SyslogListenerOptions>? syslogOptions = null,
+        SyslogListenerService? syslogListener = null,
+        IOptions<SnmpTrapListenerOptions>? snmpOptions = null,
+        SnmpTrapListenerService? snmpListener = null,
+        IHttpListenerInfoProvider? httpListenerInfo = null,
+        ITenantContext? tenantContext = null,
+        TimeProvider? timeProvider = null,
+        ILogger<ApplianceDiagnosticsService>? logger = null)
+        : this(
+            ledgerStorageFactory,
+            integrityVerifier,
+            tumLogOptions,
+            siemOptions?.Value ?? new SiemServerOptions(),
+            clickHouseOptions?.Value ?? new ClickHouseStorageOptions(),
+            diagnosticsOptions?.Value ?? new DiagnosticsOptions(),
+            configuration.GetValue("Siem:NtpCheckEnabled", true),
+            () => httpClientFactory.CreateClient(ClickHouseHttpClientName),
+            () => httpClientFactory.CreateClient(CrlHttpClientName),
+            controlPlaneStore,
+            syslogOptions?.Value,
+            syslogListener,
+            snmpOptions?.Value,
+            snmpListener,
+            httpListenerInfo,
+            tenantContext,
+            timeProvider,
+            logger)
+    {
+    }
 
     public ApplianceDiagnosticsService(
         ITamperProofLogStorage ledgerStorage,
@@ -70,19 +110,18 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         TimeProvider? timeProvider = null,
         ILogger<ApplianceDiagnosticsService>? logger = null)
         : this(
-            ledgerStorage,
+            ledgerStorage != null ? () => ledgerStorage : throw new ArgumentNullException(nameof(ledgerStorage)),
             integrityVerifier,
             tumLogOptions,
-            siemOptions?.Value ?? new SiemServerOptions(),
-            clickHouseOptions?.Value ?? new ClickHouseStorageOptions(),
-            diagnosticsOptions?.Value ?? new DiagnosticsOptions(),
-            configuration.GetValue("Siem:NtpCheckEnabled", true),
-            () => httpClientFactory.CreateClient(ClickHouseHttpClientName),
-            () => httpClientFactory.CreateClient(CrlHttpClientName),
+            siemOptions,
+            clickHouseOptions,
+            diagnosticsOptions,
+            configuration,
+            httpClientFactory,
             controlPlaneStore,
-            syslogOptions?.Value,
+            syslogOptions,
             syslogListener,
-            snmpOptions?.Value,
+            snmpOptions,
             snmpListener,
             httpListenerInfo,
             tenantContext,
@@ -111,8 +150,50 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         ITenantContext? tenantContext = null,
         TimeProvider? timeProvider = null,
         ILogger<ApplianceDiagnosticsService>? logger = null)
+        : this(
+            ledgerStorage != null ? () => ledgerStorage : throw new ArgumentNullException(nameof(ledgerStorage)),
+            integrityVerifier,
+            tumLogOptions,
+            siemOptions,
+            clickHouseOptions,
+            diagnosticsOptions,
+            ntpCheckEnabled,
+            clickHouseHttpClientFactory,
+            crlHttpClientFactory,
+            controlPlaneStore,
+            syslogOptions,
+            syslogListener,
+            snmpOptions,
+            snmpListener,
+            httpListenerInfo,
+            tenantContext,
+            timeProvider,
+            logger)
     {
-        _ledgerStorage = ledgerStorage ?? throw new ArgumentNullException(nameof(ledgerStorage));
+    }
+
+    /// <summary>Direct constructor with deferred ledger storage resolution so offline CLI diagnostics never initialize storage directories.</summary>
+    public ApplianceDiagnosticsService(
+        Func<ITamperProofLogStorage> ledgerStorageFactory,
+        CachedLedgerIntegrityVerifier integrityVerifier,
+        TumLogOptions tumLogOptions,
+        SiemServerOptions siemOptions,
+        ClickHouseStorageOptions clickHouseOptions,
+        DiagnosticsOptions diagnosticsOptions,
+        bool ntpCheckEnabled,
+        Func<HttpClient> clickHouseHttpClientFactory,
+        Func<HttpClient>? crlHttpClientFactory = null,
+        IControlPlaneStore? controlPlaneStore = null,
+        SyslogListenerOptions? syslogOptions = null,
+        SyslogListenerService? syslogListener = null,
+        SnmpTrapListenerOptions? snmpOptions = null,
+        SnmpTrapListenerService? snmpListener = null,
+        IHttpListenerInfoProvider? httpListenerInfo = null,
+        ITenantContext? tenantContext = null,
+        TimeProvider? timeProvider = null,
+        ILogger<ApplianceDiagnosticsService>? logger = null)
+    {
+        _ledgerStorageFactory = ledgerStorageFactory ?? throw new ArgumentNullException(nameof(ledgerStorageFactory));
         _integrityVerifier = integrityVerifier ?? throw new ArgumentNullException(nameof(integrityVerifier));
         _tumLogOptions = tumLogOptions ?? throw new ArgumentNullException(nameof(tumLogOptions));
         _siemOptions = siemOptions ?? throw new ArgumentNullException(nameof(siemOptions));
@@ -148,16 +229,22 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             _timeProvider);
     }
 
-    public async Task<DiagnosticsReport> RunDiagnosticsAsync(CancellationToken cancellationToken = default)
+    public Task<DiagnosticsReport> RunDiagnosticsAsync(CancellationToken cancellationToken = default)
+        => RunDiagnosticsAsync(DiagnosticsExecutionMode.LiveHost, cancellationToken);
+
+    public async Task<DiagnosticsReport> RunDiagnosticsAsync(
+        DiagnosticsExecutionMode mode,
+        CancellationToken cancellationToken = default)
     {
+        bool offlineMode = mode == DiagnosticsExecutionMode.OfflineCli;
         var totalSw = Stopwatch.StartNew();
 
         Task<IReadOnlyList<DiagnosticCheckResult>> chTask = _clickHouseChecker.RunAsync(cancellationToken);
         Task<DiagnosticCheckResult> clockTask = _clockChecker.RunAsync(cancellationToken);
         Task<IReadOnlyList<DiagnosticCheckResult>> tlsTask = _tlsChecker.RunAsync(cancellationToken);
-        Task<DiagnosticCheckResult> wormTask = CheckWormLedgerAsync(cancellationToken);
+        Task<DiagnosticCheckResult> wormTask = CheckWormLedgerAsync(offlineMode, cancellationToken);
         Task<DiagnosticCheckResult> pgTask = CheckPostgresAsync(cancellationToken);
-        DiagnosticCheckResult listenersResult = CheckListenerPorts();
+        DiagnosticCheckResult listenersResult = CheckListenerPorts(offlineMode);
 
         await Task.WhenAll(chTask, clockTask, tlsTask, wormTask, pgTask).ConfigureAwait(false);
 
@@ -201,7 +288,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         };
     }
 
-    private async Task<DiagnosticCheckResult> CheckWormLedgerAsync(CancellationToken cancellationToken)
+    private async Task<DiagnosticCheckResult> CheckWormLedgerAsync(bool offlineMode, CancellationToken cancellationToken)
     {
         var sw = Stopwatch.StartNew();
         string baseDir = ResolveLedgerDirectory();
@@ -273,11 +360,18 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         }
 
         TimeSpan boundedWait = TimeSpan.FromMilliseconds(Math.Clamp(_diagnosticsOptions.LedgerVerifyWaitMs, 100, 30_000));
+
+        if (offlineMode)
+        {
+            return await VerifyOfflineLedgerSnapshotAsync(targetDir, boundedWait, details, sw, cancellationToken).ConfigureAwait(false);
+        }
+
         LedgerIntegrityVerdict verdict;
         try
         {
+            ITamperProofLogStorage storage = _ledgerStorageFactory();
             verdict = await _integrityVerifier
-                .GetChainIntegrityStatusAsync(_ledgerStorage, boundedWait, cancellationToken)
+                .GetChainIntegrityStatusAsync(storage, boundedWait, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -288,6 +382,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
 
         sw.Stop();
         details["chainStatus"] = verdict.ToString();
+        details["verificationMode"] = "live_host";
 
         return verdict switch
         {
@@ -320,6 +415,110 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 Status = DiagnosticStatus.Fail,
                 Message = $"WORM ledger integrity verification did not complete within {boundedWait.TotalMilliseconds:F0} ms (fail-closed).",
                 Remediation = "Retry diagnostics once the background ledger scan finishes or inspect storage I/O health.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            }
+        };
+    }
+
+    private async Task<DiagnosticCheckResult> VerifyOfflineLedgerSnapshotAsync(
+        string targetDir,
+        TimeSpan boundedWait,
+        Dictionary<string, string> details,
+        Stopwatch sw,
+        CancellationToken cancellationToken)
+    {
+        details["verificationMode"] = "offline_snapshot";
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(boundedWait);
+
+        TamperProofLogChain.OfflineLedgerSnapshotResult snapshot;
+        try
+        {
+            snapshot = await TamperProofLogChain
+                .VerifyDirectorySnapshotAsync(targetDir, _tumLogOptions.LedgerHmacKey, timeoutCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            sw.Stop();
+            details["chainStatus"] = LedgerIntegrityVerdict.VerificationUnavailable.ToString();
+            return new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Offline WORM ledger snapshot verification did not complete within {boundedWait.TotalMilliseconds:F0} ms (fail-closed).",
+                Remediation = "Query the running appliance with --diagnose --url <https-url> or increase Siem:Diagnostics:LedgerVerifyWaitMs.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Offline WORM ledger snapshot verification threw an exception.");
+            sw.Stop();
+            details["chainStatus"] = LedgerIntegrityVerdict.VerificationUnavailable.ToString();
+            return new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Offline WORM ledger verification failed ({ex.GetType().Name}).",
+                Remediation = "Verify WORM ledger file permissions and Siem:Ledger:HmacKey configuration.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+
+        sw.Stop();
+        details["chainStatus"] = snapshot.Status.ToString();
+        details["entriesVerified"] = snapshot.EntriesVerified.ToString(CultureInfo.InvariantCulture);
+
+        return snapshot.Status switch
+        {
+            TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact => new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Pass,
+                Message = $"WORM ledger directory is writable and offline snapshot verified intact ({snapshot.EntriesVerified} entries).",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            },
+            TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter => new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Warn,
+                Message = $"Offline snapshot verified {snapshot.EntriesVerified} ledger entries, but a live writer appended during the scan.",
+                Remediation = "Run --diagnose --url <https-url> against the running appliance (or stop the server) for an authoritative integrity check.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            },
+            TamperProofLogChain.OfflineLedgerSnapshotStatus.DirectoryMissing => new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = "WORM ledger directory does not exist.",
+                Remediation = "Verify Siem:StorageDirectory is mounted and initialized before starting ingestion.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            },
+            _ => new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = "WORM ledger integrity verifier detected a broken or tampered hash chain.",
+                Remediation = "Investigate ledger files immediately and verify Siem:Ledger:HmacKey matches the key used to seal entries.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = details
             }
@@ -398,12 +597,17 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         }
     }
 
-    private DiagnosticCheckResult CheckListenerPorts()
+    private DiagnosticCheckResult CheckListenerPorts(bool offlineMode)
     {
         var sw = Stopwatch.StartNew();
         var bound = new List<string>();
         var unbound = new List<string>();
+        var unverified = new List<string>();
         var details = new Dictionary<string, string>();
+        if (offlineMode)
+        {
+            details["mode"] = "offline_cli";
+        }
 
         // Syslog UDP (e.g. 514 / 5514)
         if (_syslogOptions?.UdpPort is { } udpPort)
@@ -413,6 +617,11 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 string label = $"syslog-udp:{ep.Port}";
                 bound.Add(label);
                 details["syslogUdp"] = $"bound ({ep.Port})";
+            }
+            else if (offlineMode)
+            {
+                unverified.Add($"syslog-udp:{udpPort}");
+                details["syslogUdp"] = $"unverified_offline ({udpPort})";
             }
             else
             {
@@ -434,6 +643,11 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 bound.Add(label);
                 details["syslogTcp"] = $"bound ({ep.Port})";
             }
+            else if (offlineMode)
+            {
+                unverified.Add($"syslog-tcp:{tcpPort}");
+                details["syslogTcp"] = $"unverified_offline ({tcpPort})";
+            }
             else
             {
                 unbound.Add($"syslog-tcp:{tcpPort}");
@@ -454,6 +668,11 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 bound.Add(label);
                 details["syslogTls"] = $"bound ({ep.Port})";
             }
+            else if (offlineMode)
+            {
+                unverified.Add($"syslog-tls:{tlsPort}");
+                details["syslogTls"] = $"unverified_offline ({tlsPort})";
+            }
             else
             {
                 unbound.Add($"syslog-tls:{tlsPort}");
@@ -472,6 +691,11 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             {
                 bound.Add($"snmp-udp:{ep.Port}");
                 details["snmpUdp"] = $"bound ({ep.Port})";
+            }
+            else if (offlineMode)
+            {
+                unverified.Add($"snmp-udp:{snmpPort}");
+                details["snmpUdp"] = $"unverified_offline ({snmpPort})";
             }
             else
             {
@@ -521,13 +745,54 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         else if (httpConfigured.Count > 0)
         {
             // Offline CLI mode (host not actively serving HTTP): report configured URLs honestly.
-            details["httpListeners"] = "offline_check (" + string.Join(", ", httpConfigured.Select(SanitizeListenerAddress)) + ")";
-            details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+            string configuredSummary = string.Join(", ", httpConfigured.Select(SanitizeListenerAddress));
+            details["httpListeners"] = "offline_check (" + configuredSummary + ")";
+            if (offlineMode)
+            {
+                foreach (string addr in httpConfigured)
+                {
+                    unverified.Add($"http:{SanitizeListenerAddress(addr)}");
+                }
+            }
+
+            if (_diagnosticsOptions.OtlpEnabled && _diagnosticsOptions.OtlpPort is { } dedicatedOtlpPort)
+            {
+                if (offlineMode)
+                {
+                    unverified.Add($"otlp-http:{dedicatedOtlpPort}");
+                    details["otlp"] = $"unverified_offline ({dedicatedOtlpPort}/v1/logs)";
+                }
+                else
+                {
+                    unbound.Add($"otlp-http:{dedicatedOtlpPort}");
+                    details["otlp"] = $"not_bound ({dedicatedOtlpPort})";
+                }
+            }
+            else
+            {
+                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+            }
         }
         else
         {
             details["httpListeners"] = "none_reported";
-            details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+            if (_diagnosticsOptions.OtlpEnabled && _diagnosticsOptions.OtlpPort is { } dedicatedOtlpPort)
+            {
+                if (offlineMode)
+                {
+                    unverified.Add($"otlp-http:{dedicatedOtlpPort}");
+                    details["otlp"] = $"unverified_offline ({dedicatedOtlpPort}/v1/logs)";
+                }
+                else
+                {
+                    unbound.Add($"otlp-http:{dedicatedOtlpPort}");
+                    details["otlp"] = $"not_bound ({dedicatedOtlpPort})";
+                }
+            }
+            else
+            {
+                details["otlp"] = _diagnosticsOptions.OtlpEnabled ? "configured (/v1/logs)" : "disabled";
+            }
         }
 
         sw.Stop();
@@ -542,6 +807,21 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 Status = DiagnosticStatus.Fail,
                 Message = $"Configured listener port(s) are not bound: {string.Join(", ", unbound)}.",
                 Remediation = "Check for port conflicts, container port bindings, or missing CAP_NET_BIND_SERVICE for privileged ports (< 1024).",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+
+        if (offlineMode && unverified.Count > 0)
+        {
+            return new DiagnosticCheckResult
+            {
+                Id = "listeners.ports",
+                Name = "Ingestion & API Listener Ports",
+                Category = "listeners",
+                Status = DiagnosticStatus.Warn,
+                Message = $"Offline CLI mode: configured listener port(s) are unverified because the host was not started ({string.Join(", ", unverified)}).",
+                Remediation = "Run --diagnose --url <https-url> against the running appliance to verify live socket bindings.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = details
             };

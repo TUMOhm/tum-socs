@@ -601,7 +601,26 @@ public static class DependencyInjection
         services.AddHttpClient(ApplianceDiagnosticsService.ClickHouseHttpClientName);
         services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
-        services.AddSingleton<IApplianceDiagnosticsService, ApplianceDiagnosticsService>();
+        // Defer ITamperProofLogStorage resolution via factory so offline CLI diagnostics never construct
+        // TamperProofLogChain (which would create a missing storage directory before checking it).
+        services.AddSingleton<IApplianceDiagnosticsService>(sp => new ApplianceDiagnosticsService(
+            () => sp.GetRequiredService<ITamperProofLogStorage>(),
+            sp.GetRequiredService<CachedLedgerIntegrityVerifier>(),
+            sp.GetRequiredService<TumLogOptions>(),
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
+            sp.GetRequiredService<IOptions<DiagnosticsOptions>>(),
+            sp.GetRequiredService<IConfiguration>(),
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetService<IControlPlaneStore>(),
+            sp.GetService<IOptions<SyslogListenerOptions>>(),
+            sp.GetService<SyslogListenerService>(),
+            sp.GetService<IOptions<SnmpTrapListenerOptions>>(),
+            sp.GetService<SnmpTrapListenerService>(),
+            sp.GetService<IHttpListenerInfoProvider>(),
+            sp.GetService<ITenantContext>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<ApplianceDiagnosticsService>>()));
 
         // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
         var netFlowSection = configuration.GetSection(NetFlowListenerOptions.SectionName);

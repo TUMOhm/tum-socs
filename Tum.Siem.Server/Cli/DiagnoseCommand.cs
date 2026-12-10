@@ -4,6 +4,10 @@
 
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Application.Ports.Operations;
@@ -14,8 +18,8 @@ namespace Tum.Siem.Server.Cli;
 
 /// <summary>
 /// One-command appliance self-diagnostics CLI:
-/// <c>dotnet Tum.Siem.Server.dll --diagnose [--json] [--url &lt;base-url&gt;] [--insecure]</c>.
-/// Runs local diagnostics directly (without starting the web host) or queries a running server's
+/// <c>dotnet Tum.Siem.Server.dll --diagnose [--json] [--url &lt;base-url&gt;] [--ca-cert &lt;pem&gt;] [--cert-sha256 &lt;hex&gt;]</c>.
+/// Runs local offline diagnostics directly (without starting the web host) or queries a running server's
 /// <c>GET /api/diagnostics</c> endpoint when <c>--url</c> (or <c>TUM_SIEM_DIAGNOSE_URL</c>) is supplied.
 /// Exit codes: 0 when all checks pass or warn only; 1 when any check fails or remote check fails; 2 on usage error.
 /// </summary>
@@ -33,14 +37,15 @@ public static class DiagnoseCommand
 
     private const string Usage = """
         Usage:
-          dotnet Tum.Siem.Server.dll --diagnose [--json] [--url <base-url>] [--insecure]
+          dotnet Tum.Siem.Server.dll --diagnose [--json] [--url <base-url>] [--ca-cert <pem>] [--cert-sha256 <hex>]
 
         Options:
-          --json            Print machine-readable JSON report instead of the human summary table.
-          --url <base-url>  Query a running appliance's GET /api/diagnostics endpoint (or set TUM_SIEM_DIAGNOSE_URL).
-                            Supply an admin bearer token in the TUM_SIEM_TOKEN environment variable.
-          --insecure        Allow untrusted/self-signed HTTPS certificates when using --url.
-          -h, --help        Show this help message.
+          --json                Print machine-readable JSON report instead of the human summary table.
+          --url <base-url>      Query a running appliance's GET /api/diagnostics endpoint (or set TUM_SIEM_DIAGNOSE_URL).
+                                Supply an admin bearer token in the TUM_SIEM_TOKEN environment variable (HTTPS only).
+          --ca-cert <pem>       Trust a custom CA certificate bundle (PEM) when authenticating an HTTPS --url target.
+          --cert-sha256 <hex>   Pin the exact SHA-256 fingerprint (64 hex chars) of the HTTPS server certificate.
+          -h, --help            Show this help message.
 
         Exit codes:
           0  All checks passed (warnings allowed)
@@ -59,11 +64,14 @@ public static class DiagnoseCommand
         TextWriter stderr,
         Func<CancellationToken, Task<DiagnosticsReport>>? localRunner = null,
         HttpClient? remoteHttpClient = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<string, string?>? getEnvironmentVariable = null)
     {
+        Func<string, string?> env = getEnvironmentVariable ?? Environment.GetEnvironmentVariable;
         bool asJson = false;
-        bool insecure = false;
-        string? remoteUrl = Environment.GetEnvironmentVariable(UrlEnvVar);
+        string? remoteUrl = env(UrlEnvVar);
+        string? caCertPath = null;
+        string? certSha256Raw = null;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -72,12 +80,20 @@ public static class DiagnoseCommand
                 case "--json":
                     asJson = true;
                     break;
-                case "--insecure":
-                    insecure = true;
-                    break;
                 case "--url" when i + 1 < args.Length:
                     remoteUrl = args[++i];
                     break;
+                case "--ca-cert" when i + 1 < args.Length:
+                    caCertPath = args[++i];
+                    break;
+                case "--cert-sha256" when i + 1 < args.Length:
+                    certSha256Raw = args[++i];
+                    break;
+                case "--insecure":
+                    await stderr.WriteLineAsync(
+                        "--insecure is not supported because it disables TLS peer authentication. " +
+                        "Use --ca-cert <pem> or --cert-sha256 <hex> to authenticate a self-signed or private-CA appliance.").ConfigureAwait(false);
+                    return 2;
                 case "-h":
                 case "--help":
                     await stdout.WriteLineAsync(Usage).ConfigureAwait(false);
@@ -85,6 +101,16 @@ public static class DiagnoseCommand
                 default:
                     await stderr.WriteLineAsync($"Unknown or incomplete argument '{args[i]}'.{Environment.NewLine}{Usage}").ConfigureAwait(false);
                     return 2;
+            }
+        }
+
+        byte[]? pinnedSha256 = null;
+        if (!string.IsNullOrWhiteSpace(certSha256Raw))
+        {
+            if (!TryParseSha256Fingerprint(certSha256Raw, out pinnedSha256))
+            {
+                await stderr.WriteLineAsync("Invalid --cert-sha256 value. Expected 64 hexadecimal characters (32-byte SHA-256 fingerprint).").ConfigureAwait(false);
+                return 2;
             }
         }
 
@@ -100,7 +126,13 @@ public static class DiagnoseCommand
 
             try
             {
-                report = await FetchRemoteReportAsync(baseUri, insecure, remoteHttpClient, cancellationToken).ConfigureAwait(false);
+                report = await FetchRemoteReportAsync(
+                    baseUri,
+                    caCertPath,
+                    pinnedSha256,
+                    env(TokenEnvVar),
+                    remoteHttpClient,
+                    cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
@@ -132,47 +164,79 @@ public static class DiagnoseCommand
             await WriteHumanTableAsync(report, stdout).ConfigureAwait(false);
         }
 
-        return report.Summary.FailCount > 0 || string.Equals(report.OverallStatus, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase)
+        bool hasFailedCheck = report.Checks.Any(c => string.Equals(c.Status, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase));
+        return hasFailedCheck ||
+               report.Summary.FailCount > 0 ||
+               string.Equals(report.OverallStatus, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase)
             ? 1
             : 0;
     }
 
-    private static async Task<DiagnosticsReport> RunLocalDiagnosticsAsync(CancellationToken cancellationToken)
+    public static async Task<DiagnosticsReport> RunLocalDiagnosticsAsync(
+        CancellationToken cancellationToken = default,
+        Action<IConfigurationBuilder>? configureConfiguration = null)
     {
         var builder = WebApplication.CreateBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();
+        configureConfiguration?.Invoke(builder.Configuration);
         builder.Services.AddSiemInfrastructure(builder.Configuration);
 
         await using var app = builder.Build();
         var service = app.Services.GetRequiredService<IApplianceDiagnosticsService>();
-        return await service.RunDiagnosticsAsync(cancellationToken).ConfigureAwait(false);
+        return await service.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<DiagnosticsReport> FetchRemoteReportAsync(
         Uri baseUri,
-        bool insecure,
+        string? caCertPath,
+        byte[]? pinnedSha256,
+        string? rawToken,
         HttpClient? injectedClient,
         CancellationToken cancellationToken)
     {
-        bool ownsClient = injectedClient == null;
-        HttpClient client;
-        if (injectedClient != null)
+        string? token = string.IsNullOrWhiteSpace(rawToken) ? null : rawToken.Trim();
+        if (token != null && baseUri.Scheme != Uri.UriSchemeHttps)
         {
-            client = injectedClient;
+            throw new InvalidOperationException(
+                $"Refusing to send {TokenEnvVar} over unencrypted http://. " +
+                "Use an https:// URL (with --ca-cert or --cert-sha256 for self-signed certificates).");
         }
-        else
-        {
-            var handler = new HttpClientHandler();
-            if (insecure)
-            {
-                handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator;
-            }
 
-            client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
-        }
+        bool ownsClient = injectedClient == null;
+        X509Certificate2Collection? customRoots = null;
+        HttpClient? ownedClient = null;
+        HttpClient client;
 
         try
         {
+            if (injectedClient != null)
+            {
+                client = injectedClient;
+            }
+            else
+            {
+                var handler = new HttpClientHandler
+                {
+                    AllowAutoRedirect = false
+                };
+
+                if (!string.IsNullOrWhiteSpace(caCertPath))
+                {
+                    customRoots = await LoadCustomCaRootsAsync(caCertPath.Trim(), cancellationToken).ConfigureAwait(false);
+                }
+
+                if (customRoots != null || pinnedSha256 != null)
+                {
+                    X509Certificate2Collection? rootsForCallback = customRoots;
+                    byte[]? pinForCallback = pinnedSha256;
+                    handler.ServerCertificateCustomValidationCallback = (_, cert, serverChain, sslPolicyErrors)
+                        => ValidateServerCertificate(cert, serverChain, sslPolicyErrors, rootsForCallback, pinForCallback);
+                }
+
+                ownedClient = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(30) };
+                client = ownedClient;
+            }
+
             string baseString = baseUri.ToString().TrimEnd('/');
             string endpoint = baseString.EndsWith("/api/diagnostics", StringComparison.OrdinalIgnoreCase)
                 ? baseString
@@ -181,10 +245,9 @@ public static class DiagnoseCommand
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-            string? token = Environment.GetEnvironmentVariable(TokenEnvVar);
-            if (!string.IsNullOrWhiteSpace(token))
+            if (token != null && baseUri.Scheme == Uri.UriSchemeHttps)
             {
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Trim());
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             }
 
             using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
@@ -194,17 +257,204 @@ public static class DiagnoseCommand
             }
 
             string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            return ServerAotJson.Deserialize<DiagnosticsReport>(body, IndentedWebJson)
-                ?? throw new InvalidDataException("Diagnostics endpoint returned an empty payload.");
+            var report = ServerAotJson.Deserialize<DiagnosticsReport>(body, IndentedWebJson);
+            return ValidateRemoteReport(report);
         }
         finally
         {
             if (ownsClient)
             {
-                client.Dispose();
+                ownedClient?.Dispose();
+            }
+
+            if (customRoots != null)
+            {
+                foreach (var root in customRoots)
+                {
+                    root.Dispose();
+                }
             }
         }
     }
+
+    public static bool ValidateServerCertificate(
+        X509Certificate2? certificate,
+        X509Chain? serverChain,
+        SslPolicyErrors sslPolicyErrors,
+        X509Certificate2Collection? customRoots,
+        byte[]? pinnedSha256)
+    {
+        if (certificate == null)
+        {
+            return false;
+        }
+
+        if (pinnedSha256 != null)
+        {
+            byte[] actualHash = certificate.GetCertHash(HashAlgorithmName.SHA256);
+            if (!CryptographicOperations.FixedTimeEquals(actualHash, pinnedSha256))
+            {
+                return false;
+            }
+        }
+
+        if (customRoots != null)
+        {
+            if ((sslPolicyErrors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
+            {
+                return false;
+            }
+
+            using var chain = new X509Chain();
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.DisableCertificateDownloads = true;
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.CustomTrustStore.AddRange(customRoots);
+
+            if (serverChain != null)
+            {
+                foreach (var element in serverChain.ChainElements)
+                {
+                    if (!string.Equals(element.Certificate.Thumbprint, certificate.Thumbprint, StringComparison.OrdinalIgnoreCase))
+                    {
+                        chain.ChainPolicy.ExtraStore.Add(element.Certificate);
+                    }
+                }
+            }
+
+            if (!chain.Build(certificate))
+            {
+                return false;
+            }
+        }
+
+        return pinnedSha256 != null || customRoots != null;
+    }
+
+    public static bool TryParseSha256Fingerprint(string raw, out byte[]? digest)
+    {
+        digest = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        var sb = new StringBuilder(64);
+        foreach (char c in raw)
+        {
+            if (c is ':' or '-' or ' ' or '\t')
+            {
+                continue;
+            }
+
+            sb.Append(c);
+        }
+
+        string hex = sb.ToString();
+        if (hex.Length != 64)
+        {
+            return false;
+        }
+
+        try
+        {
+            digest = Convert.FromHexString(hex);
+            return digest.Length == 32;
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task<X509Certificate2Collection> LoadCustomCaRootsAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"CA certificate bundle not found: '{Path.GetFileName(path)}'.");
+        }
+
+        string pem = (await File.ReadAllTextAsync(path, Encoding.UTF8, cancellationToken).ConfigureAwait(false)).TrimStart('\uFEFF');
+        var roots = new X509Certificate2Collection();
+        roots.ImportFromPem(pem);
+        if (roots.Count == 0)
+        {
+            throw new InvalidDataException($"CA certificate bundle '{Path.GetFileName(path)}' contains no readable X.509 certificates.");
+        }
+
+        return roots;
+    }
+
+    public static DiagnosticsReport ValidateRemoteReport(DiagnosticsReport? report)
+    {
+        if (report == null)
+        {
+            throw new InvalidDataException("Diagnostics endpoint returned an empty payload.");
+        }
+
+        if (!IsValidStatus(report.OverallStatus))
+        {
+            throw new InvalidDataException("Diagnostics report is missing a valid overallStatus.");
+        }
+
+        if (report.GeneratedAtUtc == default)
+        {
+            throw new InvalidDataException("Diagnostics report is missing generatedAtUtc.");
+        }
+
+        if (string.IsNullOrWhiteSpace(report.Engine))
+        {
+            throw new InvalidDataException("Diagnostics report is missing engine metadata.");
+        }
+
+        if (report.Summary == null || report.Checks == null || report.Checks.Count == 0)
+        {
+            throw new InvalidDataException("Diagnostics report contains no checks.");
+        }
+
+        int passCount = 0;
+        int warnCount = 0;
+        int failCount = 0;
+        int skippedCount = 0;
+
+        foreach (var check in report.Checks)
+        {
+            if (check == null ||
+                string.IsNullOrWhiteSpace(check.Id) ||
+                string.IsNullOrWhiteSpace(check.Message) ||
+                !IsValidStatus(check.Status))
+            {
+                throw new InvalidDataException("Diagnostics report contains a malformed check entry.");
+            }
+
+            if (string.Equals(check.Status, DiagnosticStatus.Pass, StringComparison.OrdinalIgnoreCase)) passCount++;
+            else if (string.Equals(check.Status, DiagnosticStatus.Warn, StringComparison.OrdinalIgnoreCase)) warnCount++;
+            else if (string.Equals(check.Status, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase)) failCount++;
+            else if (string.Equals(check.Status, DiagnosticStatus.Skipped, StringComparison.OrdinalIgnoreCase)) skippedCount++;
+        }
+
+        if (report.Summary.TotalChecks != report.Checks.Count ||
+            report.Summary.PassedCount != passCount ||
+            report.Summary.WarnCount != warnCount ||
+            report.Summary.FailCount != failCount ||
+            report.Summary.SkippedCount != skippedCount)
+        {
+            throw new InvalidDataException("Diagnostics report summary counts do not match its checks list.");
+        }
+
+        if (failCount > 0 && !string.Equals(report.OverallStatus, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("Diagnostics report overallStatus contradicts failing check results.");
+        }
+
+        return report;
+    }
+
+    private static bool IsValidStatus(string? status)
+        => string.Equals(status, DiagnosticStatus.Pass, StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(status, DiagnosticStatus.Warn, StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(status, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(status, DiagnosticStatus.Skipped, StringComparison.OrdinalIgnoreCase);
 
     public static async Task WriteHumanTableAsync(DiagnosticsReport report, TextWriter output)
     {

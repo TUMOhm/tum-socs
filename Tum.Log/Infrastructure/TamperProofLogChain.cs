@@ -677,7 +677,157 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return from;
         }
 
+        /// <summary>Outcome of a read-only, non-initializing offline ledger snapshot verification.</summary>
+        public enum OfflineLedgerSnapshotStatus
+        {
+            VerifiedIntact = 0,
+            VerifiedSnapshotWithLiveWriter = 1,
+            TamperDetected = 2,
+            DirectoryMissing = 3
+        }
+
+        /// <summary>Result returned by <see cref="VerifyDirectorySnapshotAsync"/>.</summary>
+        public readonly record struct OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus Status, long EntriesVerified);
+
+        /// <summary>
+        /// Verifies ledger files in <paramref name="storageDirectory"/> against a consistent point-in-time
+        /// byte-length snapshot without creating directories, writing checkpoints, or comparing against a
+        /// separate startup head/count. Safe to invoke from offline CLI diagnostics even if a live server
+        /// appends concurrently.
+        /// </summary>
+        public static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey = null,
+            CancellationToken cancellationToken = default)
+        {
+            if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
+            {
+                throw new ArgumentException($"LedgerHmacKey must be at least {MinHmacKeyBytes} bytes.", nameof(hmacKey));
+            }
+
+            if (string.IsNullOrWhiteSpace(storageDirectory) || !Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.DirectoryMissing, 0);
+            }
+
+            var files = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            var frontier = new List<(string Path, long Length)>(files.Count);
+            foreach (string file in files)
+            {
+                frontier.Add((file, new FileInfo(file).Length));
+            }
+
+            var cursor = new LedgerScanCursor(intact: true);
+            bool liveWriterObserved = false;
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                (string path, long length) = frontier[i];
+                if (length == 0)
+                {
+                    continue;
+                }
+
+                long scanEnd = length;
+                if (i == frontier.Count - 1)
+                {
+                    long lastNewline = LastLineEnd(path, 0, length);
+                    if (lastNewline < length)
+                    {
+                        if (!File.Exists(path))
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                        }
+
+                        long currentLen = new FileInfo(path).Length;
+                        if (currentLen < length)
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                        }
+
+                        if (currentLen > length)
+                        {
+                            // A live writer was mid-append at the snapshot boundary; verify up to the last complete line.
+                            liveWriterObserved = true;
+                            scanEnd = lastNewline;
+                        }
+                    }
+                }
+
+                if (scanEnd <= 0)
+                {
+                    continue;
+                }
+
+                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                var limited = new LengthLimitedStream(fs, scanEnd);
+                using (var reader = new StreamReader(limited, Encoding.UTF8))
+                {
+                    string? line;
+                    while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        CheckLine(cursor, hmacKey, line, onEntry: null);
+                        if (!cursor.Intact)
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                        }
+                    }
+                }
+            }
+
+            // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.
+            if (!Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+            }
+
+            var postFiles = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            if (postFiles.Count < frontier.Count)
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+            }
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                if (!string.Equals(postFiles[i], frontier[i].Path, StringComparison.Ordinal))
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                }
+
+                long postLength = new FileInfo(postFiles[i]).Length;
+                if (postLength < frontier[i].Length)
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                }
+
+                if (postLength > frontier[i].Length)
+                {
+                    liveWriterObserved = true;
+                }
+            }
+
+            if (postFiles.Count > frontier.Count)
+            {
+                liveWriterObserved = true;
+            }
+
+            return new OfflineLedgerSnapshotResult(
+                liveWriterObserved
+                    ? OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter
+                    : OfflineLedgerSnapshotStatus.VerifiedIntact,
+                cursor.EntryCount);
+        }
+
         private void CheckLine(LedgerScanCursor cursor, string line, Action<TumLogEntry>? onEntry)
+            => CheckLine(cursor, _hmacKey, line, onEntry);
+
+        private static void CheckLine(LedgerScanCursor cursor, byte[]? hmacKey, string line, Action<TumLogEntry>? onEntry)
         {
             var entry = TryParse(line);
             if (entry == null)
@@ -690,7 +840,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             cursor.EntryCount++;
 
             cursor.RollingMerkle = ComputeMerkleNode(cursor.RollingMerkle, entry.TamperProofHash);
-            if (!IsLinkedEntry(entry, cursor.ExpectedPrev, cursor.RollingMerkle))
+            if (!IsLinkedEntry(entry, hmacKey, cursor.ExpectedPrev, cursor.RollingMerkle))
             {
                 cursor.Intact = false;
             }
@@ -1148,7 +1298,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         /// <summary>The entry's own hash re-derives, it links to the previous one, and its Merkle root is the rolling one.</summary>
         private bool IsLinkedEntry(TumLogEntry entry, string expectedPrev, string rollingMerkle)
-            => TryComputeEntryHash(entry, out string expectedEntryHash) &&
+            => IsLinkedEntry(entry, _hmacKey, expectedPrev, rollingMerkle);
+
+        private static bool IsLinkedEntry(TumLogEntry entry, byte[]? hmacKey, string expectedPrev, string rollingMerkle)
+            => TryComputeEntryHash(entry, hmacKey, out string expectedEntryHash) &&
                string.Equals(entry.PreviousEntryHash, expectedPrev, StringComparison.Ordinal) &&
                string.Equals(entry.TamperProofHash, expectedEntryHash, StringComparison.Ordinal) &&
                string.Equals(entry.MerkleRoot, rollingMerkle, StringComparison.Ordinal);
@@ -1213,6 +1366,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// chain fails closed. v1/v2 entries verify with plain SHA-256 as before.
         /// </summary>
         private bool TryComputeEntryHash(TumLogEntry entry, out string computedHash)
+            => TryComputeEntryHash(entry, _hmacKey, out computedHash);
+
+        private static bool TryComputeEntryHash(TumLogEntry entry, byte[]? hmacKey, out string computedHash)
         {
             string? payload = entry.HashVersion switch
             {
@@ -1221,7 +1377,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _ => null
             };
 
-            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && _hmacKey == null))
+            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && hmacKey == null))
             {
                 computedHash = string.Empty;
                 return false;
@@ -1229,7 +1385,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             byte[] data = Encoding.UTF8.GetBytes(payload);
             byte[] hash = entry.HashVersion == KeyedHashVersion
-                ? HMACSHA256.HashData(_hmacKey!, data)
+                ? HMACSHA256.HashData(hmacKey!, data)
                 : SHA256.HashData(data);
             computedHash = Convert.ToHexString(hash).ToLowerInvariant();
             return true;
