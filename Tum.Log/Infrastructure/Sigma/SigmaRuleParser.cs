@@ -102,7 +102,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (colonIndex > 0)
                     {
                         string key = line.Substring(0, colonIndex).Trim();
-                        string val = line.Substring(colonIndex + 1).Trim().Trim('\'', '"');
+                        string rawVal = line.Substring(colonIndex + 1).Trim();
+                        string val = rawVal.Trim('\'', '"');
 
                         switch (key.ToLowerInvariant())
                         {
@@ -125,9 +126,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 currentSection = "references";
                                 break;
                             case "correlation":
-                                if (val.Length > 0)
+                                if (rawVal.Length > 0)
                                 {
-                                    rule.Correlation = SigmaCorrelationParser.ParseYamlInline(val);
+                                    rule.Correlation = SigmaCorrelationParser.ParseYamlInline(rawVal);
                                     currentSection = string.Empty;
                                 }
                                 else
@@ -158,8 +159,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 currentSection = "tags";
                                 break;
                             case "logsource":
-                                currentSection = "logsource";
                                 hasLogSource = true;
+                                if (rawVal.Length > 0)
+                                {
+                                    ParseInlineLogSource(rawVal, rule.LogSource);
+                                    currentSection = string.Empty;
+                                }
+                                else
+                                {
+                                    currentSection = "logsource";
+                                }
                                 break;
                             case "detection":
                                 currentSection = "detection";
@@ -614,6 +623,88 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             return line;
+        }
+
+        private static void ParseInlineLogSource(string inlineValue, SigmaLogSource logSource)
+        {
+            string trimmed = inlineValue.Trim();
+            if (!trimmed.StartsWith('{') || !trimmed.EndsWith('}'))
+            {
+                throw new ArgumentException("Inline logsource value must be a YAML flow mapping '{ ... }'.");
+            }
+
+            string inner = trimmed.Substring(1, trimmed.Length - 2).Trim();
+            if (inner.Length == 0)
+            {
+                return;
+            }
+
+            var entries = new List<string>();
+            char quote = '\0';
+            int start = 0;
+            for (int i = 0; i < inner.Length; i++)
+            {
+                char c = inner[i];
+                if (quote != '\0')
+                {
+                    if (quote == '"' && c == '\\' && i + 1 < inner.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == quote)
+                    {
+                        quote = '\0';
+                    }
+
+                    continue;
+                }
+
+                if (c is '\'' or '"')
+                {
+                    quote = c;
+                }
+                else if (c is '{' or '}' or '[' or ']')
+                {
+                    throw new ArgumentException($"Unsupported nested structure in inline logsource '{trimmed}'.");
+                }
+                else if (c == ',')
+                {
+                    string part = inner.Substring(start, i - start).Trim();
+                    if (part.Length > 0)
+                    {
+                        entries.Add(part);
+                    }
+                    start = i + 1;
+                }
+            }
+
+            if (quote != '\0')
+            {
+                throw new ArgumentException($"Unterminated quote in inline logsource '{trimmed}'.");
+            }
+
+            string tail = inner.Substring(start).Trim();
+            if (tail.Length > 0)
+            {
+                entries.Add(tail);
+            }
+
+            foreach (string entry in entries)
+            {
+                int colon = entry.IndexOf(':');
+                if (colon <= 0)
+                {
+                    throw new ArgumentException($"Invalid inline logsource entry '{entry}'. Expected 'key: value'.");
+                }
+
+                string k = entry.Substring(0, colon).Trim().Trim('\'', '"').ToLowerInvariant();
+                string v = entry.Substring(colon + 1).Trim().Trim('\'', '"').Trim();
+                if (k == "category") logSource.Category = v;
+                else if (k == "product") logSource.Product = v;
+                else if (k == "service") logSource.Service = v;
+            }
         }
 
         private static SigmaRuleLevel ParseLevel(string level)

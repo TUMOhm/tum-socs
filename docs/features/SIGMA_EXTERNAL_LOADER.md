@@ -87,6 +87,6 @@ All three endpoints enforce `[Authorize(Policy = SiemPermissions.RulesWrite)]` (
 | :--- | :--- | :--- | :--- |
 | `/api/sigma/external/report` | `GET` | `rules:write` | Returns the latest `SigmaExternalLoadReport` (counts, bucket distribution, known decoder logsource contract, and per-rule outcomes/warnings). |
 | `/api/sigma/external/reload` | `POST` | `rules:write` | Rescans built-in, custom, and external directories, validates compatibility, atomically rebuilds the engine, logs summary, and returns the report. |
-| `/api/sigma/external/import` | `POST` | `rules:write` | Multipart upload (`files` field, `.yml`/`.yaml`/`.zip`, 10 MB request cap). Persists valid rules to `{StorageDirectory}/external_rules/`, atomically rebuilds the engine, and returns `200 OK` (or `400 Bad Request` with the structured report when all items fail/skip or caps/traversal trigger). |
+| `/api/sigma/external/import` | `POST` | `rules:write` | Multipart upload (`files` field, `.yml`/`.yaml`/`.zip`, 5 MB request cap). Persists valid rules to `{StorageDirectory}/external_rules/`, atomically rebuilds the engine, and returns `200 OK` (or `400 Bad Request` with the structured report when all items fail/skip or caps/traversal trigger). |
 
 In the web console (`SigmaRulesView.tsx` + `SigmaExternalReportPanel.tsx`), users holding `rules:write` see the last load report summary counts, expandable per-rule warnings/skip reasons, folder reload button, and `.yml`/`.zip` import button in both English and Thai (`en.json` / `th.json`).

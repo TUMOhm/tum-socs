@@ -304,6 +304,9 @@ public sealed class SigmaController : ControllerBase
         return Ok(_ruleLoader.ReloadExternalRules());
     }
 
+    private const long MaxExternalImportRequestBytes = 5 * 1024 * 1024;
+    private const int MaxExternalImportFilesHardCap = 200;
+
     /// <summary>
     /// Imports external Sigma YAML rules from a single <c>.yml</c>/<c>.yaml</c> file or a <c>.zip</c> archive of YAML rules
     /// with size, entry-count, decompression, and path-traversal guards, then atomically rebuilds the engine.
@@ -312,28 +315,46 @@ public sealed class SigmaController : ControllerBase
     [Authorize(Policy = SiemPermissions.RulesWrite)]
     [HttpPost("external/import")]
     [Consumes("multipart/form-data")]
-    [RequestSizeLimit(10 * 1024 * 1024)]
+    [RequestSizeLimit(MaxExternalImportRequestBytes)]
     [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status400BadRequest)]
-    public IActionResult ImportExternalRules([FromForm] List<IFormFile>? files)
+    public IActionResult ImportExternalRules(IFormFileCollection? files)
     {
-        IReadOnlyList<IFormFile> incoming = files is { Count: > 0 }
-            ? files
-            : (Request.HasFormContentType && Request.Form.Files.Count > 0
-                ? Request.Form.Files.ToList()
-                : Array.Empty<IFormFile>());
-
-        if (incoming.Count == 0)
+        if (files == null || files.Count == 0)
         {
             var emptyReport = _ruleLoader.ImportExternalRules(Array.Empty<(string, Stream)>());
             return BadRequest(emptyReport);
         }
 
-        var openedStreams = new List<Stream>(incoming.Count);
+        if (files.Count > MaxExternalImportFilesHardCap)
+        {
+            return BadRequest(new SigmaExternalLoadReport
+            {
+                HasRun = true,
+                Trigger = "import",
+                LoadedAtUtc = DateTimeOffset.UtcNow,
+                TotalEvaluated = 1,
+                SkippedCount = 1,
+                ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
+                TotalRuleCount = _sigmaEngine.GetRules().Count,
+                Rules = new[]
+                {
+                    new SigmaExternalRuleReportItemDto
+                    {
+                        SourceFile = "(request)",
+                        Status = "skipped",
+                        SkipCode = "ImportCapExceeded",
+                        SkipReason = $"Maximum {MaxExternalImportFilesHardCap} files allowed per external import request."
+                    }
+                }
+            });
+        }
+
+        var openedStreams = new List<Stream>();
         try
         {
-            var inputs = new List<(string FileName, Stream Content)>(incoming.Count);
-            foreach (var file in incoming)
+            var inputs = new List<(string FileName, Stream Content)>();
+            foreach (var file in files)
             {
                 var stream = file.OpenReadStream();
                 openedStreams.Add(stream);

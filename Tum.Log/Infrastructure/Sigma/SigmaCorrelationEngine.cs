@@ -26,124 +26,292 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <summary>Upper bound on queued events or distinct values retained per group window to prevent unbounded growth.</summary>
         internal const int MaxRetainedEventsPerGroup = 100_000;
 
+        /// <summary>
+        /// Immutable per-generation correlation view published alongside <see cref="SigmaRuleEngine"/>'s
+        /// detection snapshot so in-flight evaluations always run detection rules and correlations from the
+        /// exact same catalog generation.
+        /// </summary>
+        internal sealed class CorrelationSnapshot
+        {
+            public static readonly CorrelationSnapshot Empty = new(
+                Array.Empty<CorrelationState>(),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+            private readonly CorrelationState[] _activeStates;
+            private readonly HashSet<string> _suppressedIds;
+            private readonly HashSet<string> _suppressedAliases;
+
+            internal CorrelationSnapshot(
+                CorrelationState[] activeStates,
+                HashSet<string> suppressedIds,
+                HashSet<string> suppressedAliases)
+            {
+                _activeStates = activeStates;
+                _suppressedIds = suppressedIds;
+                _suppressedAliases = suppressedAliases;
+            }
+
+            public List<SigmaMatchResult> Process(
+                TumLogEntry entry,
+                ICollection<string> matchedRuleIdentifiers,
+                out (HashSet<string> Ids, HashSet<string> Aliases) suppressedSnapshot)
+            {
+                suppressedSnapshot = (_suppressedIds, _suppressedAliases);
+                if (matchedRuleIdentifiers.Count == 0 || _activeStates.Length == 0)
+                {
+                    return new List<SigmaMatchResult>();
+                }
+
+                var results = new List<SigmaMatchResult>();
+                foreach (var state in _activeStates)
+                {
+                    if (!state.Correlation.Rules.Any(matchedRuleIdentifiers.Contains))
+                    {
+                        continue;
+                    }
+
+                    var match = state.IsTemporal
+                        ? state.ObserveTemporal(entry, matchedRuleIdentifiers)
+                        : state.Observe(entry);
+                    if (match != null)
+                    {
+                        results.Add(match);
+                    }
+                }
+
+                return results;
+            }
+        }
+
         private readonly object _lock = new();
         private readonly Dictionary<string, CorrelationState> _states = new(StringComparer.OrdinalIgnoreCase);
-        private HashSet<string> _suppressedIds = new(StringComparer.OrdinalIgnoreCase);
-        private HashSet<string> _suppressedAliases = new(StringComparer.OrdinalIgnoreCase);
-
-        public int Count
-        {
-            get { lock (_lock) return _states.Count; }
-        }
 
         public IReadOnlyList<SigmaRule> Rules
         {
             get { lock (_lock) return _states.Values.Select(s => s.Rule).ToList(); }
         }
 
-        public bool Contains(string ruleId)
-        {
-            lock (_lock) return _states.ContainsKey(ruleId);
-        }
-
-        /// <summary>Adds or replaces a correlation rule (replacing resets its windows).</summary>
-        public void Register(SigmaRule rule, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
+        /// <summary>Adds or replaces a correlation rule (replacing resets its windows) and returns the new snapshot.</summary>
+        public CorrelationSnapshot Register(SigmaRule rule, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
             lock (_lock)
             {
                 _states[rule.Id] = new CorrelationState(rule);
-                RefreshSuppressionUnderLock(aliasToCanonicalId);
+                return RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
             }
         }
 
-        public bool Remove(string ruleId, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
+        public bool Remove(string ruleId, IReadOnlyDictionary<string, string>? aliasToCanonicalId, out CorrelationSnapshot snapshot)
         {
             lock (_lock)
             {
                 bool removed = _states.Remove(ruleId);
-                RefreshSuppressionUnderLock(aliasToCanonicalId);
+                snapshot = RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
                 return removed;
             }
         }
 
-        public void Clear()
+        public CorrelationSnapshot Clear()
         {
             lock (_lock)
             {
                 _states.Clear();
-                RefreshSuppressionUnderLock(null);
+                return CorrelationSnapshot.Empty;
             }
         }
 
         /// <summary>
-        /// Atomically replaces all correlation rules under lock so concurrent evaluations never observe an empty intermediate set.
+        /// Replaces all correlation rules under lock while preserving in-progress per-group windows for correlations
+        /// whose definition and resolved base detection inputs are unchanged; resets windows for changed correlations.
+        /// Returns an immutable <see cref="CorrelationSnapshot"/> to be published atomically with the detection snapshot.
         /// </summary>
-        public void ReplaceAll(IEnumerable<SigmaRule> correlationRules, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
+        public CorrelationSnapshot ReplaceAll(
+            IEnumerable<SigmaRule> correlationRules,
+            IReadOnlyDictionary<string, SigmaRule>? previousBaseRules,
+            IReadOnlyDictionary<string, string>? previousAliasMap,
+            IReadOnlyDictionary<string, SigmaRule>? newBaseRules,
+            IReadOnlyDictionary<string, string>? newAliasMap)
         {
             lock (_lock)
             {
-                _states.Clear();
+                var nextStates = new Dictionary<string, CorrelationState>(StringComparer.OrdinalIgnoreCase);
                 foreach (var rule in correlationRules)
                 {
-                    if (rule.Correlation != null)
+                    if (rule.Correlation == null)
                     {
-                        _states[rule.Id] = new CorrelationState(rule);
+                        continue;
+                    }
+
+                    if (_states.TryGetValue(rule.Id, out var existingState) &&
+                        CanPreserveWindow(existingState, rule, previousBaseRules, previousAliasMap, newBaseRules, newAliasMap))
+                    {
+                        nextStates[rule.Id] = existingState;
+                    }
+                    else
+                    {
+                        nextStates[rule.Id] = new CorrelationState(rule);
                     }
                 }
-                RefreshSuppressionUnderLock(aliasToCanonicalId);
+
+                _states.Clear();
+                foreach (var kvp in nextStates)
+                {
+                    _states[kvp.Key] = kvp.Value;
+                }
+
+                return RefreshSuppressionAndBuildSnapshotUnderLock(newAliasMap);
             }
         }
 
         /// <summary>Call after a correlation rule's <see cref="SigmaRule.Enabled"/> flag or base rule identities change.</summary>
-        public void RefreshSuppression(IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
+        public CorrelationSnapshot RefreshSuppression(IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
-            lock (_lock) RefreshSuppressionUnderLock(aliasToCanonicalId);
+            lock (_lock) return RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
         }
 
-        /// <summary>
-        /// Snapshots enabled correlation rules and both resolved and unresolved suppression sets under one lock,
-        /// so concurrent enable/disable/removal cannot desynchronize base-rule suppression from correlation hits.
-        /// </summary>
-        public List<SigmaMatchResult> Process(
-            TumLogEntry entry,
-            ICollection<string> matchedRuleIdentifiers,
-            out (HashSet<string> Ids, HashSet<string> Aliases) suppressedSnapshot)
+        internal static bool HasDuplicateResolvedReferences(
+            SigmaCorrelation correlation,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId)
         {
-            List<CorrelationState> states;
-            lock (_lock)
+            if (correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered))
             {
-                suppressedSnapshot = (_suppressedIds, _suppressedAliases);
-                if (matchedRuleIdentifiers.Count == 0 || _states.Count == 0)
-                {
-                    return new List<SigmaMatchResult>();
-                }
-
-                states = _states.Values.Where(s => s.Rule.Enabled).ToList();
+                return false;
             }
 
-            var results = new List<SigmaMatchResult>();
-            foreach (var state in states)
+            return correlation.Rules
+                .Select(r => aliasToCanonicalId != null && aliasToCanonicalId.TryGetValue(r, out var id) ? id : r)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Count() != correlation.Rules.Count;
+        }
+
+        private static bool CanPreserveWindow(
+            CorrelationState existingState,
+            SigmaRule newRule,
+            IReadOnlyDictionary<string, SigmaRule>? previousBaseRules,
+            IReadOnlyDictionary<string, string>? previousAliasMap,
+            IReadOnlyDictionary<string, SigmaRule>? newBaseRules,
+            IReadOnlyDictionary<string, string>? newAliasMap)
+        {
+            if (existingState.HasDuplicateReferences || newRule.Correlation == null)
             {
-                if (!state.Correlation.Rules.Any(matchedRuleIdentifiers.Contains))
+                return false;
+            }
+
+            if (HasDuplicateResolvedReferences(newRule.Correlation, newAliasMap))
+            {
+                return false;
+            }
+
+            if (!AreCorrelationRulesEqual(existingState.Rule, newRule))
+            {
+                return false;
+            }
+
+            if (previousBaseRules == null || newBaseRules == null)
+            {
+                return false;
+            }
+
+            foreach (string reference in newRule.Correlation.Rules)
+            {
+                string oldResolved = previousAliasMap != null && previousAliasMap.TryGetValue(reference, out var oid) ? oid : reference;
+                string newResolved = newAliasMap != null && newAliasMap.TryGetValue(reference, out var nid) ? nid : reference;
+
+                if (!string.Equals(oldResolved, newResolved, StringComparison.OrdinalIgnoreCase))
                 {
-                    continue;
+                    return false;
                 }
 
-                if (state.HasDuplicateReferences)
+                bool hadOld = previousBaseRules.TryGetValue(oldResolved, out var oldBase);
+                bool hasNew = newBaseRules.TryGetValue(newResolved, out var newBase);
+                if (hadOld != hasNew)
                 {
-                    continue;
+                    return false;
                 }
 
-                var match = state.IsTemporal
-                    ? state.ObserveTemporal(entry, matchedRuleIdentifiers)
-                    : state.Observe(entry);
-                if (match != null)
+                if (hadOld && hasNew && !AreDetectionRulesEqual(oldBase!, newBase!))
                 {
-                    results.Add(match);
+                    return false;
                 }
             }
 
-            return results;
+            return true;
+        }
+
+        private static bool AreCorrelationRulesEqual(SigmaRule a, SigmaRule b)
+        {
+            if (a.Correlation == null || b.Correlation == null)
+            {
+                return false;
+            }
+
+            var ca = a.Correlation;
+            var cb = b.Correlation;
+
+            return string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.Title, b.Title, StringComparison.Ordinal)
+                && string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)
+                && a.Level == b.Level
+                && a.Enabled == b.Enabled
+                && string.Equals(a.Description, b.Description, StringComparison.Ordinal)
+                && string.Equals(a.Status, b.Status, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.Source, b.Source, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(a.Author, b.Author, StringComparison.Ordinal)
+                && string.Equals(a.License, b.License, StringComparison.Ordinal)
+                && a.Tags.SequenceEqual(b.Tags, StringComparer.OrdinalIgnoreCase)
+                && ca.Type == cb.Type
+                && ca.Timespan == cb.Timespan
+                && string.Equals(ca.Field, cb.Field, StringComparison.OrdinalIgnoreCase)
+                && ca.Generate == cb.Generate
+                && ca.Condition.Gt == cb.Condition.Gt
+                && ca.Condition.Gte == cb.Condition.Gte
+                && ca.Condition.Lt == cb.Condition.Lt
+                && ca.Condition.Lte == cb.Condition.Lte
+                && ca.Condition.Eq == cb.Condition.Eq
+                && ca.GroupBy.SequenceEqual(cb.GroupBy, StringComparer.OrdinalIgnoreCase)
+                && ca.Rules.SequenceEqual(cb.Rules, StringComparer.OrdinalIgnoreCase);
+        }
+
+        private static bool AreDetectionRulesEqual(SigmaRule a, SigmaRule b)
+        {
+            if (!string.Equals(a.Id, b.Id, StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(a.Name, b.Name, StringComparison.OrdinalIgnoreCase)
+                || a.Enabled != b.Enabled
+                || !string.Equals(a.Condition?.Trim(), b.Condition?.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var lsA = SigmaLogsourceBucket.Classify(a.LogSource);
+            var lsB = SigmaLogsourceBucket.Classify(b.LogSource);
+            if (!string.Equals(lsA.BucketKey, lsB.BucketKey, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (a.Selections.Count != b.Selections.Count)
+            {
+                return false;
+            }
+
+            foreach (var (selKey, fieldsA) in a.Selections)
+            {
+                if (!b.Selections.TryGetValue(selKey, out var fieldsB) || fieldsA.Count != fieldsB.Count)
+                {
+                    return false;
+                }
+
+                foreach (var (fieldKey, valsA) in fieldsA)
+                {
+                    if (!fieldsB.TryGetValue(fieldKey, out var valsB) || !valsA.SequenceEqual(valsB, StringComparer.Ordinal))
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
         }
 
         public static bool IsRuleSuppressed(SigmaRule rule, (HashSet<string> Ids, HashSet<string> Aliases) suppressedSnapshot)
@@ -159,23 +327,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return suppressedSnapshot.Aliases.Count > 0 && suppressedSnapshot.Aliases.Contains(rule.Id);
         }
 
-        private void RefreshSuppressionUnderLock(IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+        private CorrelationSnapshot RefreshSuppressionAndBuildSnapshotUnderLock(IReadOnlyDictionary<string, string>? aliasToCanonicalId)
         {
             var suppressedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var generatedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var suppressedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var generatedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var activeStates = new List<CorrelationState>();
 
             foreach (var state in _states.Values)
             {
-                state.HasDuplicateReferences = state.IsTemporal && state.Correlation.Rules
-                    .Select(r => aliasToCanonicalId != null && aliasToCanonicalId.TryGetValue(r, out var id) ? id : r)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .Count() != state.Correlation.Rules.Count;
+                bool hasDup = HasDuplicateResolvedReferences(state.Correlation, aliasToCanonicalId);
+                state.HasDuplicateReferences = hasDup;
+                if (state.Rule.Enabled && !hasDup)
+                {
+                    activeStates.Add(state);
+                }
             }
 
             // An invalid correlation (duplicate references) never fires, so it must not suppress its base rules either.
-            foreach (var state in _states.Values.Where(s => s.Rule.Enabled && !s.HasDuplicateReferences))
+            foreach (var state in activeStates)
             {
                 foreach (string reference in state.Correlation.Rules)
                 {
@@ -193,8 +364,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             suppressedIds.ExceptWith(generatedIds);
             suppressedAliases.ExceptWith(generatedAliases);
             suppressedAliases.ExceptWith(generatedIds);
-            _suppressedIds = suppressedIds;
-            _suppressedAliases = suppressedAliases;
+            return new CorrelationSnapshot(activeStates.ToArray(), suppressedIds, suppressedAliases);
         }
 
         internal static DateTimeOffset SafeSubtractWindow(DateTimeOffset timestamp, TimeSpan window)
@@ -206,7 +376,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 : utc - window;
         }
 
-        private sealed class CorrelationState
+        internal sealed class CorrelationState
         {
             private readonly object _gate = new();
             private readonly Dictionary<string, GroupWindow> _groups = new(StringComparer.Ordinal);

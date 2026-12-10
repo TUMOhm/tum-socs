@@ -61,7 +61,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     {
         lock (_reloadLock)
         {
-            var (_, totalLoaded) = RebuildAllRulesUnderLock(trigger: "startup");
+            var (_, totalLoaded, _) = RebuildAllRulesUnderLock(trigger: "startup");
             return totalLoaded;
         }
     }
@@ -70,7 +70,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     {
         lock (_reloadLock)
         {
-            var (report, _) = RebuildAllRulesUnderLock(trigger: "reload");
+            var (report, _, _) = RebuildAllRulesUnderLock(trigger: "reload");
             return report;
         }
     }
@@ -105,18 +105,18 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         long maxZipBytes = GetEffectiveExternalMaxZipUncompressedBytes();
 
         var reportItems = new List<SigmaExternalRuleReportItemDto>();
-        var acceptedRules = new List<(SigmaRule Rule, string RawYaml)>();
+        var acceptedRules = new List<(SigmaRule Rule, string RawYaml, int ReportIndex)>();
 
         if (files == null || files.Count == 0)
         {
             reportItems.Add(CreateSkippedReportItem("(request)", "EmptyRequest", "No external Sigma rule files were provided."));
-            return FinalizeImportReport(reportItems, acceptedRules);
+            return FinalizeImportReport(reportItems);
         }
 
         if (files.Count > maxFilesPerImport)
         {
             reportItems.Add(CreateSkippedReportItem("(request)", "ImportCapExceeded", $"Maximum {maxFilesPerImport} files allowed per external import request."));
-            return FinalizeImportReport(reportItems, acceptedRules);
+            return FinalizeImportReport(reportItems);
         }
 
         lock (_reloadLock)
@@ -188,20 +188,80 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
             if (acceptedRules.Count > 0)
             {
-                foreach (var (rule, rawYaml) in acceptedRules)
+                var writtenBackups = new List<(string TargetPath, bool ExistedBefore, byte[]? PreviousBytes, int ReportIndex, string RuleId)>(acceptedRules.Count);
+                Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto> rebuildOutcomes;
+
+                try
                 {
-                    PersistExternalRule(rule.Id, rawYaml);
+                    foreach (var (rule, rawYaml, reportIndex) in acceptedRules)
+                    {
+                        var (targetPath, existedBefore, previousBytes) = PersistExternalRuleWithBackup(rule.Id, rawYaml);
+                        writtenBackups.Add((targetPath, existedBefore, previousBytes, reportIndex, rule.Id));
+                    }
+
+                    // Atomically rebuild the engine (built-in + custom + configured external dir + persisted imported external rules).
+                    (_, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
+                }
+                catch
+                {
+                    RollbackExternalRuleWrites(writtenBackups);
+                    throw;
                 }
 
-                // Atomically rebuild the engine (built-in + custom + configured external dir + persisted imported external rules).
-                RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
+                // Reconcile each uploaded item against its actual rebuild outcome (by exact persisted file path + rule ID,
+                // never by ID presence alone, so an upload shadowed by a configured rule or rejected by the live catalog is skipped).
+                foreach (var (targetPath, existedBefore, _, reportIndex, ruleId) in writtenBackups)
+                {
+                    var key = (Path.GetFullPath(targetPath), ruleId);
+                    if (!rebuildOutcomes.TryGetValue(key, out var outcome) ||
+                        string.Equals(outcome.Status, "skipped", StringComparison.Ordinal))
+                    {
+                        reportItems[reportIndex] = reportItems[reportIndex] with
+                        {
+                            Status = "skipped",
+                            SkipCode = outcome?.SkipCode ?? "RebuildSkipped",
+                            SkipReason = outcome?.SkipReason ?? "Imported rule was not activated during catalog rebuild.",
+                            Warnings = outcome?.Warnings ?? reportItems[reportIndex].Warnings
+                        };
+
+                        // Clean up newly created files that lost the rebuild so they cannot activate on a later reload.
+                        if (!existedBefore)
+                        {
+                            TryDeleteExternalFileUnderLock(targetPath);
+                        }
+                    }
+                    else
+                    {
+                        reportItems[reportIndex] = reportItems[reportIndex] with
+                        {
+                            Status = outcome.Status,
+                            Bucket = outcome.Bucket,
+                            Warnings = outcome.Warnings
+                        };
+                    }
+                }
             }
 
-            return FinalizeImportReport(reportItems, acceptedRules);
+            return FinalizeImportReport(reportItems);
         }
     }
 
-    private (SigmaExternalLoadReport Report, int TotalLoaded) RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true)
+    private sealed class PathRuleIdKeyComparer : IEqualityComparer<(string FullPath, string RuleId)>
+    {
+        public static readonly PathRuleIdKeyComparer Instance = new();
+
+        public bool Equals((string FullPath, string RuleId) x, (string FullPath, string RuleId) y)
+            => string.Equals(x.FullPath, y.FullPath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(x.RuleId, y.RuleId, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode((string FullPath, string RuleId) obj)
+            => HashCode.Combine(
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FullPath),
+                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.RuleId));
+    }
+
+    private (SigmaExternalLoadReport Report, int TotalLoaded, Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto> OutcomesByPathAndId)
+        RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true)
     {
         var finalRulesById = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         var finalOrder = new List<string>();
@@ -338,8 +398,12 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
+        var outcomesByPathAndId = new Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto>(PathRuleIdKeyComparer.Instance);
+        var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
+
         foreach (var (label, fullPath) in externalSources)
         {
+            string normalizedFullPath = Path.GetFullPath(fullPath);
             string content;
             try
             {
@@ -352,13 +416,25 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 continue;
             }
 
-            var acceptedFromFile = new List<(SigmaRule Rule, string RawYaml)>();
+            int startIdx = externalReportItems.Count;
+            var acceptedFromFile = new List<(SigmaRule Rule, string RawYaml, int ReportIndex)>();
             ValidateAndCollectYamlDocuments(label, content, builtInIds, seenExternalIds, acceptedFromFile, externalReportItems);
-            foreach (var (extRule, _) in acceptedFromFile)
+
+            for (int idx = startIdx; idx < externalReportItems.Count; idx++)
+            {
+                var item = externalReportItems[idx];
+                if (!string.IsNullOrEmpty(item.RuleId))
+                {
+                    outcomesByPathAndId[(normalizedFullPath, item.RuleId)] = item;
+                }
+            }
+
+            foreach (var (extRule, _, reportIndex) in acceptedFromFile)
             {
                 extRule.Source = "external";
                 extRule.Enabled = true;
                 AddOrReplaceRule(extRule);
+                acceptedExternalTracking.Add((reportIndex, normalizedFullPath, extRule));
                 loadedCount++;
             }
         }
@@ -383,6 +459,41 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         _sigmaEngine.ReplaceRules(orderedFinalRules);
 
         var activeRulesSnapshot = _sigmaEngine.GetRules();
+        var liveRuleIds = new HashSet<string>(activeRulesSnapshot.Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
+        var activeDetectionRules = activeRulesSnapshot.Where(r => r.Correlation == null).ToList();
+
+        // Reconcile external report items against live catalog outcomes (e.g., temporal correlations whose references
+        // resolved to the same base detection rule in the live catalog and were rejected by ReplaceRules).
+        foreach (var (reportIndex, normalizedFullPath, extRule) in acceptedExternalTracking)
+        {
+            if (!liveRuleIds.Contains(extRule.Id))
+            {
+                string skipCode;
+                string skipReason;
+                if (extRule.Correlation != null &&
+                    SigmaRuleEngine.ValidateCorrelationForCatalog(extRule.Correlation, activeDetectionRules) is { } corrProblem)
+                {
+                    skipCode = "UnsupportedFeature";
+                    skipReason = $"Invalid correlation rule: {corrProblem}.";
+                }
+                else
+                {
+                    skipCode = "CompilationFailed";
+                    skipReason = "Rule was rejected by the live Sigma engine during catalog rebuild.";
+                }
+
+                var updated = externalReportItems[reportIndex] with
+                {
+                    Status = "skipped",
+                    SkipCode = skipCode,
+                    SkipReason = skipReason
+                };
+                externalReportItems[reportIndex] = updated;
+                outcomesByPathAndId[(normalizedFullPath, extRule.Id)] = updated;
+                loadedCount = Math.Max(0, loadedCount - 1);
+            }
+        }
+
         var report = BuildExternalLoadReport(trigger, configuredExternalDir, externalReportItems, activeRulesSnapshot);
 
         if (overrideLastReport)
@@ -397,7 +508,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             _sigmaEngine.ActiveRuleCount,
             activeRulesSnapshot.Count);
 
-        return (report, loadedCount);
+        return (report, loadedCount, outcomesByPathAndId);
     }
 
     public SigmaRule RegisterFromYaml(string yamlContent)
@@ -718,27 +829,30 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         rule.Source = "custom";
         rule.Enabled = enabled;
 
-        _sigmaEngine.RegisterRule(rule);
-        if (!IsRuleRegistered(rule.Id))
+        lock (_reloadLock)
         {
-            throw new InvalidOperationException(
-                $"Sigma rule '{rule.Title}' ({rule.Id}) was rejected: unmapped field names, an invalid condition expression, or an id/name that collides with another rule.");
-        }
-
-        if (enabled)
-        {
-            PersistCustomRule(rule);
-            UpdateRuleStatePersistence(rule.Id, enabled: true, removeOnlyIfPresent: true);
-        }
-        else
-        {
-            // Disabled override first: if writing it fails, no rule file exists to be reloaded enabled after a restart.
-            // One lock section for both writes, so a concurrent DeleteRule cannot remove the override in between and
-            // leave a rule file that a restart loads enabled. (lock is reentrant; both helpers take it too.)
-            lock (_fileLock)
+            _sigmaEngine.RegisterRule(rule);
+            if (!IsRuleRegistered(rule.Id))
             {
-                UpdateRuleStatePersistence(rule.Id, enabled: false, removeOnlyIfPresent: false);
+                throw new InvalidOperationException(
+                    $"Sigma rule '{rule.Title}' ({rule.Id}) was rejected: unmapped field names, an invalid condition expression, or an id/name that collides with another rule.");
+            }
+
+            if (enabled)
+            {
                 PersistCustomRule(rule);
+                UpdateRuleStatePersistence(rule.Id, enabled: true, removeOnlyIfPresent: true);
+            }
+            else
+            {
+                // Disabled override first: if writing it fails, no rule file exists to be reloaded enabled after a restart.
+                // One lock section for both writes, so a concurrent DeleteRule cannot remove the override in between and
+                // leave a rule file that a restart loads enabled. (lock is reentrant; both helpers take it too.)
+                lock (_fileLock)
+                {
+                    UpdateRuleStatePersistence(rule.Id, enabled: false, removeOnlyIfPresent: false);
+                    PersistCustomRule(rule);
+                }
             }
         }
 
@@ -771,58 +885,61 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             return BuildUploadResponse(imported, errors);
         }
 
-        foreach (var (rawFileName, stream) in files)
+        lock (_reloadLock)
         {
-            string safeName = Path.GetFileName(rawFileName ?? string.Empty);
-            if (string.IsNullOrWhiteSpace(safeName))
+            foreach (var (rawFileName, stream) in files)
             {
-                errors.Add(new SigmaRuleImportErrorDto
+                string safeName = Path.GetFileName(rawFileName ?? string.Empty);
+                if (string.IsNullOrWhiteSpace(safeName))
                 {
-                    SourceFile = "(unnamed)",
-                    Error = "Uploaded file name is empty."
-                });
-                continue;
-            }
+                    errors.Add(new SigmaRuleImportErrorDto
+                    {
+                        SourceFile = "(unnamed)",
+                        Error = "Uploaded file name is empty."
+                    });
+                    continue;
+                }
 
-            string ext = Path.GetExtension(safeName).ToLowerInvariant();
-            try
-            {
-                switch (ext)
+                string ext = Path.GetExtension(safeName).ToLowerInvariant();
+                try
                 {
-                    case ".yml":
-                    case ".yaml":
-                        ImportTextRules(safeName, ReadBoundedText(stream, MaxSingleRuleFileBytes), isJson: false, imported, errors);
-                        break;
+                    switch (ext)
+                    {
+                        case ".yml":
+                        case ".yaml":
+                            ImportTextRules(safeName, ReadBoundedText(stream, MaxSingleRuleFileBytes), isJson: false, imported, errors);
+                            break;
 
-                    case ".json":
-                        ImportTextRules(safeName, ReadBoundedText(stream, MaxSingleRuleFileBytes), isJson: true, imported, errors);
-                        break;
+                        case ".json":
+                            ImportTextRules(safeName, ReadBoundedText(stream, MaxSingleRuleFileBytes), isJson: true, imported, errors);
+                            break;
 
-                    case ".zip":
-                        ImportZipArchive(safeName, stream, imported, errors);
-                        break;
+                        case ".zip":
+                            ImportZipArchive(safeName, stream, imported, errors);
+                            break;
 
-                    default:
-                        errors.Add(new SigmaRuleImportErrorDto
-                        {
-                            SourceFile = safeName,
-                            Error = $"Unsupported file extension '{ext}'. Allowed formats: .yml, .yaml, .json, .zip."
-                        });
-                        break;
+                        default:
+                            errors.Add(new SigmaRuleImportErrorDto
+                            {
+                                SourceFile = safeName,
+                                Error = $"Unsupported file extension '{ext}'. Allowed formats: .yml, .yaml, .json, .zip."
+                            });
+                            break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to import Sigma rule file '{FileName}'", safeName);
+                    errors.Add(new SigmaRuleImportErrorDto
+                    {
+                        SourceFile = safeName,
+                        Error = ex.Message
+                    });
                 }
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to import Sigma rule file '{FileName}'", safeName);
-                errors.Add(new SigmaRuleImportErrorDto
-                {
-                    SourceFile = safeName,
-                    Error = ex.Message
-                });
-            }
-        }
 
-        return BuildUploadResponse(imported, errors);
+            return BuildUploadResponse(imported, errors);
+        }
     }
 
     public bool SetRuleEnabled(string ruleId, bool enabled)
@@ -833,13 +950,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         string trimmedId = ruleId.Trim();
-        if (!_sigmaEngine.SetRuleEnabled(trimmedId, enabled))
+        lock (_reloadLock)
         {
-            return false;
-        }
+            if (!_sigmaEngine.SetRuleEnabled(trimmedId, enabled))
+            {
+                return false;
+            }
 
-        UpdateRuleStatePersistence(trimmedId, enabled, removeOnlyIfPresent: false);
-        return true;
+            UpdateRuleStatePersistence(trimmedId, enabled, removeOnlyIfPresent: false);
+            return true;
+        }
     }
 
     public bool DeleteRule(string ruleId)
@@ -850,44 +970,47 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         string trimmedId = ruleId.Trim();
-        if (!_sigmaEngine.RemoveRule(trimmedId))
+        lock (_reloadLock)
         {
-            return false;
-        }
-
-        lock (_fileLock)
-        {
-            try
+            if (!_sigmaEngine.RemoveRule(trimmedId))
             {
-                string customFilePath = GetCustomRuleFilePath(trimmedId);
-                if (File.Exists(customFilePath))
-                {
-                    File.Delete(customFilePath);
-                }
+                return false;
+            }
 
-                string externalFilePath = GetExternalRuleFilePath(trimmedId);
-                if (File.Exists(externalFilePath))
+            lock (_fileLock)
+            {
+                try
                 {
-                    File.Delete(externalFilePath);
-                }
-
-                string statesPath = GetRuleStatesFilePath();
-                if (File.Exists(statesPath))
-                {
-                    var states = ReadRuleStatesNoLock(statesPath);
-                    if (states.Remove(trimmedId))
+                    string customFilePath = GetCustomRuleFilePath(trimmedId);
+                    if (File.Exists(customFilePath))
                     {
-                        WriteRuleStatesAtomicNoLock(statesPath, states);
+                        File.Delete(customFilePath);
+                    }
+
+                    string externalFilePath = GetExternalRuleFilePath(trimmedId);
+                    if (File.Exists(externalFilePath))
+                    {
+                        File.Delete(externalFilePath);
+                    }
+
+                    string statesPath = GetRuleStatesFilePath();
+                    if (File.Exists(statesPath))
+                    {
+                        var states = ReadRuleStatesNoLock(statesPath);
+                        if (states.Remove(trimmedId))
+                        {
+                            WriteRuleStatesAtomicNoLock(statesPath, states);
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Removed Sigma rule '{RuleId}' from engine, but failed to clean up disk artifact.", SigmaLogText.Sanitize(trimmedId));
+                }
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Removed Sigma rule '{RuleId}' from engine, but failed to clean up disk artifact.", SigmaLogText.Sanitize(trimmedId));
-            }
-        }
 
-        return true;
+            return true;
+        }
     }
 
     private void ImportZipArchive(
@@ -1270,7 +1393,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         return candidate;
     }
 
-    private void PersistExternalRule(string ruleId, string rawYaml)
+    private (string TargetPath, bool ExistedBefore, byte[]? PreviousBytes) PersistExternalRuleWithBackup(string ruleId, string rawYaml)
     {
         lock (_fileLock)
         {
@@ -1278,10 +1401,80 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             Directory.CreateDirectory(externalDir);
 
             string targetPath = GetExternalRuleFilePath(ruleId);
+            bool existedBefore = File.Exists(targetPath);
+            byte[]? previousBytes = existedBefore ? File.ReadAllBytes(targetPath) : null;
             string tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
 
-            File.WriteAllText(tempPath, rawYaml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-            File.Move(tempPath, targetPath, overwrite: true);
+            try
+            {
+                File.WriteAllText(tempPath, rawYaml, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tempPath, targetPath, overwrite: true);
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                    {
+                        File.Delete(tempPath);
+                    }
+                }
+                catch
+                {
+                    // best-effort temp file cleanup
+                }
+
+                throw;
+            }
+
+            return (targetPath, existedBefore, previousBytes);
+        }
+    }
+
+    private void RollbackExternalRuleWrites(
+        IReadOnlyList<(string TargetPath, bool ExistedBefore, byte[]? PreviousBytes, int ReportIndex, string RuleId)> writtenBackups)
+    {
+        lock (_fileLock)
+        {
+            for (int i = writtenBackups.Count - 1; i >= 0; i--)
+            {
+                var (targetPath, existedBefore, previousBytes, _, _) = writtenBackups[i];
+                try
+                {
+                    if (existedBefore && previousBytes != null)
+                    {
+                        string tempPath = $"{targetPath}.{Guid.NewGuid():N}.rollback.tmp";
+                        File.WriteAllBytes(tempPath, previousBytes);
+                        File.Move(tempPath, targetPath, overwrite: true);
+                    }
+                    else if (File.Exists(targetPath))
+                    {
+                        File.Delete(targetPath);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to roll back external Sigma rule file '{Path}' after batch write error.", SigmaLogText.Sanitize(targetPath));
+                }
+            }
+        }
+    }
+
+    private void TryDeleteExternalFileUnderLock(string targetPath)
+    {
+        lock (_fileLock)
+        {
+            try
+            {
+                if (File.Exists(targetPath))
+                {
+                    File.Delete(targetPath);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to clean up skipped external Sigma rule file '{Path}'.", SigmaLogText.Sanitize(targetPath));
+            }
         }
     }
 
@@ -1328,7 +1521,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         string content,
         HashSet<string> builtInIds,
         HashSet<string> seenExternalIds,
-        List<(SigmaRule Rule, string RawYaml)> acceptedRules,
+        List<(SigmaRule Rule, string RawYaml, int ReportIndex)> acceptedRules,
         List<SigmaExternalRuleReportItemDto> reportItems)
     {
         IReadOnlyList<string> rawDocs;
@@ -1355,12 +1548,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             string label = nonEmptyDocs.Count > 1 ? $"{sourceLabel} [#{i + 1}]" : sourceLabel;
             var result = SigmaRuleCompatibilityValidator.ValidateYaml(label, doc, builtInIds, seenExternalIds);
 
+            int reportIndex = reportItems.Count;
             reportItems.Add(ToReportItemDto(result));
 
             if (result.Status != SigmaRuleCompatibilityStatus.Skipped && result.Rule != null)
             {
                 seenExternalIds.Add(result.Rule.Id);
-                acceptedRules.Add((result.Rule, doc));
+                acceptedRules.Add((result.Rule, doc, reportIndex));
             }
         }
     }
@@ -1373,7 +1567,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         long maxZipUncompressedBytes,
         HashSet<string> builtInIds,
         HashSet<string> batchExternalIds,
-        List<(SigmaRule Rule, string RawYaml)> acceptedRules,
+        List<(SigmaRule Rule, string RawYaml, int ReportIndex)> acceptedRules,
         List<SigmaExternalRuleReportItemDto> reportItems)
     {
         ZipArchive archive;
@@ -1512,11 +1706,8 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                !string.Equals(combined, syntheticRoot, StringComparison.OrdinalIgnoreCase);
     }
 
-    private SigmaExternalLoadReport FinalizeImportReport(
-        List<SigmaExternalRuleReportItemDto> reportItems,
-        List<(SigmaRule Rule, string RawYaml)> acceptedRules)
+    private SigmaExternalLoadReport FinalizeImportReport(List<SigmaExternalRuleReportItemDto> reportItems)
     {
-        _ = acceptedRules;
         var currentRules = _sigmaEngine.GetRules();
         var report = BuildExternalLoadReport("import", ResolveExternalRulesDirectory(), reportItems, currentRules);
         _lastExternalLoadReport = report;

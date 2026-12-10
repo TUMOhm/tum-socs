@@ -736,6 +736,32 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 Assert.Equal(0, travReport!.LoadedCount);
                 Assert.Equal("PathTraversal", travReport.Rules[0].SkipCode);
             }
+
+            // Empty multipart upload (no files) -> 400 BadRequest with EmptyRequest
+            using (var emptyForm = new MultipartFormDataContent())
+            {
+                emptyForm.Add(new StringContent("ignored"), "note");
+                var emptyResp = await client.PostAsync("/api/sigma/external/import", emptyForm);
+                Assert.Equal(HttpStatusCode.BadRequest, emptyResp.StatusCode);
+                var emptyReport = await emptyResp.Content.ReadFromJsonAsync<SigmaExternalLoadReport>();
+                Assert.NotNull(emptyReport);
+                Assert.Equal("EmptyRequest", emptyReport!.Rules[0].SkipCode);
+            }
+
+            // Exceeding hard controller file cap (> 200 files) -> 400 BadRequest with ImportCapExceeded
+            using (var capForm = new MultipartFormDataContent())
+            {
+                for (int i = 0; i < 201; i++)
+                {
+                    capForm.Add(new ByteArrayContent(Encoding.UTF8.GetBytes("title: x")), "files", $"f{i}.yml");
+                }
+
+                var capResp = await client.PostAsync("/api/sigma/external/import", capForm);
+                Assert.Equal(HttpStatusCode.BadRequest, capResp.StatusCode);
+                var capReport = await capResp.Content.ReadFromJsonAsync<SigmaExternalLoadReport>();
+                Assert.NotNull(capReport);
+                Assert.Equal("ImportCapExceeded", capReport!.Rules[0].SkipCode);
+            }
         }
         finally
         {
@@ -755,6 +781,970 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.NotNull(body);
         Assert.False(string.IsNullOrWhiteSpace(body!.Token));
         return body.Token;
+    }
+
+    [Fact]
+    public async Task ReplaceRules_PublishesDetectionAndCorrelationAtomically_NeverCombinesOldDetectionWithNewCorrelation()
+    {
+        var engine = new SigmaRuleEngine();
+
+        var oldDetection = new SigmaRule
+        {
+            Id = "det-atomic-a",
+            Title = "Detection A Old",
+            LogSource = new SigmaLogSource { Product = "tumlog" },
+            Selections = new() { ["selection"] = new() { ["PayloadSanitized|contains"] = ["old-predicate-token"] } },
+            Condition = "selection"
+        };
+
+        var newDetection = new SigmaRule
+        {
+            Id = "det-atomic-a",
+            Title = "Detection A New",
+            LogSource = new SigmaLogSource { Product = "tumlog" },
+            Selections = new() { ["selection"] = new() { ["PayloadSanitized|contains"] = ["new-predicate-token"] } },
+            Condition = "selection"
+        };
+
+        var newCorrelation = new SigmaRule
+        {
+            Id = "corr-atomic-c",
+            Title = "Correlation C",
+            Correlation = new SigmaCorrelation
+            {
+                Type = SigmaCorrelationType.EventCount,
+                Rules = ["det-atomic-a"],
+                Timespan = TimeSpan.FromMinutes(5),
+                Condition = new SigmaCorrelationCondition { Gte = 1 },
+                Generate = false
+            }
+        };
+
+        engine.ReplaceRules([oldDetection]);
+
+        var entry = new TumLogEntry
+        {
+            PayloadSanitized = "old-predicate-token",
+            TimestampUtc = DateTimeOffset.UtcNow
+        };
+
+        int impossibleCorrelationHits = 0;
+        int totalEvaluations = 0;
+        using var cts = new CancellationTokenSource();
+
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                var matches = engine.Evaluate(entry);
+                Interlocked.Increment(ref totalEvaluations);
+                if (matches.Any(m => m.RuleId == "corr-atomic-c"))
+                {
+                    Interlocked.Increment(ref impossibleCorrelationHits);
+                }
+            }
+        })).ToArray();
+
+        for (int i = 0; i < 400; i++)
+        {
+            engine.ReplaceRules([newDetection, newCorrelation]);
+            engine.ReplaceRules([oldDetection]);
+        }
+
+        cts.Cancel();
+        await Task.WhenAll(readers);
+
+        Assert.True(totalEvaluations > 100);
+        Assert.Equal(0, impossibleCorrelationHits);
+    }
+
+    [Fact]
+    public void Parser_InlineLogsource_ScopesRuleToDeclaredProduct_AndRejectsInvalidInlineSyntax()
+    {
+        string inlineWinYaml = """
+            title: Inline Windows Logsource Rule
+            id: ext-inline-ls-win
+            status: stable
+            description: Verifies inline YAML mapping logsource is scoped rather than global.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/inline-ls
+            level: high
+            logsource: {product: windows}
+            detection:
+              selection:
+                PayloadSanitized|contains: 'inline-ls-marker'
+              condition: selection
+            """;
+
+        var validRes = SigmaRuleCompatibilityValidator.ValidateYaml("inline_win.yml", inlineWinYaml);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Loaded, validRes.Status);
+        Assert.Equal("windows", validRes.LogSourceProduct);
+        Assert.Equal("product=windows|service=*|category=*", validRes.Bucket);
+
+        var engine = new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 });
+        engine.RegisterRule(validRes.Rule!);
+
+        var linuxEntry = new TumLogEntry
+        {
+            PayloadSanitized = "inline-ls-marker",
+            Attributes = new Dictionary<string, string> { [TumLogAttributes.LogSourceProduct] = "linux" }
+        };
+        Assert.Empty(engine.Evaluate(linuxEntry));
+
+        var windowsEntry = new TumLogEntry
+        {
+            PayloadSanitized = "inline-ls-marker",
+            Attributes = new Dictionary<string, string> { [TumLogAttributes.LogSourceProduct] = "windows" }
+        };
+        Assert.Single(engine.Evaluate(windowsEntry));
+
+        // Multi-key quoted inline mapping
+        string multiInlineYaml = """
+            title: Inline Multi Logsource Rule
+            id: ext-inline-ls-multi
+            status: stable
+            description: Multi-key inline logsource.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/inline-multi
+            level: medium
+            logsource: { product: 'windows', service: "sysmon", category: process_creation }
+            detection:
+              selection:
+                PayloadSanitized|contains: 'multi-ls-marker'
+              condition: selection
+            """;
+        var multiRes = SigmaRuleCompatibilityValidator.ValidateYaml("multi.yml", multiInlineYaml);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Loaded, multiRes.Status);
+        Assert.Equal("product=windows|service=sysmon|category=process_creation", multiRes.Bucket);
+
+        // Explicit empty inline mapping `{}` -> empty logsource warning, not a crash
+        string emptyInlineYaml = """
+            title: Inline Empty Logsource
+            id: ext-inline-ls-empty
+            status: stable
+            description: Empty mapping.
+            author: Tester
+            license: DRL-1.1
+            references:
+              - https://example.invalid/empty
+            level: low
+            logsource: {}
+            detection:
+              selection:
+                PayloadSanitized|contains: 'empty-ls-marker'
+              condition: selection
+            """;
+        var emptyRes = SigmaRuleCompatibilityValidator.ValidateYaml("empty_ls.yml", emptyInlineYaml);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, emptyRes.Status);
+        Assert.Contains(emptyRes.Warnings, w => w.Code == "EmptyLogsource");
+
+        // Invalid inline logsource forms must be rejected as ParseError (never silently routed to global)
+        foreach (string badLogsource in new[]
+        {
+            "logsource: windows",
+            "logsource: {product: [windows, linux]}",
+            "logsource: {missing_colon}",
+            "logsource: {product: 'unterminated}"
+        })
+        {
+            string badYaml = inlineWinYaml.Replace("logsource: {product: windows}", badLogsource);
+            var badRes = SigmaRuleCompatibilityValidator.ValidateYaml("bad_ls.yml", badYaml);
+            Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, badRes.Status);
+            Assert.Equal("ParseError", badRes.SkipCode);
+        }
+    }
+
+    [Fact]
+    public void ImportExternalRules_WriteFailureMidBatch_RollsBackEarlierPersistedFiles()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_rollback");
+        string emptyBuiltInDir = Path.Combine(_tempRoot, "builtin_rollback");
+        Directory.CreateDirectory(emptyBuiltInDir);
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, emptyBuiltInDir);
+        loader.LoadAllRules();
+
+        string MakeRule(string id, string marker) => $"""
+            title: Rollback Rule {id}
+            id: {id}
+            status: stable
+            description: Verifies atomic rollback on batch write failure.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/{id}
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: '{marker}'
+              condition: selection
+            """;
+
+        // Pre-seed an existing imported rule so we also verify overwritten files are restored on rollback.
+        using (var seedStream = new MemoryStream(Encoding.UTF8.GetBytes(MakeRule("ext-rb-existing", "original-marker"))))
+        {
+            var seedReport = loader.ImportExternalRules([("seed.yml", seedStream)]);
+            Assert.Equal(1, seedReport.LoadedCount);
+        }
+
+        // Create a directory at the destination of the 3rd file so File.Move throws mid-batch.
+        string blockingDir = Path.Combine(storageDir, "external_rules", "ext-rb-fail.yml");
+        Directory.CreateDirectory(blockingDir);
+
+        using var s1 = new MemoryStream(Encoding.UTF8.GetBytes(MakeRule("ext-rb-existing", "overwritten-marker")));
+        using var s2 = new MemoryStream(Encoding.UTF8.GetBytes(MakeRule("ext-rb-first", "first-new-marker")));
+        using var s3 = new MemoryStream(Encoding.UTF8.GetBytes(MakeRule("ext-rb-fail", "fail-marker")));
+
+        Assert.ThrowsAny<Exception>(() => loader.ImportExternalRules(
+        [
+            ("overwrite.yml", s1),
+            ("first.yml", s2),
+            ("fail.yml", s3)
+        ]));
+
+        // Newly created file must have been rolled back; overwritten file must contain original content.
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "ext-rb-first.yml")));
+        Assert.Contains("original-marker", File.ReadAllText(Path.Combine(storageDir, "external_rules", "ext-rb-existing.yml")));
+
+        // Removing the blocking dir and reloading must NOT activate ext-rb-first and must keep original-marker.
+        Directory.Delete(blockingDir, recursive: true);
+        loader.ReloadExternalRules();
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "ext-rb-first");
+        Assert.Single(engine.Evaluate(new TumLogEntry { PayloadSanitized = "original-marker" }));
+        Assert.Empty(engine.Evaluate(new TumLogEntry { PayloadSanitized = "overwritten-marker" }));
+    }
+
+    [Fact]
+    public async Task RuleMutations_SerializedWithCatalogRebuilds_NeverOverwrittenByStaleRebuild()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_serialize");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_serialize");
+        Directory.CreateDirectory(builtInDir);
+
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), """
+            title: Serialized Base Rule
+            id: ser-base-001
+            status: stable
+            description: Base rule for mutation serialization test.
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'ser-base-marker'
+              condition: selection
+            """);
+
+        var innerEngine = new SigmaRuleEngine();
+        var pausingEngine = new PausingReplaceEngine(innerEngine);
+        var loader = CreateLoader(pausingEngine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        // Also register a custom rule to test concurrent DeleteRule serialization.
+        loader.RegisterFromYaml("""
+            title: Serialized Custom Rule
+            id: ser-custom-001
+            status: stable
+            description: Custom rule for delete serialization test.
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'ser-custom-marker'
+              condition: selection
+            """);
+
+        // Pause inside ReplaceRules (after RebuildAllRulesUnderLock has already read rule_states.json and custom_rules/).
+        pausingEngine.ArmPause();
+        var reloadTask = Task.Run(() => loader.ReloadExternalRules());
+        Assert.True(pausingEngine.EnteredReplace.Wait(TimeSpan.FromSeconds(5)));
+
+        // Issue SetRuleEnabled(false) and DeleteRule while reload is mid-flight. They must serialize behind _reloadLock.
+        var toggleTask = Task.Run(() => loader.SetRuleEnabled("ser-base-001", false));
+        var deleteTask = Task.Run(() => loader.DeleteRule("ser-custom-001"));
+
+        // Neither mutation should complete before ReplaceRules is released.
+        await Task.Delay(100);
+        Assert.False(toggleTask.IsCompleted);
+        Assert.False(deleteTask.IsCompleted);
+
+        pausingEngine.ReleaseReplace();
+
+        await reloadTask;
+        Assert.True(await toggleTask);
+        Assert.True(await deleteTask);
+
+        // Mutations must NOT have been overwritten by the stale rebuild.
+        var baseRule = Assert.Single(innerEngine.GetRules(), r => r.Id == "ser-base-001");
+        Assert.False(baseRule.Enabled);
+        Assert.DoesNotContain(innerEngine.GetRules(), r => r.Id == "ser-custom-001");
+
+        // Subsequent reload must still respect both persisted state and deletion.
+        loader.ReloadExternalRules();
+        Assert.False(Assert.Single(innerEngine.GetRules(), r => r.Id == "ser-base-001").Enabled);
+        Assert.DoesNotContain(innerEngine.GetRules(), r => r.Id == "ser-custom-001");
+    }
+
+    [Fact]
+    public void ExternalReloadAndImport_PreserveUnchangedCorrelationWindowsPerTenant_AndResetChangedOnes()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_corr_preserve");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_corr_preserve");
+        string extDir = Path.Combine(_tempRoot, "ext_corr_preserve");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        string baseRulePath = Path.Combine(extDir, "base_login.yml");
+        string MakeBaseRule(string token) => $"""
+            title: Failed Login Base
+            id: ext-corr-base-001
+            name: ext_corr_base_login
+            status: stable
+            description: Base detection for correlation preservation test.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/base
+            level: low
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: '{token}'
+              condition: selection
+            """;
+
+        string corrRulePath = Path.Combine(extDir, "corr_bruteforce.yml");
+        string MakeCorrRule(int gte) => $"""
+            title: Brute Force 10-Event Correlation
+            id: ext-corr-bf-001
+            status: stable
+            description: Fires on {gte} failed logins within 5m.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/corr
+            level: high
+            correlation:
+              type: event_count
+              rules:
+                - ext_corr_base_login
+              group-by:
+                - ClientIp
+              timespan: 5m
+              condition:
+                gte: {gte}
+            """;
+
+        File.WriteAllText(baseRulePath, MakeBaseRule("bf-token-v1"));
+        File.WriteAllText(corrRulePath, MakeCorrRule(10));
+
+        var tenantCtx = new MutableTenantContext();
+        var tenantEngine = new TenantSigmaRuleEngine(
+            new SigmaRuleEngine(),
+            () => new SigmaRuleEngine(),
+            tenantCtx);
+        var loader = CreateLoader(tenantEngine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        var baseTime = new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.Zero);
+        TumLogEntry MakeEvent(string token, int seconds) => new()
+        {
+            LogId = Guid.NewGuid().ToString("N"),
+            ClientIp = "10.10.0.5",
+            PayloadSanitized = token,
+            TimestampUtc = baseTime.AddSeconds(seconds)
+        };
+
+        // Feed 9 events to default tenant and 4 events to tenant-a.
+        tenantCtx.TenantId = TenantIds.Default;
+        for (int i = 0; i < 9; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v1", i)));
+        }
+
+        tenantCtx.TenantId = "tenant-a";
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v1", i)));
+        }
+
+        // Unrelated external import + explicit reload must preserve BOTH tenants' windows!
+        string unrelatedYaml = File.ReadAllText(Path.Combine(FixturesDir(), "valid_global_tumlog.yml"));
+        using (var s = new MemoryStream(Encoding.UTF8.GetBytes(unrelatedYaml)))
+        {
+            var importReport = loader.ImportExternalRules([("unrelated.yml", s)]);
+            Assert.Equal(1, importReport.LoadedCount);
+        }
+        loader.ReloadExternalRules();
+
+        // 10th event on default tenant fires immediately!
+        tenantCtx.TenantId = TenantIds.Default;
+        var defaultFire = tenantEngine.Evaluate(MakeEvent("bf-token-v1", 20));
+        Assert.Contains(defaultFire, m => m.RuleId == "ext-corr-bf-001" && m.IsCorrelation);
+
+        // Tenant-a has 4 prior events -> 5th does not fire, 10th fires!
+        tenantCtx.TenantId = "tenant-a";
+        for (int i = 4; i < 9; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v1", 20 + i)));
+        }
+        var tenantAFire = tenantEngine.Evaluate(MakeEvent("bf-token-v1", 30));
+        Assert.Contains(tenantAFire, m => m.RuleId == "ext-corr-bf-001" && m.IsCorrelation);
+
+        // Now verify CHANGED base detection input resets the window.
+        tenantCtx.TenantId = TenantIds.Default;
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v1", 40 + i)));
+        }
+        File.WriteAllText(baseRulePath, MakeBaseRule("bf-token-v2"));
+        loader.ReloadExternalRules();
+
+        // 5 events of v2 must NOT fire (old 5 events were reset because base input changed).
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v2", 50 + i)));
+        }
+
+        // Now verify CHANGED correlation threshold resets the window too.
+        File.WriteAllText(corrRulePath, MakeCorrRule(6));
+        loader.ReloadExternalRules();
+        for (int i = 0; i < 5; i++)
+        {
+            Assert.Empty(tenantEngine.Evaluate(MakeEvent("bf-token-v2", 60 + i)));
+        }
+        var changedCorrFire = tenantEngine.Evaluate(MakeEvent("bf-token-v2", 65));
+        Assert.Contains(changedCorrFire, m => m.RuleId == "ext-corr-bf-001" && m.IsCorrelation);
+    }
+
+    [Fact]
+    public void LiveCatalogRejectedCorrelation_ReportedAsSkippedInReloadAndImport_WhileDistinctTemporalLoads()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_live_corr");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_live_corr");
+        string extDir = Path.Combine(_tempRoot, "ext_live_corr");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        File.WriteAllText(Path.Combine(builtInDir, "det_one.yml"), """
+            title: Detection One
+            id: det-live-001
+            name: det_live_alias_one
+            status: stable
+            description: First detection rule.
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'det-one-marker'
+              condition: selection
+            """);
+
+        File.WriteAllText(Path.Combine(builtInDir, "det_two.yml"), """
+            title: Detection Two
+            id: det-live-002
+            name: det_live_alias_two
+            status: stable
+            description: Second detection rule.
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'det-two-marker'
+              condition: selection
+            """);
+
+        // References the SAME detection by both ID and Name -> isolated validator accepts, live catalog rejects!
+        string duplicateRefCorrYaml = """
+            title: Duplicate Reference Temporal Correlation
+            id: ext-corr-dup-ref
+            status: stable
+            description: Invalid temporal referencing one rule via ID and name.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/dup-ref
+            level: high
+            correlation:
+              type: temporal
+              rules:
+                - det-live-001
+                - det_live_alias_one
+              timespan: 5m
+            """;
+
+        // References TWO distinct detections (one by ID, one by Name) -> live catalog accepts!
+        string distinctRefCorrYaml = """
+            title: Distinct Reference Temporal Correlation
+            id: ext-corr-distinct-ref
+            status: stable
+            description: Valid temporal referencing two distinct detections.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/distinct-ref
+            level: high
+            correlation:
+              type: temporal
+              rules:
+                - det-live-001
+                - det_live_alias_two
+              timespan: 5m
+            """;
+
+        File.WriteAllText(Path.Combine(extDir, "dup_corr.yml"), duplicateRefCorrYaml);
+        File.WriteAllText(Path.Combine(extDir, "distinct_corr.yml"), distinctRefCorrYaml);
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        var reloadReport = loader.ReloadExternalRules();
+        var dupItem = Assert.Single(reloadReport.Rules, r => r.RuleId == "ext-corr-dup-ref");
+        Assert.Equal("skipped", dupItem.Status);
+        Assert.Equal("UnsupportedFeature", dupItem.SkipCode);
+        Assert.Contains("same rule twice", dupItem.SkipReason, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "ext-corr-dup-ref");
+
+        var distinctItem = Assert.Single(reloadReport.Rules, r => r.RuleId == "ext-corr-distinct-ref");
+        Assert.NotEqual("skipped", distinctItem.Status);
+        Assert.Contains(engine.GetRules(), r => r.Id == "ext-corr-distinct-ref");
+
+        // Also test ImportExternalRules path with a fresh duplicate-reference correlation ID
+        string dupImportYaml = duplicateRefCorrYaml.Replace("ext-corr-dup-ref", "ext-corr-dup-import");
+        using var importStream = new MemoryStream(Encoding.UTF8.GetBytes(dupImportYaml));
+        var importReport = loader.ImportExternalRules([("dup_import.yml", importStream)]);
+        Assert.Equal(0, importReport.LoadedCount);
+        Assert.Equal(0, importReport.LoadedWithWarningsCount);
+        Assert.Equal(1, importReport.SkippedCount);
+        Assert.Equal("skipped", importReport.Rules[0].Status);
+        Assert.Equal("UnsupportedFeature", importReport.Rules[0].SkipCode);
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "ext-corr-dup-import");
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "ext-corr-dup-import.yml")));
+    }
+
+    [Fact]
+    public void ImportExternalRules_CollisionWithConfiguredExternalRule_ReportedAsSkippedNotLoaded()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_ext_collision");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_ext_collision");
+        string extDir = Path.Combine(_tempRoot, "ext_ext_collision");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        File.WriteAllText(Path.Combine(extDir, "configured.yml"), """
+            title: Configured External Winner
+            id: ext-shared-id-001
+            status: stable
+            description: Configured rule that takes precedence over imported upload.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/configured
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'configured-winner-marker'
+              condition: selection
+            """);
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        string collidingUploadYaml = """
+            title: Uploaded Colliding Loser
+            id: ext-shared-id-001
+            status: stable
+            description: Same ID as configured rule; must be reported skipped.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/loser
+            level: high
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'uploaded-loser-marker'
+              condition: selection
+            """;
+
+        string nonCollidingUploadYaml = File.ReadAllText(Path.Combine(FixturesDir(), "valid_global_tumlog.yml"));
+
+        using var loserStream = new MemoryStream(Encoding.UTF8.GetBytes(collidingUploadYaml));
+        using var winnerStream = new MemoryStream(Encoding.UTF8.GetBytes(nonCollidingUploadYaml));
+        var report = loader.ImportExternalRules(
+        [
+            ("colliding.yml", loserStream),
+            ("valid.yml", winnerStream)
+        ]);
+
+        Assert.Equal(2, report.TotalEvaluated);
+        Assert.Equal(1, report.LoadedCount);
+        Assert.Equal(1, report.SkippedCount);
+
+        var skippedItem = Assert.Single(report.Rules, r => r.SourceFile == "colliding.yml");
+        Assert.Equal("skipped", skippedItem.Status);
+        Assert.Equal("IdCollision", skippedItem.SkipCode);
+
+        var loadedItem = Assert.Single(report.Rules, r => r.SourceFile == "valid.yml");
+        Assert.Equal("loaded", loadedItem.Status);
+
+        // Live rule must still be Configured External Winner, and no sleeper file left in external_rules/.
+        var liveRule = Assert.Single(engine.GetRules(), r => r.Id == "ext-shared-id-001");
+        Assert.Equal("Configured External Winner", liveRule.Title);
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "ext-shared-id-001.yml")));
+    }
+
+    [Fact]
+    public void CompatibilityValidator_CoversValidationAndWarningBranches()
+    {
+        // 1. Empty document
+        var empty = SigmaRuleCompatibilityValidator.ValidateYaml("", "   ");
+        Assert.Equal("ParseError", empty.SkipCode);
+        Assert.Equal("(unknown)", empty.SourceFile);
+
+        // 2. Missing explicit id -> deterministic content-hash ID + MissingField warning
+        string noIdYaml = """
+            title: No Explicit ID Rule
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: 'noid-marker'
+              condition: selection
+            """;
+        var noId1 = SigmaRuleCompatibilityValidator.ValidateYaml("noid.yml", noIdYaml);
+        var noId2 = SigmaRuleCompatibilityValidator.ValidateYaml("noid.yml", noIdYaml);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, noId1.Status);
+        Assert.Equal(noId1.RuleId, noId2.RuleId);
+        Assert.StartsWith("ext-", noId1.RuleId);
+        Assert.Contains(noId1.Warnings, w => w.Code == "MissingField" && w.Message.Contains("id", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(noId1.Warnings, w => w.Code == "MissingField" && w.Message.Contains("level", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(noId1.Warnings, w => w.Code == "MissingField" && w.Message.Contains("status", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(noId1.Warnings, w => w.Code == "LicenseAttribution");
+
+        // 3. Duplicate external ID in same batch
+        var dupBatch = SigmaRuleCompatibilityValidator.ValidateYaml(
+            "dup.yml",
+            noIdYaml,
+            existingExternalRuleIds: new HashSet<string>(StringComparer.OrdinalIgnoreCase) { noId1.RuleId });
+        Assert.Equal("IdCollision", dupBatch.SkipCode);
+
+        // 4. Missing title
+        var missingTitle = SigmaRuleCompatibilityValidator.ValidateYaml("notitle.yml", "id: x-1\ndetection:\n  selection:\n    PayloadSanitized: 'a'\n  condition: selection\n");
+        Assert.Equal("MissingTitle", missingTitle.SkipCode);
+
+        // 5. Missing detection and correlation
+        var missingDet = SigmaRuleCompatibilityValidator.ValidateYaml("nodet.yml", "title: Empty\nid: x-2\n");
+        Assert.Equal("MissingDetection", missingDet.SkipCode);
+
+        // 6. Invalid correlation rule
+        var badCorr = SigmaRuleCompatibilityValidator.ValidateYaml("badcorr.yml", """
+            title: Bad Corr
+            id: x-corr-1
+            correlation:
+              type: event_count
+              rules:
+                - det-1
+              timespan: 5m
+            """);
+        Assert.Equal("UnsupportedFeature", badCorr.SkipCode);
+
+        // 7. Keyword-only selector
+        var kwOnly = SigmaRuleCompatibilityValidator.ValidateYaml("kw.yml", """
+            title: Keyword Only
+            id: x-kw-1
+            detection:
+              keywords:
+                - 'mimikatz'
+              condition: keywords
+            """);
+        Assert.Equal("UnsupportedFeature", kwOnly.SkipCode);
+
+        // 8. Empty selector and empty field values
+        var emptySel = SigmaRuleCompatibilityValidator.ValidateYaml("emptysel.yml", """
+            title: Empty Sel
+            id: x-es-1
+            detection:
+              selection:
+              condition: selection
+            """);
+        Assert.Equal("UnsupportedFeature", emptySel.SkipCode);
+
+        var emptyVals = SigmaRuleCompatibilityValidator.ValidateYaml("emptyval.yml", """
+            title: Empty Val
+            id: x-ev-1
+            detection:
+              selection:
+                PayloadSanitized|contains:
+              condition: selection
+            """);
+        Assert.Equal("UnsupportedFeature", emptyVals.SkipCode);
+
+        // 9. Numeric StatusCode: unsupported modifier, non-integer value, and valid integer
+        var numBadMod = SigmaRuleCompatibilityValidator.ValidateYaml("nummod.yml", """
+            title: Num Bad Mod
+            id: x-num-1
+            detection:
+              selection:
+                StatusCode|contains: '404'
+              condition: selection
+            """);
+        Assert.Equal("UnsupportedModifier", numBadMod.SkipCode);
+
+        var numBadVal = SigmaRuleCompatibilityValidator.ValidateYaml("numval.yml", """
+            title: Num Bad Val
+            id: x-num-2
+            detection:
+              selection:
+                StatusCode: 'not-a-number'
+              condition: selection
+            """);
+        Assert.Equal("UnsupportedFeature", numBadVal.SkipCode);
+
+        var numValid = SigmaRuleCompatibilityValidator.ValidateYaml("numok.yml", """
+            title: Num OK
+            id: x-num-3
+            status: stable
+            description: Valid status code rule.
+            author: Tester
+            license: DRL-1.1
+            references:
+              - https://example.invalid/num
+            level: low
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                StatusCode: '403'
+              condition: selection
+            """);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Loaded, numValid.Status);
+
+        // 10. CIDR valid & invalid
+        var badCidr = SigmaRuleCompatibilityValidator.ValidateYaml("badcidr.yml", """
+            title: Bad CIDR
+            id: x-cidr-1
+            detection:
+              selection:
+                ClientIp|cidr: '999.999.999.999/99'
+              condition: selection
+            """);
+        Assert.Equal("UnsupportedFeature", badCidr.SkipCode);
+
+        var goodCidr = SigmaRuleCompatibilityValidator.ValidateYaml("goodcidr.yml", """
+            title: Good CIDR
+            id: x-cidr-2
+            status: stable
+            description: Valid CIDR.
+            author: Tester
+            license: DRL-1.1
+            references:
+              - https://example.invalid/cidr
+            level: low
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                ClientIp|cidr: '10.0.0.0/8'
+              condition: selection
+            """);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Loaded, goodCidr.Status);
+
+        // 11. Condition checks: `1 of selection*`, `near`, missing condition, undefined selector (sandbox CompilationFailed)
+        var oneOf = SigmaRuleCompatibilityValidator.ValidateYaml("oneof.yml", """
+            title: One Of
+            id: x-cond-1
+            detection:
+              selection:
+                PayloadSanitized|contains: 'abc'
+              condition: 1 of selection*
+            """);
+        Assert.Equal("UnsupportedFeature", oneOf.SkipCode);
+
+        var badSandbox = SigmaRuleCompatibilityValidator.ValidateYaml("badsb.yml", """
+            title: Undefined Selector
+            id: x-cond-2
+            detection:
+              selection:
+                PayloadSanitized|contains: 'abc'
+              condition: nonexistent_selector
+            """);
+        Assert.Equal("CompilationFailed", badSandbox.SkipCode);
+
+        // 12. Timeframe warning + SigmaHQ reference without DRL-1.1 license warning
+        var tfSigmaHq = SigmaRuleCompatibilityValidator.ValidateYaml("tfsigmahq.yml", """
+            title: SigmaHQ With Timeframe
+            id: x-tf-1
+            status: stable
+            description: Mentions SigmaHQ without DRL-1.1 license.
+            author: Tester
+            references:
+              - https://github.com/SigmaHQ/sigma/blob/master/rules/test.yml
+            level: medium
+            logsource:
+              product: windows
+            detection:
+              selection:
+                PayloadSanitized|contains: 'whoami'
+              timeframe: 5m
+              condition: selection
+            """);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, tfSigmaHq.Status);
+        Assert.Contains(tfSigmaHq.Warnings, w => w.Code == "UnsupportedFeatureWarning");
+        Assert.Contains(tfSigmaHq.Warnings, w => w.Code == "LicenseAttribution" && w.Message.Contains("DRL-1.1"));
+
+        // 13. Regex safety edge cases
+        Assert.Equal("InvalidRegex", SigmaRuleCompatibilityValidator.ValidateRegexSafety("").SkipCode);
+        Assert.Equal("UnsafeRegex", SigmaRuleCompatibilityValidator.ValidateRegexSafety(new string('a', SigmaRuleCompatibilityValidator.MaxRegexPatternLength + 1)).SkipCode);
+        Assert.Equal("UnsafeRegex", SigmaRuleCompatibilityValidator.ValidateRegexSafety("foo.*.*bar").SkipCode);
+        Assert.Equal("UnsafeRegex", SigmaRuleCompatibilityValidator.ValidateRegexSafety("((a+))+").SkipCode);
+        Assert.Equal("UnsafeRegex", SigmaRuleCompatibilityValidator.ValidateRegexSafety("(a){1,500}").SkipCode);
+        Assert.True(SigmaRuleCompatibilityValidator.ValidateRegexSafety(@"[\]a-z]{1,3}?(foo|bar)+[0-9]{1,1}").IsAccepted);
+        Assert.True(SigmaRuleCompatibilityValidator.ValidateRegexSafety(@"a\{1,bad\}b{2,}c+?\d").IsAccepted);
+    }
+
+    [Fact]
+    public void ExternalLoader_CoversEdgeCasesCapsBucketsAndDefaultInterfaceMethod()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_edge");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_edge");
+        string missingExtDir = Path.Combine(_tempRoot, "does_not_exist_ext");
+        Directory.CreateDirectory(builtInDir);
+
+        var engine = new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 });
+        var loader = CreateLoader(engine, storageDir, builtInDir, missingExtDir, configure: opts =>
+        {
+            opts.ExternalRulesMaxDirectoryFiles = 1;
+            opts.ExternalRulesMaxFilesPerImport = 2;
+        });
+
+        // Report before first run -> HasRun == false
+        var initialReport = loader.GetLastExternalLoadReport();
+        Assert.False(initialReport.HasRun);
+        Assert.Equal("none", initialReport.Trigger);
+
+        // Missing configured external dir -> warning, no crash
+        loader.LoadAllRules();
+        Assert.True(loader.GetLastExternalLoadReport().HasRun);
+
+        // Directory cap exceeded (> 1 file)
+        Directory.CreateDirectory(missingExtDir);
+        string validGlobal = File.ReadAllText(Path.Combine(FixturesDir(), "valid_global_tumlog.yml"));
+        File.WriteAllText(Path.Combine(missingExtDir, "a_first.yml"), validGlobal);
+        File.WriteAllText(Path.Combine(missingExtDir, "b_second.yml"), validGlobal.Replace("ext-fixture-global-001", "ext-fixture-global-002"));
+        var dirCapReport = loader.ReloadExternalRules();
+        Assert.Contains(dirCapReport.Rules, r => r.SkipCode == "DirectoryCapExceeded");
+
+        // Import edge cases: empty request, over file cap, empty filename, path traversal filename, unsupported ext, invalid zip, empty zip, multi-doc YAML
+        Assert.Equal("EmptyRequest", loader.ImportExternalRules([]).Rules[0].SkipCode);
+
+        using var s1 = new MemoryStream(Encoding.UTF8.GetBytes("a"));
+        using var s2 = new MemoryStream(Encoding.UTF8.GetBytes("b"));
+        using var s3 = new MemoryStream(Encoding.UTF8.GetBytes("c"));
+        Assert.Equal("ImportCapExceeded", loader.ImportExternalRules([("a.yml", s1), ("b.yml", s2), ("c.yml", s3)]).Rules[0].SkipCode);
+
+        using var emptyNameStream = new MemoryStream(Encoding.UTF8.GetBytes("x"));
+        using var travNameStream = new MemoryStream(Encoding.UTF8.GetBytes("x"));
+        var invalidNamesReport = loader.ImportExternalRules([("", emptyNameStream), ("../evil.yml", travNameStream)]);
+        Assert.Contains(invalidNamesReport.Rules, r => r.SkipCode == "InvalidFileName");
+        Assert.Contains(invalidNamesReport.Rules, r => r.SkipCode == "PathTraversal");
+
+        using var badExtStream = new MemoryStream(Encoding.UTF8.GetBytes("x"));
+        using var badZipStream = new MemoryStream(Encoding.UTF8.GetBytes("not a zip"));
+        var badFilesReport = loader.ImportExternalRules([("rule.txt", badExtStream), ("broken.zip", badZipStream)]);
+        Assert.Contains(badFilesReport.Rules, r => r.SkipCode == "UnsupportedExtension");
+        Assert.Contains(badFilesReport.Rules, r => r.SkipCode == "InvalidArchive");
+
+        using var emptyZipStream = BuildZipStream(("readme.txt", "no yaml here"));
+        var emptyZipReport = loader.ImportExternalRules([("empty.zip", emptyZipStream)]);
+        Assert.Equal("EmptyArchive", emptyZipReport.Rules[0].SkipCode);
+
+        // Multi-document YAML
+        string multiDoc = validGlobal.Replace("ext-fixture-global-001", "ext-multi-1") + "\n---\n" + validGlobal.Replace("ext-fixture-global-001", "ext-multi-2");
+        using var multiStream = new MemoryStream(Encoding.UTF8.GetBytes(multiDoc));
+        var multiReport = loader.ImportExternalRules([("multi.yml", multiStream)]);
+        Assert.Equal(2, multiReport.LoadedCount);
+
+        // Bucket counts and wildcard logsource classification
+        var bucketCounts = engine.GetLogsourceBucketCounts();
+        Assert.True(bucketCounts.ContainsKey("global"));
+        Assert.True(SigmaLogsourceBucket.Classify(null).IsGlobal);
+        Assert.True(SigmaLogsourceBucket.Classify(new SigmaLogSource { Product = "*", Service = "*", Category = "*" }).IsGlobal);
+        Assert.True(SigmaDecoderLogsourceContract.IsKnownProduct("*"));
+        Assert.True(SigmaDecoderLogsourceContract.IsKnownService(null));
+
+        // Cover ISigmaRuleEngine default interface ReplaceRules method
+        ISigmaRuleEngine minimal = new MinimalRuleEngine();
+        minimal.ReplaceRules([new SigmaRule { Id = "def-1", Title = "Default Interface Test" }]);
+        Assert.Single(minimal.GetRules());
+    }
+
+    private sealed class PausingReplaceEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
+    {
+        private readonly ManualResetEventSlim _entered = new(false);
+        private readonly ManualResetEventSlim _release = new(true);
+        private bool _armed;
+
+        public ManualResetEventSlim EnteredReplace => _entered;
+
+        public void ArmPause()
+        {
+            _armed = true;
+            _entered.Reset();
+            _release.Reset();
+        }
+
+        public void ReleaseReplace() => _release.Set();
+
+        public int ActiveRuleCount => inner.ActiveRuleCount;
+        public IReadOnlyList<SigmaRule> GetRules() => inner.GetRules();
+        public bool RemoveRule(string ruleId) => inner.RemoveRule(ruleId);
+        public bool SetRuleEnabled(string ruleId, bool enabled) => inner.SetRuleEnabled(ruleId, enabled);
+        public void RegisterRule(SigmaRule rule) => inner.RegisterRule(rule);
+        public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
+        public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
+        public void ClearRules() => inner.ClearRules();
+
+        public void ReplaceRules(IEnumerable<SigmaRule> rules)
+        {
+            if (_armed)
+            {
+                _armed = false;
+                _entered.Set();
+                _release.Wait(TimeSpan.FromSeconds(5));
+            }
+
+            inner.ReplaceRules(rules);
+        }
+    }
+
+    private sealed class MinimalRuleEngine : ISigmaRuleEngine
+    {
+        private readonly List<SigmaRule> _rules = new();
+        public int ActiveRuleCount => _rules.Count;
+        public IReadOnlyList<SigmaRule> GetRules() => _rules.ToList();
+        public bool RemoveRule(string ruleId) => _rules.RemoveAll(r => r.Id == ruleId) > 0;
+        public bool SetRuleEnabled(string ruleId, bool enabled) => false;
+        public void RegisterRule(SigmaRule rule) => _rules.Add(rule);
+        public void RegisterRules(IEnumerable<SigmaRule> rules) => _rules.AddRange(rules);
+        public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Array.Empty<SigmaMatchResult>();
+        public void ClearRules() => _rules.Clear();
     }
 
     private sealed class MutableTenantContext : ITenantContext
