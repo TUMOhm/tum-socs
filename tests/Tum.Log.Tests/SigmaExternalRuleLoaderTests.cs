@@ -2559,6 +2559,134 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.DoesNotContain(engine.GetRules(), r => r.Id == "zip-cd");
     }
 
+    [Fact]
+    public void Reload_ConfiguredFolderUnderARegularFile_KeepsTheActiveConfiguredRules()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_file_parent");
+        string parentDir = Path.Combine(_tempRoot, "file_parent");
+        string extDir = Path.Combine(parentDir, "ext");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "keep.yml"), DetectionYaml("file-parent-ext", "file-parent-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_file_parent"), builtInDir, extDir);
+        loader.LoadAllRules();
+        Assert.Contains(engine.GetRules(), r => r.Id == "file-parent-ext");
+
+        // An ancestor of the configured folder is now a regular file: the folder is unreachable, not missing.
+        Directory.Delete(parentDir, recursive: true);
+        File.WriteAllText(parentDir, "not a folder");
+
+        var report = loader.ReloadExternalRules();
+
+        Assert.Single(report.Rules, r => r.SkipCode == "DirectoryUnreadable");
+        Assert.Contains(engine.GetRules(), r => r.Id == "file-parent-ext");
+    }
+
+    [Fact]
+    public void ImportedFileTemporarilyUnreadable_IsNotReportedAsKeptActive()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_imported_locked");
+        string storageDir = Path.Combine(_tempRoot, "storage_imported_locked");
+        Directory.CreateDirectory(builtInDir);
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        using (var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("imported-locked", "imported-locked-marker"))))
+        {
+            loader.ImportExternalRules([("locked.yml", upload)]);
+        }
+
+        string persisted = Assert.Single(Directory.GetFiles(Path.Combine(storageDir, "external_rules"), "*.yml"));
+        using (new FileStream(persisted, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var reload = loader.ReloadExternalRules();
+            var item = Assert.Single(reload.Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.DoesNotContain("kept active", item.SkipReason, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(engine.GetRules(), r => r.Id == "imported-locked");
+        }
+
+        loader.ReloadExternalRules();
+        Assert.Contains(engine.GetRules(), r => r.Id == "imported-locked");
+    }
+
+    [Fact]
+    public void ConfiguredFileFirstSeenInARoutingRetry_IsKeptWhenUnreadableOnTheRetry()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_retry_owner");
+        string extDir = Path.Combine(_tempRoot, "ext_retry_owner");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_retry_owner"), builtInDir, extDir);
+        loader.LoadAllRules();
+
+        string added = Path.Combine(extDir, "added.yml");
+        File.WriteAllText(added, DetectionYaml("retry-owner", "retry-owner-marker"));
+        FileStream? held = null;
+        try
+        {
+            // The first attempt publishes the new file's rule; routing then changes and the file is locked for the retry.
+            engine.BeforeNextReplace = () =>
+            {
+                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+                    new Dictionary<string, string> { ["retry_alias"] = "kubernetes" },
+                    Array.Empty<string>(),
+                    inner.GetLogsourceRoutingLimits()));
+                engine.BeforeEveryReplace = () =>
+                {
+                    held ??= new FileStream(added, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                };
+            };
+            var report = loader.ReloadExternalRules();
+            engine.BeforeEveryReplace = null;
+
+            Assert.Contains(report.Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.Contains(engine.Evaluate(Marker("retry-owner-marker")), m => m.RuleId == "retry-owner");
+        }
+        finally
+        {
+            engine.BeforeEveryReplace = null;
+            held?.Dispose();
+        }
+    }
+
+    [Fact]
+    public void InvalidCustomCorrelation_DoesNotShadowAValidExternalRuleWithTheSameId()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_bad_custom");
+        string extDir = Path.Combine(_tempRoot, "ext_bad_custom");
+        string storageDir = Path.Combine(_tempRoot, "storage_bad_custom");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), DetectionYaml("bad-custom-base", "bad-custom-base-marker"));
+        File.WriteAllText(
+            Path.Combine(storageDir, "custom_rules", "shared.yml"),
+            CorrelationYaml("bad-custom-shared", "temporal", "", "bad-custom-base", "bad-custom-absent"));
+        File.WriteAllText(Path.Combine(extDir, "shared.yml"), DetectionYaml("bad-custom-shared", "bad-custom-ext-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        Assert.Contains(engine.Evaluate(Marker("bad-custom-ext-marker")), m => m.RuleId == "bad-custom-shared");
+        var item = Assert.Single(loader.ReloadExternalRules().Rules, r => r.RuleId == "bad-custom-shared");
+        Assert.NotEqual("skipped", item.Status);
+        Assert.Contains(engine.Evaluate(Marker("bad-custom-ext-marker")), m => m.RuleId == "bad-custom-shared");
+
+        // A valid custom correlation still takes precedence over the external rule.
+        File.WriteAllText(Path.Combine(builtInDir, "second.yml"), DetectionYaml("bad-custom-absent", "bad-custom-second-marker"));
+        loader.LoadAllRules();
+        var shadowed = Assert.Single(loader.ReloadExternalRules().Rules, r => r.RuleId == "bad-custom-shared");
+        Assert.Equal("IdCollision", shadowed.SkipCode);
+        Assert.DoesNotContain(engine.Evaluate(Marker("bad-custom-ext-marker")), m => m.RuleId == "bad-custom-shared");
+    }
+
     private sealed class MinimalRuleEngine : ISigmaRuleEngine
     {
         private readonly List<SigmaRule> _rules = new();

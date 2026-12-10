@@ -277,8 +277,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
         catch (DirectoryNotFoundException)
         {
-            // A file at the path (ENOTDIR on Unix) is not a missing folder.
-            return !File.Exists(path);
+            // A file at the path or at any ancestor (ENOTDIR on Unix) makes the folder unreachable, not missing.
+            for (string? current = path; !string.IsNullOrEmpty(current); current = Path.GetDirectoryName(current))
+            {
+                if (File.Exists(current))
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -488,6 +496,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var configuredIdsByFile = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         int sourceIndex = 0;
 
+        // External rules held back by a same-ID custom rule, restored below if that custom rule cannot load.
+        var shadowedExternal = new Dictionary<string, (SigmaRule Rule, int ReportIndex, string NormalizedFullPath, bool FromConfiguredDir, SigmaExternalRuleReportItemDto Original)>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var (label, fullPath) in externalSources)
         {
             bool fromConfiguredDir = sourceIndex++ < configuredSourceCount;
@@ -504,7 +515,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 externalReportItems.Add(CreateSkippedReportItem(
                     label,
                     "FileUnreadable",
-                    "Rule file could not be read; rules it previously provided were kept active."));
+                    fromConfiguredDir
+                        ? "Rule file could not be read; rules it previously provided were kept active."
+                        : "Rule file could not be read; its rule is not active until the file can be read again."));
                 if (fromConfiguredDir && _configuredExternalRuleIdsByFile.TryGetValue(normalizedFullPath, out var lastGoodIds))
                 {
                     var kept = new List<string>();
@@ -541,6 +554,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 var (shadowed, _, shadowedIndex) = acceptedFromFile[a];
                 if (customIds.Contains(shadowed.Id))
                 {
+                    shadowedExternal.TryAdd(
+                        shadowed.Id,
+                        (shadowed, shadowedIndex, normalizedFullPath, fromConfiguredDir, externalReportItems[shadowedIndex]));
                     externalReportItems[shadowedIndex] = externalReportItems[shadowedIndex] with
                     {
                         Status = "skipped",
@@ -580,6 +596,40 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
+        // A custom correlation the engine would reject (e.g. a temporal reference to a detection no longer in the
+        // catalog) must not take its ID from a valid external rule: neither would be active.
+        if (shadowedExternal.Count > 0)
+        {
+            var catalogDetections = finalRulesById.Values.Where(r => r.Correlation == null).ToList();
+            foreach (var (shadowedId, held) in shadowedExternal)
+            {
+                if (!finalRulesById.TryGetValue(shadowedId, out var custom) || custom.Source != "custom" ||
+                    custom.Correlation == null ||
+                    SigmaRuleEngine.ValidateCorrelationForCatalog(custom.Correlation, catalogDetections) is not { } problem)
+                {
+                    continue;
+                }
+
+                _logger.LogWarning(
+                    "Persisted custom Sigma correlation '{RuleId}' is invalid for the current catalog ({Problem}); the external rule with the same ID is active instead.",
+                    SigmaLogText.Sanitize(shadowedId),
+                    SigmaLogText.Sanitize(problem));
+                held.Rule.Source = "external";
+                held.Rule.Enabled = true;
+                finalRulesById[shadowedId] = held.Rule;
+                externalReportItems[held.ReportIndex] = held.Original;
+                outcomesByPathAndId[(held.NormalizedFullPath, shadowedId)] = held.Original;
+                acceptedExternalTracking.Add((held.ReportIndex, held.NormalizedFullPath, held.Rule));
+                if (held.FromConfiguredDir)
+                {
+                    configuredAcceptedIds.Add(shadowedId);
+                    configuredIdsByFile[held.NormalizedFullPath] = configuredIdsByFile.TryGetValue(held.NormalizedFullPath, out var ids)
+                        ? ids.Append(shadowedId).ToArray()
+                        : [shadowedId];
+                }
+            }
+        }
+
         // An incomplete scan must not shrink detection coverage: carry over external rules that are already active.
         if (scanIncomplete)
         {
@@ -611,6 +661,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         // 5. Atomic rebuild across default and all tenant engines (zero empty window for concurrent Evaluate callers)
         _sigmaEngine.ReplaceRules(orderedFinalRules);
 
+        // Record ownership for the published catalog before any routing retry, so the retry keeps these rules.
+        if (!scanIncomplete)
+        {
+            _configuredExternalRuleIds = configuredAcceptedIds;
+            _configuredExternalRuleIdsByFile = configuredIdsByFile;
+        }
+
         // A routing update can land between validation and the swap; redo the rebuild so the report describes the
         // placement that was published (bounded, so constant churn cannot hold the reload lock).
         if (routingAttempt < MaxRoutingAttempts && !ReferenceEquals(routing, _sigmaEngine.GetLogsourceRouting()))
@@ -636,12 +693,6 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 externalReportItems[reportIndex] = refreshed;
                 outcomesByPathAndId[(normalizedFullPath, extRule.Id)] = refreshed;
             }
-        }
-
-        if (!scanIncomplete)
-        {
-            _configuredExternalRuleIds = configuredAcceptedIds;
-            _configuredExternalRuleIdsByFile = configuredIdsByFile;
         }
 
         var activeRulesSnapshot = _sigmaEngine.GetRules();
