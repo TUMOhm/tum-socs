@@ -555,6 +555,7 @@ public static class DependencyInjection
         }
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
+        services.AddSingleton<IAlertDeduplicationService, AlertDeduplicationService>();
         services.AddSingleton<SensorSilenceMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<SensorSilenceMonitor>());
         if (services.LastOrDefault(d => d.ServiceType == typeof(IAlertDispatcher)) is { } dispatcher)
@@ -564,9 +565,15 @@ public static class DependencyInjection
                 (IAlertDispatcher)(dispatcher.ImplementationInstance
                     ?? dispatcher.ImplementationFactory?.Invoke(sp)
                     ?? ActivatorUtilities.CreateInstance(sp, dispatcher.ImplementationType!))));
-            // SOAR playbooks react to every alert after it went out through the shield.
-            services.AddSingleton<IAlertDispatcher>(sp => new SoarTriggerDispatcher(
-                sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<SoarPlaybookService>(), sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()));
+            // SOAR playbooks react to every alert after it went out through the shield;
+            // AlertDeduplicatingDispatcher sits in front to enforce scoped suppression & time-window dedup.
+            services.AddSingleton<IAlertDispatcher>(sp => new AlertDeduplicatingDispatcher(
+                new SoarTriggerDispatcher(
+                    sp.GetRequiredService<AlertStormShield>(),
+                    sp.GetRequiredService<SoarPlaybookService>(),
+                    sp.GetRequiredService<ILogger<SoarTriggerDispatcher>>()),
+                sp.GetRequiredService<IAlertDeduplicationService>(),
+                sp.GetService<ITenantContext>()));
             services.AddHostedService(sp => new AlertStormFlusher(
                 sp.GetRequiredService<AlertStormShield>(), sp.GetRequiredService<ILogger<AlertStormFlusher>>()));
         }
