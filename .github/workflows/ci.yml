@@ -10,8 +10,44 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect Changed Modules
+    runs-on: ubuntu-latest
+    outputs:
+      dotnet: ${{ steps.filter.outputs.dotnet }}
+      web: ${{ steps.filter.outputs.web }}
+      docker: ${{ steps.filter.outputs.docker }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Classify Changed Paths
+        id: filter
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            dotnet:
+              - '**/*.cs'
+              - '**/*.csproj'
+              - '*.sln'
+              - 'rules/**'
+              - 'tests/Tum.Log.Tests/**'
+              - '.github/workflows/ci.yml'
+            web:
+              - 'Tum.Siem.Web/**'
+              - 'tests/Tum.Siem.Web*/**'
+              - '.github/workflows/ci.yml'
+            docker:
+              - 'Dockerfile*'
+              - 'deploy/**'
+              - '**/*.cs'
+              - '**/*.csproj'
+              - 'Tum.Siem.Web/**'
+              - '.github/workflows/ci.yml'
+
   dotnet-build-and-test:
     name: Build & Test (.NET 8.0 LTS)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dotnet == 'true' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -41,6 +77,11 @@ jobs:
       - name: Publish OpenSIEM Server Artifacts
         run: dotnet publish Tum.Siem.Server/Tum.Siem.Server.csproj -c Release --no-build -o artifacts/server
 
+      - name: Publish & Smoke Test OpenSIEM Agent
+        run: |
+          dotnet publish Tum.Siem.Agent/Tum.Siem.Agent.csproj -c Release --no-build -o artifacts/agent
+          dotnet artifacts/agent/Tum.Siem.Agent.dll --help
+
       - name: Upload Published Server Artifact for E2E Smoke
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -50,6 +91,8 @@ jobs:
 
   clickhouse-integration:
     name: ClickHouse Integration (live server)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -85,6 +128,8 @@ jobs:
 
   postgres-integration:
     name: PostgreSQL Integration (live server)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
 
     services:
@@ -125,6 +170,8 @@ jobs:
 
   docker-compose-smoke:
     name: Docker Compose Smoke (full stack)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     env:
       # Throwaway CI-only credentials for an ephemeral stack.
@@ -212,6 +259,8 @@ jobs:
 
   web-lint-typecheck-build:
     name: Lint, Typecheck & Build (Tum.Siem.Web)
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.web == 'true' || needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
 
     defaults:
@@ -257,7 +306,8 @@ jobs:
   web-e2e-smoke:
     name: Playwright Web UI Smoke (Live Server)
     runs-on: ubuntu-latest
-    needs: [dotnet-build-and-test, web-lint-typecheck-build]
+    needs: [changes, dotnet-build-and-test, web-lint-typecheck-build]
+    if: github.event_name != 'pull_request' || needs.changes.outputs.web == 'true' || needs.changes.outputs.dotnet == 'true'
 
     steps:
       - name: Checkout Repository
@@ -401,3 +451,29 @@ jobs:
         run: |
           python scripts/check-leakage.py --self-test
           python scripts/check-leakage.py
+
+  ci-gate:
+    name: Core CI Gate
+    needs:
+      - dotnet-build-and-test
+      - clickhouse-integration
+      - postgres-integration
+      - docker-compose-smoke
+      - web-lint-typecheck-build
+      - web-e2e-smoke
+      - infra-and-scripts-check
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify All Executed Jobs Succeeded
+        env:
+          RESULTS_JSON: ${{ toJson(needs.*.result) }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          results = json.loads(os.environ["RESULTS_JSON"])
+          bad = [r for r in results if r not in ("success", "skipped")]
+          print("Job results:", results)
+          if bad:
+              sys.exit(1)
+          PY
