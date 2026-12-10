@@ -191,7 +191,7 @@ TUM-OpenSIEM uses a clear module-level open-source licensing boundary:
 
 ### Free core and commercial licensing
 
-Everything in this repository is free open-source software under the licenses listed above (`AGPL-3.0-or-later` for the core platform, `Apache-2.0` for `Tum.Log`). No feature in this repository is paywalled.
+All project-authored code in this repository is free open-source software under the licenses listed above (`AGPL-3.0-or-later` for the core platform, `Apache-2.0` for `Tum.Log`), and no project-authored feature is paywalled. Bundled third-party code (e.g. the React runtime in the web bundle) stays under its own licenses, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Organizations that cannot accept AGPL-3.0 obligations can ask the maintainers for a separate commercial license; the [Contributor License Agreement](CLA.md) is what enables the maintainers to offer that option. For commercial licensing inquiries, use the maintainer contact addresses in [`SECURITY.md`](SECURITY.md); for general licensing questions, open a [GitHub issue](https://github.com/TUMOhm/tum-socs/issues).
 
