@@ -7,6 +7,7 @@ import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { SelfMonitoringBanner } from './components/layout/SelfMonitoringBanner';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { MetricCards } from './components/dashboard/MetricCards';
@@ -49,6 +50,7 @@ import {
   USER_STORAGE_KEY,
 } from './api/oidcApi';
 import type {
+  SelfMonitoringSnapshot,
   SystemStatus,
   ThreatDashboardSummary,
   AttackGraphData,
@@ -335,6 +337,7 @@ export const App: React.FC = () => {
   }, [activeTab, lang, user]);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
   // Simulator, datasets and cyber range exist only when the server enables demo tools (TS-118).
   const demoTools = status?.demoToolsEnabled === true;
   const [summary, setSummary] = useState<ThreatDashboardSummary | null>(null);
@@ -353,6 +356,7 @@ export const App: React.FC = () => {
       setAttackGraph(null);
       setTelemetryError(null);
       setStatus(null);
+      setSelfMonitoring(null);
       setChartData([]);
       setScanResult(null);
       setSelectedEventForAi(null);
@@ -411,12 +415,14 @@ export const App: React.FC = () => {
       const summaryPromise = canReadRadar ? siemApi.getDashboardSummary(signal) : Promise.resolve(null);
       const eventsPromise = canReadLogs ? siemApi.getLiveEvents(25, signal) : Promise.resolve(null);
       const graphPromise = canReadRadar ? siemApi.getAttackGraph(50, signal) : Promise.resolve(null);
+      const selfMonitorPromise = canReadRadar ? siemApi.getSelfMonitoring(signal) : Promise.resolve(null);
 
-      const [statusRes, summaryRes, eventsRes, graphRes] = await Promise.allSettled([
+      const [statusRes, summaryRes, eventsRes, graphRes, selfMonitorRes] = await Promise.allSettled([
         statusPromise,
         summaryPromise,
         eventsPromise,
         graphPromise,
+        selfMonitorPromise,
       ]);
       if (gen !== sessionGenerationRef.current) return;
 
@@ -427,6 +433,14 @@ export const App: React.FC = () => {
       } else {
         setStatus(null);
         errors.push(`status: ${statusRes.reason instanceof Error ? statusRes.reason.message : 'failed'}`);
+      }
+
+      if (canReadRadar) {
+        if (selfMonitorRes.status === 'fulfilled') {
+          setSelfMonitoring(selfMonitorRes.value);
+        }
+      } else {
+        setSelfMonitoring(null);
       }
 
       if (canReadRadar) {
@@ -591,6 +605,7 @@ export const App: React.FC = () => {
         <Header
           activeTab={activeTab}
           status={status}
+          selfMonitoring={selfMonitoring}
           user={user}
           telemetryError={telemetryError}
           onOpenSimulator={() => {
@@ -619,6 +634,15 @@ export const App: React.FC = () => {
               {tr(lang).appTelemetryPollingDegraded}
               {telemetryError}
             </div>
+          )}
+
+          {isAuthorizedForActiveTab && (
+            <SelfMonitoringBanner
+              snapshot={selfMonitoring}
+              user={user}
+              lang={lang}
+              onNavigateTab={handleTabChange}
+            />
           )}
 
           {!isAuthorizedForActiveTab ? (
