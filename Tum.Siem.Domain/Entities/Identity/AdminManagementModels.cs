@@ -177,12 +177,16 @@ public static class AlertChannelTypes
     public const string Discord = "discord";
     public const string Slack = "slack";
     public const string Webhook = "webhook";
+    public const string Teams = "teams";
+    public const string Email = "email";
 
     private static readonly HashSet<string> AllowedSet = new(StringComparer.OrdinalIgnoreCase)
     {
         Discord,
         Slack,
-        Webhook
+        Webhook,
+        Teams,
+        Email
     };
 
     public static bool TryNormalize(string? type, out string canonicalType)
@@ -194,6 +198,18 @@ public static class AlertChannelTypes
         }
 
         string trimmed = type.Trim().ToLowerInvariant();
+        if (trimmed is "msteams" or "microsoftteams" or "ms-teams")
+        {
+            canonicalType = Teams;
+            return true;
+        }
+
+        if (trimmed is "smtp")
+        {
+            canonicalType = Email;
+            return true;
+        }
+
         if (AllowedSet.Contains(trimmed))
         {
             canonicalType = trimmed;
@@ -210,16 +226,24 @@ public static class AlertChannelTypes
 /// </summary>
 public sealed record AlertChannelDto
 {
-    public string Id { get; init; } = string.Empty;
-    public string Name { get; init; } = string.Empty;
-    public string Type { get; init; } = AlertChannelTypes.Webhook;
-    public string EndpointUrlMasked { get; init; } = string.Empty;
-    public bool Enabled { get; init; } = true;
-    public int MinRiskScore { get; init; } = 70;
-    public DateTimeOffset CreatedAtUtc { get; init; }
-    public DateTimeOffset UpdatedAtUtc { get; init; }
-    public DateTimeOffset? LastTestedAtUtc { get; init; }
-    public bool? LastTestSucceeded { get; init; }
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = AlertChannelTypes.Webhook;
+    public string EndpointUrlMasked { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public int MinRiskScore { get; set; } = 70;
+    public IReadOnlyList<string> SeverityFilter { get; set; } = Array.Empty<string>();
+    public IReadOnlyList<string> RuleTagFilter { get; set; } = Array.Empty<string>();
+    public bool HasSigningSecret { get; set; }
+    public string? SmtpHost { get; set; }
+    public int? SmtpPort { get; set; }
+    public bool SmtpUseTls { get; set; } = true;
+    public string? SmtpFromAddress { get; set; }
+    public IReadOnlyList<string> SmtpToAddresses { get; set; } = Array.Empty<string>();
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+    public DateTimeOffset? LastTestedAtUtc { get; set; }
+    public bool? LastTestSucceeded { get; set; }
 }
 
 /// <summary>
@@ -227,11 +251,21 @@ public sealed record AlertChannelDto
 /// </summary>
 public sealed record CreateAlertChannelRequest
 {
-    public string Name { get; init; } = string.Empty;
-    public string Type { get; init; } = AlertChannelTypes.Webhook;
-    public string EndpointUrl { get; init; } = string.Empty;
-    public bool Enabled { get; init; } = true;
-    public int MinRiskScore { get; init; } = 70;
+    public string Name { get; set; } = string.Empty;
+    public string Type { get; set; } = AlertChannelTypes.Webhook;
+    public string EndpointUrl { get; set; } = string.Empty;
+    public bool Enabled { get; set; } = true;
+    public int MinRiskScore { get; set; } = 70;
+    public IReadOnlyList<string>? SeverityFilter { get; set; }
+    public IReadOnlyList<string>? RuleTagFilter { get; set; }
+    public string? SigningSecret { get; set; }
+    public string? SmtpHost { get; set; }
+    public int? SmtpPort { get; set; }
+    public bool? SmtpUseTls { get; set; }
+    public string? SmtpUsername { get; set; }
+    public string? SmtpPassword { get; set; }
+    public string? SmtpFromAddress { get; set; }
+    public IReadOnlyList<string>? SmtpToAddresses { get; set; }
 }
 
 /// <summary>
@@ -239,11 +273,21 @@ public sealed record CreateAlertChannelRequest
 /// </summary>
 public sealed record UpdateAlertChannelRequest
 {
-    public string? Name { get; init; }
-    public string? Type { get; init; }
-    public string? EndpointUrl { get; init; }
-    public bool? Enabled { get; init; }
-    public int? MinRiskScore { get; init; }
+    public string? Name { get; set; }
+    public string? Type { get; set; }
+    public string? EndpointUrl { get; set; }
+    public bool? Enabled { get; set; }
+    public int? MinRiskScore { get; set; }
+    public IReadOnlyList<string>? SeverityFilter { get; set; }
+    public IReadOnlyList<string>? RuleTagFilter { get; set; }
+    public string? SigningSecret { get; set; }
+    public string? SmtpHost { get; set; }
+    public int? SmtpPort { get; set; }
+    public bool? SmtpUseTls { get; set; }
+    public string? SmtpUsername { get; set; }
+    public string? SmtpPassword { get; set; }
+    public string? SmtpFromAddress { get; set; }
+    public IReadOnlyList<string>? SmtpToAddresses { get; set; }
 }
 
 /// <summary>

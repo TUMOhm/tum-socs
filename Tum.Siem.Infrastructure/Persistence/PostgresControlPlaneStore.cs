@@ -119,13 +119,26 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         CREATE TABLE IF NOT EXISTS alert_channels (
             channel_id      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
             name            VARCHAR(128) NOT NULL,
-            channel_type    VARCHAR(32) NOT NULL CHECK (channel_type IN ('discord', 'slack', 'webhook', 'email')),
+            channel_type    VARCHAR(32) NOT NULL CHECK (channel_type IN ('discord', 'slack', 'teams', 'webhook', 'email')),
             endpoint_url    TEXT NOT NULL,
             min_severity    VARCHAR(32) NOT NULL DEFAULT 'high',
             enabled         BOOLEAN NOT NULL DEFAULT TRUE,
             created_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        DO $$
+        BEGIN
+            IF EXISTS (
+                SELECT 1 FROM pg_constraint
+                WHERE conname = 'alert_channels_channel_type_check'
+                  AND conrelid = 'alert_channels'::regclass
+                  AND pg_get_constraintdef(oid) NOT LIKE '%teams%'
+            ) THEN
+                ALTER TABLE alert_channels DROP CONSTRAINT alert_channels_channel_type_check;
+                ALTER TABLE alert_channels ADD CONSTRAINT alert_channels_channel_type_check
+                    CHECK (channel_type IN ('discord', 'slack', 'teams', 'webhook', 'email'));
+            END IF;
+        END $$;
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS external_id VARCHAR(64);
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS min_risk_score INT NOT NULL DEFAULT 70;
         ALTER TABLE alert_channels ADD COLUMN IF NOT EXISTS last_tested_at_utc TIMESTAMPTZ;
