@@ -17,6 +17,7 @@ using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Infrastructure;
+using Tum.Siem.Infrastructure.Operations;
 using Tum.Siem.Infrastructure.Operations.Snmp;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -182,8 +183,8 @@ public sealed class SnmpTrapListenerServiceTests
         await udp.SendAsync(packet, listener.UdpEndpoint!);
         await firstEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        // While blocked, fill QueueCapacity=2 and overflow it so we know exactly 2 additional datagrams are queued.
-        for (int i = 0; i < 40; i++)
+        // While blocked, send 2 packets to fill QueueCapacity=2 and 1 packet to confirm overflow (no extra socket-buffer backlog).
+        for (int i = 0; i < 3; i++)
         {
             await udp.SendAsync(packet, listener.UdpEndpoint!);
         }
@@ -193,7 +194,7 @@ public sealed class SnmpTrapListenerServiceTests
         {
             await Task.Delay(20);
         }
-        Assert.True(listener.DroppedMessages > 0, "Expected DroppedMessages > 0 when queue is full.");
+        Assert.Equal(1, listener.DroppedMessages);
 
         // Unblock pipeline and verify clean shutdown drains all 3 known datagrams (1 in-flight + 2 queued).
         gate.TrySetResult();
@@ -422,6 +423,37 @@ public sealed class SnmpTrapListenerServiceTests
         Assert.Equal(0, listener.FailedSeals);
         Assert.Equal(0, listener.UnprocessedSealedMessages);
         Assert.Equal(0, listener.AbortedOnShutdown);
+    }
+
+    [Fact]
+    public void UdpListenerSupport_Resolves_MappedIpv6_And_Normalizes_Cidrs()
+    {
+        var ep = new IPEndPoint(IPAddress.Parse("::ffff:10.20.30.40"), 5162);
+        var sa = ep.Serialize();
+        byte[] cache = new byte[16];
+        int cacheLen = 0;
+        long cacheScope = 0;
+        IPAddress cachedPeer = IPAddress.None;
+
+        var first = UdpListenerSupport.ResolvePeerAddress(sa, cache, ref cacheLen, ref cacheScope, ref cachedPeer, out int port1);
+        var second = UdpListenerSupport.ResolvePeerAddress(sa, cache, ref cacheLen, ref cacheScope, ref cachedPeer, out int port2);
+        Assert.Equal(5162, port1);
+        Assert.Equal(5162, port2);
+        Assert.Same(first, second);
+
+        var rules = UdpListenerSupport.ParseCidrs(
+            [new SnmpTenantSource { Cidr = "::ffff:10.20.0.0/112", TenantId = "tenant-v6" }],
+            s => s.Cidr,
+            s => s.TenantId,
+            "Siem:SnmpTrap:TenantSources");
+        Assert.Equal("tenant-v6", UdpListenerSupport.ResolveTenantId(rules, IPAddress.Parse("::ffff:10.20.1.5")));
+        Assert.Equal(TenantIds.Default, UdpListenerSupport.ResolveTenantId(rules, IPAddress.Parse("192.168.1.1")));
+
+        Assert.Throws<InvalidOperationException>(() => UdpListenerSupport.ParseCidrs(
+            [new SnmpTenantSource { Cidr = "10.0.0.0/8", TenantId = "bad tenant!" }],
+            s => s.Cidr,
+            s => s.TenantId,
+            "Siem:SnmpTrap:TenantSources"));
     }
 
     private static byte[] BuildV2cTrap(string community, string trapOid)

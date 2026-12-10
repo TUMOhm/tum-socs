@@ -340,54 +340,58 @@ public sealed class SnmpTrapParserTests
         byte[] lowerBoots = BuildV3Packet(user, true, false, engineId, 4, 1005, "1.3.6.1.6.3.1.1.5.1");
         Assert.False(SnmpTrapParser.TryParse(lowerBoots, Peer, 162, opts).Success);
 
-        // 5. Latched engineBoots == int.MaxValue must be rejected.
+        // 5. Clock drift refresh: advancing engineTime updates baseline so 1040 (< 1200 - 150) is rejected.
+        byte[] advancedTime = BuildV3Packet(user, true, false, engineId, 5, 1200, "1.3.6.1.6.3.1.1.5.1");
+        Assert.True(SnmpTrapParser.TryParse(advancedTime, Peer, 162, opts).Success);
+        byte[] staleAfterAdvance = BuildV3Packet(user, true, false, engineId, 5, 1040, "1.3.6.1.6.3.1.1.5.1");
+        Assert.False(SnmpTrapParser.TryParse(staleAfterAdvance, Peer, 162, opts).Success);
+
+        // 6. Advancing engineBoots resets time baseline; latched engineBoots == int.MaxValue must be rejected.
+        byte[] nextBoot = BuildV3Packet(user, true, false, engineId, 6, 10, "1.3.6.1.6.3.1.1.5.1");
+        Assert.True(SnmpTrapParser.TryParse(nextBoot, Peer, 162, opts).Success);
         byte[] maxBoots = BuildV3Packet(user, true, false, engineId, int.MaxValue, 1005, "1.3.6.1.6.3.1.1.5.1");
         Assert.False(SnmpTrapParser.TryParse(maxBoots, Peer, 162, opts).Success);
     }
 
-    public static TheoryData<string, (string Oid, Asn1Tag Tag, Action<AsnWriter> WriteVal)[]> InvalidNotificationVarBindCases() =>
+    public static TheoryData<string> InvalidNotificationVarBindCases() =>
         new()
         {
-            { "EmptyVarBinds", Array.Empty<(string, Asn1Tag, Action<AsnWriter>)>() },
-            {
-                "WrongFirstOid",
-                new (string, Asn1Tag, Action<AsnWriter>)[]
-                {
-                    ("1.3.6.1.4.1.1.1", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(1, new Asn1Tag(TagClass.Application, 3))),
-                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
-                }
-            },
-            {
-                "SysUpTimeNotTimeTicks",
-                new (string, Asn1Tag, Action<AsnWriter>)[]
-                {
-                    ("1.3.6.1.2.1.1.3.0", Asn1Tag.Integer, w => w.WriteInteger(100)),
-                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
-                }
-            },
-            {
-                "MissingTrapOid",
-                new (string, Asn1Tag, Action<AsnWriter>)[]
-                {
-                    ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3)))
-                }
-            },
-            {
-                "TrapOidAsOctetString",
-                new (string, Asn1Tag, Action<AsnWriter>)[]
-                {
-                    ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3))),
-                    ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.PrimitiveOctetString, w => w.WriteOctetString(Encoding.UTF8.GetBytes("1.3.6.1.6.3.1.1.5.1")))
-                }
-            }
+            "EmptyVarBinds",
+            "WrongFirstOid",
+            "SysUpTimeNotTimeTicks",
+            "MissingTrapOid",
+            "TrapOidAsOctetString"
         };
+
+    private static readonly Dictionary<string, (string Oid, Asn1Tag Tag, Action<AsnWriter> WriteVal)[]> InvalidNotificationVarBindMap = new()
+    {
+        ["EmptyVarBinds"] = Array.Empty<(string, Asn1Tag, Action<AsnWriter>)>(),
+        ["WrongFirstOid"] =
+        [
+            ("1.3.6.1.4.1.1.1", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(1, new Asn1Tag(TagClass.Application, 3))),
+            ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+        ],
+        ["SysUpTimeNotTimeTicks"] =
+        [
+            ("1.3.6.1.2.1.1.3.0", Asn1Tag.Integer, w => w.WriteInteger(100)),
+            ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.ObjectIdentifier, w => w.WriteObjectIdentifier("1.3.6.1.6.3.1.1.5.1"))
+        ],
+        ["MissingTrapOid"] =
+        [
+            ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3)))
+        ],
+        ["TrapOidAsOctetString"] =
+        [
+            ("1.3.6.1.2.1.1.3.0", new Asn1Tag(TagClass.Application, 3), w => w.WriteInteger(100, new Asn1Tag(TagClass.Application, 3))),
+            ("1.3.6.1.6.3.1.1.4.1.0", Asn1Tag.PrimitiveOctetString, w => w.WriteOctetString(Encoding.UTF8.GetBytes("1.3.6.1.6.3.1.1.5.1")))
+        ]
+    };
 
     [Theory]
     [MemberData(nameof(InvalidNotificationVarBindCases))]
-    public void Parse_Rejects_Invalid_Notification_VarBind_Order_Or_Types(
-        string _,
-        (string Oid, Asn1Tag Tag, Action<AsnWriter> WriteVal)[] varBinds)
+    public void Parse_Rejects_Invalid_Notification_VarBind_Order_Or_Types(string caseName)
     {
+        var varBinds = InvalidNotificationVarBindMap[caseName];
         var writer = new AsnWriter(AsnEncodingRules.BER);
         using (writer.PushSequence())
         {
@@ -480,21 +484,32 @@ public sealed class SnmpTrapParserTests
         Assert.Equal("1.3.6.1.4.1.9.9.1", result.Entry.Attributes["snmp_enterprise"]);
     }
 
-    public static TheoryData<string, Action<AsnWriter>, string> VarBindValueTypeCases() =>
+    public static TheoryData<string> VarBindValueTypeCases() =>
         new()
         {
-            { "IpAddress", w => w.WriteOctetString([192, 0, 2, 10], new Asn1Tag(TagClass.Application, 0)), "192.0.2.10" },
-            { "Counter32", w => w.WriteInteger(123456, new Asn1Tag(TagClass.Application, 1)), "123456" },
-            { "Gauge32", w => w.WriteInteger(789, new Asn1Tag(TagClass.Application, 2)), "789" },
-            { "Opaque", w => w.WriteOctetString([0xDE, 0xAD], new Asn1Tag(TagClass.Application, 4)), "DEAD" },
-            { "Counter64", w => w.WriteInteger(9876543210L, new Asn1Tag(TagClass.Application, 6)), "9876543210" },
-            { "Null", w => w.WriteNull(), "1.3.6.1.4.1.99.1.0=" }
+            "IpAddress",
+            "Counter32",
+            "Gauge32",
+            "Opaque",
+            "Counter64",
+            "Null"
         };
+
+    private static readonly Dictionary<string, (Action<AsnWriter> WriteValue, string ExpectedSubstring)> VarBindValueTypeMap = new()
+    {
+        ["IpAddress"] = (w => w.WriteOctetString([192, 0, 2, 10], new Asn1Tag(TagClass.Application, 0)), "192.0.2.10"),
+        ["Counter32"] = (w => w.WriteInteger(123456, new Asn1Tag(TagClass.Application, 1)), "123456"),
+        ["Gauge32"] = (w => w.WriteInteger(789, new Asn1Tag(TagClass.Application, 2)), "789"),
+        ["Opaque"] = (w => w.WriteOctetString([0xDE, 0xAD], new Asn1Tag(TagClass.Application, 4)), "DEAD"),
+        ["Counter64"] = (w => w.WriteInteger(9876543210L, new Asn1Tag(TagClass.Application, 6)), "9876543210"),
+        ["Null"] = (w => w.WriteNull(), "1.3.6.1.4.1.99.1.0=")
+    };
 
     [Theory]
     [MemberData(nameof(VarBindValueTypeCases))]
-    public void Parse_Decodes_Standard_Snmp_VarBind_Value_Types(string _, Action<AsnWriter> writeValue, string expectedSubstring)
+    public void Parse_Decodes_Standard_Snmp_VarBind_Value_Types(string caseName)
     {
+        var (writeValue, expectedSubstring) = VarBindValueTypeMap[caseName];
         byte[] packet = BuildV2cWithCustomVarBind(w =>
         {
             w.WriteObjectIdentifier("1.3.6.1.4.1.99.1.0");
@@ -506,6 +521,24 @@ public sealed class SnmpTrapParserTests
 
         Assert.True(result.Success, result.RejectionReason);
         Assert.Contains(expectedSubstring, result.Entry!.PayloadSanitized, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Parse_Rejects_Constructed_Sequence_VarBind_Exceeding_MaxValueBytes()
+    {
+        byte[] half = Encoding.UTF8.GetBytes(new string('X', 1100));
+        byte[] packet = BuildV2cWithCustomVarBind(w =>
+        {
+            w.WriteObjectIdentifier("1.3.6.1.4.1.99.2.0");
+            using (w.PushSequence())
+            {
+                w.WriteOctetString(half);
+                w.WriteOctetString(half);
+            }
+        });
+
+        var opts = new SnmpTrapListenerOptions { AllowAnyCommunity = true, MaxDatagramBytes = 65_507 };
+        Assert.False(SnmpTrapParser.TryParse(packet, Peer, 162, opts).Success);
     }
 
     public static TheoryData<string, byte[]> MalformedAndUnsupportedPacketCases()
