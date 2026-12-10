@@ -910,19 +910,19 @@ public static class SnmpTrapParser
                 if (_engines.TryGetValue(engineKey, out var state))
                 {
                     long elapsed = Math.Max(0, nowSeconds - state.RecordedAtSeconds);
-                    long estimatedTime = state.Time + elapsed;
+                    long projectedTime = state.Time + elapsed;
 
                     if (msgBoots < state.Boots)
                     {
                         return false;
                     }
 
-                    if (msgBoots == state.Boots && msgTime < estimatedTime - UsmTimeWindowSeconds)
+                    if (msgBoots == state.Boots && msgTime < projectedTime - UsmTimeWindowSeconds)
                     {
                         return false;
                     }
 
-                    if (msgBoots > state.Boots || (msgBoots == state.Boots && msgTime > estimatedTime))
+                    if (msgBoots > state.Boots || (msgBoots == state.Boots && msgTime > state.Time))
                     {
                         _engines[engineKey] = (msgBoots, msgTime, nowSeconds);
                     }
@@ -1167,8 +1167,16 @@ public static class SnmpTrapParser
                 return false;
             }
 
+            if (reader.PeekContentBytes().Length > MaxValueBytes)
+            {
+                value = string.Empty;
+                error = "VarBind constructed value exceeds MaxValueBytes.";
+                return false;
+            }
+
             var nested = reader.ReadSequence(tag);
             var parts = new List<string>();
+            int totalFormattedLength = 0;
             while (nested.HasData)
             {
                 if (!TryReadBerValue(nested, depth + 1, out string part, out error))
@@ -1176,6 +1184,15 @@ public static class SnmpTrapParser
                     value = string.Empty;
                     return false;
                 }
+
+                totalFormattedLength += (parts.Count > 0 ? 1 : 0) + part.Length;
+                if (totalFormattedLength > MaxValueBytes)
+                {
+                    value = string.Empty;
+                    error = "VarBind constructed value exceeds MaxValueBytes.";
+                    return false;
+                }
+
                 parts.Add(part);
             }
 

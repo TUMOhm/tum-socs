@@ -144,31 +144,35 @@ public sealed class SnmpTrapListenerService : BackgroundService
         {
             await receiveCts.CancelAsync().ConfigureAwait(false);
             _queue.Writer.TryComplete();
-            if (!consumer.IsCompleted)
+            try
             {
-                // Signaling _drainCts stops new batches/tenant runs from starting at ShutdownDrainTimeout,
-                // but does not guarantee immediate completion because an active WORM Flush(true) cannot be
-                // interrupted mid-write. If the active write outlasts the deadline, we abort unstarted queued
-                // datagrams and let the committing batch finish without disposing _drainCts underneath it.
-                _drainCts.CancelAfter(ShutdownDrainTimeout);
-                try
+                if (consumer.IsCompleted)
                 {
+                    await consumer.ConfigureAwait(false);
+                }
+                else
+                {
+                    // Signaling _drainCts stops new batches/tenant runs from starting at ShutdownDrainTimeout,
+                    // but does not guarantee immediate completion because an active WORM Flush(true) cannot be
+                    // interrupted mid-write. If the active write outlasts the deadline, we abort unstarted queued
+                    // datagrams and let the committing batch finish without disposing _drainCts underneath it.
+                    _drainCts.CancelAfter(ShutdownDrainTimeout);
                     await consumer.WaitAsync(ShutdownDrainTimeout, CancellationToken.None).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException)
-                {
-                    long aborted = DrainUnstartedQueueOnShutdown();
-                    _logger.LogWarning("SNMP Trap shutdown drain exceeded {Timeout}s; {Aborted} accepted datagrams were not ingested.",
-                        ShutdownDrainTimeout.TotalSeconds, aborted);
-                }
-                catch (TimeoutException)
-                {
-                    await _drainCts.CancelAsync().ConfigureAwait(false);
-                    long aborted = DrainUnstartedQueueOnShutdown();
-                    _logger.LogWarning(
-                        "SNMP Trap shutdown drain exceeded {Timeout}s while an active WORM batch is still committing; {Aborted} queued datagrams were aborted and the active write will finish without interruption.",
-                        ShutdownDrainTimeout.TotalSeconds, aborted);
-                }
+            }
+            catch (OperationCanceledException)
+            {
+                long aborted = DrainUnstartedQueueOnShutdown();
+                _logger.LogWarning("SNMP Trap shutdown drain exceeded {Timeout}s; {Aborted} accepted datagrams were not ingested.",
+                    ShutdownDrainTimeout.TotalSeconds, aborted);
+            }
+            catch (TimeoutException)
+            {
+                await _drainCts.CancelAsync().ConfigureAwait(false);
+                long aborted = DrainUnstartedQueueOnShutdown();
+                _logger.LogWarning(
+                    "SNMP Trap shutdown drain exceeded {Timeout}s while an active WORM batch is still committing; {Aborted} queued datagrams were aborted and the active write will finish without interruption.",
+                    ShutdownDrainTimeout.TotalSeconds, aborted);
             }
         }
     }
