@@ -8,6 +8,7 @@ import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSessi
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { SelfMonitoringBanner } from './components/layout/SelfMonitoringBanner';
+import { isSharedSessionChange } from './utils/selfMonitoringFreshness';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { MetricCards } from './components/dashboard/MetricCards';
@@ -132,6 +133,7 @@ export const App: React.FC = () => {
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
   const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
+  const [selfMonitoringCheckedAt, setSelfMonitoringCheckedAt] = useState(() => Date.now());
   const handleLogout = useCallback(() => {
     sessionGenerationRef.current += 1;
     const logoutId = ++latestLogout.current;
@@ -374,6 +376,31 @@ export const App: React.FC = () => {
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
   }, []);
 
+  // The session token is shared by every tab. When another tab signs in as someone else, refreshes, or signs out,
+  // drop what this tab fetched under the old token and re-resolve the user, so it never shows another tenant's data.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.storageArea !== localStorage || !isSharedSessionChange(e.key, e.oldValue, e.newValue, TOKEN_STORAGE_KEY)) {
+        return;
+      }
+
+      sessionGenerationRef.current += 1;
+      setSelfMonitoring(null);
+      setSummary(null);
+      setLiveEvents([]);
+      setAttackGraph(null);
+      setInspectedEvent(null);
+      if (!localStorage.getItem(TOKEN_STORAGE_KEY)) {
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+        return;
+      }
+
+      void syncCurrentUser();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [syncCurrentUser]);
+
   useEffect(() => {
     if (!user) return undefined;
     const timeoutMs = resolveIdleTimeoutMs(import.meta.env.VITE_IDLE_TIMEOUT_MINUTES as string | undefined);
@@ -442,6 +469,8 @@ export const App: React.FC = () => {
         if (selfMonitorRes.status === 'fulfilled') {
           setSelfMonitoring(selfMonitorRes.value);
         }
+        // A failed poll keeps the last snapshot; its age then marks it stale in the banner.
+        setSelfMonitoringCheckedAt(Date.now());
       } else {
         setSelfMonitoring(null);
       }
@@ -645,6 +674,7 @@ export const App: React.FC = () => {
               user={user}
               lang={lang}
               onNavigateTab={handleTabChange}
+              checkedAtMs={selfMonitoringCheckedAt}
             />
           )}
 

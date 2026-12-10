@@ -9,12 +9,15 @@ import type { UserProfile } from '../../types/auth';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import type { ActiveTab } from './Sidebar';
+import { isSelfMonitoringStale } from '../../utils/selfMonitoringFreshness';
 
 interface SelfMonitoringBannerProps {
   snapshot: SelfMonitoringSnapshot | null;
   user: UserProfile | null;
   lang: Language;
   onNavigateTab: (tab: ActiveTab) => void;
+  /** When the snapshot was last polled (ms since epoch); a snapshot older than its check interval allows is stale. */
+  checkedAtMs: number;
 }
 
 export const SelfMonitoringBanner: React.FC<SelfMonitoringBannerProps> = ({
@@ -22,6 +25,7 @@ export const SelfMonitoringBanner: React.FC<SelfMonitoringBannerProps> = ({
   user,
   lang,
   onNavigateTab,
+  checkedAtMs,
 }) => {
   const [expanded, setExpanded] = useState(false);
 
@@ -35,12 +39,17 @@ export const SelfMonitoringBanner: React.FC<SelfMonitoringBannerProps> = ({
     snapshot.silentAssets.length > 0 ||
     errorConditions.length > 0;
 
-  if (!hasIssues) {
+  // A snapshot the service stopped refreshing must not read as "all clear".
+  const isStale = isSelfMonitoringStale(snapshot, checkedAtMs);
+  if (!hasIssues && !isStale) {
     return null;
   }
 
   const t = tr(lang);
   const isCritical = snapshot.overallStatus === 'Critical';
+  const staleNotice = snapshot.lastEvaluatedAtUtc
+    ? fmt(t.selfMonitoringStaleNotice, { lastEvaluated: snapshot.lastEvaluatedAtUtc })
+    : t.selfMonitoringStaleNever;
   const canReadAgents = hasPermission(user, PERMISSIONS.AGENTS_READ);
   const canReadIncidents = hasPermission(user, PERMISSIONS.INCIDENTS_READ);
 
@@ -88,13 +97,17 @@ export const SelfMonitoringBanner: React.FC<SelfMonitoringBannerProps> = ({
           <span className={`stamp ${isCritical ? 'stamp-critical' : 'stamp-warning'}`}>
             {isCritical ? t.selfMonitoringOverallCritical : t.selfMonitoringOverallWarning}
           </span>
-          <span className="font-semibold text-[var(--ink-primary)]">
-            {fmt(t.selfMonitoringBannerSummary, {
-              activeCount: snapshot.activeConditionCount,
-              silentAgents: snapshot.silentAgentCount,
-              silentSources: snapshot.silentLogSourceCount,
-            })}
-          </span>
+          {isStale && <span className="stamp stamp-warning">{t.selfMonitoringStaleStamp}</span>}
+          {isStale && <span className="font-semibold text-[var(--ink-primary)]">{staleNotice}</span>}
+          {hasIssues && (
+            <span className="font-semibold text-[var(--ink-primary)]">
+              {fmt(t.selfMonitoringBannerSummary, {
+                activeCount: snapshot.activeConditionCount,
+                silentAgents: snapshot.silentAgentCount,
+                silentSources: snapshot.silentLogSourceCount,
+              })}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
