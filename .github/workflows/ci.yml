@@ -298,6 +298,10 @@ jobs:
           TUM_AUTH_SECRET: playwright-ci-ephemeral-signing-key-32bytes
           PLAYWRIGHT_BASE_URL: http://localhost:5200
           PLAYWRIGHT_SKIP_WEBSERVER: "1"
+          # The whole suite drives one server from one IP, and every page load fetches /api/status (anonymous,
+          # limited per IP to Status:RateLimitPerMinute, default 60). Back-to-back tests exceed that and get 429,
+          # which the console reports as an offline engine. Raise it for this single-client test server only.
+          Status__RateLimitPerMinute: "6000"
         run: |
           set -euo pipefail
           STORAGE_DIR="$(mktemp -d)"
