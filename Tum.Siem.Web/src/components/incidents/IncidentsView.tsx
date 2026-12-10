@@ -51,6 +51,7 @@ import {
   formatSlaStatusLabel,
   formatSlaTimeLabel,
   getSlaStampClass,
+  LIFECYCLE_FILTER_OPTIONS,
 } from './incidentWorkflowUtils';
 
 interface IncidentsViewProps {
@@ -61,13 +62,6 @@ interface IncidentsViewProps {
   onClearPrefillEvent: () => void;
   onAnalyzeEvent?: (event: TumLogEntry) => void;
 }
-
-const LIFECYCLE_FILTER_OPTIONS: IncidentStatus[] = [
-  'open',
-  'investigating',
-  'resolved',
-  'false_positive',
-];
 
 const SLA_FILTER_OPTIONS: IncidentSlaStatus[] = ['ok', 'at_risk', 'breached'];
 const TIER_OPTIONS: IncidentTier[] = ['L1', 'L2', 'L3'];

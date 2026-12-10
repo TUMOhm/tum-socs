@@ -983,29 +983,12 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         {
             using (TenantScope.Use(tenantId))
             {
-                var current = _incidents.GetIncident(incidentId);
-                if (current == null || IncidentWorkflowRules.IsClosingStatus(current.Status))
-                {
-                    return true;
-                }
-
-                if (!IncidentWorkflowRules.CanTransition(current.Status, "resolved"))
-                {
-                    if (_incidents.UpdateIncident(incidentId, new UpdateIncidentRequest { Status = "investigating" }, SelfMonitorActor) == null)
-                    {
-                        return true;
-                    }
-                }
-
-                _incidents.UpdateIncident(incidentId, new UpdateIncidentRequest
-                {
-                    Status = "resolved",
-                    ResolutionReasonCode = SelectAutoResolutionReasonCode(),
-                    AppendNote = $"Auto-resolved by self-monitoring at {now:O}: {resolutionDetail}"
-                }, SelfMonitorActor);
+                return _incidents.ResolveAutomatically(
+                    incidentId,
+                    SelectAutoResolutionReasonCode(),
+                    $"Auto-resolved by self-monitoring at {now:O}: {resolutionDetail}",
+                    SelfMonitorActor);
             }
-
-            return true;
         }
         catch (Exception ex)
         {

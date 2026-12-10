@@ -2,8 +2,20 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import type { IncidentSlaInfo } from '../../api/operationsApi';
+import type { IncidentSlaInfo, IncidentStatus } from '../../api/operationsApi';
 import { fmt, tr, type Language } from '../../i18n/translations.ts';
+
+/**
+ * Statuses the incident list can be filtered by. No transition leads into `contained` any more, but cases stored
+ * with it still exist and must stay findable.
+ */
+export const LIFECYCLE_FILTER_OPTIONS: readonly IncidentStatus[] = [
+  'open',
+  'investigating',
+  'contained',
+  'resolved',
+  'false_positive',
+];
 
 export function formatDurationCompact(totalSeconds: number): string {
   const abs = Math.abs(Math.trunc(totalSeconds));

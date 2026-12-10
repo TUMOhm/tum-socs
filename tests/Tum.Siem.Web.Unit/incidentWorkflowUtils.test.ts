@@ -12,6 +12,7 @@ import {
   formatSlaStatusLabel,
   formatSlaTimeLabel,
   getSlaStampClass,
+  LIFECYCLE_FILTER_OPTIONS,
 } from '../../Tum.Siem.Web/src/components/incidents/incidentWorkflowUtils.ts';
 import type { IncidentSlaInfo } from '../../Tum.Siem.Web/src/api/operationsApi.ts';
 
@@ -82,4 +83,10 @@ it('only the newest list request may apply its response', () => {
 it('a closed case with unknown completion times is not shown as met or ok', () => {
   assert.equal(formatSlaStatusLabel('unknown', 'en'), 'SLA Unknown');
   assert.equal(getSlaStampClass('unknown'), '');
+});
+
+describe('incident lifecycle filter', () => {
+  it('keeps legacy contained cases findable', () => {
+    assert.deepEqual([...LIFECYCLE_FILTER_OPTIONS], ['open', 'investigating', 'contained', 'resolved', 'false_positive']);
+  });
 });

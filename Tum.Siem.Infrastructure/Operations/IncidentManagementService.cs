@@ -769,6 +769,100 @@ public sealed class IncidentManagementService : IIncidentManagementService
         return dto;
     }
 
+    public bool ResolveAutomatically(string incidentId, string? resolutionReasonCode, string note, string actor)
+    {
+        if (string.IsNullOrWhiteSpace(incidentId))
+        {
+            return true;
+        }
+
+        string? noteContent = ValidateOptionalNote(note);
+        string safeActor = string.IsNullOrWhiteSpace(actor) ? "system" : actor.Trim();
+        var transitions = new List<IncidentTransitionAuditDto>(2);
+        string resolvedId;
+
+        // One step under the lock against the current case: an analyst's close in between cannot be reopened.
+        lock (_lock)
+        {
+            EnsureStoreLoadedNoLock();
+            var record = FindIncidentNoLock(incidentId);
+            if (record == null || IncidentWorkflowRules.IsClosingStatus(record.Status))
+            {
+                return true;
+            }
+
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            string? nextResolutionReason = record.ResolutionReasonCode;
+            DateTimeOffset? nextAckUtc = record.AcknowledgedAtUtc;
+            DateTimeOffset? nextResolvedUtc = record.ResolvedAtUtc;
+            string? nextResolvedBy = record.ResolvedBy;
+            string fromStatus = record.Status;
+
+            if (!IncidentWorkflowRules.CanTransition(fromStatus, "resolved"))
+            {
+                ValidateTransitionNoLock(fromStatus, "investigating", null, out _);
+                ApplyTransitionMetadata(fromStatus, "investigating", null, safeActor, now,
+                    ref nextResolutionReason, ref nextAckUtc, ref nextResolvedUtc, ref nextResolvedBy);
+                transitions.Add(new IncidentTransitionAuditDto
+                {
+                    TransitionId = $"trn-{Guid.NewGuid().ToString("N")[..10]}",
+                    Actor = safeActor,
+                    ChangedAtUtc = now,
+                    FromStatus = fromStatus,
+                    ToStatus = "investigating"
+                });
+                fromStatus = "investigating";
+            }
+
+            ValidateTransitionNoLock(fromStatus, "resolved", resolutionReasonCode, out string? canonicalReason);
+            ApplyTransitionMetadata(fromStatus, "resolved", canonicalReason, safeActor, now,
+                ref nextResolutionReason, ref nextAckUtc, ref nextResolvedUtc, ref nextResolvedBy);
+            // The explanation always goes into the transition audit; a full timeline does not block the recovery.
+            transitions.Add(new IncidentTransitionAuditDto
+            {
+                TransitionId = $"trn-{Guid.NewGuid().ToString("N")[..10]}",
+                Actor = safeActor,
+                ChangedAtUtc = now,
+                FromStatus = fromStatus,
+                ToStatus = "resolved",
+                ResolutionReasonCode = canonicalReason,
+                Note = noteContent
+            });
+
+            var candidate = CloneRecord(record);
+            candidate.Status = "resolved";
+            candidate.ResolutionReasonCode = nextResolutionReason;
+            candidate.AcknowledgedAtUtc = nextAckUtc;
+            candidate.ResolvedAtUtc = nextResolvedUtc;
+            candidate.ResolvedBy = nextResolvedBy;
+            candidate.UpdatedAtUtc = now;
+            if (noteContent != null && record.Notes.Count < IncidentWorkflowRules.MaxNotesPerIncident)
+            {
+                candidate.Notes.Add(new IncidentNoteDto
+                {
+                    NoteId = $"note-{Guid.NewGuid().ToString("N")[..10]}",
+                    Author = safeActor,
+                    Content = noteContent,
+                    CreatedAtUtc = now
+                });
+            }
+
+            candidate.TransitionHistory.AddRange(transitions);
+            PersistReplacementNoLock(record, candidate);
+            resolvedId = candidate.IncidentId;
+        }
+
+        foreach (var transition in transitions)
+        {
+            AuditWorkflowEvent("INCIDENT.TRANSITIONED", safeActor,
+                $"incident={LogText.Sanitize(resolvedId)} from={transition.FromStatus} to={transition.ToStatus} reason={LogText.Sanitize(transition.ResolutionReasonCode ?? "(none)")}");
+        }
+
+        _logger.LogInformation("Automatically resolved security incident '{IncidentId}' by '{Actor}'.",
+            LogText.Sanitize(resolvedId), LogText.Sanitize(safeActor));
+        return true;
+    }
+
     public SecurityIncidentDto? AddNote(string incidentId, AddIncidentNoteRequest request, string actor)
     {
         if (string.IsNullOrWhiteSpace(incidentId))
@@ -1042,10 +1136,12 @@ public sealed class IncidentManagementService : IIncidentManagementService
             notified |= _deliveredUnstored.Contains(incidentId);
         }
 
+        // Stamp the claim when it is taken: earlier cases in this scan may have used part of the lease already.
+        DateTimeOffset claimedAt = _timeProvider.GetUtcNow();
+        DateTimeOffset? claimToken = null;
         if (_controlPlaneStore != null)
         {
-            // Stamp the claim when it is taken: earlier cases in this scan may have used part of the lease already.
-            var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, _timeProvider.GetUtcNow(), BreachClaimLease);
+            var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, claimedAt, BreachClaimLease);
             if (claim == null)
             {
                 return false;
@@ -1053,6 +1149,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
 
             recorded |= claim.Escalated;
             notified |= claim.Notified;
+            claimToken = claim.ClaimedAtUtc;
         }
 
         try
@@ -1107,7 +1204,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
 
             if (!notified && !retryWaiting)
             {
-                notified = await NotifyBreachAsync(record, sla, breachKinds, now, cancellationToken).ConfigureAwait(false);
+                notified = await NotifyBreachAsync(record, sla, breachKinds, now, claimedAt, cancellationToken).ConfigureAwait(false);
                 lock (_lock)
                 {
                     if (notified)
@@ -1128,7 +1225,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         }
         finally
         {
-            _controlPlaneStore?.ReleaseIncidentSlaBreachClaim(incidentId);
+            _controlPlaneStore?.ReleaseIncidentSlaBreachClaim(incidentId, claimToken);
         }
     }
 
@@ -1292,6 +1389,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         IncidentSlaDto sla,
         string breachKinds,
         DateTimeOffset now,
+        DateTimeOffset claimedAt,
         CancellationToken cancellationToken)
     {
         if (_slaNotifier == null)
@@ -1299,9 +1397,17 @@ public sealed class IncidentManagementService : IIncidentManagementService
             return true;
         }
 
-        // Stop before the claim lease can lapse; an undelivered alert is retried by whoever claims it next.
+        // Stop before the claim lease can lapse, counting the work since the claim was taken and leaving time for the
+        // progress write; an undelivered alert is retried by whoever claims it next.
+        TimeSpan budget = claimedAt + NotifyDeadline - _timeProvider.GetUtcNow();
+        if (budget <= TimeSpan.Zero)
+        {
+            _logger.LogWarning("The SLA breach claim on incident '{IncidentId}' has too little time left to send its alert; it will be retried.", LogText.Sanitize(record.IncidentId));
+            return false;
+        }
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(NotifyDeadline);
+        deadline.CancelAfter(budget);
         try
         {
             return await _slaNotifier(new AlertNotification
@@ -1537,7 +1643,15 @@ public sealed class IncidentManagementService : IIncidentManagementService
         int idx = _incidents.IndexOf(existing);
         if (_controlPlaneStore != null)
         {
-            _controlPlaneStore.UpsertIncident(ToStoreRecord(replacement));
+            // The status and ownership checks used this process's cached copy; another replica may have changed the
+            // stored case since, so the write commits only if the stored status and assignee still match it.
+            if (!_controlPlaneStore.UpsertIncidentIfUnchanged(ToStoreRecord(replacement), existing.Status, existing.AssignedTo))
+            {
+                _storeLoaded = false;   // reload the shared store on the next access
+                throw new IncidentConcurrencyConflictException(
+                    $"Incident '{existing.IncidentId}' was changed by another writer; reload it and try again.");
+            }
+
             if (idx >= 0)
             {
                 _incidents[idx] = replacement;

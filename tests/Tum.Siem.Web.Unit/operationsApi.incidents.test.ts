@@ -141,12 +141,14 @@ describe('operationsApi incident case workflow client', () => {
     assert.equal(calls[0].auth, 'Bearer tok-1');
   });
 
-  it('builds the incidents query from structured filters and drops "all" values', async () => {
+  it('builds the incidents query from structured filters and drops "all" values except as an assignee name', async () => {
     respond = () => json({ items: [] });
     await operationsApi.getIncidents({ status: 'investigating', assignee: 'analyst 1', tier: 'L2', sla: 'breached' });
+    await operationsApi.getIncidents({ status: 'all', assignee: undefined, tier: 'all', sla: 'all' });
     await operationsApi.getIncidents({ status: 'all', assignee: 'all', tier: 'all', sla: 'all' });
     assert.equal(calls[0].url, '/api/incidents?status=investigating&assignee=analyst+1&tier=L2&sla=breached');
     assert.equal(calls[1].url, '/api/incidents');
+    assert.equal(calls[2].url, '/api/incidents?assignee=all');
   });
 
   it('normalizes SLA, tier, audit trails and next statuses on listed incidents', async () => {

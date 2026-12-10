@@ -1038,7 +1038,8 @@ export const operationsApi = {
       if (filters && filters !== 'all') params.set('status', filters);
     } else if (filters) {
       if (filters.status && filters.status !== 'all') params.set('status', filters.status);
-      if (filters.assignee && filters.assignee !== 'all') params.set('assignee', filters.assignee);
+      // An assignee is a user name, and 'all' can be one: the console sends undefined for every assignee.
+      if (filters.assignee) params.set('assignee', filters.assignee);
       if (filters.tier && filters.tier !== 'all') params.set('tier', filters.tier);
       if (filters.sla && filters.sla !== 'all') params.set('sla', filters.sla);
     }

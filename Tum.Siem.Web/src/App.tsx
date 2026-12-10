@@ -147,6 +147,8 @@ export const App: React.FC = () => {
   }, []);
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
+  // Bumped when the shared session changes, so tenant-scoped views remount instead of keeping the old session's state.
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
   const [selfMonitoringCheckedAt, setSelfMonitoringCheckedAt] = useState(() => Date.now());
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
@@ -445,6 +447,7 @@ export const App: React.FC = () => {
       }
 
       sessionGenerationRef.current += 1;
+      setSessionEpoch((epoch) => epoch + 1);
       setSelfMonitoring(null);
       setSummary(null);
       setLiveEvents([]);
@@ -866,6 +869,7 @@ export const App: React.FC = () => {
 
               {activeTab === 'incidents' && (
                 <IncidentsView
+                  key={`${sessionEpoch}:${user?.username ?? ''}`}
                   lang={lang}
                   user={user}
                   prefillEvent={selectedEventForIncident}

@@ -60,6 +60,35 @@ public interface IIncidentManagementService
     SecurityIncidentDto? AddNote(string incidentId, AddIncidentNoteRequest request, string actor);
 
     /// <summary>
+    /// Closes a case whose automatically detected condition cleared: through investigating when the lifecycle
+    /// requires it, then resolved with <paramref name="resolutionReasonCode"/>. A case that is gone or already closed
+    /// is complete and left untouched. Returns true when nothing more is owed; throws when the update was refused.
+    /// The default runs the steps one by one; implementations should apply them atomically to the current case.
+    /// </summary>
+    bool ResolveAutomatically(string incidentId, string? resolutionReasonCode, string note, string actor)
+    {
+        var current = GetIncident(incidentId);
+        if (current == null || IncidentWorkflowRules.IsClosingStatus(current.Status))
+        {
+            return true;
+        }
+
+        if (!IncidentWorkflowRules.CanTransition(current.Status, "resolved") &&
+            UpdateIncident(incidentId, new UpdateIncidentRequest { Status = "investigating" }, actor) == null)
+        {
+            return true;
+        }
+
+        UpdateIncident(incidentId, new UpdateIncidentRequest
+        {
+            Status = "resolved",
+            ResolutionReasonCode = resolutionReasonCode,
+            AppendNote = note
+        }, actor);
+        return true;
+    }
+
+    /// <summary>
     /// Returns the tenant-scoped incident SLA policy and configured resolution reason codes.
     /// </summary>
     IncidentSlaConfigDto GetSlaConfig();

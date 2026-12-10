@@ -354,6 +354,36 @@ public sealed partial class PostgresControlPlaneTests
     // =========================================================================
 
     [Fact]
+    public void InitSchemaScript_ProvidesEveryIncidentColumnTheStoreReads()
+    {
+        // A database set up from the checked-in script with AutoEnsureSchema=false must hold every column the
+        // incident select reads; the script is idempotent, so re-running it also upgrades an existing database.
+        string select = (string)typeof(PostgresControlPlaneStore)
+            .GetField("SqlSelectIncidents", BindingFlags.NonPublic | BindingFlags.Static)!
+            .GetRawConstantValue()!;
+        string selectList = select[select.IndexOf("SELECT", StringComparison.Ordinal)..select.IndexOf("FROM", StringComparison.Ordinal)];
+        var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "select", "coalesce", "as", "text", "resolved_id" };
+        var columns = Regex.Matches(selectList, "[a-z_][a-z0-9_]*", RegexOptions.IgnoreCase)
+            .Select(m => m.Value)
+            .Where(c => !ignored.Contains(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        Assert.Contains("assigned_tier", columns);
+
+        string repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        string script = File.ReadAllText(Path.Combine(repoRoot, "deploy", "docker-sandbox", "single-node", "config", "postgres", "01-init-app-schema.sql"));
+        int start = script.IndexOf("CREATE TABLE IF NOT EXISTS security_incidents", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        string incidentSchema = script[start..script.IndexOf(");", start, StringComparison.Ordinal)] + "\n" + string.Join("\n",
+            script.Split('\n').Where(l => l.TrimStart().StartsWith("ALTER TABLE security_incidents", StringComparison.OrdinalIgnoreCase)));
+
+        foreach (string column in columns)
+        {
+            Assert.Matches(new Regex($@"(?m)^\s*(ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS\s+)?{column}\s"), incidentSchema);
+        }
+    }
+
+    [Fact]
     public void PostgresControlPlaneStore_SqlStatements_Should_Be_Parameterized_And_SchemaAligned()
     {
         var storeType = typeof(PostgresControlPlaneStore);

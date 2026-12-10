@@ -265,6 +265,10 @@ public sealed class IncidentsController : ControllerBase
 
             return Ok(updated);
         }
+        catch (IncidentConcurrencyConflictException ex)
+        {
+            return ConflictProblem(ex.Message);
+        }
         catch (IncidentAssignmentDeniedException ex)
         {
             return ForbiddenProblem(ex.Message);
@@ -327,6 +331,10 @@ public sealed class IncidentsController : ControllerBase
 
             return Ok(updated);
         }
+        catch (IncidentConcurrencyConflictException ex)
+        {
+            return ConflictProblem(ex.Message);
+        }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
             return BadRequest(new ProblemDetails
@@ -383,6 +391,10 @@ public sealed class IncidentsController : ControllerBase
             }
 
             return Ok(updated);
+        }
+        catch (IncidentConcurrencyConflictException ex)
+        {
+            return ConflictProblem(ex.Message);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
         {
@@ -475,6 +487,10 @@ public sealed class IncidentsController : ControllerBase
             }
 
             return Ok(updated);
+        }
+        catch (IncidentConcurrencyConflictException ex)
+        {
+            return ConflictProblem(ex.Message);
         }
         catch (IncidentAssignmentDeniedException ex)
         {
@@ -579,6 +595,16 @@ public sealed class IncidentsController : ControllerBase
 
         return User.HasClaim(SiemPermissions.ClaimType, SiemPermissions.SettingsManage)
             || User.HasClaim(SiemPermissions.ClaimType, SiemPermissions.IncidentsDelete);
+    }
+
+    private ObjectResult ConflictProblem(string detail)
+    {
+        return StatusCode(StatusCodes.Status409Conflict, new ProblemDetails
+        {
+            Title = "Incident Changed Concurrently",
+            Detail = detail,
+            Status = StatusCodes.Status409Conflict
+        });
     }
 
     private ObjectResult ForbiddenProblem(string detail)

@@ -459,7 +459,14 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             sla_breach_escalated_at_utc = COALESCE(security_incidents.sla_breach_escalated_at_utc, EXCLUDED.sla_breach_escalated_at_utc),
             sla_breach_notified_at_utc = COALESCE(security_incidents.sla_breach_notified_at_utc, EXCLUDED.sla_breach_notified_at_utc),
             assignment_history_json = EXCLUDED.assignment_history_json,
-            transition_history_json = EXCLUDED.transition_history_json;
+            transition_history_json = EXCLUDED.transition_history_json
+        """;
+
+    // Status and owner checks ran against a cached copy; commit only if the stored row still matches it.
+    private const string SqlUpsertIncidentIfUnchanged = SqlUpsertIncident + """
+
+        WHERE security_incidents.status = @expected_status
+          AND security_incidents.assigned_to IS NOT DISTINCT FROM @expected_assigned_to
         """;
 
     private const string SqlClaimIncidentSlaBreach = """
@@ -467,11 +474,12 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         WHERE incident_id = @incident_id
           AND (sla_breach_escalated = FALSE OR sla_breach_notified_at_utc IS NULL)
           AND (sla_breach_claimed_at_utc IS NULL OR sla_breach_claimed_at_utc <= @stale_before_utc)
-        RETURNING sla_breach_escalated, sla_breach_notified_at_utc IS NOT NULL;
+        RETURNING sla_breach_escalated, sla_breach_notified_at_utc IS NOT NULL, sla_breach_claimed_at_utc;
         """;
 
     private const string SqlReleaseIncidentSlaBreachClaim = """
-        UPDATE security_incidents SET sla_breach_claimed_at_utc = NULL WHERE incident_id = @incident_id;
+        UPDATE security_incidents SET sla_breach_claimed_at_utc = NULL
+        WHERE incident_id = @incident_id AND sla_breach_claimed_at_utc = @claimed_at_utc;
         """;
 
     // Touches only the SLA progress columns: it never rewrites notes or histories and never recreates a deleted row.
@@ -1228,7 +1236,12 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         });
     }
 
-    public void UpsertIncident(ControlPlaneIncidentRecord incident)
+    public void UpsertIncident(ControlPlaneIncidentRecord incident) => UpsertIncidentCore(incident, conditional: false, null, null);
+
+    public bool UpsertIncidentIfUnchanged(ControlPlaneIncidentRecord incident, string expectedStatus, string? expectedAssignedTo)
+        => UpsertIncidentCore(incident, conditional: true, expectedStatus, expectedAssignedTo) > 0;
+
+    private int UpsertIncidentCore(ControlPlaneIncidentRecord incident, bool conditional, string? expectedStatus, string? expectedAssignedTo)
     {
         ArgumentNullException.ThrowIfNull(incident);
 
@@ -1238,9 +1251,18 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             ? string.Empty
             : string.Join("\n", notes.Select(n => $"[{n.CreatedAtUtc:O}] {n.Author}: {n.Content}"));
 
-        ExecuteFailClosed("UpsertIncident", conn =>
+        return ExecuteFailClosed("UpsertIncident", conn =>
         {
-            using var cmd = CreateCommand(SqlUpsertIncident, conn);
+            using var cmd = CreateCommand(conditional ? SqlUpsertIncidentIfUnchanged : SqlUpsertIncident, conn);
+            if (conditional)
+            {
+                cmd.Parameters.Add(new NpgsqlParameter("expected_status", NpgsqlDbType.Varchar) { Value = NormalizeIncidentStatus(expectedStatus) });
+                cmd.Parameters.Add(new NpgsqlParameter("expected_assigned_to", NpgsqlDbType.Varchar)
+                {
+                    Value = string.IsNullOrWhiteSpace(expectedAssignedTo) ? DBNull.Value : Truncate(expectedAssignedTo.Trim(), 64)
+                });
+            }
+
             cmd.Parameters.Add(new NpgsqlParameter("incident_id", NpgsqlDbType.Uuid) { Value = ToDeterministicUuid(id) });
             cmd.Parameters.Add(new NpgsqlParameter("external_id", NpgsqlDbType.Varchar) { Value = Truncate(id, 64) });
             cmd.Parameters.Add(new NpgsqlParameter("title", NpgsqlDbType.Varchar) { Value = Truncate(incident.Title.Trim(), 256) });
@@ -1315,8 +1337,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             {
                 Value = AotJson.Serialize(incident.TransitionHistory ?? Array.Empty<IncidentTransitionAuditDto>(), JsonOptions)
             });
-            cmd.ExecuteNonQuery();
-            return 0;
+            return cmd.ExecuteNonQuery();
         });
     }
 
@@ -1330,17 +1351,25 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             cmd.Parameters.Add(new NpgsqlParameter("now_utc", NpgsqlDbType.TimestampTz) { Value = nowUtc.ToUniversalTime() });
             cmd.Parameters.Add(new NpgsqlParameter("stale_before_utc", NpgsqlDbType.TimestampTz) { Value = nowUtc.ToUniversalTime() - lease });
             using var reader = cmd.ExecuteReader();
-            return reader.Read() ? new IncidentSlaBreachClaim(reader.GetBoolean(0), reader.GetBoolean(1)) : null;
+            return reader.Read()
+                ? new IncidentSlaBreachClaim(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetFieldValue<DateTimeOffset>(2))
+                : null;
         });
     }
 
-    public void ReleaseIncidentSlaBreachClaim(string incidentId)
+    public void ReleaseIncidentSlaBreachClaim(string incidentId, DateTimeOffset? claimedAtUtc)
     {
+        if (claimedAtUtc == null)
+        {
+            return; // not a claim this store issued
+        }
+
         string trimmed = incidentId.Trim();
         ExecuteFailClosed("ReleaseIncidentSlaBreachClaim", conn =>
         {
             using var cmd = CreateCommand(SqlReleaseIncidentSlaBreachClaim, conn);
             cmd.Parameters.Add(new NpgsqlParameter("incident_id", NpgsqlDbType.Uuid) { Value = ToDeterministicUuid(trimmed) });
+            cmd.Parameters.Add(new NpgsqlParameter("claimed_at_utc", NpgsqlDbType.TimestampTz) { Value = claimedAtUtc.Value.ToUniversalTime() });
             return cmd.ExecuteNonQuery();
         });
     }

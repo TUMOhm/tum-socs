@@ -161,6 +161,12 @@ public sealed class IncidentAssignmentDeniedException : Exception
     public IncidentAssignmentDeniedException(string message) : base(message) { }
 }
 
+/// <summary>Another writer changed the case's status or assignee since it was read; nothing was written.</summary>
+public sealed class IncidentConcurrencyConflictException : Exception
+{
+    public IncidentConcurrencyConflictException(string message) : base(message) { }
+}
+
 /// <summary>
 /// Append-only audit entry capturing every incident assignment or tier/queue change.
 /// </summary>
@@ -331,8 +337,14 @@ public static class IncidentSlaCalculator
         DateTimeOffset? effectiveResolvedUtc = isClosed ? resolvedAtUtc?.ToUniversalTime() : null;
         DateTimeOffset? effectiveAckUtc = acknowledgedAtUtc?.ToUniversalTime();
 
+        // Every acknowledgement is recorded now, so a case already being worked without one predates that: when it
+        // was acknowledged is unknown, not late.
+        bool responseUnrecorded = !isClosed && effectiveAckUtc == null &&
+            (string.Equals(status, "investigating", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(status, "contained", StringComparison.OrdinalIgnoreCase));
+
         (string responseStatus, bool responseBreached) = EvaluateClock(
-            createdUtc, responseDueUtc, effectiveAckUtc, currentUtc, atRiskPercent, isClosed);
+            createdUtc, responseDueUtc, effectiveAckUtc, currentUtc, atRiskPercent, isClosed || responseUnrecorded);
         (string resolutionStatus, bool resolutionBreached) = EvaluateClock(
             createdUtc, resolutionDueUtc, effectiveResolvedUtc, currentUtc, atRiskPercent, isClosed);
 
@@ -343,7 +355,7 @@ public static class IncidentSlaCalculator
             activePhase = IncidentSlaPhases.Completed;
             remainingSeconds = 0;
         }
-        else if (effectiveAckUtc == null)
+        else if (effectiveAckUtc == null && !responseUnrecorded)
         {
             activePhase = IncidentSlaPhases.Response;
             remainingSeconds = ComputeRemainingSeconds(responseDueUtc, currentUtc);
@@ -401,7 +413,7 @@ public static class IncidentSlaCalculator
         DateTimeOffset? metAtUtc,
         DateTimeOffset nowUtc,
         int atRiskPercent,
-        bool isClosed)
+        bool missingIsUnknown)
     {
         if (metAtUtc.HasValue)
         {
@@ -409,7 +421,7 @@ public static class IncidentSlaCalculator
             return (metLate ? IncidentSlaStatuses.Breached : IncidentSlaStatuses.Met, metLate);
         }
 
-        if (isClosed)
+        if (missingIsUnknown)
         {
             return (IncidentSlaStatuses.Unknown, false);
         }

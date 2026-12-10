@@ -75,13 +75,27 @@ public interface IControlPlaneStore
     bool DeleteIncident(string incidentId);
 
     /// <summary>
+    /// Writes the incident only while the stored row still has <paramref name="expectedStatus"/> and
+    /// <paramref name="expectedAssignedTo"/> (the values the caller's checks used); returns false, writing nothing,
+    /// when another writer changed either. The default is for single-writer stores.
+    /// </summary>
+    bool UpsertIncidentIfUnchanged(ControlPlaneIncidentRecord incident, string expectedStatus, string? expectedAssignedTo)
+    {
+        UpsertIncident(incident);
+        return true;
+    }
+
+    /// <summary>
     /// Atomically claims the pending SLA breach steps of one incident, so replicas sharing a store do not both emit
     /// them. Returns null when another writer holds an unexpired claim or nothing is pending. The default is for
     /// single-writer stores.
     /// </summary>
     IncidentSlaBreachClaim? ClaimIncidentSlaBreach(string incidentId, DateTimeOffset nowUtc, TimeSpan lease) => new(false, false);
 
-    void ReleaseIncidentSlaBreachClaim(string incidentId) { }
+    /// <summary>
+    /// Releases the claim taken at <paramref name="claimedAtUtc"/>; a newer claim by another writer is left in place.
+    /// </summary>
+    void ReleaseIncidentSlaBreachClaim(string incidentId, DateTimeOffset? claimedAtUtc) { }
 
     /// <summary>
     /// Records SLA breach progress on the stored row only: the escalation and notification marks are set when given

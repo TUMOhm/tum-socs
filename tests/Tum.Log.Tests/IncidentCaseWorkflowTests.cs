@@ -134,6 +134,19 @@ public sealed class IncidentCaseWorkflowTests
             _incidents[incident.IncidentId] = incident;
         }
 
+        public bool UpsertIncidentIfUnchanged(ControlPlaneIncidentRecord incident, string expectedStatus, string? expectedAssignedTo)
+        {
+            if (_incidents.TryGetValue(incident.IncidentId, out var row) &&
+                (!string.Equals(row.Status, expectedStatus, StringComparison.OrdinalIgnoreCase) ||
+                 !string.Equals(row.AssignedTo, expectedAssignedTo, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            UpsertIncident(incident);
+            return true;
+        }
+
         public bool FailUpserts { get; set; }
         public IncidentSlaBreachClaim? Claim { get; set; } = new(false, false);
         public int Released { get; private set; }
@@ -144,11 +157,21 @@ public sealed class IncidentCaseWorkflowTests
             return Claim;
         }
 
-        public void ReleaseIncidentSlaBreachClaim(string incidentId) => Released++;
+        public List<DateTimeOffset?> ReleasedTokens { get; } = new();
+
+        /// <summary>Runs on each SLA progress write, as slow storage would.</summary>
+        public Action? OnProgressWrite { get; set; }
+
+        public void ReleaseIncidentSlaBreachClaim(string incidentId, DateTimeOffset? claimedAtUtc)
+        {
+            Released++;
+            ReleasedTokens.Add(claimedAtUtc);
+        }
         public bool DeleteIncident(string incidentId) => _incidents.Remove(incidentId);
 
         public bool MarkIncidentSlaBreachProgress(string incidentId, DateTimeOffset? escalatedAtUtc, DateTimeOffset? notifiedAtUtc, DateTimeOffset updatedAtUtc)
         {
+            OnProgressWrite?.Invoke();
             if (FailUpserts)
             {
                 throw new IOException("store unavailable");
@@ -607,6 +630,7 @@ public sealed class IncidentCaseWorkflowTests
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["ConnectionStrings:AppDatabase"] = "",
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_inc_rbac",
                 ["Auth:SigningKey"] = "incident-workflow-rbac-signing-key-32-bytes-minimum!!",
@@ -792,6 +816,7 @@ public sealed class IncidentCaseWorkflowTests
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
+                ["ConnectionStrings:AppDatabase"] = "",
                 ["Siem:StorageDirectory"] = dir,
                 ["Siem:RulesDirectory"] = "nonexistent_rules_inc_tenant",
                 ["Siem:Tenancy:Enabled"] = "true",
@@ -1290,6 +1315,45 @@ public sealed class IncidentCaseWorkflowTests
     }
 
     [Fact]
+    public async Task SlaBreach_WorkBeforeDispatchCountsAgainstTheClaimLease_AndOnlyThisClaimIsReleased()
+    {
+        string dir = CreateTempDir("inc_sla_claim_budget");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var token = new DateTimeOffset(2026, 12, 10, 12, 16, 0, 123, TimeSpan.Zero);
+            var store = new InMemoryIncidentStoreHarness { Claim = new IncidentSlaBreachClaim(false, false, token) };
+            int sent = 0;
+            var svc = BreachService(dir, clock, (_, _) =>
+            {
+                sent++;
+                return Task.FromResult(true);
+            }, ledger, store);
+            string id = CreateCritical(svc, "Slow storage");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            // The flag write before dispatch takes most of the lease: another replica may claim the breach soon, so
+            // this holder must not start sending.
+            store.OnProgressWrite = () =>
+            {
+                store.OnProgressWrite = null;
+                clock.Advance(TimeSpan.FromMinutes(4.5));
+            };
+
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+            Assert.Equal(0, sent);
+            Assert.True(store.Row(id)!.SlaBreachEscalated);
+            Assert.Null(store.Row(id)!.SlaBreachNotifiedAtUtc);
+            Assert.Equal([token], store.ReleasedTokens);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task SlaBreach_ClaimIsStampedWhenTakenNotWhenTheScanStarted()
     {
         string dir = CreateTempDir("inc_sla_claim_time");
@@ -1339,6 +1403,30 @@ public sealed class IncidentCaseWorkflowTests
         Assert.Equal(IncidentSlaStatuses.Breached, late.Status);
     }
 
+    [Theory]
+    [InlineData("contained")]
+    [InlineData("investigating")]
+    public void Sla_LegacyCaseInProgressWithoutAnAcknowledgementHasAnUnknownResponse(string status)
+    {
+        var created = new DateTimeOffset(2026, 12, 10, 8, 0, 0, TimeSpan.Zero);
+        var config = IncidentSlaConfigDto.CreateDefault();
+
+        var sla = IncidentSlaCalculator.Evaluate("Critical", status, created, null, null, false, null, config, created.AddMinutes(20));
+        Assert.Equal(IncidentSlaStatuses.Unknown, sla.ResponseStatus);
+        Assert.False(sla.ResponseBreached);
+        Assert.Equal(IncidentSlaPhases.Resolution, sla.ActivePhase);
+        Assert.NotEqual(IncidentSlaStatuses.Breached, sla.Status);
+
+        // The resolution clock keeps running for the same case.
+        var overdue = IncidentSlaCalculator.Evaluate("Critical", status, created, null, null, false, null, config, created.AddDays(30));
+        Assert.True(overdue.ResolutionBreached);
+        Assert.Equal(IncidentSlaStatuses.Breached, overdue.Status);
+
+        // An untouched open case still runs its response clock, and a recorded late acknowledgement is a breach.
+        Assert.True(IncidentSlaCalculator.Evaluate("Critical", "open", created, null, null, false, null, config, created.AddMinutes(20)).ResponseBreached);
+        Assert.True(IncidentSlaCalculator.Evaluate("Critical", status, created, created.AddMinutes(16), null, false, null, config, created.AddMinutes(20)).ResponseBreached);
+    }
+
     [Fact]
     public void Assignment_AuthorityIsCheckedAgainstTheRecordAtCommit()
     {
@@ -1363,6 +1451,45 @@ public sealed class IncidentCaseWorkflowTests
             // Keeping your own case and authorized reassignment still work.
             Assert.NotNull(svc.AssignIncident(id, new AssignIncidentRequest { AssignedTo = "analyst1" }, "analyst1", selfAssignOnly: true));
             Assert.Equal("analyst2", svc.AssignIncident(id, new AssignIncidentRequest { AssignedTo = "analyst2" }, "lead")!.AssignedTo);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public void Assignment_ByAnotherReplicaIsNotReplacedThroughAStaleCachedOwner()
+    {
+        string dir = CreateTempDir("inc_assign_replica");
+        try
+        {
+            var store = new InMemoryIncidentStoreHarness();
+            var svc = new IncidentManagementService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<IncidentManagementService>.Instance,
+                TimeProvider.System,
+                store);
+            string id = CreateCritical(svc, "Shared store");
+
+            // Another replica assigns the case; this process still caches it as unassigned.
+            store.ChangeBehindTheCache(id, row => row with { AssignedTo = "analyst1" });
+
+            Assert.ThrowsAny<Exception>(() =>
+                svc.AssignIncident(id, new AssignIncidentRequest { AssignedTo = "analyst2" }, "analyst2", selfAssignOnly: true));
+            Assert.Equal("analyst1", store.Row(id)!.AssignedTo);
+            Assert.Empty(store.Row(id)!.AssignmentHistory);
+
+            // The conflict refreshes the cache: the check now sees the real owner.
+            Assert.Equal("analyst1", svc.GetIncident(id)!.AssignedTo);
+            Assert.Throws<IncidentAssignmentDeniedException>(() =>
+                svc.AssignIncident(id, new AssignIncidentRequest { AssignedTo = "analyst2" }, "analyst2", selfAssignOnly: true));
+
+            // A status change behind the cache is protected the same way.
+            store.ChangeBehindTheCache(id, row => row with { Status = "investigating" });
+            Assert.Throws<IncidentConcurrencyConflictException>(() =>
+                svc.AddNote(id, new AddIncidentNoteRequest { Content = "stale" }, "analyst1"));
+            Assert.Equal("investigating", store.Row(id)!.Status);
         }
         finally
         {
