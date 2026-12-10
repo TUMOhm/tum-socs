@@ -30,7 +30,8 @@ public class NetFlowListenerServiceTests
     private static (NetFlowListenerService Service, StubPipeline Pipeline) CreateService(
         Action<NetFlowListenerOptions>? configure = null,
         bool tenancyEnabled = false,
-        StubPipeline? customPipeline = null)
+        StubPipeline? customPipeline = null,
+        IConfiguration? configuration = null)
     {
         var options = new NetFlowListenerOptions { BindAddress = "127.0.0.1", UdpPort = GetFreeUdpPort() };
         configure?.Invoke(options);
@@ -40,7 +41,7 @@ public class NetFlowListenerServiceTests
         services.AddScoped<IEventIngestionPipeline>(_ => pipeline);
         var provider = services.BuildServiceProvider();
 
-        var config = new ConfigurationBuilder()
+        var config = configuration ?? new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Siem:Tenancy:Enabled"] = tenancyEnabled ? "true" : "false"
@@ -171,20 +172,44 @@ public class NetFlowListenerServiceTests
     }
 
     [Fact]
+    public void IPv6_Tenant_Source_Binds_And_Routes()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:Tenancy:Enabled"] = "true",
+            ["Siem:NetFlow:TenantSources:0:Cidr"] = "2001:db8::/32",
+            ["Siem:NetFlow:TenantSources:0:TenantId"] = "acme"
+        }).Build();
+        var (service, _) = CreateService(o => config.GetSection("Siem:NetFlow").Bind(o), configuration: config);
+        using (service)
+        {
+            Assert.Equal("acme", service.TenantFor(IPAddress.Parse("2001:db8::1234")));
+        }
+    }
+
+    [Fact]
+    public void Legacy_Cidr_Keys_Cannot_Silently_Fall_Back_To_Default_Tenant()
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:Tenancy:Enabled"] = "true",
+            ["Siem:NetFlow:TenantSources:127.0.0.0/8"] = "acme"
+        }).Build();
+        Assert.Throws<InvalidOperationException>(() =>
+            CreateService(o => config.GetSection("Siem:NetFlow").Bind(o), configuration: config));
+    }
+
+    [Fact]
     public async Task MultiTenant_Cidr_Mapping_Respects_Tenancy_Flag()
     {
         // Non-default tenant fails startup when tenancy is disabled
         Assert.Throws<InvalidOperationException>(() => CreateService(
-            o => o.TenantSources = new Dictionary<string, string> { ["127.0.0.0/8"] = "acme" },
+            o => o.TenantSources = [new() { Cidr = "127.0.0.0/8", TenantId = "acme" }],
             tenancyEnabled: false));
 
         // Tenancy enabled maps most-specific CIDR and ingests under that tenant scope
         var (service, pipeline) = CreateService(
-            o => o.TenantSources = new Dictionary<string, string>
-            {
-                ["127.0.0.0/8"] = "acme",
-                ["127.0.0.2/32"] = "beta"
-            },
+            o => o.TenantSources = [new() { Cidr = "127.0.0.0/8", TenantId = "acme" }, new() { Cidr = "127.0.0.2/32", TenantId = "beta" }],
             tenancyEnabled: true);
 
         Assert.Equal("acme", service.TenantFor(IPAddress.Parse("127.0.0.1")));
@@ -249,6 +274,38 @@ public class NetFlowListenerServiceTests
     }
 
     [Fact]
+    public void Expanded_Tenant_Run_Splits_At_Pipeline_Limit()
+    {
+        var runs = NetFlowListenerService.TenantRuns(100_003, i => i == 100_002 ? "beta" : "acme");
+        Assert.Equal([100_000, 2, 1], runs.Select(r => r.Indexes.Count));
+        Assert.Equal(Enumerable.Range(0, 100_003), runs.SelectMany(r => r.Indexes));
+    }
+
+    [Fact]
+    public async Task Failed_Resume_Retries_In_Order_Without_Appending_Again()
+    {
+        var pipeline = new StubPipeline { DeferSealed = true };
+        var (service, _) = CreateService(customPipeline: pipeline);
+        await service.StartAsync(CancellationToken.None);
+        try
+        {
+            using var udp = new UdpClient();
+            var packet = NetFlowTestPackets.BuildV5Packet(1,
+                ("10.0.0.1", "10.0.0.3", 1, 2, 6, 0, 1, 10),
+                ("10.0.0.2", "10.0.0.3", 1, 2, 6, 0, 1, 20));
+            await udp.SendAsync(packet, packet.Length, service.UdpEndpoint!);
+            await WaitUntilAsync(() => service.IngestedFlows == 2);
+            Assert.Equal(["10.0.0.1", "10.0.0.1", "10.0.0.2"], pipeline.Resumes.ToArray());
+            Assert.Equal(2, pipeline.Entries.Count);
+            Assert.Equal(0, service.UnprocessedSealedMessages);
+        }
+        finally
+        {
+            await service.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Disabled_Listener_Stops_Cleanly()
     {
         var (service, _) = CreateService(o => o.UdpPort = null);
@@ -264,6 +321,16 @@ public class NetFlowListenerServiceTests
         private readonly ConcurrentQueue<TumLogEntry> _entries = new();
         private readonly ConcurrentQueue<string> _tenants = new();
         private volatile TaskCompletionSource _gate = CreateCompletedGate();
+
+        public bool DeferSealed { get; init; }
+        public ConcurrentQueue<string> Resumes { get; } = new();
+
+        public Task<IngestLogResponse> ResumeSealedAsync(TumLogEntry raw, TumLogEntry sealedEntry, CancellationToken cancellationToken = default)
+        {
+            Resumes.Enqueue(raw.ClientIp!);
+            if (Resumes.Count == 1) throw new InvalidOperationException("Temporary post-seal failure");
+            return Task.FromResult(new IngestLogResponse { LogId = sealedEntry.LogId });
+        }
 
         public bool ReturnPreSealError { get; init; }
         public bool ThrowFatalException { get; init; }
@@ -293,7 +360,9 @@ public class NetFlowListenerServiceTests
             {
                 _tenants.Enqueue(tenant);
                 _entries.Enqueue(entry);
-                results.Add(ReturnPreSealError
+                results.Add(DeferSealed
+                    ? new IngestBatchResult(null, new InvalidOperationException("Deferred")) { SealedEntry = entry }
+                    : ReturnPreSealError
                     ? new IngestBatchResult(null, new InvalidOperationException("Pre-seal failure"))
                     : new IngestBatchResult(new IngestLogResponse { LogId = entry.LogId }, null));
             }

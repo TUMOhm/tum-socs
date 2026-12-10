@@ -218,13 +218,13 @@ public class NetFlowParserTests
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(0, 2), 260);
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(2, 2), 4);
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(4, 2), 4);
-        BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(6, 2), 8);   // scope: src IPv4
+        BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(6, 2), 2);   // scope: interface
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(8, 2), 4);
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(10, 2), 82); // option: interfaceName
         BinaryPrimitives.WriteUInt16BigEndian(optPayload.AsSpan(12, 2), 4);
 
         var dataPayload = new byte[8];
-        IPAddress.Parse("172.16.0.5").GetAddressBytes().CopyTo(dataPayload.AsSpan(0, 4));
+        BinaryPrimitives.WriteUInt32BigEndian(dataPayload, 17);
         Encoding.UTF8.GetBytes("eth0").CopyTo(dataPayload.AsSpan(4, 4));
 
         var packet = NetFlowTestPackets.BuildV9Packet(
@@ -240,7 +240,7 @@ public class NetFlowParserTests
         Assert.True(cached!.IsOptionsTemplate);
         Assert.Equal((ushort)1, cached.ScopeFieldCount);
         var entry = Assert.Single(result.Entries);
-        Assert.Equal("172.16.0.5", entry.ClientIp);
+        Assert.Equal("0", entry.Attributes!["Packets"]);
         Assert.Equal("eth0", entry.Attributes!["InterfaceName"]);
     }
 
@@ -331,7 +331,40 @@ public class NetFlowParserTests
         var withdrawResult = NetFlowParser.Parse(withdrawPacket, Exporter, cache);
 
         Assert.True(withdrawResult.Success);
-        Assert.False(cache.TryGet(Exporter, 10, 42, 256, out _));
+        Assert.True(cache.TryGet(Exporter, 10, 42, 256, out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Ipfix_Directional_Counters_Are_Independent(bool reverse)
+    {
+        var template = NetFlowTestPackets.BuildTemplatePayload(256,
+            ((ushort)(reverse ? 232 : 231), 1, null), ((ushort)(reverse ? 231 : 232), 1, null));
+        var packet = NetFlowTestPackets.BuildIpfixPacket(1, 1, NetFlowTestPackets.BuildSet(2, template),
+            NetFlowTestPackets.BuildSet(256, reverse ? [8, 3] : [3, 8]));
+        var attributes = Assert.Single(NetFlowParser.Parse(packet, Exporter, new NetFlowTemplateCache()).Entries).Attributes!;
+        Assert.Equal("3", attributes["InitiatorOctets"]);
+        Assert.Equal("8", attributes["ResponderOctets"]);
+    }
+
+    [Fact]
+    public void Ipfix_Template_Is_Session_Specific_And_Rejected_Redefinition_Is_Discarded()
+    {
+        var cache = new NetFlowTemplateCache();
+        var original = NetFlowTestPackets.BuildSet(2, NetFlowTestPackets.BuildTemplatePayload(256, (2, 2, null)));
+        var change = NetFlowTestPackets.BuildSet(2, NetFlowTestPackets.BuildTemplatePayload(256, (1, 2, null)));
+        byte[] Packet(params byte[][] sets) => NetFlowTestPackets.BuildIpfixPacket(1, 1, sets);
+        NetFlowParseResult Parse(int port, params byte[][] sets) =>
+            NetFlowParser.Parse(Packet(sets), Exporter, cache, exporterPort: port);
+
+        Assert.True(Parse(1001, original).Success);
+        Assert.True(Parse(1002, change).Success);
+        var rejected = Parse(1001, change, NetFlowTestPackets.BuildSet(256, [0, 7, 1]));
+        Assert.Equal("NETFLOW_MALFORMED_PADDING", rejected.ErrorCode);
+        var padded = NetFlowTestPackets.BuildSet(256, [0, 7, 0]);
+        Assert.Equal("7", Assert.Single(Parse(1001, padded).Entries).Attributes!["Packets"]);
+        Assert.Equal("7", Assert.Single(Parse(1002, padded).Entries).Attributes![TumLogAttributes.BytesReceived]);
     }
 
     [Fact]

@@ -44,7 +44,7 @@ public sealed class NetFlowListenerOptions
     /// <summary>
     /// Multi-tenancy: maps CIDR ranges (e.g. <c>10.20.0.0/16</c> or <c>fd00:20::/32</c>) to tenant IDs.
     /// </summary>
-    public Dictionary<string, string> TenantSources { get; set; } = new(StringComparer.Ordinal);
+    public List<NetFlowTenantSource> TenantSources { get; set; } = new();
 
     public bool IsEnabled => UdpPort.HasValue;
 
@@ -80,4 +80,10 @@ public sealed class NetFlowListenerOptions
             throw new InvalidOperationException($"{SectionName}:{propertyName} must be at least 1.");
         }
     }
+}
+
+public sealed class NetFlowTenantSource
+{
+    public string Cidr { get; set; } = string.Empty;
+    public string TenantId { get; set; } = string.Empty;
 }

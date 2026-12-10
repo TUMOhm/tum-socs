@@ -82,6 +82,7 @@ public sealed class NetFlowTemplateCache
 {
     private readonly record struct TemplateCacheKey(
         IPAddress ExporterIp,
+        int ExporterPort,
         ushort Version,
         uint DomainId,
         ushort TemplateId);
@@ -89,6 +90,7 @@ public sealed class NetFlowTemplateCache
     private sealed class CacheEntry
     {
         public required TemplateCacheKey Key { get; init; }
+        public long Id { get; init; }
         public required NetFlowTemplate Template { get; set; }
         public required DateTimeOffset ExpiresAtUtc { get; set; }
     }
@@ -96,6 +98,13 @@ public sealed class NetFlowTemplateCache
     private readonly object _gate = new();
     private readonly Dictionary<TemplateCacheKey, LinkedListNode<CacheEntry>> _entries = new();
     private readonly LinkedList<CacheEntry> _lru = new();
+    // Id breaks ties when multiple entries expire at the same time.
+    private long _nextId;
+    private readonly SortedSet<CacheEntry> _expiration = new(Comparer<CacheEntry>.Create((a, b) =>
+    {
+        int order = a.ExpiresAtUtc.CompareTo(b.ExpiresAtUtc);
+        return order != 0 ? order : a.Id.CompareTo(b.Id);
+    }));
     private readonly TimeProvider _timeProvider;
 
     public NetFlowTemplateCache(
@@ -139,9 +148,9 @@ public sealed class NetFlowTemplateCache
         ushort version,
         uint domainId,
         ushort templateId,
-        out NetFlowTemplate? template)
+        out NetFlowTemplate? template, int exporterPort = 0)
     {
-        var key = CreateKey(exporterIp, version, domainId, templateId);
+        var key = CreateKey(exporterIp, version, domainId, templateId, exporterPort);
         var now = _timeProvider.GetUtcNow();
 
         lock (_gate)
@@ -166,11 +175,11 @@ public sealed class NetFlowTemplateCache
         }
     }
 
-    public void Set(IPAddress exporterIp, ushort version, uint domainId, NetFlowTemplate template)
+    public void Set(IPAddress exporterIp, ushort version, uint domainId, NetFlowTemplate template, int exporterPort = 0)
     {
         ArgumentNullException.ThrowIfNull(template);
 
-        var key = CreateKey(exporterIp, version, domainId, template.TemplateId);
+        var key = CreateKey(exporterIp, version, domainId, template.TemplateId, exporterPort);
         var now = _timeProvider.GetUtcNow();
         var expiresAt = now.AddSeconds(TemplateTimeoutSeconds);
 
@@ -178,8 +187,10 @@ public sealed class NetFlowTemplateCache
         {
             if (_entries.TryGetValue(key, out var existing))
             {
+                _expiration.Remove(existing.Value);
                 existing.Value.Template = template;
                 existing.Value.ExpiresAtUtc = expiresAt;
+                _expiration.Add(existing.Value);
                 _lru.Remove(existing);
                 _lru.AddFirst(existing);
                 return;
@@ -189,6 +200,7 @@ public sealed class NetFlowTemplateCache
 
             var entry = new CacheEntry
             {
+                Id = _nextId++,
                 Key = key,
                 Template = template,
                 ExpiresAtUtc = expiresAt
@@ -196,12 +208,13 @@ public sealed class NetFlowTemplateCache
             var node = new LinkedListNode<CacheEntry>(entry);
             _lru.AddFirst(node);
             _entries[key] = node;
+            _expiration.Add(entry);
         }
     }
 
-    public bool Remove(IPAddress exporterIp, ushort version, uint domainId, ushort templateId)
+    public bool Remove(IPAddress exporterIp, ushort version, uint domainId, ushort templateId, int exporterPort = 0)
     {
-        var key = CreateKey(exporterIp, version, domainId, templateId);
+        var key = CreateKey(exporterIp, version, domainId, templateId, exporterPort);
         lock (_gate)
         {
             if (_entries.TryGetValue(key, out var node))
@@ -214,7 +227,7 @@ public sealed class NetFlowTemplateCache
         }
     }
 
-    public void RemoveDomain(IPAddress exporterIp, ushort version, uint domainId)
+    public void RemoveDomain(IPAddress exporterIp, ushort version, uint domainId, int exporterPort = 0)
     {
         var normalized = NormalizeIp(exporterIp);
         lock (_gate)
@@ -224,6 +237,7 @@ public sealed class NetFlowTemplateCache
             {
                 var next = current.Next;
                 if (current.Value.Key.Version == version &&
+                    current.Value.Key.ExporterPort == (version == 10 ? exporterPort : 0) &&
                     current.Value.Key.DomainId == domainId &&
                     current.Value.Key.ExporterIp.Equals(normalized))
                 {
@@ -242,34 +256,19 @@ public sealed class NetFlowTemplateCache
             return;
         }
 
-        // First evict any expired entries from the tail.
-        var current = _lru.Last;
-        while (current is not null && _entries.Count >= MaxEntries)
-        {
-            var prev = current.Previous;
-            if (now >= current.Value.ExpiresAtUtc)
-            {
-                RemoveNodeLocked(current);
-            }
-
-            current = prev;
-        }
-
-        // If still at capacity, evict the least-recently-used entry.
-        while (_entries.Count >= MaxEntries && _lru.Last is { } tail)
-        {
-            RemoveNodeLocked(tail);
-        }
+        var oldest = _expiration.Min!;
+        RemoveNodeLocked(now >= oldest.ExpiresAtUtc ? _entries[oldest.Key] : _lru.Last!);
     }
 
     private void RemoveNodeLocked(LinkedListNode<CacheEntry> node)
     {
         _lru.Remove(node);
         _entries.Remove(node.Value.Key);
+        _expiration.Remove(node.Value);
     }
 
-    private static TemplateCacheKey CreateKey(IPAddress exporterIp, ushort version, uint domainId, ushort templateId)
-        => new(NormalizeIp(exporterIp), version, domainId, templateId);
+    private static TemplateCacheKey CreateKey(IPAddress exporterIp, ushort version, uint domainId, ushort templateId, int exporterPort = 0)
+        => new(NormalizeIp(exporterIp), version == 10 ? exporterPort : 0, version, domainId, templateId);
 
     private static IPAddress NormalizeIp(IPAddress ip)
         => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
@@ -342,7 +341,8 @@ public static class NetFlowParser
         IPAddress exporterAddress,
         NetFlowTemplateCache templateCache,
         int maxDatagramBytes = 8192,
-        int maxRecordsPerPacket = 512)
+        int maxRecordsPerPacket = 512,
+        int exporterPort = 0)
     {
         ArgumentNullException.ThrowIfNull(exporterAddress);
         ArgumentNullException.ThrowIfNull(templateCache);
@@ -366,8 +366,8 @@ public static class NetFlowParser
         return version switch
         {
             Version5 => ParseV5(datagram, exporterAddress, maxRecordsPerPacket),
-            Version9 => ParseTemplateBasedPacket(datagram, exporterAddress, templateCache, maxRecordsPerPacket, isIpfix: false),
-            Version10 => ParseTemplateBasedPacket(datagram, exporterAddress, templateCache, maxRecordsPerPacket, isIpfix: true),
+            Version9 => ParseTemplateBasedPacket(datagram, exporterAddress, templateCache, maxRecordsPerPacket, exporterPort, isIpfix: false),
+            Version10 => ParseTemplateBasedPacket(datagram, exporterAddress, templateCache, maxRecordsPerPacket, exporterPort, isIpfix: true),
             _ => Failure(version, "NETFLOW_UNSUPPORTED_VERSION", $"Unsupported NetFlow/IPFIX version {version}.")
         };
     }
@@ -431,6 +431,7 @@ public static class NetFlowParser
         IPAddress exporterAddress,
         NetFlowTemplateCache templateCache,
         int maxRecordsPerPacket,
+        int exporterPort,
         bool isIpfix)
     {
         ushort version = isIpfix ? Version10 : Version9;
@@ -461,6 +462,8 @@ public static class NetFlowParser
         ushort optionsTemplateSetId = isIpfix ? IpfixOptionsTemplateSetId : V9OptionsTemplateFlowSetId;
 
         var entries = new List<TumLogEntry>();
+        var staged = new Dictionary<ushort, NetFlowTemplate>();
+        var updates = new List<NetFlowTemplate>();
         int offset = headerBytes;
 
         while (offset < messageEnd)
@@ -485,10 +488,10 @@ public static class NetFlowParser
                 bool isOptions = setId == optionsTemplateSetId;
                 var templateError = ParseTemplateSet(
                     setPayload,
-                    exporterAddress,
                     version,
-                    domainId,
-                    templateCache,
+                    staged,
+                    updates,
+                    templateCache.MaxFields,
                     isIpfix,
                     isOptions);
                 if (templateError is not null)
@@ -498,7 +501,8 @@ public static class NetFlowParser
             }
             else if (setId >= MinDataSetId)
             {
-                if (!templateCache.TryGet(exporterAddress, version, domainId, setId, out var template) || template is null)
+                if (!staged.TryGetValue(setId, out var template) &&
+                    (!templateCache.TryGet(exporterAddress, version, domainId, setId, out template, exporterPort) || template is null))
                 {
                     // Template not yet received or expired: skip this Data Set without failing the whole packet.
                     continue;
@@ -521,22 +525,27 @@ public static class NetFlowParser
             // Reserved FlowSet/Set IDs (< 256) other than template/options are ignored per RFC 3954 / RFC 7011.
         }
 
+        foreach (var update in updates)
+        {
+            templateCache.Set(exporterAddress, version, domainId, update, exporterPort);
+        }
+
         return new NetFlowParseResult(true, version, entries);
     }
 
     private static NetFlowParseResult? ParseTemplateSet(
         ReadOnlySpan<byte> payload,
-        IPAddress exporterAddress,
         ushort version,
-        uint domainId,
-        NetFlowTemplateCache templateCache,
+        Dictionary<ushort, NetFlowTemplate> staged,
+        List<NetFlowTemplate> updates,
+        int maxFields,
         bool isIpfix,
         bool isOptions)
     {
         int pos = 0;
         int minHeaderBytes = isOptions ? 6 : 4;
 
-        while (pos + minHeaderBytes <= payload.Length)
+        while (pos + (isIpfix ? 4 : minHeaderBytes) <= payload.Length)
         {
             ushort templateId = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(pos, 2));
             ushort fieldCount;
@@ -545,27 +554,21 @@ public static class NetFlowParser
             if (isIpfix)
             {
                 fieldCount = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(pos + 2, 2));
+                // UDP withdrawals (including four-byte Options withdrawals) are ignored.
+                if (fieldCount == 0)
+                {
+                    pos += 4;
+                    continue;
+                }
+
                 if (isOptions)
                 {
+                    if (pos + 6 > payload.Length)
+                        return Failure(version, "NETFLOW_TRUNCATED", "Truncated Options Template header.");
                     scopeFieldCount = BinaryPrimitives.ReadUInt16BigEndian(payload.Slice(pos + 4, 2));
                 }
 
                 pos += minHeaderBytes;
-
-                // RFC 7011 Section 8.1: fieldCount == 0 withdraws the template.
-                if (fieldCount == 0)
-                {
-                    if (templateId == IpfixTemplateSetId || templateId == IpfixOptionsTemplateSetId)
-                    {
-                        templateCache.RemoveDomain(exporterAddress, version, domainId);
-                    }
-                    else
-                    {
-                        templateCache.Remove(exporterAddress, version, domainId, templateId);
-                    }
-
-                    continue;
-                }
 
                 if (isOptions && (scopeFieldCount == 0 || scopeFieldCount > fieldCount))
                 {
@@ -603,9 +606,9 @@ public static class NetFlowParser
                 return Failure(version, "NETFLOW_MALFORMED_TEMPLATE", $"Template ID {templateId} is in reserved range (< 256).");
             }
 
-            if (fieldCount == 0 || fieldCount > templateCache.MaxFields)
+            if (fieldCount == 0 || fieldCount > maxFields)
             {
-                return Failure(version, "NETFLOW_TOO_MANY_FIELDS", $"Template {templateId} field count {fieldCount} exceeds bounds (1..{templateCache.MaxFields}).");
+                return Failure(version, "NETFLOW_TOO_MANY_FIELDS", $"Template {templateId} field count {fieldCount} exceeds bounds (1..{maxFields}).");
             }
 
             var fields = new NetFlowTemplateField[fieldCount];
@@ -648,12 +651,13 @@ public static class NetFlowParser
                     IsScope: isOptions && i < scopeFieldCount);
             }
 
-            templateCache.Set(
-                exporterAddress,
-                version,
-                domainId,
-                new NetFlowTemplate(templateId, isOptions, scopeFieldCount, fields));
+            var definition = new NetFlowTemplate(templateId, isOptions, scopeFieldCount, fields);
+            staged[templateId] = definition;
+            updates.Add(definition);
         }
+
+        if (isIpfix && payload[pos..].ContainsAnyExcept((byte)0))
+            return Failure(version, "NETFLOW_MALFORMED_PADDING", "IPFIX set padding must be zero.");
 
         return null;
     }
@@ -736,11 +740,16 @@ public static class NetFlowParser
             entries.Add(BuildFlowLogEntry(flow, exporterAddress, version, packetTimestamp));
         }
 
+        if (isIpfix && payload[pos..].ContainsAnyExcept((byte)0))
+            return Failure(version, "NETFLOW_MALFORMED_PADDING", "IPFIX set padding must be zero.");
+
         return null;
     }
 
     private static void ApplyField(ref FlowRecord flow, NetFlowTemplateField field, ReadOnlySpan<byte> value)
     {
+        if (field.IsScope) return;
+
         if (field.IsEnterprise)
         {
             flow.AddExtraAttribute(
@@ -775,8 +784,14 @@ public static class NetFlowParser
             case IeTcpControlBits when value.Length is >= 1 and <= 2:
                 flow.TcpFlags = (ushort)ReadBigEndianUInt64(value);
                 break;
-            case IeOctetDeltaCount or IeOctetTotalCount or IeInitiatorOctets or IeResponderOctets when value.Length is >= 1 and <= 8:
+            case IeOctetDeltaCount or IeOctetTotalCount when value.Length is >= 1 and <= 8:
                 flow.Bytes = ReadBigEndianUInt64(value);
+                break;
+            case IeInitiatorOctets when value.Length is >= 1 and <= 8:
+                flow.InitiatorOctets = ReadBigEndianUInt64(value);
+                break;
+            case IeResponderOctets when value.Length is >= 1 and <= 8:
+                flow.ResponderOctets = ReadBigEndianUInt64(value);
                 break;
             case IePacketDeltaCount or IePacketTotalCount when value.Length is >= 1 and <= 8:
                 flow.Packets = ReadBigEndianUInt64(value);
@@ -833,6 +848,9 @@ public static class NetFlowParser
             ["Packets"] = flow.Packets.ToString(CultureInfo.InvariantCulture),
             ["TcpFlags"] = tcpFlags
         };
+
+        if (flow.InitiatorOctets is { } sent) attributes["InitiatorOctets"] = sent.ToString(CultureInfo.InvariantCulture);
+        if (flow.ResponderOctets is { } received) attributes["ResponderOctets"] = received.ToString(CultureInfo.InvariantCulture);
 
         if (flow.ExtraAttributes is not null)
         {
@@ -944,6 +962,8 @@ public static class NetFlowParser
         public byte? Protocol;
         public ushort TcpFlags;
         public ulong Bytes;
+        public ulong? InitiatorOctets;
+        public ulong? ResponderOctets;
         public ulong Packets;
         public DateTimeOffset TimestampUtc;
         public List<KeyValuePair<string, string>>? ExtraAttributes;

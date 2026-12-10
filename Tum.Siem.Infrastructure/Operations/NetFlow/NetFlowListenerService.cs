@@ -15,6 +15,7 @@ using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Trust.Security.Core.Models.Logging;
 
 namespace Tum.Siem.Infrastructure.Operations.NetFlow;
@@ -41,7 +42,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
     private readonly CancellationTokenSource _drainCts = new();
 
     private UdpClient? _udp;
-    private Task? _consumerTask;
+    private int _executionState; // 0: never started, 1: ExecuteAsync owns the CTS, 2: disposed before start
     private int _drainCtsDisposed;
     private long _receivedPackets;
     private long _ingestedFlows;
@@ -67,6 +68,14 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         bool tenancyEnabled = configuration != null
             && bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool tenancyFlag)
             && tenancyFlag;
+
+        // The binder can silently skip old CIDR-keyed dictionary values when binding a list.
+        // Reject that shape before an exporter can fall through to the default tenant.
+        var configuredSources = configuration?.GetSection($"{NetFlowListenerOptions.SectionName}:TenantSources");
+        if (configuredSources?.GetChildren().Any(entry => entry.Value != null || entry["Cidr"] == null || entry["TenantId"] == null) == true)
+        {
+            throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources requires a list of {{ Cidr, TenantId }} entries.");
+        }
 
         _tenantSources = ParseTenantSources(_options.TenantSources, tenancyEnabled);
         _templateCache = new NetFlowTemplateCache(_options);
@@ -104,7 +113,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
 
     /// <summary>Bad ranges, invalid tenant IDs, or non-default tenants when tenancy is disabled fail startup loudly.</summary>
     private static List<(IPNetwork Range, string TenantId)> ParseTenantSources(
-        IReadOnlyDictionary<string, string>? sources,
+        IReadOnlyList<NetFlowTenantSource>? sources,
         bool tenancyEnabled)
     {
         var parsed = new List<(IPNetwork Range, string TenantId)>();
@@ -113,8 +122,10 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             return parsed;
         }
 
-        foreach (var (cidr, rawTenantId) in sources)
+        foreach (var source in sources)
         {
+            var cidr = source.Cidr;
+            var rawTenantId = source.TenantId;
             if (!IPNetwork.TryParse(cidr?.Trim(), out var range))
             {
                 throw new InvalidOperationException($"{NetFlowListenerOptions.SectionName}:TenantSources: '{cidr}' is not a CIDR range.");
@@ -151,7 +162,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         for (int i = 0; i < count; i++)
         {
             string tenant = tenantOf(i);
-            if (runs.Count == 0 || runs[^1].Tenant != tenant)
+            if (runs.Count == 0 || runs[^1].Tenant != tenant || runs[^1].Indexes.Count == EventIngestionPipeline.MaxBatchSize)
             {
                 runs.Add((tenant, new List<int>()));
             }
@@ -202,10 +213,22 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (Interlocked.CompareExchange(ref _executionState, 1, 0) != 0) return;
+        try
+        {
+            await SuperviseAsync(stoppingToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            DisposeDrainCtsOnce();
+        }
+    }
+
+    private async Task SuperviseAsync(CancellationToken stoppingToken)
+    {
         using var receiveCts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         var receiveTask = ReceiveUdpAsync(receiveCts.Token);
         var consumer = ConsumeAsync(_drainCts.Token);
-        _consumerTask = consumer;
 
         Exception? receiveFault = null;
         try
@@ -237,6 +260,8 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             {
                 await _drainCts.CancelAsync().ConfigureAwait(false);
                 DrainUnstartedQueuedItems();
+                _ = consumer.ContinueWith(t => { _ = t.Exception; }, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
             catch (OperationCanceledException) when (_drainCts.IsCancellationRequested)
             {
@@ -258,20 +283,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
 
     public override void Dispose()
     {
-        var consumer = _consumerTask;
-        if (consumer != null && !consumer.IsCompleted)
-        {
-            _ = consumer.ContinueWith(
-                t =>
-                {
-                    _ = t.Exception;
-                    DisposeDrainCtsOnce();
-                },
-                CancellationToken.None,
-                TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-        }
-        else
+        if (Interlocked.CompareExchange(ref _executionState, 2, 0) == 0)
         {
             DisposeDrainCtsOnce();
         }
@@ -328,10 +340,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             {
                 var buffer = new byte[65_536];
                 var remoteAddress = new SocketAddress(socket.AddressFamily);
-                var cachedIpBytes = new byte[16];
-                int cachedIpLen = 0;
-                long cachedScopeId = 0;
-                IPAddress cachedPeer = IPAddress.None;
+                var endpointPrototype = (IPEndPoint)socket.LocalEndPoint!;
 
                 while (!stoppingToken.IsCancellationRequested)
                 {
@@ -402,7 +411,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
                         }
 
                         var payload = buffer.AsSpan(0, received).ToArray();
-                        var peer = ResolvePeerAddress(remoteAddress, cachedIpBytes, ref cachedIpLen, ref cachedScopeId, ref cachedPeer);
+                        var peer = (IPEndPoint)endpointPrototype.Create(remoteAddress);
                         if (!TryEnqueueUdp(payload, peer))
                         {
                             RecordDrop("queue full");
@@ -435,46 +444,6 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         return done.Task;
     }
 
-    private static IPAddress ResolvePeerAddress(
-        SocketAddress remoteAddress,
-        byte[] cachedIpBytes,
-        ref int cachedIpLen,
-        ref long cachedScopeId,
-        ref IPAddress cachedPeer)
-    {
-        ReadOnlySpan<byte> addrSpan = ReadOnlySpan<byte>.Empty;
-        long scopeId = 0;
-        var span = remoteAddress.Buffer.Span;
-        if (remoteAddress.Family == AddressFamily.InterNetwork && remoteAddress.Size >= 8)
-        {
-            addrSpan = span.Slice(4, 4);
-        }
-        else if (remoteAddress.Family == AddressFamily.InterNetworkV6 && remoteAddress.Size >= 24)
-        {
-            addrSpan = span.Slice(8, 16);
-            if (remoteAddress.Size >= 28)
-            {
-                scopeId = BitConverter.ToUInt32(span.Slice(24, 4));
-            }
-        }
-
-        if (addrSpan.IsEmpty)
-        {
-            return IPAddress.None;
-        }
-
-        if (addrSpan.Length == cachedIpLen && scopeId == cachedScopeId && addrSpan.SequenceEqual(cachedIpBytes.AsSpan(0, cachedIpLen)))
-        {
-            return cachedPeer;
-        }
-
-        addrSpan.CopyTo(cachedIpBytes);
-        cachedIpLen = addrSpan.Length;
-        cachedScopeId = scopeId;
-        cachedPeer = addrSpan.Length == 16 ? new IPAddress(addrSpan, scopeId) : new IPAddress(addrSpan);
-        return cachedPeer;
-    }
-
     private async Task ConsumeAsync(CancellationToken drainToken)
     {
         var batch = new List<QueuedNetFlowDatagram>(IngestBatchSize);
@@ -498,7 +467,8 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
 
             foreach (var datagram in batch)
             {
-                var parseResult = NetFlowParser.Parse(datagram.Payload, datagram.Peer, _templateCache, _options);
+                var parseResult = NetFlowParser.Parse(datagram.Payload, datagram.Peer.Address, _templateCache,
+                    _options.MaxDatagramBytes, _options.MaxRecordsPerPacket, datagram.Peer.Port);
                 if (!parseResult.Success)
                 {
                     long malformed = Interlocked.Increment(ref _malformedPackets);
@@ -517,7 +487,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
                 for (int i = 0; i < parseResult.Entries.Count; i++)
                 {
                     entries.Add(parseResult.Entries[i]);
-                    peers.Add(datagram.Peer);
+                    peers.Add(datagram.Peer.Address);
                 }
             }
 
@@ -555,22 +525,27 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
                             continue;
                         }
 
-                        if (results[r].SealedEntry is { } sealedEntry)
+                        if (results[r].SealedEntry is not null)
                         {
-                            if (await TryResumeSealedAsync(pipeline, tenantBatch[r], sealedEntry, peers[indexes[r]], error, drainToken).ConfigureAwait(false))
-                            {
-                                Interlocked.Increment(ref _ingestedFlows);
-                            }
-                            else
-                            {
-                                Interlocked.Increment(ref _unprocessedSealedMessages);
-                            }
+                            Interlocked.Increment(ref _unprocessedSealedMessages);
                         }
                         else
                         {
                             Interlocked.Increment(ref _failedSeals);
                             _logger.LogError(error, "Failed to ingest NetFlow event from {Peer} before sealing in ledger.", peers[indexes[r]]);
                         }
+                    }
+
+                    for (int r = 0; r < results.Count; r++)
+                    {
+                        if (results[r].Error is not { } error || results[r].SealedEntry is not { } sealedEntry) continue;
+                        while (!await TryResumeSealedAsync(pipeline, tenantBatch[r], sealedEntry, peers[indexes[r]], error, drainToken).ConfigureAwait(false))
+                        {
+                            await Task.Delay(TimeSpan.FromSeconds(1), drainToken).ConfigureAwait(false);
+                        }
+
+                        Interlocked.Decrement(ref _unprocessedSealedMessages);
+                        Interlocked.Increment(ref _ingestedFlows);
                     }
                 }
             }
@@ -624,7 +599,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         }
     }
 
-    private bool TryEnqueueUdp(byte[] payload, IPAddress peer)
+    private bool TryEnqueueUdp(byte[] payload, IPEndPoint peer)
     {
         long bytes = payload.Length;
         if (!_byteBudget.TryAcquire(bytes))
@@ -650,7 +625,7 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         }
     }
 
-    private readonly record struct QueuedNetFlowDatagram(byte[] Payload, IPAddress Peer);
+    private readonly record struct QueuedNetFlowDatagram(byte[] Payload, IPEndPoint Peer);
 
     /// <summary>
     /// Byte budget bounding queued NetFlow datagram payloads. Rejects datagrams exceeding the remaining
