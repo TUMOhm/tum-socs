@@ -477,16 +477,11 @@ namespace Tum.Log.Infrastructure.Decoders
                 DecoderName = Name,
                 Format = "Windows-EventXml",
                 LogSourceProduct = "windows",
-                LogSourceService = string.IsNullOrWhiteSpace(channel) ? "security" : channel.Trim().ToLowerInvariant(),
-                LogSourceCategory = eventId switch
-                {
-                    1 or 4688 => "process_creation",
-                    3 => "network_connection",
-                    10 => "process_access",
-                    11 => "file_event",
-                    12 or 13 or 14 => "registry_event",
-                    _ => null
-                },
+                LogSourceService = (channel != null && channel.Contains("Sysmon", StringComparison.OrdinalIgnoreCase))
+                    || (providerName != null && providerName.Contains("Sysmon", StringComparison.OrdinalIgnoreCase))
+                    ? "sysmon"
+                    : (string.IsNullOrWhiteSpace(channel) ? "security" : channel.Trim().ToLowerInvariant()),
+                LogSourceCategory = ResolveWindowsLogSourceCategory(channel, providerName, eventId),
                 EventName = eventName,
                 StandardAction = standardAction,
                 Category = category,
@@ -512,6 +507,38 @@ namespace Tum.Log.Infrastructure.Decoders
                 !string.Equals(val, "-", StringComparison.Ordinal))
             {
                 return val;
+            }
+
+            return null;
+        }
+
+        private static string? ResolveWindowsLogSourceCategory(string? channel, string? providerName, int eventId)
+        {
+            bool isSysmon = (channel != null && channel.Contains("Sysmon", StringComparison.OrdinalIgnoreCase)) ||
+                            (providerName != null && providerName.Contains("Sysmon", StringComparison.OrdinalIgnoreCase));
+            if (isSysmon)
+            {
+                return eventId switch
+                {
+                    1 => "process_creation",
+                    3 => "network_connection",
+                    10 => "process_access",
+                    11 => "file_event",
+                    12 or 13 or 14 => "registry_event",
+                    _ => null
+                };
+            }
+
+            bool isSecurity = string.Equals(channel, "Security", StringComparison.OrdinalIgnoreCase) ||
+                              (providerName != null && providerName.Contains("Security-Auditing", StringComparison.OrdinalIgnoreCase));
+            if (isSecurity)
+            {
+                return eventId switch
+                {
+                    4688 => "process_creation",
+                    4624 or 4625 => "authentication",
+                    _ => null
+                };
             }
 
             return null;

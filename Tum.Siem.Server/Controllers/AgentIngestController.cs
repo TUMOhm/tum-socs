@@ -399,7 +399,8 @@ public sealed class AgentIngestController : ControllerBase
         };
     }
 
-    private static Dictionary<string, string>? BuildNativeLogSourceAttributes(
+    [NonAction]
+    public static Dictionary<string, string>? BuildNativeLogSourceAttributes(
         string eventName,
         string? sourcePath,
         bool isFimEvent)
@@ -427,9 +428,18 @@ public sealed class AgentIngestController : ControllerBase
         }
         else if (eventName.StartsWith("WindowsEvent_", StringComparison.OrdinalIgnoreCase))
         {
+            string service = !string.IsNullOrWhiteSpace(sourcePath) && sourcePath.StartsWith("winevt://", StringComparison.OrdinalIgnoreCase)
+                ? sourcePath[9..].Trim()
+                : (eventName.Split('_') is { Length: >= 2 } p ? p[1] : "windows");
+            if (service.Contains("Sysmon", StringComparison.OrdinalIgnoreCase))
+            {
+                service = "sysmon";
+            }
+
             string[] parts = eventName.Split('_');
-            string service = parts.Length >= 2 ? parts[1] : "windows";
-            string? cat = parts.Length >= 3 && parts[2] == "4688" ? "process_creation" : null;
+            string? cat = parts.Length >= 3 && parts[^1] == "4688" && service.Contains("security", StringComparison.OrdinalIgnoreCase)
+                ? "process_creation"
+                : null;
             TumLogAttributes.SetLogSource(attrs, "windows", service, cat);
         }
         else if (eventName.StartsWith("Journald_", StringComparison.OrdinalIgnoreCase))

@@ -216,7 +216,18 @@ namespace Tum.Log.Core.Models
             Put(TumLogAttributes.SourcePort, SourcePort?.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Put(TumLogAttributes.Protocol, Protocol);
             Put(TumLogAttributes.Hostname, Hostname);
-            TumLogAttributes.SetLogSource(attributes, LogSourceProduct, LogSourceService, LogSourceCategory);
+
+            // Preserve and normalize explicit logsource.* from ExtractedFields before applying decoder defaults.
+            string? effectiveProduct = attributes.TryGetValue(TumLogAttributes.LogSourceProduct, out var extProd) && !string.IsNullOrWhiteSpace(extProd)
+                ? extProd
+                : LogSourceProduct;
+            string? effectiveService = attributes.TryGetValue(TumLogAttributes.LogSourceService, out var extSvc) && !string.IsNullOrWhiteSpace(extSvc)
+                ? extSvc
+                : LogSourceService;
+            string? effectiveCategory = attributes.TryGetValue(TumLogAttributes.LogSourceCategory, out var extCat) && !string.IsNullOrWhiteSpace(extCat)
+                ? extCat
+                : LogSourceCategory;
+            TumLogAttributes.SetLogSource(attributes, effectiveProduct, effectiveService, effectiveCategory);
             return TumLogAttributes.Normalize(attributes);
         }
     }

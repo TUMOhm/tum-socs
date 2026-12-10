@@ -129,7 +129,7 @@ namespace Tum.Log.Infrastructure.Decoders
                     DecoderName = nameof(PhpFpmErrorLogDecoder),
                     Format = format,
                     LogSourceProduct = "php",
-                    LogSourceService = "php-fpm",
+                    LogSourceService = string.Equals(format, "PhpFpm-Master", StringComparison.OrdinalIgnoreCase) ? "php-fpm" : "php",
                     LogSourceCategory = "application",
                     EventName = eventName,
                     StandardAction = eventName,

@@ -176,7 +176,7 @@ namespace Tum.Log.Infrastructure.Decoders
                 DecoderName = Name,
                 Format = isCombined ? "Nginx-Combined" : "Apache-Common",
                 LogSourceProduct = "tumlog",
-                LogSourceService = isCombined ? "nginx" : "apache",
+                LogSourceService = "webserver",
                 LogSourceCategory = "webserver",
                 EventName = "HTTP.REQUEST",
                 StandardAction = standardAction,

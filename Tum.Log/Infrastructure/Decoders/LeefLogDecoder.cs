@@ -129,7 +129,7 @@ namespace Tum.Log.Infrastructure.Decoders
                 Format = isV2 ? "LEEF-2.0" : "LEEF-1.0",
                 LogSourceProduct = "tumlog",
                 LogSourceService = string.IsNullOrWhiteSpace(product) ? "leef" : product,
-                LogSourceCategory = "firewall",
+                LogSourceCategory = action != null && (action.Contains("block", StringComparison.OrdinalIgnoreCase) || action.Contains("drop", StringComparison.OrdinalIgnoreCase)) ? "firewall" : null,
                 EventName = eventName,
                 StandardAction = eventName,
                 Category = category,
