@@ -12,10 +12,14 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Server.Controllers;
 using Tum.Trust.Security.Core.Models.Alerts;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Core.Models.Risk;
@@ -28,6 +32,13 @@ namespace Tum.Log.Tests.Operations;
 public sealed class ExternalNotificationServiceTests : IDisposable
 {
     private readonly string _tempDir;
+
+    private static readonly string[] CriticalSeverityFilter = { "Critical" };
+    private static readonly string[] HighCriticalSeverityFilter = { "Critical", "High" };
+    private static readonly string[] LowSeverityFilter = { "Low" };
+    private static readonly string[] SqliRuleTagFilter = { "sigma-sqli-001" };
+    private static readonly string[] SocEmailRecipients = { "soc@example.com" };
+    private static readonly string[] OncallEmailRecipients = { "oncall@example.com" };
 
     public ExternalNotificationServiceTests()
     {
@@ -160,8 +171,8 @@ public sealed class ExternalNotificationServiceTests : IDisposable
             Type = "webhook",
             EndpointUrl = "https://siem-webhook.example.com/ingest",
             MinRiskScore = 80,
-            SeverityFilter = new[] { "Critical" },
-            RuleTagFilter = new[] { "sigma-sqli-001" },
+            SeverityFilter = CriticalSeverityFilter,
+            RuleTagFilter = SqliRuleTagFilter,
             SigningSecret = secret
         });
         Assert.Null(whErr);
@@ -174,7 +185,7 @@ public sealed class ExternalNotificationServiceTests : IDisposable
             Type = "msteams",
             EndpointUrl = "https://outlook.office.com/webhook/abc",
             MinRiskScore = 70,
-            SeverityFilter = new[] { "Critical", "High" }
+            SeverityFilter = HighCriticalSeverityFilter
         });
         Assert.Null(tErr);
         Assert.Equal(AlertChannelTypes.Teams, teams!.Type);
@@ -185,11 +196,11 @@ public sealed class ExternalNotificationServiceTests : IDisposable
             Name = "Low Sev Digest",
             Type = "email",
             MinRiskScore = 10,
-            SeverityFilter = new[] { "Low" },
+            SeverityFilter = LowSeverityFilter,
             SmtpHost = "smtp.example.com",
             SmtpPort = 587,
             SmtpFromAddress = "siem@example.com",
-            SmtpToAddresses = new[] { "soc@example.com" }
+            SmtpToAddresses = SocEmailRecipients
         });
         Assert.Null(eErr);
         Assert.Equal(AlertChannelTypes.Email, email!.Type);
@@ -286,7 +297,7 @@ public sealed class ExternalNotificationServiceTests : IDisposable
             SmtpHost = "smtp.example.com",
             SmtpPort = 587,
             SmtpFromAddress = "siem@example.com",
-            SmtpToAddresses = new[] { "oncall@example.com" }
+            SmtpToAddresses = OncallEmailRecipients
         });
 
         var svc = new ExternalNotificationService(
@@ -314,5 +325,83 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         var whAudit = deliveries.First(d => d.ChannelType == AlertChannelTypes.Webhook);
         Assert.Equal(3, whAudit.AttemptCount);
         Assert.True(whAudit.Succeeded);
+    }
+
+    private sealed class NoOpDispatcher : Tum.Trust.Security.Core.Interfaces.Logging.IAlertDispatcher
+    {
+        public int Calls { get; private set; }
+        public void RegisterChannel(AlertChannelConfig channel) { }
+        public Task<int> DispatchAlertAsync(AlertNotification alert, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult(0);
+        }
+        public void Dispose() { }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Fact]
+    public async Task AlertsController_GetRecentDeliveries_And_ExternalDispatcher_WorkEndToEnd()
+    {
+        var handler = new StubHttpHandler((_, _, _) => new HttpResponseMessage(HttpStatusCode.OK));
+        var smtp = new StubSmtpClient();
+        var mgr = CreateChannelManager(handler);
+
+        // Discord + UpdateChannel + TestChannelAsync coverage
+        var (discord, dErr) = mgr.CreateChannel(new CreateAlertChannelRequest
+        {
+            Name = "Discord SOC",
+            Type = "discord",
+            EndpointUrl = "https://discord.com/api/webhooks/1/abc",
+            MinRiskScore = 50
+        });
+        Assert.Null(dErr);
+
+        var (updated, uErr) = mgr.UpdateChannel(discord!.Id, new UpdateAlertChannelRequest
+        {
+            Type = "teams",
+            EndpointUrl = "https://outlook.office.com/webhook/xyz",
+            SeverityFilter = HighCriticalSeverityFilter,
+            SigningSecret = "another-super-secret-hmac-key-32chars"
+        });
+        Assert.Null(uErr);
+        Assert.Equal(AlertChannelTypes.Teams, updated!.Type);
+        Assert.True(updated.HasSigningSecret);
+
+        var (testRes, testErr) = await mgr.TestChannelAsync(updated.Id);
+        Assert.Null(testErr);
+        Assert.True(testRes!.Success);
+
+        var svc = new ExternalNotificationService(
+            mgr,
+            httpClientFactory: null,
+            directHttpClient: new HttpClient(handler),
+            smtpClient: smtp);
+
+        var inner = new NoOpDispatcher();
+        await using var dispatcher = new ExternalNotificationDispatcher(inner, svc);
+        int count = await dispatcher.DispatchAlertAsync(new AlertNotification
+        {
+            AlertId = "alt-disp-1",
+            Title = "Privilege Escalation",
+            Description = "sudo abuse",
+            RiskScore = 85,
+            SeverityBand = RiskSeverityBand.High
+        });
+        Assert.Equal(1, count);
+        Assert.Equal(1, inner.Calls);
+
+        // 503 when external notifications not configured
+        var unconfigured = new AlertsController(mgr);
+        Assert.Equal(503, Assert.IsType<ObjectResult>(unconfigured.GetRecentDeliveries()).StatusCode);
+
+        // 200 when configured
+        var controller = new AlertsController(mgr, svc)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        var ok = Assert.IsType<OkObjectResult>(controller.GetRecentDeliveries());
+        var body = Assert.IsType<NotificationDeliveryListResponse>(ok.Value);
+        Assert.Equal(1, body.TotalCount);
     }
 }

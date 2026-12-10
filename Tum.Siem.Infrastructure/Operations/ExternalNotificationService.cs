@@ -60,9 +60,14 @@ internal sealed class SystemNetSmtpDeliveryClient : ISmtpDeliveryClient
         string body,
         CancellationToken cancellationToken)
     {
+        if (!useTls)
+        {
+            throw new InvalidOperationException("SMTP delivery requires TLS (EnableSsl = true).");
+        }
+
         using var client = new SmtpClient(host, port)
         {
-            EnableSsl = useTls,
+            EnableSsl = true,
             DeliveryMethod = SmtpDeliveryMethod.Network,
             UseDefaultCredentials = string.IsNullOrWhiteSpace(username)
         };
@@ -343,11 +348,10 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         }
 
         _logger.LogWarning(
-            "External notification delivery failed for channel '{ChannelId}' ({ChannelType}) after {Attempts} attempt(s): {Error}",
+            "External notification delivery failed for channel '{ChannelId}' after {Attempts} attempt(s) (status={StatusCode}).",
             channel.Id,
-            channel.Type,
             attempts,
-            lastError);
+            lastStatusCode ?? 0);
 
         return CreateAuditRecord(tenantId, channel, alert, deliveryId, false, attempts, lastStatusCode, lastError);
     }
