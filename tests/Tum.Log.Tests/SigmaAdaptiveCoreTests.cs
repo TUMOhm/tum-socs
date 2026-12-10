@@ -295,4 +295,99 @@ public sealed class SigmaAdaptiveCoreTests
         Assert.Single(engine.Evaluate(match));
         Assert.Empty(engine.Evaluate(miss));
     }
+
+    [Fact]
+    public void AllMappedFieldsBitmask_And_LogsourceServiceCategoryFiltering_WorkAsExpected()
+    {
+        var opts = new SigmaEngineOptions
+        {
+            Mode = SigmaEvaluationMode.Indexed,
+            HybridLinearThreshold = 0
+        };
+        var engine = new SigmaRuleEngine(opts);
+        Assert.Same(opts, engine.Options);
+
+        // Empty index returns empty
+        Assert.Empty(engine.Evaluate(new TumLogEntry { PayloadSanitized = "test" }));
+
+        engine.RegisterRule(new SigmaRule
+        {
+            Id = "all-fields-001",
+            Title = "All 18 mapped fields",
+            LogSource = new SigmaLogSource { Product = "windows", Service = "security", Category = "authentication" },
+            Selections = new()
+            {
+                ["selection"] = new()
+                {
+                    ["EventName"] = new() { "AUTH.LOGIN" },
+                    ["PayloadSanitized"] = new() { "ok" },
+                    ["ClientIp"] = new() { "10.0.0.1" },
+                    ["RequestPath"] = new() { "/login" },
+                    ["HttpMethod"] = new() { "POST" },
+                    ["StatusCode"] = new() { "200" },
+                    ["UserId"] = new() { "alice" },
+                    ["Severity"] = new() { "Information" },
+                    ["StandardAction"] = new() { "AUTH.LOGIN" },
+                    ["ApplicationName"] = new() { "portal" },
+                    ["Environment"] = new() { "Production" },
+                    ["ParentImage"] = new() { "explorer.exe" },
+                    ["Image"] = new() { "chrome.exe" },
+                    ["DestinationIp"] = new() { "10.0.0.2" },
+                    ["DestinationPort"] = new() { "443" },
+                    ["BytesReceived"] = new() { "1024" },
+                    ["Hostname"] = new() { "ws-01" },
+                    ["ProcessId"] = new() { "4242" }
+                }
+            },
+            Condition = "selection"
+        });
+
+        var fullEntry = new TumLogEntry
+        {
+            EventName = "AUTH.LOGIN",
+            PayloadSanitized = "ok",
+            ClientIp = "10.0.0.1",
+            RequestPath = "/login",
+            HttpMethod = "POST",
+            StatusCode = 200,
+            UserId = "alice",
+            Severity = "Information",
+            StandardAction = "AUTH.LOGIN",
+            ApplicationName = "portal",
+            Environment = "Production",
+            Attributes = new Dictionary<string, string>
+            {
+                [TumLogAttributes.ParentImage] = "explorer.exe",
+                [TumLogAttributes.Image] = "chrome.exe",
+                [TumLogAttributes.DestinationIp] = "10.0.0.2",
+                [TumLogAttributes.DestinationPort] = "443",
+                [TumLogAttributes.BytesReceived] = "1024",
+                [TumLogAttributes.Hostname] = "ws-01",
+                [TumLogAttributes.ProcessId] = "4242",
+                [TumLogAttributes.LogSourceProduct] = "windows",
+                [TumLogAttributes.LogSourceService] = "security",
+                [TumLogAttributes.LogSourceCategory] = "authentication"
+            }
+        };
+
+        // Matches when product+service+category match
+        Assert.Single(engine.Evaluate(fullEntry));
+
+        // Service mismatch -> skipped by LogsourceIndex
+        fullEntry.Attributes[TumLogAttributes.LogSourceService] = "sysmon";
+        Assert.Empty(engine.Evaluate(fullEntry));
+
+        // Category mismatch -> skipped by LogsourceIndex
+        fullEntry.Attributes[TumLogAttributes.LogSourceService] = "security";
+        fullEntry.Attributes[TumLogAttributes.LogSourceCategory] = "process_creation";
+        Assert.Empty(engine.Evaluate(fullEntry));
+
+        // Bitmask fast-skip when mandatory field missing
+        fullEntry.Attributes[TumLogAttributes.LogSourceCategory] = "authentication";
+        fullEntry.StatusCode = null;
+        Assert.Empty(engine.Evaluate(fullEntry));
+
+        engine.ClearRules();
+        Assert.Equal(0, engine.ActiveRuleCount);
+    }
 }
