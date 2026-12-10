@@ -426,6 +426,66 @@ public class NetFlowParserTests
         Assert.Throws<InvalidOperationException>(() => options.Validate());
     }
 
+    [Fact]
+    public void TemplateCache_UpdateRemove_And_ParserErrorPaths_WorkAsExpected()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
+        var cache = new NetFlowTemplateCache(maxEntries: 8, templateTimeoutSeconds: 600, timeProvider: clock);
+        var exporter = IPAddress.Parse("10.10.1.5");
+        var t1 = new NetFlowTemplate(256, false, 0, new[] { new NetFlowTemplateField(8, 4) });
+        var t2 = new NetFlowTemplate(256, false, 0, new[] { new NetFlowTemplateField(8, 4), new NetFlowTemplateField(12, 4) });
+
+        cache.Set(exporter, version: 10, domainId: 1, t1, exporterPort: 5000);
+        cache.Set(exporter, version: 10, domainId: 1, t2, exporterPort: 5000);
+        Assert.True(cache.TryGet(exporter, 10, 1, 256, out var updated, exporterPort: 5000));
+        Assert.Equal(2, updated!.Fields.Count);
+
+        Assert.True(cache.Remove(exporter, 10, 1, 256, exporterPort: 5000));
+        Assert.False(cache.Remove(exporter, 10, 1, 256, exporterPort: 5000));
+
+        var t3 = new NetFlowTemplate(260, false, 0, new[] { new NetFlowTemplateField(8, 4) });
+        cache.Set(exporter, version: 9, domainId: 2, t3);
+        cache.RemoveDomain(exporter, version: 9, domainId: 2);
+        Assert.False(cache.TryGet(exporter, 9, 2, 260, out _));
+
+        var opts = new NetFlowListenerOptions();
+        // Parse overload with options + invalid bounds
+        var invalidBounds = NetFlowParser.Parse(new byte[] { 0x00, 0x05 }, exporter, cache, maxDatagramBytes: 0);
+        Assert.False(invalidBounds.Success);
+        Assert.Equal("NETFLOW_INVALID_BOUNDS", invalidBounds.ErrorCode);
+
+        // Truncated v9 header (< 20 bytes)
+        var truncV9 = NetFlowParser.Parse(new byte[] { 0x00, 0x09, 0x00, 0x01 }, exporter, cache, opts);
+        Assert.False(truncV9.Success);
+        Assert.Equal("NETFLOW_TRUNCATED", truncV9.ErrorCode);
+
+        // IPFIX header (16 bytes) with declared length != datagram length
+        var badIpfixLen = new byte[16];
+        badIpfixLen[1] = 10;
+        badIpfixLen[3] = 64;
+        var ipfixLenErr = NetFlowParser.Parse(badIpfixLen, exporter, cache, opts);
+        Assert.False(ipfixLenErr.Success);
+        Assert.Equal("NETFLOW_MALFORMED_LENGTH", ipfixLenErr.ErrorCode);
+
+        // v9 header (20 bytes) with 2-byte trailing truncated FlowSet header
+        var truncFlowSet = new byte[22];
+        truncFlowSet[1] = 9;
+        truncFlowSet[3] = 1;
+        var fsTruncErr = NetFlowParser.Parse(truncFlowSet, exporter, cache, opts);
+        Assert.False(fsTruncErr.Success);
+        Assert.Equal("NETFLOW_TRUNCATED", fsTruncErr.ErrorCode);
+
+        // v9 header (20 bytes) + FlowSet length < 4
+        var badFlowSet = new byte[24];
+        badFlowSet[1] = 9;
+        badFlowSet[3] = 1;
+        badFlowSet[21] = 1;
+        badFlowSet[23] = 2;
+        var fsLenErr = NetFlowParser.Parse(badFlowSet, exporter, cache, opts);
+        Assert.False(fsLenErr.Success);
+        Assert.Equal("NETFLOW_MALFORMED_LENGTH", fsLenErr.ErrorCode);
+    }
+
     private sealed class FakeTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {
         private DateTimeOffset _utcNow = initialUtc;

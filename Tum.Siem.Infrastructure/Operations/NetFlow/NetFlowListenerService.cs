@@ -195,18 +195,8 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         var address = IPAddress.Parse(_options.BindAddress.Trim());
         if (_options.UdpPort is { } udpPort)
         {
-            _udp = new UdpClient(new IPEndPoint(address, udpPort));
-            _udp.Client.ReceiveBufferSize = UdpReceiveBufferBytes;
-            int actualRcvBuf = _udp.Client.ReceiveBufferSize;
-            int effectiveRcvBuf = OperatingSystem.IsLinux() ? actualRcvBuf / 2 : actualRcvBuf;
-            UdpEndpoint = (IPEndPoint)_udp.Client.LocalEndPoint!;
-            _logger.LogInformation("NetFlow UDP listener bound to {Endpoint} (SO_RCVBUF={ReceiveBufferBytes} bytes).", UdpEndpoint, actualRcvBuf);
-            if (effectiveRcvBuf < UdpReceiveBufferBytes)
-            {
-                _logger.LogWarning(
-                    "NetFlow UDP SO_RCVBUF is capped at {Actual} bytes (requested {Requested} bytes); raise net.core.rmem_max on the host if kernel UDP drops occur under bursts.",
-                    effectiveRcvBuf, UdpReceiveBufferBytes);
-            }
+            (_udp, UdpEndpoint) = UdpListenerSupport.BindUdpClient(
+                address, udpPort, UdpReceiveBufferBytes, _logger, "NetFlow");
         }
 
         return base.StartAsync(cancellationToken);
@@ -231,7 +221,6 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
         var receiveTask = ReceiveUdpAsync(receiveCts.Token);
         var consumer = ConsumeAsync(_drainCts.Token);
 
-        Exception? receiveFault = null;
         try
         {
             await Task.WhenAny(receiveTask, consumer).ConfigureAwait(false);
@@ -245,10 +234,6 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             }
             catch (OperationCanceledException) when (receiveCts.IsCancellationRequested)
             {
-            }
-            catch (Exception ex)
-            {
-                receiveFault = ex;
             }
 
             _queue.Writer.TryComplete();
@@ -268,11 +253,6 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             {
                 DrainUnstartedQueuedItems();
             }
-        }
-
-        if (receiveFault != null)
-        {
-            ExceptionDispatchInfo.Throw(receiveFault);
         }
     }
 
@@ -333,116 +313,16 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
             return Task.CompletedTask;
         }
 
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var socket = _udp.Client;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                var buffer = new byte[65_536];
-                var remoteAddress = new SocketAddress(socket.AddressFamily);
-                var endpointPrototype = (IPEndPoint)socket.LocalEndPoint!;
-
-                while (!stoppingToken.IsCancellationRequested)
-                {
-                    bool ready;
-                    try
-                    {
-                        ready = socket.Poll(100_000, SelectMode.SelectRead);
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return;
-                    }
-                    catch (SocketException ex) when (stoppingToken.IsCancellationRequested)
-                    {
-                        _ = ex;
-                        return;
-                    }
-                    catch (SocketException ex)
-                    {
-                        _logger.LogDebug(ex, "NetFlow UDP poll error.");
-                        continue;
-                    }
-
-                    if (!ready)
-                    {
-                        continue;
-                    }
-
-                    do
-                    {
-                        int received;
-                        try
-                        {
-                            received = socket.ReceiveFrom(buffer, SocketFlags.None, remoteAddress);
-                        }
-                        catch (ObjectDisposedException)
-                        {
-                            return;
-                        }
-                        catch (SocketException ex) when (stoppingToken.IsCancellationRequested)
-                        {
-                            _ = ex;
-                            return;
-                        }
-                        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
-                        {
-                            remoteAddress = new SocketAddress(socket.AddressFamily);
-                            break;
-                        }
-                        catch (SocketException ex)
-                        {
-                            remoteAddress = new SocketAddress(socket.AddressFamily);
-                            _logger.LogDebug(ex, "NetFlow UDP receive error.");
-                            break;
-                        }
-
-                        if (received <= 0)
-                        {
-                            continue;
-                        }
-
-                        Interlocked.Increment(ref _receivedPackets);
-
-                        if (received > _options.MaxDatagramBytes)
-                        {
-                            RecordDrop("oversized datagram");
-                            continue;
-                        }
-
-                        var payload = buffer.AsSpan(0, received).ToArray();
-                        var peer = (IPEndPoint)endpointPrototype.Create(remoteAddress);
-                        if (!TryEnqueueUdp(payload, peer))
-                        {
-                            RecordDrop("queue full");
-                        }
-                    }
-                    while (!stoppingToken.IsCancellationRequested && socket.Available > 0);
-                }
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException || stoppingToken.IsCancellationRequested)
-            {
-                // Host shutdown.
-            }
-            catch (Exception ex)
-            {
-                done.TrySetException(ex);
-                return;
-            }
-            finally
-            {
-                done.TrySetResult();
-            }
-        })
-        {
-            IsBackground = true,
-            Name = "tum-netflow-udp-rx",
-            Priority = ThreadPriority.AboveNormal
-        };
-
-        thread.Start();
-        return done.Task;
+        return UdpListenerSupport.RunUdpReceiveLoop(
+            _udp.Client,
+            _options.MaxDatagramBytes,
+            (payload, peer, peerPort) => TryEnqueueUdp(payload, new IPEndPoint(peer, peerPort)),
+            RecordDrop,
+            () => Interlocked.Increment(ref _receivedPackets),
+            _logger,
+            "NetFlow",
+            "tum-netflow-udp-rx",
+            stoppingToken);
     }
 
     private async Task ConsumeAsync(CancellationToken drainToken)
@@ -540,7 +420,8 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
                     for (int r = 0; r < results.Count; r++)
                     {
                         if (results[r].Error is not { } error || results[r].SealedEntry is not { } sealedEntry) continue;
-                        while (!await TryResumeSealedAsync(pipeline, tenantBatch[r], sealedEntry, peers[indexes[r]], error, drainToken).ConfigureAwait(false))
+                        while (!await UdpListenerSupport.TryResumeSealedAsync(
+                                   pipeline, tenantBatch[r], sealedEntry, peers[indexes[r]], error, _logger, "NetFlow", drainToken).ConfigureAwait(false))
                         {
                             await Task.Delay(TimeSpan.FromSeconds(1), drainToken).ConfigureAwait(false);
                         }
@@ -558,45 +439,6 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
                 }
                 throw;
             }
-        }
-    }
-
-    private async Task<bool> TryResumeSealedAsync(
-        IEventIngestionPipeline pipeline,
-        TumLogEntry rawEntry,
-        TumLogEntry sealedEntry,
-        IPAddress peer,
-        Exception initialError,
-        CancellationToken drainToken)
-    {
-        if (drainToken.IsCancellationRequested)
-        {
-            _logger.LogError(
-                initialError,
-                "NetFlow event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal processing could not finish before shutdown drain.",
-                sealedEntry.LogId,
-                peer);
-            return false;
-        }
-
-        try
-        {
-            await pipeline.ResumeSealedAsync(rawEntry, sealedEntry, drainToken).ConfigureAwait(false);
-            _logger.LogWarning(
-                initialError,
-                "Recovered post-seal processing for sealed NetFlow event {LogId} from {Peer} via ResumeSealedAsync.",
-                sealedEntry.LogId,
-                peer);
-            return true;
-        }
-        catch (Exception resumeError)
-        {
-            _logger.LogError(
-                resumeError,
-                "NetFlow event {LogId} from {Peer} was sealed in the WORM ledger, but post-seal resume failed.",
-                sealedEntry.LogId,
-                peer);
-            return false;
         }
     }
 
