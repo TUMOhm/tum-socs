@@ -29,6 +29,7 @@ public static class DiagnoseCommand
     public const string SubcommandName = "diagnose";
     public const string UrlEnvVar = "TUM_SIEM_DIAGNOSE_URL";
     public const string TokenEnvVar = "TUM_SIEM_TOKEN";
+    private const string ServerAuthEku = "1.3.6.1.5.5.7.3.1";
 
     private static readonly JsonSerializerOptions IndentedWebJson = new(JsonSerializerDefaults.Web)
     {
@@ -82,6 +83,13 @@ public static class DiagnoseCommand
                     break;
                 case "--url" when i + 1 < args.Length:
                     remoteUrl = args[++i];
+                    if (string.IsNullOrWhiteSpace(remoteUrl))
+                    {
+                        // e.g. --url "$UNSET": never fall back to a local run that looks like the remote appliance is healthy.
+                        await stderr.WriteLineAsync("Invalid --url: the value is empty.").ConfigureAwait(false);
+                        return 2;
+                    }
+
                     break;
                 case "--ca-cert" when i + 1 < args.Length:
                     caCertPath = args[++i];
@@ -179,7 +187,7 @@ public static class DiagnoseCommand
         var builder = WebApplication.CreateBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();
         configureConfiguration?.Invoke(builder.Configuration);
-        builder.Services.AddSiemInfrastructure(builder.Configuration);
+        builder.Services.AddSiemInfrastructure(builder.Configuration, offlineDiagnostics: true);
 
         await using var app = builder.Build();
         var service = app.Services.GetRequiredService<IApplianceDiagnosticsService>();
@@ -310,6 +318,7 @@ public static class DiagnoseCommand
             chain.ChainPolicy.DisableCertificateDownloads = true;
             chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
             chain.ChainPolicy.CustomTrustStore.AddRange(customRoots);
+            chain.ChainPolicy.ApplicationPolicy.Add(new Oid(ServerAuthEku));
 
             if (serverChain != null)
             {

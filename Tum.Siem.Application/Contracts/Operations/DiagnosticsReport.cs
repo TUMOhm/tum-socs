@@ -29,7 +29,7 @@ public sealed class DiagnosticCheckResult
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Category { get; set; } = string.Empty;
-    public string Status { get; set; } = DiagnosticStatus.Pass;
+    public string Status { get; set; } = string.Empty;   // no default verdict: an omitted status must not read as pass
     public string Message { get; set; } = string.Empty;
     public string? Remediation { get; set; }
     public double DurationMs { get; set; }
@@ -49,7 +49,7 @@ public sealed class DiagnosticsSummary
 /// <summary>Full appliance self-diagnostics report returned by <c>GET /api/diagnostics</c> and <c>--diagnose</c>.</summary>
 public sealed class DiagnosticsReport
 {
-    public string OverallStatus { get; set; } = DiagnosticStatus.Pass;
+    public string OverallStatus { get; set; } = string.Empty;
     public DateTimeOffset GeneratedAtUtc { get; set; }
     public double TotalDurationMs { get; set; }
     public string Engine { get; set; } = string.Empty;

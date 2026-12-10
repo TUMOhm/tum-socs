@@ -27,6 +27,7 @@ public sealed class TlsCertificateDiagnosticsChecker
     public const string CategoryName = "tls";
     private const int MaxCrlBytes = 4 * 1024 * 1024;
     private const string SanExtensionOid = "2.5.29.17";
+    private const string ServerAuthEku = "1.3.6.1.5.5.7.3.1";
 
     private static readonly Regex SafeIdRegex = new(
         @"[^a-zA-Z0-9_-]+",
@@ -95,7 +96,7 @@ public sealed class TlsCertificateDiagnosticsChecker
                     cert.ExpectedHostName ?? defaultExpectedHost,
                     _diagnosticsOptions.CustomCaBundlePath,
                     requirePrivateKey: true,
-                    allowCombinedPemKey: true));
+                    requireServerAuthEku: true));
             }
         }
 
@@ -121,13 +122,12 @@ public sealed class TlsCertificateDiagnosticsChecker
                 "Syslog mTLS Certificate (6514)",
                 _syslogOptions!.TlsCertificatePath,
                 _syslogOptions.TlsCertificateKeyPath,
-                _syslogOptions.TlsCertificatePassword,
+                // The listener ignores the password for PEM + key (no encrypted keys); it applies to PKCS#12 only.
+                string.IsNullOrWhiteSpace(_syslogOptions.TlsCertificateKeyPath) ? _syslogOptions.TlsCertificatePassword : null,
                 defaultExpectedHost,
-                !string.IsNullOrWhiteSpace(_syslogOptions.TlsClientCaPath)
-                    ? _syslogOptions.TlsClientCaPath
-                    : _diagnosticsOptions.CustomCaBundlePath,
-                requirePrivateKey: true,
-                allowCombinedPemKey: false));
+                // The server certificate's trust anchor. TlsClientCaPath authenticates senders, not this certificate.
+                _diagnosticsOptions.CustomCaBundlePath,
+                requirePrivateKey: true));
         }
 
         // 3. Additional configured certificate files
@@ -145,8 +145,7 @@ public sealed class TlsCertificateDiagnosticsChecker
                     extra.Password,
                     !string.IsNullOrWhiteSpace(extra.ExpectedHostName) ? extra.ExpectedHostName.Trim() : defaultExpectedHost,
                     !string.IsNullOrWhiteSpace(extra.CaBundlePath) ? extra.CaBundlePath : _diagnosticsOptions.CustomCaBundlePath,
-                    requirePrivateKey: false,
-                    allowCombinedPemKey: true));
+                    requirePrivateKey: false));
             }
         }
 
@@ -165,7 +164,7 @@ public sealed class TlsCertificateDiagnosticsChecker
         string? expectedHostName,
         string? caBundlePath,
         bool requirePrivateKey,
-        bool allowCombinedPemKey)
+        bool requireServerAuthEku = false)
     {
         var sw = Stopwatch.StartNew();
 
@@ -218,7 +217,7 @@ public sealed class TlsCertificateDiagnosticsChecker
         var intermediates = new X509Certificate2Collection();
         try
         {
-            (leaf, intermediates) = LoadCertificateChain(certPath, keyPath, password, requirePrivateKey, allowCombinedPemKey);
+            (leaf, intermediates) = LoadCertificateChain(certPath, keyPath, password);
             if (leaf == null)
             {
                 sw.Stop();
@@ -253,6 +252,16 @@ public sealed class TlsCertificateDiagnosticsChecker
                 hasFail = true;
                 issues.Add("certificate has no usable private key");
                 remediations.Add("Configure the matching private key file (KeyPath / TlsCertificateKeyPath) or use a PKCS#12 bundle containing the private key.");
+            }
+
+            // Kestrel refuses a certificate whose EKU extension excludes server authentication (no EKU is fine).
+            var ekus = leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().ToList();
+            if (requireServerAuthEku && ekus.Count > 0 &&
+                !ekus.Any(e => e.EnhancedKeyUsages.Cast<Oid>().Any(o => o.Value == ServerAuthEku)))
+            {
+                hasFail = true;
+                issues.Add("certificate does not permit server authentication");
+                remediations.Add("Reissue the certificate with the serverAuth extended key usage.");
             }
 
             // Check 1: Expiry
@@ -420,6 +429,14 @@ public sealed class TlsCertificateDiagnosticsChecker
             string displayLocation = isUrl
                 ? $"{uri!.Scheme}://{uri.Host}{(uri.IsDefaultPort ? string.Empty : ":" + uri.Port)}{uri.AbsolutePath}"
                 : Path.GetFileName(location);
+
+            if (isSyslogCrl && isUrl)
+            {
+                hasFail = true;
+                issues.Add($"Syslog CRL '{displayLocation}' is a URL; the syslog listener requires a local file");
+                remediations.Add("Set Siem:Syslog:TlsClientCrlPath to a local CRL file (URLs belong in Siem:Diagnostics:CrlPathsOrUrls).");
+                continue;
+            }
 
             try
             {
@@ -623,9 +640,7 @@ public sealed class TlsCertificateDiagnosticsChecker
     private static (X509Certificate2? Leaf, X509Certificate2Collection Intermediates) LoadCertificateChain(
         string path,
         string? keyPath,
-        string? password,
-        bool requirePrivateKey,
-        bool allowCombinedPemKey)
+        string? password)
     {
         var intermediates = new X509Certificate2Collection();
 
@@ -706,48 +721,6 @@ public sealed class TlsCertificateDiagnosticsChecker
         string text = Encoding.UTF8.GetString(rawBytes).TrimStart('\uFEFF');
         if (text.Contains("-----BEGIN CERTIFICATE-----", StringComparison.Ordinal))
         {
-            bool hasEmbeddedKey = allowCombinedPemKey &&
-                (text.Contains("-----BEGIN PRIVATE KEY-----", StringComparison.Ordinal) ||
-                 text.Contains("-----BEGIN RSA PRIVATE KEY-----", StringComparison.Ordinal) ||
-                 text.Contains("-----BEGIN EC PRIVATE KEY-----", StringComparison.Ordinal) ||
-                 text.Contains("-----BEGIN ENCRYPTED PRIVATE KEY-----", StringComparison.Ordinal));
-
-            if (requirePrivateKey && hasEmbeddedKey)
-            {
-                X509Certificate2 leafWithKey = string.IsNullOrEmpty(password)
-                    ? X509Certificate2.CreateFromPem(text, text)
-                    : X509Certificate2.CreateFromEncryptedPem(text, text, password);
-
-                try
-                {
-                    var bundle = new X509Certificate2Collection();
-                    bundle.ImportFromPem(text);
-                    foreach (var cert in bundle)
-                    {
-                        if (!string.Equals(cert.Thumbprint, leafWithKey.Thumbprint, StringComparison.OrdinalIgnoreCase))
-                        {
-                            intermediates.Add(cert);
-                        }
-                        else
-                        {
-                            cert.Dispose();
-                        }
-                    }
-
-                    return (leafWithKey, intermediates);
-                }
-                catch
-                {
-                    leafWithKey.Dispose();
-                    foreach (var intermediate in intermediates)
-                    {
-                        intermediate.Dispose();
-                    }
-
-                    throw;
-                }
-            }
-
             var collection = new X509Certificate2Collection();
             collection.ImportFromPem(text);
             if (collection.Count == 0)

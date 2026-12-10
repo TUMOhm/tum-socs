@@ -55,7 +55,8 @@ public static class DependencyInjection
     public static IServiceCollection AddSiemInfrastructureLayer(
         this IServiceCollection services,
         IConfiguration configuration,
-        SiemServerOptions siemOptions)
+        SiemServerOptions siemOptions,
+        bool offlineDiagnostics = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -71,7 +72,18 @@ public static class DependencyInjection
         services.Configure<ClickHouseStorageOptions>(clickHouseSection);
         var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
             ?? new ClickHouseStorageOptions();
-        clickHouseOptions.Validate();
+        // The serving host fails fast on invalid settings; offline diagnostics must survive them and report them.
+        bool clickHouseValid = true;
+        try
+        {
+            clickHouseOptions.Validate();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            clickHouseValid = false;
+        }
+
+        bool useClickHouse = clickHouseValid && clickHouseOptions.IsConfigured;
         var persistedWorm = new TumLogOptions { StorageDirectory = storageDirectory, WormRetentionDays = -1 };
         Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(persistedWorm);
         if (persistedWorm.WormRetentionDays >= 0)
@@ -79,7 +91,7 @@ public static class DependencyInjection
             clickHouseOptions.RetentionDays = persistedWorm.WormRetentionDays > 0 ? Math.Max(90, persistedWorm.WormRetentionDays) : 0;
             services.PostConfigure<ClickHouseStorageOptions>(opts => opts.RetentionDays = clickHouseOptions.RetentionDays);
         }
-        if (clickHouseOptions.IsConfigured)
+        if (useClickHouse)
         {
             string trimmedEndpoint = clickHouseOptions.Endpoint!.Trim();
             bool hasCredentials = !string.IsNullOrEmpty(clickHouseOptions.Username) || !string.IsNullOrEmpty(clickHouseOptions.Password);
@@ -243,7 +255,7 @@ public static class DependencyInjection
             sp.GetService<ClickHouseSinkAdapter>(),
             sp.GetService<ILogger<Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService>>(),
             sp.GetService<Tum.Siem.Infrastructure.Tenancy.TenantClickHouse>()));
-        if (clickHouseOptions.IsConfigured)
+        if (useClickHouse)
         {
             // Each tenant queries its own ClickHouse table (full history); the default tenant the configured one.
             // Events sealed but not yet replicated are added from the ledger tail, so a query right after an
@@ -612,7 +624,7 @@ public static class DependencyInjection
             sp.GetRequiredService<IOptions<DiagnosticsOptions>>(),
             sp.GetRequiredService<IConfiguration>(),
             sp.GetRequiredService<IHttpClientFactory>(),
-            sp.GetService<IControlPlaneStore>(),
+            controlPlaneStore: null,
             sp.GetService<IOptions<SyslogListenerOptions>>(),
             sp.GetService<SyslogListenerService>(),
             sp.GetService<IOptions<SnmpTrapListenerOptions>>(),
@@ -620,7 +632,11 @@ public static class DependencyInjection
             sp.GetService<IHttpListenerInfoProvider>(),
             sp.GetService<ITenantContext>(),
             sp.GetService<TimeProvider>(),
-            sp.GetService<ILogger<ApplianceDiagnosticsService>>()));
+            sp.GetService<ILogger<ApplianceDiagnosticsService>>())
+        {
+            // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
+            ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>()
+        });
 
         // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
         var netFlowSection = configuration.GetSection(NetFlowListenerOptions.SectionName);

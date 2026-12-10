@@ -440,6 +440,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             new DiagnosticsOptions
             {
                 ExpectedHostName = "syslog.local",
+                CustomCaBundlePath = caPath,
                 CrlWarnHours = 24
             },
             new SiemServerOptions(),
@@ -876,7 +877,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
 
         // 4. Syslog PKCS#12 with embedded private key -> Pass
         var syslogPfx = await new TlsCertificateDiagnosticsChecker(
-            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local" },
+            new DiagnosticsOptions { ExpectedHostName = "siem.keycheck.local", CustomCaBundlePath = caPath },
             new SiemServerOptions(),
             syslogOptions: new SyslogListenerOptions
             {
@@ -889,7 +890,7 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(DiagnosticStatus.Pass, pfxCheck.Status);
         Assert.Equal("true", pfxCheck.Details!["hasPrivateKey"]);
 
-        // 5. HTTPS public PEM with no KeyPath -> Fail; HTTPS combined PEM -> Pass; Additional public-only cert -> Pass
+        // 5. HTTPS public or combined PEM with no KeyPath -> Fail (Kestrel); KeyPath pointing at the combined file -> Pass; Additional public-only cert -> Pass
         var httpsNoKey = await new TlsCertificateDiagnosticsChecker(
             new DiagnosticsOptions
             {
@@ -909,11 +910,13 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             httpListenerInfo: new StubHttpListenerInfo(certs:
             [
                 new ConfiguredTlsCertificateInfo("publicOnly", pubCertPath, null, null, null),
-                new ConfiguredTlsCertificateInfo("combinedPem", combinedPemPath, null, null, null)
+                new ConfiguredTlsCertificateInfo("combinedPem", combinedPemPath, null, null, null),
+                new ConfiguredTlsCertificateInfo("combinedKeyPath", combinedPemPath, combinedPemPath, null, null)
             ])).RunAsync(CancellationToken.None);
 
         Assert.Equal(DiagnosticStatus.Fail, httpsNoKey.Single(c => c.Id == "tls.https.publiconly").Status);
-        Assert.Equal(DiagnosticStatus.Pass, httpsNoKey.Single(c => c.Id == "tls.https.combinedpem").Status);
+        Assert.Equal(DiagnosticStatus.Fail, httpsNoKey.Single(c => c.Id == "tls.https.combinedpem").Status);
+        Assert.Equal(DiagnosticStatus.Pass, httpsNoKey.Single(c => c.Id == "tls.https.combinedkeypath").Status);
         Assert.Equal(DiagnosticStatus.Pass, httpsNoKey.Single(c => c.Id == "tls.cert.upstream-peer").Status);
     }
 
@@ -1565,6 +1568,250 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             tenantContext: tenantContext);
     }
 
+    [Fact]
+    public async Task Offline_Snapshot_Reports_Unstable_Not_Tampered_When_The_Newest_File_Shrinks_Mid_Scan()
+    {
+        string ledgerDir = Path.Combine(_tempRoot, "unstable-ledger");
+        var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
+        for (int i = 0; i < 3; i++)
+        {
+            await chain.AppendEntryAsync(new TumLogEntry { EventName = $"e{i}", Severity = "INFO", PayloadSanitized = "p" });
+        }
+
+        string newest = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").Single();
+        string[] lines = await File.ReadAllLinesAsync(newest);
+
+        // A rolled-back batch: the captured length includes the last line, which is gone before it is read.
+        var rolledBack = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, () => File.WriteAllText(newest, lines[0] + "\n" + lines[1] + "\n"), CancellationToken.None);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable, rolledBack.Status);
+
+        // An older file that shrinks is never the writer's rollback: still tampering.
+        string older = Path.Combine(ledgerDir, "tumlog_20000101.jsonl");
+        File.Move(newest, older);
+        await File.WriteAllTextAsync(newest, string.Empty);
+        var olderShrank = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, () => File.WriteAllText(older, lines[0] + "\n"), CancellationToken.None);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, olderShrank.Status);
+    }
+
+    [Fact]
+    public async Task Offline_Ledger_Check_Fails_Closed_On_Unstable_Snapshot_And_On_A_Scan_That_Ignores_The_Budget()
+    {
+        string ledgerDir = Path.Combine(_tempRoot, "budget-ledger");
+        Directory.CreateDirectory(ledgerDir);
+
+        var unstable = BuildOfflineLedgerService(ledgerDir, (_, _, _) => Task.FromResult(
+            new TamperProofLogChain.OfflineLedgerSnapshotResult(TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable, 2)));
+        var unstableCheck = (await unstable.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli)).Checks.Single(c => c.Id == "worm.ledger");
+        Assert.Equal(DiagnosticStatus.Fail, unstableCheck.Status);
+        Assert.Contains("inconclusive", unstableCheck.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("tampered", unstableCheck.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Blocks the calling thread and never looks at the token, like a stalled directory enumeration or stat.
+        using var release = new ManualResetEventSlim();
+        var stalled = BuildOfflineLedgerService(ledgerDir, (_, _, _) =>
+        {
+            release.Wait(TimeSpan.FromSeconds(10));
+            return Task.FromResult(new TamperProofLogChain.OfflineLedgerSnapshotResult(
+                TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact, 0));
+        });
+        var stalledCheck = (await stalled.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli)).Checks.Single(c => c.Id == "worm.ledger");
+        release.Set();
+        Assert.Equal(DiagnosticStatus.Fail, stalledCheck.Status);
+        Assert.Contains("did not complete", stalledCheck.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{"generatedAtUtc":"2026-01-01T00:00:00Z","engine":"e","summary":{"totalChecks":1,"passedCount":1},"checks":[{"id":"a","message":"m","status":"pass"}]}""", false)]
+    [InlineData("""{"overallStatus":"pass","generatedAtUtc":"2026-01-01T00:00:00Z","engine":"e","summary":{"totalChecks":1,"passedCount":1},"checks":[{"id":"a","message":"m"}]}""", false)]
+    [InlineData("""{"overallStatus":"pass","generatedAtUtc":"2026-01-01T00:00:00Z","engine":"e","summary":{"totalChecks":1,"passedCount":1},"checks":[{"id":"a","message":"m","status":"pass"}]}""", true)]
+    public void Remote_Report_With_An_Omitted_Verdict_Is_Rejected(string json, bool valid)
+    {
+        var report = JsonSerializer.Deserialize<DiagnosticsReport>(json, WebJsonOptions);
+        if (valid)
+        {
+            Assert.Equal(DiagnosticStatus.Pass, DiagnoseCommand.ValidateRemoteReport(report).OverallStatus);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => DiagnoseCommand.ValidateRemoteReport(report));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Diagnose_Rejects_An_Explicitly_Empty_Url_Without_Running_Local_Checks(string url)
+    {
+        bool ranLocally = false;
+        var stderr = new StringWriter();
+        int exit = await DiagnoseCommand.RunAsync(
+            ["--url", url],
+            new StringWriter(),
+            stderr,
+            localRunner: _ =>
+            {
+                ranLocally = true;
+                return Task.FromResult(new DiagnosticsReport());
+            },
+            getEnvironmentVariable: _ => "https://siem.example.test");
+
+        Assert.Equal(2, exit);
+        Assert.False(ranLocally);
+        Assert.Contains("empty", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Siem:Storage:ClickHouse:Endpoint", "ftp://clickhouse", "clickhouse.connectivity")]
+    [InlineData("ConnectionStrings:AppDatabase", "Host=db.invalid;Port=not-a-number;Database=siem;Username=u", "control_plane.postgres")]
+    public async Task Local_Diagnostics_Report_Invalid_Settings_As_A_Failed_Check(string key, string value, string checkId)
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            CancellationToken.None,
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "invalid-settings"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                [key] = value
+            }));
+
+        Assert.Equal(DiagnosticStatus.Fail, report.Checks.Single(c => c.Id == checkId).Status);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+    }
+
+    [Theory]
+    [InlineData("ORDER BY t TTL toDateTime(t) + toIntervalDay(90) SETTINGS index_granularity = 8192", true, 90)]
+    [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 30 DAY TO VOLUME 'cold', toDateTime(t) + INTERVAL 90 DAY DELETE", true, 90)]
+    [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 90 DAY TO DISK 'cold'", true, null)]
+    [InlineData("ORDER BY t TTL toDateTime(t) + INTERVAL 7 DAY RECOMPRESS CODEC(ZSTD(9))", true, null)]
+    [InlineData("(a String TTL t + INTERVAL 1 DAY, t DateTime) ORDER BY t COMMENT 'TTL 5'", true, null)]
+    [InlineData("ORDER BY t TTL t + toIntervalHour(1)", false, null)]
+    [InlineData("ORDER BY t TTL t + toIntervalDay(90) WHERE severity = 'DEBUG'", false, null)]
+    [InlineData("ORDER BY t TTL t + toIntervalDay(90), t + toIntervalMonth(1)", false, null)]
+    public void Deletion_Ttl_Is_Told_Apart_From_Move_Rules_And_Unverifiable_Rules(string tail, bool verifiable, int? days)
+    {
+        Assert.Equal(verifiable, ClickHouseDiagnosticsChecker.TryParseDeleteTtlDays("CREATE TABLE d.x " + tail, out int? actual));
+        Assert.Equal(days, actual);
+    }
+
+    [Theory]
+    [InlineData(90, "TO VOLUME 'cold'", DiagnosticStatus.Fail)]
+    [InlineData(0, "TO VOLUME 'cold'", DiagnosticStatus.Pass)]
+    [InlineData(0, "DELETE WHERE severity = 'DEBUG'", DiagnosticStatus.Fail)]
+    public async Task ClickHouse_Ttl_Check_Counts_Only_Deletion_Rules(int retentionDays, string action, string expected)
+    {
+        string row = JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["name"] = "tum_security_logs",
+            ["create_table_query"] = $"CREATE TABLE d.tum_security_logs ORDER BY timestamp TTL toDateTime(timestamp) + toIntervalDay(90) {action}"
+        });
+        var handler = new StubHttpHandler(request =>
+        {
+            string sql = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return TextResponse(sql.Contains("system.tables", StringComparison.Ordinal) ? row + "\n" : "1\n");
+        });
+        var options = new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = retentionDays };
+
+        var checks = await new ClickHouseDiagnosticsChecker(options, new DiagnosticsOptions(), () => new HttpClient(handler))
+            .RunAsync(CancellationToken.None);
+
+        Assert.Equal(expected, checks.Single(c => c.Id == "clickhouse.ttl").Status);
+    }
+
+    [Theory]
+    [InlineData("1.3.6.1.5.5.7.3.1", true)]
+    [InlineData(null, true)]
+    [InlineData("1.3.6.1.5.5.7.3.2", false)]
+    public async Task Https_Certificate_And_Custom_Ca_Pinning_Require_The_Server_Auth_Purpose(string? eku, bool accepted)
+    {
+        using var ca = new TestCa("Purpose CA");
+        string caPath = WriteFile("purpose-ca.pem", ca.ExportPem());
+        using var cert = ca.IssueServerCert("siem.purpose.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.purpose.local"], eku: eku);
+        string certPath = WriteFile("purpose.pem", cert.ExportCertificatePem());
+        string keyPath = WriteFile("purpose.key", cert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "siem.purpose.local", CustomCaBundlePath = caPath },
+            new SiemServerOptions(),
+            httpListenerInfo: new StubHttpListenerInfo(certs: [new ConfiguredTlsCertificateInfo("default", certPath, keyPath, null, null)]))
+            .RunAsync(CancellationToken.None);
+        Assert.Equal(accepted ? DiagnosticStatus.Pass : DiagnosticStatus.Fail, checks.Single(c => c.Id == "tls.https").Status);
+
+        using var root = X509Certificate2.CreateFromPem(ca.ExportPem());
+        Assert.Equal(accepted, DiagnoseCommand.ValidateServerCertificate(
+            cert, null, System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors, [root], null));
+    }
+
+    [Fact]
+    public async Task Syslog_Tls_Uses_Server_Trust_Bundle_Listener_Key_Rules_And_A_Local_Crl_File()
+    {
+        using var serverCa = new TestCa("Syslog Server CA");
+        using var senderCa = new TestCa("Syslog Sender CA");
+        string serverCaPath = WriteFile("syslog-server-ca.pem", serverCa.ExportPem());
+        string senderCaPath = WriteFile("syslog-sender-ca.pem", senderCa.ExportPem());
+        using var cert = serverCa.IssueServerCert("siem.syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["siem.syslog.local"]);
+        string certPath = WriteFile("syslog-server.pem", cert.ExportCertificatePem());
+        using RSA key = cert.GetRSAPrivateKey()!;
+        string keyPath = WriteFile("syslog.key", key.ExportPkcs8PrivateKeyPem());
+        string encryptedKeyPath = WriteFile("syslog-encrypted.key", new string(PemEncoding.Write(
+            "ENCRYPTED PRIVATE KEY",
+            key.ExportEncryptedPkcs8PrivateKey("key-pw", new PbeParameters(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 1000)))));
+
+        async Task<IReadOnlyList<DiagnosticCheckResult>> Run(string key, string? password, string? crl = null)
+            => await new TlsCertificateDiagnosticsChecker(
+                new DiagnosticsOptions { ExpectedHostName = "siem.syslog.local", CustomCaBundlePath = serverCaPath },
+                new SiemServerOptions(),
+                syslogOptions: new SyslogListenerOptions
+                {
+                    TlsPort = 6514,
+                    TlsCertificatePath = certPath,
+                    TlsCertificateKeyPath = key,
+                    TlsCertificatePassword = password,
+                    TlsClientCaPath = senderCaPath,
+                    TlsClientCrlPath = crl
+                },
+                crlHttpClientFactory: () => new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(senderCa.CreateCrl(DateTimeOffset.UtcNow.AddHours(72)))
+                }))).RunAsync(CancellationToken.None);
+
+        // Server certificate and sender CA differ; an unused password does not break an unencrypted key.
+        var good = await Run(keyPath, "unused-password");
+        Assert.Equal(DiagnosticStatus.Pass, good.Single(c => c.Id == "tls.syslog").Status);
+
+        // The listener cannot load an encrypted PEM key even with the right password.
+        var encrypted = await Run(encryptedKeyPath, "key-pw");
+        Assert.Equal(DiagnosticStatus.Fail, encrypted.Single(c => c.Id == "tls.syslog").Status);
+
+        var urlCrl = await Run(keyPath, null, "https://crl.example.test/sender.crl");
+        var crlCheck = urlCrl.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Fail, crlCheck.Status);
+        Assert.Contains("local file", crlCheck.Message, StringComparison.Ordinal);
+    }
+
+    private ApplianceDiagnosticsService BuildOfflineLedgerService(
+        string ledgerDir,
+        Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> verifier)
+        => new(
+            () => new CountingVerifyStorage(intact: true),
+            new CachedLedgerIntegrityVerifier(TimeSpan.FromMinutes(5)),
+            new TumLogOptions { StorageDirectory = ledgerDir },
+            Options.Create(new SiemServerOptions { StorageDirectory = ledgerDir, NtpServerHost = string.Empty }),
+            Options.Create(new ClickHouseStorageOptions()),
+            Options.Create(new DiagnosticsOptions { LedgerVerifyWaitMs = 200 }),
+            new ConfigurationBuilder().Build(),
+            new StubHttpClientFactory())
+        {
+            OfflineSnapshotVerifier = verifier
+        };
+
+    private sealed class StubHttpClientFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new();
+    }
+
     private string WriteFile(string relativeName, string content)
     {
         string path = Path.Combine(_tempRoot, relativeName);
@@ -1675,13 +1922,18 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             DateTimeOffset notBefore,
             DateTimeOffset notAfter,
             IEnumerable<string> dnsSans,
-            IEnumerable<IPAddress>? ipSans = null)
+            IEnumerable<IPAddress>? ipSans = null,
+            string? eku = "1.3.6.1.5.5.7.3.1")
         {
             using var leafKey = RSA.Create(2048);
             var req = new CertificateRequest($"CN={cn}", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             req.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
             req.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-            req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+            if (eku != null)
+            {
+                req.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new Oid(eku) }, false));
+            }
+
             var san = new SubjectAlternativeNameBuilder();
             foreach (string dns in dnsSans)
             {

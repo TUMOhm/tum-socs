@@ -683,10 +683,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             VerifiedIntact = 0,
             VerifiedSnapshotWithLiveWriter = 1,
             TamperDetected = 2,
-            DirectoryMissing = 3
+            DirectoryMissing = 3,
+            /// <summary>The newest file shrank mid-scan (a failed write being rolled back, or truncation): no verdict.</summary>
+            SnapshotUnstable = 4
         }
 
-        /// <summary>Result returned by <see cref="VerifyDirectorySnapshotAsync"/>.</summary>
+        /// <summary>Result returned by <c>VerifyDirectorySnapshotAsync</c>.</summary>
         public readonly record struct OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus Status, long EntriesVerified);
 
         /// <summary>
@@ -695,10 +697,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// separate startup head/count. Safe to invoke from offline CLI diagnostics even if a live server
         /// appends concurrently.
         /// </summary>
-        public static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+        public static Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
             string storageDirectory,
             byte[]? hmacKey = null,
             CancellationToken cancellationToken = default)
+            => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
+
+        // afterFrontier runs once the file lengths are captured, so tests can change the files mid-scan.
+        internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey,
+            Action? afterFrontier,
+            CancellationToken cancellationToken)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -717,8 +727,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 frontier.Add((file, new FileInfo(file).Length));
             }
 
+            afterFrontier?.Invoke();
+
             var cursor = new LedgerScanCursor(intact: true);
             bool liveWriterObserved = false;
+
+            // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
+            // captured length may have included it.
+            bool NewestFileShrank()
+            {
+                if (frontier.Count == 0)
+                {
+                    return false;
+                }
+
+                var newest = new FileInfo(frontier[^1].Path);
+                return newest.Exists && newest.Length < frontier[^1].Length;
+            }
 
             for (int i = 0; i < frontier.Count; i++)
             {
@@ -732,6 +757,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 long scanEnd = length;
                 if (i == frontier.Count - 1)
                 {
+                    if (NewestFileShrank())
+                    {
+                        return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, cursor.EntryCount);
+                    }
+
                     long lastNewline = LastLineEnd(path, 0, length);
                     if (lastNewline < length)
                     {
@@ -741,11 +771,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         }
 
                         long currentLen = new FileInfo(path).Length;
-                        if (currentLen < length)
-                        {
-                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
-                        }
-
                         if (currentLen > length)
                         {
                             // A live writer was mid-append at the snapshot boundary; verify up to the last complete line.
@@ -775,7 +800,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         CheckLine(cursor, hmacKey, line, onEntry: null);
                         if (!cursor.Intact)
                         {
-                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                            return new OfflineLedgerSnapshotResult(
+                                i == frontier.Count - 1 && NewestFileShrank()
+                                    ? OfflineLedgerSnapshotStatus.SnapshotUnstable
+                                    : OfflineLedgerSnapshotStatus.TamperDetected,
+                                cursor.EntryCount);
                         }
                     }
                 }
@@ -803,7 +832,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 long postLength = new FileInfo(postFiles[i]).Length;
                 if (postLength < frontier[i].Length)
                 {
-                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.EntryCount);
+                    return new OfflineLedgerSnapshotResult(
+                        i == frontier.Count - 1
+                            ? OfflineLedgerSnapshotStatus.SnapshotUnstable
+                            : OfflineLedgerSnapshotStatus.TamperDetected,
+                        cursor.EntryCount);
                 }
 
                 if (postLength > frontier[i].Length)

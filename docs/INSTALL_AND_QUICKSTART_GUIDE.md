@@ -104,12 +104,12 @@ Query a live appliance's administrator endpoint (`GET /api/diagnostics`, gated b
 export TUM_SIEM_TOKEN="<admin-bearer-token>"
 dotnet Tum.Siem.Server.dll --diagnose --url https://<siem-host>:5200
 ```
-Add `--insecure` only in local/air-gapped evaluation when targeting a self-signed HTTPS endpoint, and `--json` for raw JSON output.
+For a self-signed or private-CA HTTPS endpoint add `--ca-cert <pem>` or `--cert-sha256 <hex>` (`--insecure` is not supported), and `--json` for raw JSON output.
 
 ### Checks Performed & Exit Codes
-- **ClickHouse** (`clickhouse.connectivity`, `clickhouse.disk`, `clickhouse.ttl`): verifies HTTP connectivity, disk used/free space from `system.disks`, and table TTL parity against `Siem:Storage:ClickHouse:RetentionDays` and `OtTelemetryRetentionDays` from `system.tables`.
+- **ClickHouse** (`clickhouse.connectivity`, `clickhouse.disk`, `clickhouse.ttl`): verifies HTTP connectivity, disk used/free space from `system.disks`, and table TTL parity against `Siem:Storage:ClickHouse:RetentionDays` and `OtTelemetryRetentionDays` from `system.tables` (only deletion rules count; a conditional or non-day deletion rule fails as unverifiable).
 - **NTP Clock** (`clock.ntp`): runs a bounded SNTP v4 query against `Siem:NtpServerHost` (default thresholds: warn > 1000 ms, fail > 5000 ms; configurable via `Siem:Diagnostics:ClockWarnSkewMs` / `ClockFailSkewMs`). Reports `warn` when unconfigured.
-- **TLS Certificates & CRLs** (`tls.https`, `tls.syslog`, `tls.crl`): checks configured HTTPS, Syslog mTLS (port 6514), and additional certificate files (`Siem:Diagnostics:AdditionalCertificates`) for expiry (`< 30d` warn, `< 7d` / expired fail), SAN hostname coverage, and offline X.509 chain building. Verifies CRLs only when a CRL path or URL is configured; otherwise reports `skipped`.
+- **TLS Certificates & CRLs** (`tls.https`, `tls.syslog`, `tls.crl`): checks configured HTTPS, Syslog mTLS (port 6514), and additional certificate files (`Siem:Diagnostics:AdditionalCertificates`) for expiry (`< 30d` warn, `< 7d` / expired fail), SAN hostname coverage, and offline X.509 chain building against `Siem:Diagnostics:CustomCaBundlePath` or the system trust store (`Siem:Syslog:TlsClientCaPath` is used only for sender CRLs). The HTTPS certificate must permit server authentication and have its private key in a PKCS#12 file or at `KeyPath`. Verifies CRLs only when a CRL path or URL is configured; otherwise reports `skipped`.
 - **WORM Ledger** (`worm.ledger`): checks that the ledger directory exists, is writable by the process, and passes the cached SHA-256 Merkle chain integrity verifier within a bounded wait.
 - **PostgreSQL Control Plane** (`control_plane.postgres`): probes database connectivity when `ConnectionStrings:AppDatabase` is configured; otherwise reports `skipped`.
 - **Listener Ports** (`listeners.ports`): verifies configured Syslog UDP/TCP/TLS, SNMP Trap, and HTTP/HTTPS + OTLP (`/v1/logs`) bindings.

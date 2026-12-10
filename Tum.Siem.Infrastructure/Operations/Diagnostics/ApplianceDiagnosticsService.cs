@@ -421,6 +421,13 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         };
     }
 
+    /// <summary>Resolves the control-plane store lazily when none was passed to the constructor.</summary>
+    internal Func<IControlPlaneStore?>? ControlPlaneStoreFactory { get; init; }
+
+    /// <summary>Offline ledger scan. Replaceable so tests can stall it.</summary>
+    internal Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> OfflineSnapshotVerifier { get; init; }
+        = TamperProofLogChain.VerifyDirectorySnapshotAsync;
+
     private async Task<DiagnosticCheckResult> VerifyOfflineLedgerSnapshotAsync(
         string targetDir,
         TimeSpan boundedWait,
@@ -435,11 +442,13 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         TamperProofLogChain.OfflineLedgerSnapshotResult snapshot;
         try
         {
-            snapshot = await TamperProofLogChain
-                .VerifyDirectorySnapshotAsync(targetDir, _tumLogOptions.LedgerHmacKey, timeoutCts.Token)
+            // Off the caller's thread with its own wait: directory enumeration and stat calls never observe the token.
+            snapshot = await Task
+                .Run(() => OfflineSnapshotVerifier(targetDir, _tumLogOptions.LedgerHmacKey, timeoutCts.Token), CancellationToken.None)
+                .WaitAsync(boundedWait, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
         {
             sw.Stop();
             details["chainStatus"] = LedgerIntegrityVerdict.VerificationUnavailable.ToString();
@@ -500,6 +509,17 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = details
             },
+            TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable => new DiagnosticCheckResult
+            {
+                Id = "worm.ledger",
+                Name = "WORM Ledger Storage & Integrity",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = "Offline snapshot was inconclusive: the newest ledger file shrank during the scan (fail-closed).",
+                Remediation = "Rerun diagnostics; if it persists, query the running appliance with --diagnose --url <https-url> or investigate the ledger files.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            },
             TamperProofLogChain.OfflineLedgerSnapshotStatus.DirectoryMissing => new DiagnosticCheckResult
             {
                 Id = "worm.ledger",
@@ -529,7 +549,28 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     {
         var sw = Stopwatch.StartNew();
 
-        if (_controlPlaneStore == null)
+        IControlPlaneStore? store;
+        try
+        {
+            store = _controlPlaneStore ?? ControlPlaneStoreFactory?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "PostgreSQL control-plane store could not be constructed.");
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "control_plane.postgres",
+                Name = "PostgreSQL Control Plane",
+                Category = "control_plane",
+                Status = DiagnosticStatus.Fail,
+                Message = $"PostgreSQL control plane could not be initialized ({ex.GetType().Name}).",
+                Remediation = "Fix ConnectionStrings:AppDatabase (host, numeric port, database and credentials).",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
+            };
+        }
+
+        if (store == null)
         {
             sw.Stop();
             return new DiagnosticCheckResult
@@ -554,7 +595,7 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
 
         try
         {
-            bool healthy = await _controlPlaneStore.CheckHealthAsync(cts.Token).ConfigureAwait(false);
+            bool healthy = await store.CheckHealthAsync(cts.Token).ConfigureAwait(false);
             sw.Stop();
 
             return new DiagnosticCheckResult
@@ -564,15 +605,15 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 Category = "control_plane",
                 Status = healthy ? DiagnosticStatus.Pass : DiagnosticStatus.Fail,
                 Message = healthy
-                    ? $"Control plane ({_controlPlaneStore.BackendName}) is reachable and healthy."
-                    : $"Control plane ({_controlPlaneStore.BackendName}) health probe failed.",
+                    ? $"Control plane ({store.BackendName}) is reachable and healthy."
+                    : $"Control plane ({store.BackendName}) health probe failed.",
                 Remediation = healthy
                     ? null
                     : "Verify PostgreSQL connectivity, credentials, and schema health for ConnectionStrings:AppDatabase.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = new Dictionary<string, string>
                 {
-                    ["backend"] = _controlPlaneStore.BackendName
+                    ["backend"] = store.BackendName
                 }
             };
         }
@@ -586,12 +627,12 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 Name = "PostgreSQL Control Plane",
                 Category = "control_plane",
                 Status = DiagnosticStatus.Fail,
-                Message = $"Control plane ({_controlPlaneStore.BackendName}) health probe failed ({reason}).",
+                Message = $"Control plane ({store.BackendName}) health probe failed ({reason}).",
                 Remediation = "Verify PostgreSQL service status and network connectivity.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = new Dictionary<string, string>
                 {
-                    ["backend"] = _controlPlaneStore.BackendName
+                    ["backend"] = store.BackendName
                 }
             };
         }

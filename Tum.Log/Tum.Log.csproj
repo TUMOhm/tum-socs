@@ -51,4 +51,8 @@
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Tum.Log.Tests" />
+  </ItemGroup>
+
 </Project>

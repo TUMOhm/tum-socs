@@ -244,7 +244,8 @@ public sealed class DeploymentGeneratorLiveSmokeTests : IAsyncLifetime
                 CreateNoWindow = true
             };
             using var p = Process.Start(psi);
-            if (p != null && p.WaitForExit(5000) && p.ExitCode == 0)
+            // Generous: the first CLI plugin start on a loaded runner (coverage build) can take well over 5 s.
+            if (p != null && p.WaitForExit(60_000) && p.ExitCode == 0)
             {
                 executable = "docker";
                 prefixArgs = "compose";

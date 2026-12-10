@@ -31,13 +31,15 @@ public sealed partial class ClickHouseDiagnosticsChecker
         RegexOptions.Compiled,
         TimeSpan.FromMilliseconds(100));
 
-    private static readonly Regex TtlIntervalRegex = new(
-        @"\bTTL\b[\s\S]*?(?:\+\s*INTERVAL\s+(\d{1,6})\s+DAY\b|\+\s*toIntervalDay\(\s*(\d{1,6})\s*\))",
+    /// <summary>A whole deletion rule whose interval can be checked: <c>column + N days [DELETE]</c>.</summary>
+    private static readonly Regex DayDeleteRuleRegex = new(
+        @"^[^+]+\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
-    private static readonly Regex HasTtlRegex = new(
-        @"\bTTL\b",
+    /// <summary>Rules that move or recompress rows and never delete them.</summary>
+    private static readonly Regex NonDeletingRuleRegex = new(
+        @"\s(?:TO\s+(?:DISK|VOLUME)\s+'|RECOMPRESS\s+CODEC\b)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
@@ -326,10 +328,16 @@ public sealed partial class ClickHouseDiagnosticsChecker
             }
             else
             {
-                int? actualLogDays = ParseTtlDays(logCreateSql);
-                details["actualLogTtlDays"] = actualLogDays?.ToString(CultureInfo.InvariantCulture) ?? "none";
+                bool logVerifiable = TryParseDeleteTtlDays(logCreateSql, out int? actualLogDays);
+                details["actualLogTtlDays"] = logVerifiable ? actualLogDays?.ToString(CultureInfo.InvariantCulture) ?? "none" : "unverifiable";
 
-                if (expectedLogDays == 0)
+                if (!logVerifiable)
+                {
+                    hasFailure = true;
+                    issues.Add($"'{database}.{logTable}' has a deletion TTL whose interval or condition cannot be verified");
+                    remediations.Add($"Inspect SHOW CREATE TABLE {database}.{logTable}; use one unconditional day-interval DELETE rule, or none.");
+                }
+                else if (expectedLogDays == 0)
                 {
                     if (actualLogDays.HasValue)
                     {
@@ -349,10 +357,16 @@ public sealed partial class ClickHouseDiagnosticsChecker
 
             if (tables.TryGetValue(otTable, out string? otCreateSql))
             {
-                int? actualOtDays = ParseTtlDays(otCreateSql);
-                details["actualOtTtlDays"] = actualOtDays?.ToString(CultureInfo.InvariantCulture) ?? "none";
+                bool otVerifiable = TryParseDeleteTtlDays(otCreateSql, out int? actualOtDays);
+                details["actualOtTtlDays"] = otVerifiable ? actualOtDays?.ToString(CultureInfo.InvariantCulture) ?? "none" : "unverifiable";
 
-                if (actualOtDays != expectedOtDays)
+                if (!otVerifiable)
+                {
+                    hasFailure = true;
+                    issues.Add($"'{database}.{otTable}' has a deletion TTL whose interval or condition cannot be verified");
+                    remediations.Add($"Inspect SHOW CREATE TABLE {database}.{otTable}; use one unconditional day-interval DELETE rule.");
+                }
+                else if (actualOtDays != expectedOtDays)
                 {
                     hasFailure = true;
                     string actualText = actualOtDays.HasValue ? $"{actualOtDays.Value}d" : "none";
@@ -399,26 +413,99 @@ public sealed partial class ClickHouseDiagnosticsChecker
         }
     }
 
-    /// <summary>
-    /// Extracts the day interval from a ClickHouse <c>CREATE TABLE</c> TTL clause, supporting both
-    /// <c>INTERVAL N DAY</c> and ClickHouse's canonicalized <c>toIntervalDay(N)</c> form.
-    /// </summary>
+    /// <summary>The day interval of the table's deletion TTL, or <c>null</c> when there is none or it cannot be verified.</summary>
     public static int? ParseTtlDays(string? createTableQuery)
+        => TryParseDeleteTtlDays(createTableQuery, out int? days) ? days : null;
+
+    /// <summary>
+    /// Reads the table-level deletion TTL of a <c>CREATE TABLE</c> query. Returns <c>false</c> when a rule may delete
+    /// rows but its interval or condition cannot be verified; <paramref name="days"/> is <c>null</c> when no rule deletes.
+    /// </summary>
+    public static bool TryParseDeleteTtlDays(string? createTableQuery, out int? days)
     {
-        if (string.IsNullOrWhiteSpace(createTableQuery) || !HasTtlRegex.IsMatch(createTableQuery))
+        days = null;
+        foreach (string rule in TableTtlRules(createTableQuery ?? string.Empty))
         {
-            return null;
+            if (NonDeletingRuleRegex.IsMatch(rule))
+            {
+                continue;
+            }
+
+            Match match = DayDeleteRuleRegex.Match(rule);
+            if (!match.Success || days.HasValue)
+            {
+                days = null;
+                return false;
+            }
+
+            string raw = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            days = int.Parse(raw, NumberStyles.None, CultureInfo.InvariantCulture);
         }
 
-        Match match = TtlIntervalRegex.Match(createTableQuery);
-        if (!match.Success)
-        {
-            return null;
-        }
-
-        string raw = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-        return int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int days) ? days : null;
+        return true;
     }
+
+    /// <summary>
+    /// Splits the table-level TTL clause into rules. Only text outside parentheses and quotes counts, so column TTLs
+    /// (inside the column list) and literals are ignored; the clause ends at <c>SETTINGS</c> or <c>COMMENT</c>.
+    /// </summary>
+    private static List<string> TableTtlRules(string sql)
+    {
+        var rules = new List<string>();
+        int depth = 0;
+        int start = -1;
+        for (int i = 0; i < sql.Length; i++)
+        {
+            char c = sql[i];
+            if (c is '\'' or '`' or '"')
+            {
+                for (i++; i < sql.Length && sql[i] != c; i++)
+                {
+                    if (sql[i] == '\\')
+                    {
+                        i++;
+                    }
+                }
+            }
+            else if (c == '(')
+            {
+                depth++;
+            }
+            else if (c == ')')
+            {
+                depth--;
+            }
+            else if (depth == 0 && start < 0 && IsKeywordAt(sql, i, "TTL"))
+            {
+                start = i + 3;
+                i += 2;
+            }
+            else if (depth == 0 && start >= 0 && (IsKeywordAt(sql, i, "SETTINGS") || IsKeywordAt(sql, i, "COMMENT")))
+            {
+                rules.Add(sql[start..i].Trim());
+                return rules;
+            }
+            else if (depth == 0 && start >= 0 && c == ',')
+            {
+                rules.Add(sql[start..i].Trim());
+                start = i + 1;
+            }
+        }
+
+        if (start >= 0)
+        {
+            rules.Add(sql[start..].Trim());
+        }
+
+        return rules;
+    }
+
+    private static bool IsKeywordAt(string sql, int index, string keyword)
+        => string.Compare(sql, index, keyword, 0, keyword.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+           (index == 0 || !IsWordChar(sql[index - 1])) &&
+           (index + keyword.Length >= sql.Length || !IsWordChar(sql[index + keyword.Length]));
+
+    private static bool IsWordChar(char c) => char.IsLetterOrDigit(c) || c == '_';
 
     private async Task<string> QueryReadOnlyAsync(string sql, TimeSpan timeout, CancellationToken cancellationToken)
     {
