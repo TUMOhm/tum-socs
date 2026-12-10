@@ -2,7 +2,19 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { registerUiExtensions } from '@tum-ui-extensions';
+import { fetchSystemCapabilities, type SystemCapabilities } from './api/capabilitiesApi';
+import {
+  bootstrapUiExtensions,
+  findEnabledUiExtensionByPath,
+  getEnabledUiExtensions,
+  hasRegisteredUiExtensionPath,
+  resolveActiveExtension,
+  resolvePopStateTarget,
+  type UiExtensionModule,
+} from './extensions/extensionRegistry';
+import { ExtensionSlotView } from './components/extensions/ExtensionSlotView';
 import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
@@ -79,6 +91,9 @@ export interface ScanResultData {
   scannedAtUtc: string;
 }
 
+bootstrapUiExtensions(registerUiExtensions);
+const DEFAULT_CAPABILITIES: SystemCapabilities = { edition: 'oss', features: [], licensedOrganization: null };
+
 function computeObservedRiskIndex(summary: ThreatDashboardSummary): number {
   const weightedAlerts =
     summary.criticalAlertsCount * 20 +
@@ -132,6 +147,17 @@ export const App: React.FC = () => {
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
   const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
+  const [capabilities, setCapabilities] = useState<SystemCapabilities>(DEFAULT_CAPABILITIES);
+  const [activeExtensionId, setActiveExtensionId] = useState<string | null>(null);
+  const enabledExtensions = useMemo(
+    () => (user ? getEnabledUiExtensions(capabilities) : []),
+    [capabilities, user],
+  );
+  const activeExtension = useMemo(
+    () => (user ? resolveActiveExtension(capabilities, activeExtensionId) : null),
+    [activeExtensionId, capabilities, user],
+  );
   const handleLogout = useCallback(() => {
     sessionGenerationRef.current += 1;
     const logoutId = ++latestLogout.current;
@@ -141,6 +167,8 @@ export const App: React.FC = () => {
     setIsCommandPaletteOpen(false);
     // The snapshot names one tenant's assets: it must not outlive the session.
     setSelfMonitoring(null);
+    setCapabilities(DEFAULT_CAPABILITIES);
+    setActiveExtensionId(null);
     void siemApi.logout().then((complete) => {
       if (logoutId === latestLogout.current) {
         setRevocationIncomplete(!complete); // an older logout finishing late must not overwrite the newest result
@@ -148,16 +176,22 @@ export const App: React.FC = () => {
     });
     setUser(null);
   }, []);
-
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
   const [selectedEventForAi, setSelectedEventForAi] = useState<TumLogEntry | null>(null);
   const [selectedEventsForAi, setSelectedEventsForAi] = useState<TumLogEntry[]>([]);
   const [selectedEventForIncident, setSelectedEventForIncident] = useState<TumLogEntry | null>(null);
   const [selectedEventsForIncident, setSelectedEventsForIncident] = useState<TumLogEntry[]>([]);
 
   const handleTabChange = useCallback((tab: ActiveTab) => {
+    setActiveExtensionId(null);
     setActiveTab(tab);
     navigateToTab(tab);
+  }, []);
+
+  const handleSelectExtension = useCallback((ext: UiExtensionModule) => {
+    setActiveExtensionId(ext.id);
+    if (typeof window !== 'undefined' && window.location.pathname !== ext.routePath) {
+      window.history.pushState({ extId: ext.id }, '', ext.routePath);
+    }
   }, []);
 
   const handleLoginSuccess = useCallback(
@@ -167,7 +201,9 @@ export const App: React.FC = () => {
       setRevocationIncomplete(false);
       setSelfMonitoring(null);
       setUser(loggedInUser);
-      if (!canAccessTab(loggedInUser, activeTab)) {
+      const isExtensionDeepLink =
+        typeof window !== 'undefined' && hasRegisteredUiExtensionPath(window.location.pathname);
+      if (!isExtensionDeepLink && !canAccessTab(loggedInUser, activeTab)) {
         const fallbackTab = getFirstAllowedTab(loggedInUser);
         if (fallbackTab) {
           setActiveTab(fallbackTab);
@@ -205,6 +241,8 @@ export const App: React.FC = () => {
         clearAuthSessionStorage();
         setInspectedEvent(null);
         setIsCommandPaletteOpen(false);
+        setCapabilities(DEFAULT_CAPABILITIES);
+        setActiveExtensionId(null);
         setUser(null);
       }
     }
@@ -246,6 +284,7 @@ export const App: React.FC = () => {
       if (!canAnalyzeAi) return;
       setSelectedEventForAi(event);
       setSelectedEventsForAi([event]);
+      setActiveExtensionId(null);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -257,6 +296,7 @@ export const App: React.FC = () => {
       if (!canAnalyzeAi || events.length === 0) return;
       setSelectedEventForAi(events[0]);
       setSelectedEventsForAi(events);
+      setActiveExtensionId(null);
       setActiveTab('ai');
       navigateToTab('ai');
     },
@@ -268,6 +308,7 @@ export const App: React.FC = () => {
       if (!canWriteIncidents) return;
       setSelectedEventForIncident(event);
       setSelectedEventsForIncident([event]);
+      setActiveExtensionId(null);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -279,6 +320,7 @@ export const App: React.FC = () => {
       if (!canWriteIncidents || events.length === 0) return;
       setSelectedEventForIncident(events[0]);
       setSelectedEventsForIncident(events);
+      setActiveExtensionId(null);
       setActiveTab('incidents');
       navigateToTab('incidents');
     },
@@ -286,12 +328,26 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!user) return;
+    const controller = new AbortController();
+    void fetchSystemCapabilities(controller.signal).then((caps) => {
+      if (controller.signal.aborted) return;
+      setCapabilities(caps);
+      const matched = findEnabledUiExtensionByPath(caps, window.location.pathname);
+      setActiveExtensionId(matched ? matched.id : null);
+    });
+    return () => controller.abort();
+  }, [user]);
+
+  useEffect(() => {
     const handlePopState = () => {
-      setActiveTab(parseTabFromPath(window.location.pathname));
+      const { extensionId } = resolvePopStateTarget(capabilities, window.location.pathname);
+      setActiveExtensionId(extensionId);
+      if (!extensionId) setActiveTab(parseTabFromPath(window.location.pathname));
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, []);
+  }, [capabilities]);
 
   useEffect(() => {
     if (!user) return;
@@ -332,13 +388,15 @@ export const App: React.FC = () => {
       integrations: t.navIntegrations,
       settings: t.navSettings,
     };
-    const isAllowed = canAccessTab(user, activeTab);
+    const isAllowed = Boolean(activeExtension) || canAccessTab(user, activeTab);
     document.title = user
-      ? isAllowed
-        ? `${titles[activeTab]} — TUM-OpenSIEM`
-        : `403 Access Denied — TUM-OpenSIEM`
+      ? activeExtension
+        ? `${activeExtension.navLabel} — TUM-OpenSIEM`
+        : isAllowed
+          ? `${titles[activeTab]} — TUM-OpenSIEM`
+          : `403 Access Denied — TUM-OpenSIEM`
       : 'TUM-OpenSIEM — Operations Console';
-  }, [activeTab, lang, user]);
+  }, [activeTab, activeExtension, lang, user]);
 
   const [status, setStatus] = useState<SystemStatus | null>(null);
   // Simulator, datasets and cyber range exist only when the server enables demo tools (TS-118).
@@ -368,6 +426,8 @@ export const App: React.FC = () => {
       setSelectedEventsForIncident([]);
       setInspectedEvent(null);
       setIsCommandPaletteOpen(false);
+      setCapabilities(DEFAULT_CAPABILITIES);
+      setActiveExtensionId(null);
       setSessionExpired(true);
     };
     window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
@@ -587,7 +647,7 @@ export const App: React.FC = () => {
     );
   }
 
-  const isAuthorizedForActiveTab = canAccessTab(user, activeTab);
+  const isAuthorizedForActiveTab = Boolean(activeExtension) || canAccessTab(user, activeTab);
   const firstAllowedTab = getFirstAllowedTab(user);
   const requiredPerms = formatRequiredPermissions(activeTab);
   const grantedPermCount = getEffectivePermissions(user).length;
@@ -602,6 +662,10 @@ export const App: React.FC = () => {
         lang={lang}
         isMobileOpen={isMobileMenuOpen}
         onCloseMobile={() => setIsMobileMenuOpen(false)}
+        enabledExtensions={enabledExtensions}
+        activeExtensionId={activeExtension?.id ?? null}
+        onSelectExtension={handleSelectExtension}
+        edition={user ? capabilities.edition : undefined}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -722,6 +786,8 @@ export const App: React.FC = () => {
                 </div>
               </div>
             </section>
+          ) : activeExtension ? (
+            <ExtensionSlotView extension={activeExtension} lang={lang} user={user} />
           ) : (
             <>
               {activeTab === 'radar' && (
