@@ -20,6 +20,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
         private readonly CompiledDecoderPack[] _packs;
         private readonly AhoCorasickAutomaton<OutputEntry> _automaton;
+        private readonly bool[] _unrouted;
 
         [ThreadStatic]
         private static ScanScratch? _scratch;
@@ -124,6 +125,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 .ThenBy(p => p.Id, StringComparer.Ordinal)
                 .ToArray();
 
+            _unrouted = new bool[_packs.Length];
             if (_packs.Length == 0)
             {
                 _automaton = AhoCorasickAutomaton<OutputEntry>.Empty;
@@ -134,6 +136,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             for (int packIndex = 0; packIndex < _packs.Length; packIndex++)
             {
                 var pack = _packs[packIndex];
+
+                // Unicode case rules do not reduce to a per-char fold, so such packs skip the trie and are
+                // checked directly with the same ordinal-ignore-case comparison as MatchesPreCondition.
+                if (pack.MatchIgnoreCase && pack.Literals.Any(l => !System.Text.Ascii.IsValid(l)))
+                {
+                    _unrouted[packIndex] = true;
+                    continue;
+                }
+
                 for (int litIndex = 0; litIndex < pack.Literals.Count; litIndex++)
                 {
                     builder.Add(pack.Literals[litIndex], new OutputEntry(packIndex, 1u << litIndex));
@@ -162,7 +173,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         internal IReadOnlyList<CompiledDecoderPack> MatchCandidates(string rawLog, out int outputStateVisits)
         {
             outputStateVisits = 0;
-            if (_packs.Length == 0 || _automaton.IsEmpty || string.IsNullOrWhiteSpace(rawLog))
+            if (_packs.Length == 0 || string.IsNullOrWhiteSpace(rawLog))
             {
                 return Array.Empty<CompiledDecoderPack>();
             }
@@ -177,10 +188,25 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             uint generation = scratch.BeginScan(_packs.Length, _automaton.OutputNodeCount);
 
             var visitor = new PackHitVisitor(scratch.PackGen, scratch.PackMasks, scratch.HitIndices, generation);
-            _automaton.Scan(trimmed, scratch.OutputGen, generation, ref visitor);
+            if (!_automaton.IsEmpty)
+            {
+                _automaton.Scan(trimmed, scratch.OutputGen, generation, ref visitor);
+            }
+
             outputStateVisits = visitor.OutputStateVisits;
 
+            // The automaton fold is a sound superset of OrdinalIgnoreCase (e.g. Kelvin sign folds to 'k'), so for
+            // non-ASCII input the hit mask may over-approximate; verify those packs directly instead of trusting it.
+            bool asciiInput = System.Text.Ascii.IsValid(trimmed);
             int hitCount = visitor.HitCount;
+            for (int p = 0; p < _unrouted.Length; p++)
+            {
+                if (_unrouted[p])
+                {
+                    scratch.HitIndices[hitCount++] = p;
+                }
+            }
+
             if (hitCount == 0)
             {
                 return Array.Empty<CompiledDecoderPack>();
@@ -198,7 +224,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             {
                 int pIdx = activeHits[i];
                 CompiledDecoderPack pack = _packs[pIdx];
-                if (pack.MatchesPreCondition(trimmed, scratch.PackMasks[pIdx]))
+                if (pack.MatchesPreCondition(trimmed, _unrouted[pIdx] || !asciiInput ? null : scratch.PackMasks[pIdx]))
                 {
                     candidates ??= new List<CompiledDecoderPack>(Math.Min(hitCount, 4));
                     candidates.Add(pack);

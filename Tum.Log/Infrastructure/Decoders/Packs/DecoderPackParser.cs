@@ -132,31 +132,17 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private static bool ExceedsMaxLines(ReadOnlySpan<char> text, int maxLines)
         {
             int lines = 0;
-            int i = 0;
-            while (i < text.Length)
+            char previous = '\n';
+            foreach (char c in text)
             {
-                lines++;
-                if (lines > maxLines)
+                // A line starts after any break; the '\n' of a CRLF pair belongs to the break already seen.
+                bool startsLine = previous == '\n' || (previous == '\r' && c != '\n');
+                if (startsLine && ++lines > maxLines)
                 {
                     return true;
                 }
 
-                while (i < text.Length && text[i] != '\n' && text[i] != '\r')
-                {
-                    i++;
-                }
-
-                if (i < text.Length)
-                {
-                    if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
-                    {
-                        i += 2;
-                    }
-                    else
-                    {
-                        i++;
-                    }
-                }
+                previous = c;
             }
 
             return false;
@@ -648,6 +634,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             int? activeListParentIndent = null;
             string? activeMappingKey = null;
             bool activeMappingInAttributes = false;
+            int? activeListItemIndent = null;
+            bool documentStarted = false;
+            bool documentEnded = false;
 
             var seenRoot = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenLogSource = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -684,7 +673,21 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     continue;
                 }
 
-                if (trimmed is "---" or "...")
+                // One document only: an optional leading '---' and an optional closing '...'.
+                string marker = cleaned.TrimEnd();
+                if (documentEnded || (marker == "---" && documentStarted))
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        source,
+                        NullIfEmpty(def.Id),
+                        "INVALID_YAML",
+                        $"Line {lineNo}: a decoder pack must contain a single YAML document."));
+                    return false;
+                }
+
+                documentStarted = true;
+                documentEnded = marker == "...";
+                if (marker == "---" || documentEnded)
                 {
                     continue;
                 }
@@ -702,6 +705,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     activeListParentIndent = null;
                     activeMappingKey = null;
                     activeMappingInAttributes = false;
+                    activeListItemIndent = null;
 
                     if (!TrySplitYamlKeyValue(trimmed, out string key, out string rawVal))
                     {
@@ -802,9 +806,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         continue;
                     }
 
+                    activeListItemIndent ??= indent;
+                    if (indent != activeListItemIndent.Value)
+                    {
+                        errors.Add(new DecoderPackValidationError(source, NullIfEmpty(def.Id), "INVALID_YAML", $"Line {lineNo}: inconsistent indentation in block list."));
+                        continue;
+                    }
+
                     AppendListItem(def, activeListField, activeMappingKey, activeMappingInAttributes, itemVal);
                     continue;
                 }
+
+                // Any other line ends the current run of items; the next list picks its own indentation.
+                activeListItemIndent = null;
 
                 // Clear active list if we dedented back or hit a mapping line
                 if (activeListField is not null && indent <= activeListParentIndent!.Value)
@@ -1248,7 +1262,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         }
 
                         char next = raw[++i];
-                        sb.Append(next switch
+                        char? unescaped = next switch
                         {
                             '"' => '"',
                             '\\' => '\\',
@@ -1256,8 +1270,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                             't' => '\t',
                             'r' => '\r',
                             'n' => '\n',
-                            _ => next
-                        });
+                            _ => null
+                        };
+                        if (unescaped is null)
+                        {
+                            errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "INVALID_YAML", $"Line {lineNo}: unsupported escape '\\{next}' in double-quoted string; use single quotes for literal backslashes."));
+                            return false;
+                        }
+
+                        sb.Append(unescaped.Value);
                     }
                     else if (c == '"')
                     {
@@ -1339,6 +1360,13 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     }
 
                     string token = inner.Substring(start, i - start).Trim();
+                    // Only the optional trailing comma may leave an empty entry.
+                    if (token.Length == 0 && !atEnd)
+                    {
+                        errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "INVALID_YAML", $"Line {lineNo}: empty entry in flow list."));
+                        return false;
+                    }
+
                     if (token.Length > 0)
                     {
                         if (!TryParseYamlScalar(token, lineNo, source, packId, errors, out string item))

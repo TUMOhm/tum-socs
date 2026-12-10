@@ -644,12 +644,14 @@ public sealed class DeclarativeDecoderPacksTests
 
             var pipeline = LogDecoderPipeline.CreateDefault(store);
             using var cts = new CancellationTokenSource();
+            const int readerCount = 4;
+            const int readsPerReader = 200;
             int partialStateObserved = 0;
             int totalReads = 0;
 
-            Task[] readers = Enumerable.Range(0, 4).Select(_ => Task.Run(() =>
+            Task[] readers = Enumerable.Range(0, readerCount).Select(_ => Task.Run(() =>
             {
-                while (!cts.IsCancellationRequested)
+                for (int read = 0; read < readsPerReader && !cts.IsCancellationRequested; read++)
                 {
                     var current = store.CurrentSnapshot;
                     var ids = current.Packs.Select(p => p.Id).ToArray();
@@ -671,20 +673,24 @@ public sealed class DeclarativeDecoderPacksTests
                 }
             })).ToArray();
 
-            for (int i = 0; i < 60; i++)
+            Task allReaders = Task.WhenAll(readers);
+            try
             {
-                store.SwapPacks(i % 2 == 0 ? setB : setA);
-                if (i % 10 == 0)
+                // Keep swapping for as long as any reader is still reading.
+                for (int i = 0; i < 60 || !allReaders.IsCompleted; i++)
                 {
-                    await Task.Delay(2);
+                    store.SwapPacks(i % 2 == 0 ? setB : setA);
+                    await Task.Yield();
                 }
             }
-
-            cts.Cancel();
-            await Task.WhenAll(readers);
+            finally
+            {
+                cts.Cancel();
+                await allReaders;
+            }
 
             Assert.Equal(0, partialStateObserved);
-            Assert.True(totalReads > 100);
+            Assert.Equal(readerCount * readsPerReader, totalReads);
         }
         finally
         {

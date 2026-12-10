@@ -70,7 +70,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             int len = span.Length;
             int extractedCount = 0;
 
-            while (pos < len && extractedCount < DecoderPackLimits.MaxExtractedFields)
+            // Past the field cap nothing more is stored, but the rest of the record is still syntax-checked.
+            while (pos < len)
             {
                 // Skip pair separators / whitespace
                 while (pos < len && IsPairSeparator(span[pos]))
@@ -120,14 +121,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     return false;
                 }
 
-                if (!string.IsNullOrEmpty(value))
+                if (!string.IsNullOrEmpty(value) && extractedCount < DecoderPackLimits.MaxExtractedFields)
                 {
-                    if (value.Length > TumLogAttributes.MaxValueLength)
-                    {
-                        value = value.Substring(0, TumLogAttributes.MaxValueLength);
-                    }
-
-                    fields[keySpan.ToString()] = value;
+                    fields[keySpan.ToString()] = GenericJsonDecoder.TruncateValue(value, TumLogAttributes.MaxValueLength);
                     extractedCount++;
                 }
             }
@@ -290,9 +286,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 if (!string.IsNullOrEmpty(kvp.Value))
                 {
-                    target[kvp.Key] = kvp.Value.Length > TumLogAttributes.MaxValueLength
-                        ? kvp.Value.Substring(0, TumLogAttributes.MaxValueLength)
-                        : kvp.Value;
+                    target[kvp.Key] = GenericJsonDecoder.TruncateValue(kvp.Value, TumLogAttributes.MaxValueLength);
                     count++;
                 }
             }
@@ -356,11 +350,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     string val = _trimFields ? fieldValue.Trim() : fieldValue;
                     if (!string.IsNullOrEmpty(val))
                     {
-                        if (val.Length > TumLogAttributes.MaxValueLength)
-                        {
-                            val = val.Substring(0, TumLogAttributes.MaxValueLength);
-                        }
-                        fields[_headers[colIndex]] = val;
+                        fields[_headers[colIndex]] = GenericJsonDecoder.TruncateValue(val, TumLogAttributes.MaxValueLength);
                     }
                 }
 
@@ -513,7 +503,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
         public DecoderPackPrimitive Kind => DecoderPackPrimitive.Json;
 
-        public bool TryExtract(string trimmedRawLog, Dictionary<string, string> fields, out DecodedLogResult? baseDecodedResult)
+        public bool TryExtract(string trimmedRawLog, Dictionary<string, string> fields, out DecodedLogResult? baseDecodedResult) =>
+            TryExtract(trimmedRawLog, fields, resolvedSources: null, out baseDecodedResult);
+
+        /// <summary>Also reports the value each priority source path resolved to, in <paramref name="resolvedSources"/>.</summary>
+        public bool TryExtract(
+            string trimmedRawLog,
+            Dictionary<string, string> fields,
+            Dictionary<string, string>? resolvedSources,
+            out DecodedLogResult? baseDecodedResult)
         {
             baseDecodedResult = null;
             if (!GenericJsonDecoder.TryFlattenJsonObject(
@@ -522,7 +520,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 DecoderPackLimits.MaxExtractedFields,
                 DecoderPackLimits.MaxJsonFlattenDepth,
                 _priorityPathGroups,
-                TumLogAttributes.MaxValueLength))
+                TumLogAttributes.MaxValueLength,
+                resolvedSources))
             {
                 return false;
             }
@@ -653,12 +652,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     Group group = match.Groups[number];
                     if (group.Success && !string.IsNullOrEmpty(group.Value))
                     {
-                        string val = group.Value;
-                        if (val.Length > TumLogAttributes.MaxValueLength)
-                        {
-                            val = val.Substring(0, TumLogAttributes.MaxValueLength);
-                        }
-                        fields[name] = val;
+                        fields[name] = GenericJsonDecoder.TruncateValue(group.Value, TumLogAttributes.MaxValueLength);
                     }
                 }
 
