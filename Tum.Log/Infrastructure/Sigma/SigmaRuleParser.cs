@@ -12,6 +12,27 @@ using Tum.Trust.Security.Core.Models.Sigma;
 namespace Tum.Trust.Security.Infrastructure.Sigma
 {
     /// <summary>
+    /// Diagnostic metadata captured while parsing a Sigma YAML rule so compatibility validation can
+    /// report missing fields, unsupported YAML structures (e.g., keyword-only selections or timeframe),
+    /// and DRL-1.1 attribution accurately without relying on post-hoc heuristics.
+    /// </summary>
+    public sealed record SigmaYamlParseMetadata
+    {
+        public bool HasExplicitId { get; init; }
+        public bool HasTitle { get; init; }
+        public bool HasDescription { get; init; }
+        public bool HasStatus { get; init; }
+        public bool HasLevel { get; init; }
+        public bool HasLogSource { get; init; }
+        public bool HasAuthor { get; init; }
+        public bool HasLicense { get; init; }
+        public bool HasReferences { get; init; }
+        public bool HasTimeframe { get; init; }
+        public bool HasCondition { get; init; }
+        public IReadOnlyList<string> KeywordOnlySelectors { get; init; } = Array.Empty<string>();
+    }
+
+    /// <summary>
     /// Lightweight, zero-dependency, Native AOT-compatible parser for open SigmaHQ YAML rule definitions.
     /// </summary>
     public static class SigmaRuleParser
@@ -22,7 +43,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// </summary>
         /// <param name="yaml">YAML formatted Sigma rule.</param>
         /// <returns>Populated <see cref="SigmaRule"/> instance.</returns>
-        public static SigmaRule ParseYaml(string yaml)
+        public static SigmaRule ParseYaml(string yaml) => ParseYamlWithMetadata(yaml).Rule;
+
+        /// <summary>
+        /// Parses a Sigma rule from a YAML string together with structural parse diagnostics.
+        /// </summary>
+        public static (SigmaRule Rule, SigmaYamlParseMetadata Metadata) ParseYamlWithMetadata(string yaml)
         {
             if (string.IsNullOrWhiteSpace(yaml))
             {
@@ -39,6 +65,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string currentField = string.Empty;
             int? detectionSelectorIndent = null;
             var correlationLines = new List<(int Indent, string Text)>();
+            var keywordOnlySelectors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            bool hasExplicitId = false;
+            bool hasTitle = false;
+            bool hasDescription = false;
+            bool hasStatus = false;
+            bool hasLevel = false;
+            bool hasLogSource = false;
+            bool hasAuthor = false;
+            bool hasLicense = false;
+            bool hasReferences = false;
+            bool hasTimeframe = false;
+            bool hasCondition = false;
 
             while ((line = reader.ReadLine()) != null)
             {
@@ -51,8 +90,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 int indent = line.Length - line.TrimStart().Length;
 
-                // Root-level fields
-                if (indent == 0)
+                // Root-level fields (flush-left '-' list items belong to the active root list section)
+                if (indent == 0 && !(trimmed.StartsWith('-') && currentSection is "tags" or "falsepositives" or "references"))
                 {
                     currentSection = string.Empty;
                     currentSelector = string.Empty;
@@ -69,9 +108,21 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         {
                             case "title":
                                 rule.Title = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasTitle = true;
                                 break;
                             case "name":
                                 rule.Name = val;
+                                break;
+                            case "author":
+                                rule.Author = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasAuthor = true;
+                                break;
+                            case "license":
+                                rule.License = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasLicense = true;
+                                break;
+                            case "references":
+                                currentSection = "references";
                                 break;
                             case "correlation":
                                 if (val.Length > 0)
@@ -85,22 +136,30 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 }
                                 break;
                             case "id":
-                                rule.Id = val;
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    rule.Id = val;
+                                    hasExplicitId = true;
+                                }
                                 break;
                             case "description":
                                 rule.Description = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasDescription = true;
                                 break;
                             case "status":
                                 rule.Status = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasStatus = true;
                                 break;
                             case "level":
                                 rule.Level = ParseLevel(val);
+                                if (!string.IsNullOrWhiteSpace(val)) hasLevel = true;
                                 break;
                             case "tags":
                                 currentSection = "tags";
                                 break;
                             case "logsource":
                                 currentSection = "logsource";
+                                hasLogSource = true;
                                 break;
                             case "detection":
                                 currentSection = "detection";
@@ -120,11 +179,22 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
                 else if (currentSection == "tags" && trimmed.StartsWith('-'))
                 {
-                    rule.Tags.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item)) rule.Tags.Add(item);
+                }
+                else if (currentSection == "references" && trimmed.StartsWith('-'))
+                {
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item))
+                    {
+                        rule.References.Add(item);
+                        hasReferences = true;
+                    }
                 }
                 else if (currentSection == "falsepositives" && trimmed.StartsWith('-'))
                 {
-                    rule.FalsePositives.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item)) rule.FalsePositives.Add(item);
                 }
                 else if (currentSection == "logsource")
                 {
@@ -154,6 +224,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         if (key.Equals("condition", StringComparison.OrdinalIgnoreCase))
                         {
                             rule.Condition = val;
+                            hasCondition = !string.IsNullOrWhiteSpace(val);
+                            currentSelector = string.Empty;
+                            currentField = string.Empty;
+                        }
+                        else if (key.Equals("timeframe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasTimeframe = true;
                             currentSelector = string.Empty;
                             currentField = string.Empty;
                         }
@@ -171,11 +248,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     {
                         if (trimmed.StartsWith('-'))
                         {
-                            // List item under currentField
+                            // List item under currentField (or keyword-only list directly under selector)
                             string listItem = trimmed.Substring(1).Trim().Trim('\'', '"');
                             if (!string.IsNullOrEmpty(currentField) && rule.Selections[currentSelector].TryGetValue(currentField, out var list))
                             {
                                 list.Add(listItem);
+                            }
+                            else if (string.IsNullOrEmpty(currentField))
+                            {
+                                keywordOnlySelectors.Add(currentSelector);
                             }
                         }
                         else if (colonIdx > 0)
@@ -204,7 +285,23 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 rule.Correlation = SigmaCorrelationParser.ParseYamlBlock(correlationLines);
             }
 
-            return rule;
+            var metadata = new SigmaYamlParseMetadata
+            {
+                HasExplicitId = hasExplicitId,
+                HasTitle = hasTitle,
+                HasDescription = hasDescription,
+                HasStatus = hasStatus,
+                HasLevel = hasLevel,
+                HasLogSource = hasLogSource,
+                HasAuthor = hasAuthor,
+                HasLicense = hasLicense,
+                HasReferences = hasReferences,
+                HasTimeframe = hasTimeframe,
+                HasCondition = hasCondition,
+                KeywordOnlySelectors = keywordOnlySelectors.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray()
+            };
+
+            return (rule, metadata);
         }
 
         /// <summary>
@@ -340,6 +437,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 rule.Correlation = SigmaCorrelationParser.ParseJson(correlationEl);
             if (TryGetStringIgnoreCase(obj, "description", out var desc))
                 rule.Description = desc;
+            if (TryGetStringIgnoreCase(obj, "author", out var author) && !string.IsNullOrWhiteSpace(author))
+                rule.Author = author;
+            if (TryGetStringIgnoreCase(obj, "license", out var license) && !string.IsNullOrWhiteSpace(license))
+                rule.License = license;
+            if (TryGetPropertyIgnoreCase(obj, "references", out var refsEl) && refsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var r in refsEl.EnumerateArray())
+                {
+                    if (r.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(r.GetString()))
+                        rule.References.Add(r.GetString()!);
+                }
+            }
             if (TryGetStringIgnoreCase(obj, "status", out var status) && !string.IsNullOrWhiteSpace(status))
                 rule.Status = status;
             if (TryGetStringIgnoreCase(obj, "level", out var level))

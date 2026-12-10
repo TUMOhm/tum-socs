@@ -96,6 +96,12 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         Everywhere(e => { e.RegisterRules(list); return true; });
     }
 
+    public void ReplaceRules(IEnumerable<SigmaRule> rules)
+    {
+        var list = rules.ToList();
+        Everywhere(e => { e.ReplaceRules(list); return true; });
+    }
+
     public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
 
     public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);

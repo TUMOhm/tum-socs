@@ -32,14 +32,34 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         private readonly record struct CompiledExprNode(Expression Expr, int Cost, ulong RequiredMask);
 
+        private sealed class EngineSnapshot
+        {
+            public static readonly EngineSnapshot Empty = new(
+                Array.Empty<CompiledSigmaRule>(),
+                SigmaLogsourceIndex<CompiledSigmaRule>.Empty,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+            public EngineSnapshot(
+                CompiledSigmaRule[] rules,
+                SigmaLogsourceIndex<CompiledSigmaRule> logsourceIndex,
+                Dictionary<string, string> aliasMap)
+            {
+                Rules = rules;
+                LogsourceIndex = logsourceIndex;
+                AliasMap = aliasMap;
+            }
+
+            public CompiledSigmaRule[] Rules { get; }
+            public SigmaLogsourceIndex<CompiledSigmaRule> LogsourceIndex { get; }
+            public Dictionary<string, string> AliasMap { get; }
+        }
+
         private readonly List<CompiledSigmaRule> _rules = new();
-        private volatile CompiledSigmaRule[] _rulesSnapshot = Array.Empty<CompiledSigmaRule>();
-        private volatile SigmaLogsourceIndex<CompiledSigmaRule> _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Empty;
+        private volatile EngineSnapshot _snapshot = EngineSnapshot.Empty;
         private readonly object _lock = new();
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaEngineOptions _options;
         private readonly SigmaCorrelationEngine _correlations = new();
-        private volatile Dictionary<string, string> _aliasMap = new(StringComparer.OrdinalIgnoreCase);
 
         private static readonly MethodInfo AttributeGetMethod = typeof(TumLogAttributes).GetMethod(nameof(TumLogAttributes.Get))!;
 
@@ -93,11 +113,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 int removed = _rules.RemoveAll(r =>
                     string.Equals(r.Rule.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
-                if (removed > 0)
-                {
-                    RebuildSnapshotsUnderLock();
-                }
-                var aliasMap = BuildAliasMapUnderLock();
+                var aliasMap = RebuildSnapshotsUnderLock();
                 if (_correlations.Remove(trimmedId, aliasMap))
                 {
                     removed++;
@@ -125,7 +141,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string trimmedId = ruleId.Trim();
             lock (_lock)
             {
-                var aliasMap = BuildAliasMapUnderLock();
+                var aliasMap = _snapshot.AliasMap;
                 var correlation = _correlations.Rules.FirstOrDefault(r =>
                     string.Equals(r.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
                 if (correlation != null)
@@ -194,8 +210,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     lock (_lock)
                     {
                         _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                        RebuildSnapshotsUnderLock();
-                        _correlations.RefreshSuppression(BuildAliasMapUnderLock());
+                        var aliasMap = RebuildSnapshotsUnderLock();
+                        _correlations.RefreshSuppression(aliasMap);
                     }
                     _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}) because it contains unmapped fields or invalid condition.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
                     return;
@@ -213,8 +229,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         RequiredFieldsMask = compiled.RequiredFieldsMask,
                         EstimatedCost = compiled.EstimatedCost
                     });
-                    RebuildSnapshotsUnderLock();
-                    var aliasMap = BuildAliasMapUnderLock();
+                    var aliasMap = RebuildSnapshotsUnderLock();
                     _correlations.Remove(rule.Id, aliasMap);
                 }
 
@@ -240,8 +255,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                _rulesSnapshot = _rules.ToArray();
-                var aliasMap = BuildAliasMapUnderLock();
+                var aliasMap = RebuildSnapshotsUnderLock();
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
                 // two events of one detection) satisfy a temporal correlation. Compare what they resolve to.
@@ -287,6 +301,110 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 RegisterRule(rule);
             }
         }
+
+        /// <inheritdoc />
+        public void ReplaceRules(IEnumerable<SigmaRule> rules)
+        {
+            ArgumentNullException.ThrowIfNull(rules);
+
+            // Compile all detection rules outside the lock so concurrent Evaluate() callers never block or observe partial state.
+            var compiledById = new Dictionary<string, CompiledSigmaRule>(StringComparer.OrdinalIgnoreCase);
+            var compiledOrder = new List<string>();
+            var pendingCorrelations = new List<SigmaRule>();
+
+            foreach (var rule in rules)
+            {
+                if (rule == null) continue;
+
+                if (rule.Correlation != null)
+                {
+                    pendingCorrelations.Add(rule);
+                    continue;
+                }
+
+                try
+                {
+                    var compiled = CompileEvasionResistant(rule);
+                    if (compiled.Evaluator == null)
+                    {
+                        _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}) during atomic rebuild because it contains unmapped fields or invalid condition.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id));
+                        continue;
+                    }
+
+                    if (!compiledById.ContainsKey(rule.Id))
+                    {
+                        compiledOrder.Add(rule.Id);
+                    }
+
+                    compiledById[rule.Id] = new CompiledSigmaRule
+                    {
+                        Rule = rule,
+                        Evaluator = compiled.Evaluator,
+                        RequiredFieldsMask = compiled.RequiredFieldsMask,
+                        EstimatedCost = compiled.EstimatedCost
+                    };
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to compile Sigma rule '{Title}' ({Id}) during atomic rebuild: {Message}", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(ex.Message));
+                }
+            }
+
+            var newCompiledList = new List<CompiledSigmaRule>(compiledOrder.Count);
+            foreach (string id in compiledOrder)
+            {
+                newCompiledList.Add(compiledById[id]);
+            }
+
+            var snapshotArray = newCompiledList.ToArray();
+            var newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource);
+            var newAliasMap = BuildAliasMap(newCompiledList);
+
+            var validCorrelations = new List<SigmaRule>();
+            foreach (var corrRule in pendingCorrelations)
+            {
+                string? problem = SigmaCorrelationParser.Validate(corrRule.Correlation!);
+                var corr = corrRule.Correlation!;
+                if (problem == null && corr.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered &&
+                    corr.Rules.Select(r => newAliasMap.TryGetValue(r, out var id) ? id : r).Distinct(StringComparer.OrdinalIgnoreCase).Count() != corr.Rules.Count)
+                {
+                    problem = "temporal correlations must not reference the same rule twice";
+                }
+
+                if (problem != null)
+                {
+                    _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(corrRule.Title), SanitizeForLog(corrRule.Id), SanitizeForLog(problem));
+                    continue;
+                }
+
+                // A correlation rule with the same id replaces any detection rule of that id.
+                if (compiledById.ContainsKey(corrRule.Id))
+                {
+                    newCompiledList.RemoveAll(r => string.Equals(r.Rule.Id, corrRule.Id, StringComparison.OrdinalIgnoreCase));
+                    snapshotArray = newCompiledList.ToArray();
+                    newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource);
+                    newAliasMap = BuildAliasMap(newCompiledList);
+                }
+
+                validCorrelations.Add(corrRule);
+            }
+
+            var newSnapshot = new EngineSnapshot(snapshotArray, newIndex, newAliasMap);
+
+            lock (_lock)
+            {
+                _rules.Clear();
+                _rules.AddRange(newCompiledList);
+                _snapshot = newSnapshot;
+                _correlations.ReplaceAll(validCorrelations, newAliasMap);
+            }
+        }
+
+        /// <summary>
+        /// Returns the current logsource bucket distribution (<c>global</c> plus scoped <c>product|service|category</c> buckets).
+        /// </summary>
+        public IReadOnlyDictionary<string, int> GetLogsourceBucketCounts()
+            => _snapshot.LogsourceIndex.GetBucketCounts();
 
         /// <inheritdoc />
         public int WarmUpCorrelations(IEnumerable<TumLogEntry> history, DateTimeOffset nowUtc)
@@ -338,7 +456,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
 
-            var allRules = _rulesSnapshot;
+            var snapshot = _snapshot;
+            var allRules = snapshot.Rules;
             IReadOnlyList<CompiledSigmaRule> candidates;
 
             if (mode is SigmaEvaluationMode.Linear or SigmaEvaluationMode.ForceAuditLinear)
@@ -351,7 +470,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
             else if (SigmaLogsourceIndex<CompiledSigmaRule>.TryGetEntryLogSource(entry, out var prod, out var svc, out var cat))
             {
-                candidates = _logsourceIndex.GetCandidates(prod, svc, cat);
+                candidates = snapshot.LogsourceIndex.GetCandidates(prod, svc, cat);
             }
             else
             {
@@ -362,7 +481,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             ulong presentMask = ComputePresentFieldsMask(entry);
             List<(SigmaRule Rule, SigmaMatchResult Match)>? matchedEntries = null;
             HashSet<string>? matchedIdentifiers = null;
-            var aliasMap = _aliasMap;
+            var aliasMap = snapshot.AliasMap;
             for (int i = 0; i < candidates.Count; i++)
             {
                 var item = candidates[i];
@@ -441,30 +560,31 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
-        private void RebuildSnapshotsUnderLock()
+        private Dictionary<string, string> RebuildSnapshotsUnderLock()
         {
             var snapshot = _rules.ToArray();
-            _rulesSnapshot = snapshot;
-            _logsourceIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshot, r => r.Rule.LogSource);
+            var index = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshot, r => r.Rule.LogSource);
+            var aliasMap = BuildAliasMap(_rules);
+            _snapshot = new EngineSnapshot(snapshot, index, aliasMap);
+            return aliasMap;
         }
 
         /// <summary>
         /// Maps every correlation reference (rule id or name) to the detection rule id it resolves to.
         /// Ids always win; a name that equals some rule's id, or that several rules share, is left out
-        /// so it can never resolve to (or feed, or suppress) the wrong rule. The result is also published
-        /// to <see cref="_aliasMap"/> for <see cref="Evaluate"/>.
+        /// so it can never resolve to (or feed, or suppress) the wrong rule.
         /// </summary>
-        private Dictionary<string, string> BuildAliasMapUnderLock()
+        private static Dictionary<string, string> BuildAliasMap(IReadOnlyList<CompiledSigmaRule> rules)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var compiled in _rules)
+            foreach (var compiled in rules)
             {
                 map[compiled.Rule.Id] = compiled.Rule.Id;
             }
 
             var ids = new HashSet<string>(map.Keys, StringComparer.OrdinalIgnoreCase);
             var ambiguousNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var compiled in _rules)
+            foreach (var compiled in rules)
             {
                 string? name = compiled.Rule.Name;
                 if (string.IsNullOrWhiteSpace(name) || ids.Contains(name) || ambiguousNames.Contains(name))
@@ -479,7 +599,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
             }
 
-            _aliasMap = map;
             return map;
         }
 

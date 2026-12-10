@@ -10,6 +10,16 @@ using Tum.Trust.Security.Core.Models.Sigma;
 namespace Tum.Trust.Security.Infrastructure.Sigma
 {
     /// <summary>
+    /// Public classifier partitioning Sigma <see cref="SigmaLogSource"/> specs into the Global Bucket
+    /// (<c>global</c>) or a canonical scoped <c>product|service|category</c> bucket key.
+    /// </summary>
+    public static class SigmaLogsourceBucket
+    {
+        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(SigmaLogSource? logSource)
+            => SigmaLogsourceIndex<object>.Classify(logSource);
+    }
+
+    /// <summary>
     /// Immutable snapshot index partitioning compiled Sigma rules by verified <see cref="SigmaLogSource"/>
     /// (<c>Product</c>, <c>Service</c>, <c>Category</c>), while routing <c>product: tumlog</c> and untyped
     /// rules into the always-evaluated Global Bucket so baseline rules are never skipped.
@@ -86,6 +96,46 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         public TCompiled[] GlobalBucket => _globalBucket;
 
+        public IReadOnlyDictionary<string, int> GetBucketCounts()
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (_globalBucket.Length > 0)
+            {
+                counts["global"] = _globalBucket.Length;
+            }
+
+            foreach (var item in _scopedRules)
+            {
+                string key = FormatScopedBucketKey(item.Product, item.Service, item.Category);
+                counts[key] = counts.TryGetValue(key, out int existing) ? existing + 1 : 1;
+            }
+
+            return counts;
+        }
+
+        /// <summary>
+        /// Classifies a rule's <see cref="SigmaLogSource"/> into the Global Bucket or a canonical scoped bucket key.
+        /// </summary>
+        public static (bool IsGlobal, string BucketKey, string? Product, string? Service, string? Category) Classify(SigmaLogSource? logSource)
+        {
+            string? product = NormalizeTag(logSource?.Product);
+            string? service = NormalizeTag(logSource?.Service);
+            string? category = NormalizeTag(logSource?.Category);
+
+            bool isGlobal =
+                (product == null && service == null && category == null) ||
+                string.Equals(product, "tumlog", StringComparison.OrdinalIgnoreCase);
+
+            string bucketKey = isGlobal
+                ? "global"
+                : FormatScopedBucketKey(product, service, category);
+
+            return (isGlobal, bucketKey, product, service, category);
+        }
+
+        private static string FormatScopedBucketKey(string? product, string? service, string? category)
+            => $"product={product ?? "*"}|service={service ?? "*"}|category={category ?? "*"}";
+
         public static SigmaLogsourceIndex<TCompiled> Build(
             IReadOnlyList<TCompiled> rules,
             Func<TCompiled, SigmaLogSource> logSourceSelector)
@@ -102,16 +152,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var compiled = rules[i];
                 var ls = logSourceSelector(compiled);
-                string? product = NormalizeTag(ls?.Product);
-                string? service = NormalizeTag(ls?.Service);
-                string? category = NormalizeTag(ls?.Category);
+                var (isGlobal, _, product, service, category) = Classify(ls);
 
                 // Critical invariant: untyped rules AND `product: tumlog` rules always enter the Global Bucket
                 // so decoder-tagged events never silently skip baseline TUM-OpenSIEM rules.
-                bool isGlobal =
-                    (product == null && service == null && category == null) ||
-                    string.Equals(product, "tumlog", StringComparison.OrdinalIgnoreCase);
-
                 if (isGlobal)
                 {
                     global.Add(compiled);

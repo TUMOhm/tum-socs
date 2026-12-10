@@ -256,6 +256,43 @@ export const siemApi = {
     return handleResponse<import('../types/siem').UploadSigmaRulesResult>(res);
   },
 
+  async getSigmaExternalReport(): Promise<import('../types/siem').SigmaExternalLoadReport> {
+    const res = await authorizedFetch(`${API_BASE}/sigma/external/report`);
+    return handleResponse<import('../types/siem').SigmaExternalLoadReport>(res);
+  },
+
+  async reloadSigmaExternalRules(): Promise<import('../types/siem').SigmaExternalLoadReport> {
+    const res = await authorizedFetch(`${API_BASE}/sigma/external/reload`, {
+      method: 'POST',
+    });
+    return handleResponse<import('../types/siem').SigmaExternalLoadReport>(res);
+  },
+
+  async importSigmaExternalRules(files: File[]): Promise<import('../types/siem').SigmaExternalLoadReport> {
+    const formData = new FormData();
+    for (const file of files) {
+      formData.append('files', file, file.name);
+    }
+
+    const res = await authorizedFetch(`${API_BASE}/sigma/external/import`, {
+      method: 'POST',
+      body: formData,
+    });
+
+    if (res.status === 400) {
+      try {
+        const structured = (await res.json()) as import('../types/siem').SigmaExternalLoadReport;
+        if (structured && Array.isArray(structured.rules)) {
+          return structured;
+        }
+      } catch {
+        // fallback to standard error handling
+      }
+    }
+
+    return handleResponse<import('../types/siem').SigmaExternalLoadReport>(res);
+  },
+
   // Deployment Generator Endpoints
   async generateDeployment(config: Partial<import('../types/siem').DeploymentConfig>): Promise<import('../types/siem').DeploymentBundle> {
     const res = await authorizedFetch(`${API_BASE}/deployment/generate`, {

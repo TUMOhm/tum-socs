@@ -1,0 +1,92 @@
+# Runtime External Sigma Rule Loader & Compatibility Validator (`IMPLEMENTED`)
+
+- **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · **Code References:** [`SigmaRuleCompatibilityValidator.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaRuleCompatibilityValidator.cs), [`SigmaDecoderLogsourceContract.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaDecoderLogsourceContract.cs), [`SigmaLogsourceIndex.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaLogsourceIndex.cs), [`SigmaRuleEngine.cs`](../../Tum.Log/Infrastructure/Sigma/SigmaRuleEngine.cs), [`SigmaRuleLoaderService.cs`](../../Tum.Siem.Infrastructure/Detection/SigmaRuleLoaderService.cs), [`SigmaController.cs`](../../Tum.Siem.Server/Controllers/SigmaController.cs), [`SigmaExternalReportPanel.tsx`](../../Tum.Siem.Web/src/components/rules/SigmaExternalReportPanel.tsx)
+
+---
+
+## 1. Overview
+
+TUM-OpenSIEM does **not** bundle upstream SigmaHQ rule packs inside the repository. Operators load external Sigma `.yml` / `.yaml` rules at runtime through two complementary paths:
+
+1. **Configured Folder Scan (Startup + Explicit Reload):** Point `Siem:ExternalRulesDirectory` at an operator-managed directory (such as a read-only mounted SigmaHQ volume). The loader scans `*.yml` / `*.yaml` recursively on startup and on every explicit `POST /api/sigma/external/reload`.
+2. **Multipart Upload / Import API:** Upload a single `.yml` / `.yaml` file or a `.zip` archive of `.yml` / `.yaml` files via `POST /api/sigma/external/import`. Accepted rules are persisted verbatim under `{StorageDirectory}/external_rules/` so they survive restarts and reloads while preserving original YAML metadata and DRL-1.1 attribution.
+
+All reloads and imports rebuild the engine through `ISigmaRuleEngine.ReplaceRules` (and `TenantSigmaRuleEngine.ReplaceRules` across all active tenants). Detection compilation happens off-lock and publishes a single immutable `EngineSnapshot` (rules array, `SigmaLogsourceIndex`, and correlation alias map) via one atomic reference swap, so concurrent `Evaluate()` calls never observe an empty or half-built rule set.
+
+---
+
+## 2. Configuration & Resource Caps (`SiemServerOptions`)
+
+| Setting | Default | Purpose |
+| :--- | :--- | :--- |
+| `Siem:ExternalRulesDirectory` | `""` (disabled) | Optional folder scanned recursively on startup and reload for external `.yml`/`.yaml` rules. |
+| `Siem:ExternalRulesMaxFileBytes` | `524288` (512 KB) | Maximum byte size per single YAML rule file. |
+| `Siem:ExternalRulesMaxFilesPerImport` | `50` | Maximum number of uploaded files per `POST /api/sigma/external/import` request. |
+| `Siem:ExternalRulesMaxZipEntries` | `500` | Maximum number of `.yml`/`.yaml` rule entries allowed in a single uploaded ZIP archive. |
+| `Siem:ExternalRulesMaxZipUncompressedBytes` | `10485760` (10 MB) | Maximum total decompressed UTF-8 bytes read from an uploaded ZIP archive (enforced by streaming bounded reads, not header claims). |
+| `Siem:ExternalRulesMaxDirectoryFiles` | `2000` | Maximum external YAML files scanned from `ExternalRulesDirectory` per run. |
+
+ZIP archives are pre-validated fail-closed before any rule is persisted or loaded: any entry attempting path traversal (`..`, leading `/` or `\`, drive/colon `:`, NUL byte, or root escape) or exceeding file-size, entry-count, or decompressed byte caps rejects the entire archive with `PathTraversal` or `ArchiveCapExceeded` and leaves the live engine untouched.
+
+---
+
+## 3. Logsource Bucketing & Collision Precedence
+
+During each atomic rebuild, every compiled detection rule is classified by `SigmaLogsourceBucket.Classify`:
+
+- **Global Bucket (`global`):** Rules with no `logsource` (`product`, `service`, `category` omitted or `*`) and rules declaring `product: tumlog`. Global rules are always evaluated against tagged and untagged events so baseline rules are never skipped.
+- **Scoped Buckets (`product=...|service=...|category=...`):** Rules specifying concrete non-`tumlog` logsource dimensions (for example, `product=windows|service=sysmon|category=process_creation`). Under `Sigma:Engine:Mode` = `Hybrid` (above `HybridLinearThreshold`) or `Indexed`, tagged events evaluate only the Global Bucket plus compatible scoped buckets.
+
+**Deterministic ID Collision Resolution:**
+
+- Built-in rules (`rules/`, `source: "standard"`) always take precedence over external rules (`source: "external"`).
+- Any external rule whose `id` matches a built-in rule ID (case-insensitive) or duplicates an earlier external rule in the same load batch is reported as `skipped` (`SkipCode: "IdCollision"`).
+
+---
+
+## 4. Compatibility Validator & Provenance Rules
+
+`SigmaRuleCompatibilityValidator` classifies every external rule document as **`loaded`**, **`loaded-with-warnings`**, or **`skipped`** (with machine-readable `SkipCode` and human-readable `SkipReason`):
+
+### Rejection (`skipped`) Conditions
+
+| `SkipCode` | Trigger |
+| :--- | :--- |
+| `ParseError` | Empty document or malformed YAML syntax. |
+| `MissingTitle` | Missing required `title:` field. |
+| `MissingDetection` | Missing both `detection:` selections and `correlation:` block. |
+| `RestrictedProvenance` | Carries restricted provenance tags (`tum.provenance.ai-suggested`, `tum.provenance.purple-synthesized`) that require the staged-disabled AI/purple gate. |
+| `IdCollision` | Rule ID collides with a built-in rule or an earlier external rule in the same batch. |
+| `UnsupportedModifier` | Uses a value modifier outside the supported set (`contains`, `startswith`, `endswith`, `re`, `cidr`, `all`, `base64`, `base64offset`, `windash`), conflicting modifiers, or non-exact modifier on numeric `StatusCode`. |
+| `UnmappedField` | References a detection field not mapped in `SigmaFieldMap`. |
+| `InvalidRegex` | Syntactically invalid regular expression under `|re`. |
+| `UnsafeRegex` | Pattern exceeds length/quantifier caps, contains catastrophic nested quantifiers / adjacent unbounded wildcards, or times out / exceeds the ReDoS safety probe budget. |
+| `UnsupportedFeature` | Keyword-only (fieldless) selectors, aggregation pipe `|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
+| `CompilationFailed` | Rule fails isolated sandbox compilation in `SigmaRuleEngine`. |
+| `PathTraversal` / `ArchiveCapExceeded` / `FileSizeExceeded` | Archive or file violates security or size/count bounds. |
+
+### Non-Fatal Warnings (`loaded-with-warnings`)
+
+| Warning `Code` | Trigger |
+| :--- | :--- |
+| `UnmappedLogsource` | `logsource.product`, `service`, or `category` is not in the known decoder contract (`SigmaDecoderLogsourceContract`: products `java, kubernetes, linux, php, tumlog, windows`; services `application, audit, auditd, cef, fim, firewall, iptables, json, leef, ocsf-ai, ot-bacnet, ot-modbus, ot-mqtt, otlp, pan-os, pf, php, php-fpm, qradar, security, spring-boot, sshd, sudo, sysmon, syslog, system, systemd-journald, ufw, webserver, windows`; categories `ai_workload, application, authentication, file_event, file_modification, firewall, kubernetes_audit, network_connection, ot, process_access, process_creation, registry_event, webserver`). |
+| `EmptyLogsource` | Rule omits `logsource` and is routed to the Global Bucket. |
+| `MissingField` | Missing explicit `id` (assigned a deterministic content-hash ID `ext-<hash>`), `description`, `level`, or `status`. |
+| `MissingAttribution` | Missing `author` or `references` (DRL-1.1 attribution check; warns instead of crashing). |
+| `LicenseAttribution` | Missing `license` field or SigmaHQ-referenced external rule without `license: DRL-1.1`. |
+| `RegexBacktrackingFallback` | Valid regex that passes the ReDoS probe but uses constructs unsupported by `RegexOptions.NonBacktracking` (such as lookarounds) and runs under the engine's 100 ms `RegexTimeout` guard. |
+| `UnsupportedFeatureWarning` | Stateless detection rule declares `timeframe:`, which is ignored outside Sigma v2 correlations. |
+
+---
+
+## 5. Admin-Only REST API & Console UI
+
+All three endpoints enforce `[Authorize(Policy = SiemPermissions.RulesWrite)]` (Administrator-only by default, fail closed with `401 Unauthorized` / `403 Forbidden`) and log a structured summary plus per-rule skip/warning entries:
+
+| Route | Method | Permission | Behavior |
+| :--- | :--- | :--- | :--- |
+| `/api/sigma/external/report` | `GET` | `rules:write` | Returns the latest `SigmaExternalLoadReport` (counts, bucket distribution, known decoder logsource contract, and per-rule outcomes/warnings). |
+| `/api/sigma/external/reload` | `POST` | `rules:write` | Rescans built-in, custom, and external directories, validates compatibility, atomically rebuilds the engine, logs summary, and returns the report. |
+| `/api/sigma/external/import` | `POST` | `rules:write` | Multipart upload (`files` field, `.yml`/`.yaml`/`.zip`, 10 MB request cap). Persists valid rules to `{StorageDirectory}/external_rules/`, atomically rebuilds the engine, and returns `200 OK` (or `400 Bad Request` with the structured report when all items fail/skip or caps/traversal trigger). |
+
+In the web console (`SigmaRulesView.tsx` + `SigmaExternalReportPanel.tsx`), users holding `rules:write` see the last load report summary counts, expandable per-rule warnings/skip reasons, folder reload button, and `.yml`/`.zip` import button in both English and Thai (`en.json` / `th.json`).

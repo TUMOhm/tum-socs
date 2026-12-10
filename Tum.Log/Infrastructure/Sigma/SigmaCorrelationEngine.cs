@@ -75,6 +75,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
+        /// <summary>
+        /// Atomically replaces all correlation rules under lock so concurrent evaluations never observe an empty intermediate set.
+        /// </summary>
+        public void ReplaceAll(IEnumerable<SigmaRule> correlationRules, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
+        {
+            lock (_lock)
+            {
+                _states.Clear();
+                foreach (var rule in correlationRules)
+                {
+                    if (rule.Correlation != null)
+                    {
+                        _states[rule.Id] = new CorrelationState(rule);
+                    }
+                }
+                RefreshSuppressionUnderLock(aliasToCanonicalId);
+            }
+        }
+
         /// <summary>Call after a correlation rule's <see cref="SigmaRule.Enabled"/> flag or base rule identities change.</summary>
         public void RefreshSuppression(IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {

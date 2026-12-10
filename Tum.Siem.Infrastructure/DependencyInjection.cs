@@ -209,9 +209,13 @@ public static class DependencyInjection
         services.Replace(ServiceDescriptor.Singleton<ITamperProofLogStorage>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.Tenancy.TenantRoutedLedger>()));
 
         // Shared rule catalog, per-tenant detection and risk state (correlation windows never mix tenants).
+        var sigmaEngineOptions = configuration.GetSection(Tum.Trust.Security.Core.Models.Sigma.SigmaEngineOptions.SectionName)
+            .Get<Tum.Trust.Security.Core.Models.Sigma.SigmaEngineOptions>()
+            ?? new Tum.Trust.Security.Core.Models.Sigma.SigmaEngineOptions();
+        services.AddSingleton(sigmaEngineOptions);
         services.Replace(ServiceDescriptor.Singleton<ISigmaRuleEngine>(sp => new Tum.Siem.Infrastructure.Tenancy.TenantSigmaRuleEngine(
-            new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
-            () => new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
+            new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sigmaEngineOptions, sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
+            () => new Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine(sigmaEngineOptions, sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Sigma.SigmaRuleEngine>>()),
             sp.GetService<ITenantContext>())));
         services.Replace(ServiceDescriptor.Singleton<IDynamicRiskEngine>(sp => Tenanted<IDynamicRiskEngine>(sp,
             new Tum.Trust.Security.Infrastructure.Risk.DynamicRiskEngine(sp.GetService<Tum.Trust.Security.Core.Models.Risk.DynamicRiskOptions>(), sp.GetService<ILogger<Tum.Trust.Security.Infrastructure.Risk.DynamicRiskEngine>>()),

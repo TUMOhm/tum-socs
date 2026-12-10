@@ -94,6 +94,9 @@ public sealed class SigmaController : ControllerBase
                 Condition = r.Condition,
                 Selections = r.Selections,
                 FalsePositives = r.FalsePositives,
+                Author = r.Author,
+                License = r.License,
+                References = r.References,
                 Enabled = r.Enabled,
                 Source = string.IsNullOrWhiteSpace(r.Source) ? "standard" : r.Source
             })
@@ -266,6 +269,84 @@ public sealed class SigmaController : ControllerBase
             }
 
             return Ok(result);
+        }
+        finally
+        {
+            foreach (var stream in openedStreams)
+            {
+                stream.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Returns the compatibility and bucket-placement report from the most recent external Sigma rule load, reload, or import.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpGet("external/report")]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    public IActionResult GetExternalRulesReport()
+    {
+        return Ok(_ruleLoader.GetLastExternalLoadReport());
+    }
+
+    /// <summary>
+    /// Rescans built-in, custom, and external Sigma rule directories, validates compatibility, resolves ID collisions
+    /// deterministically (built-in wins), and atomically rebuilds the rule engine across all tenants.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("external/reload")]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    public IActionResult ReloadExternalRules()
+    {
+        return Ok(_ruleLoader.ReloadExternalRules());
+    }
+
+    /// <summary>
+    /// Imports external Sigma YAML rules from a single <c>.yml</c>/<c>.yaml</c> file or a <c>.zip</c> archive of YAML rules
+    /// with size, entry-count, decompression, and path-traversal guards, then atomically rebuilds the engine.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("external/import")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status400BadRequest)]
+    public IActionResult ImportExternalRules([FromForm] List<IFormFile>? files)
+    {
+        IReadOnlyList<IFormFile> incoming = files is { Count: > 0 }
+            ? files
+            : (Request.HasFormContentType && Request.Form.Files.Count > 0
+                ? Request.Form.Files.ToList()
+                : Array.Empty<IFormFile>());
+
+        if (incoming.Count == 0)
+        {
+            var emptyReport = _ruleLoader.ImportExternalRules(Array.Empty<(string, Stream)>());
+            return BadRequest(emptyReport);
+        }
+
+        var openedStreams = new List<Stream>(incoming.Count);
+        try
+        {
+            var inputs = new List<(string FileName, Stream Content)>(incoming.Count);
+            foreach (var file in incoming)
+            {
+                var stream = file.OpenReadStream();
+                openedStreams.Add(stream);
+                inputs.Add((file.FileName, stream));
+            }
+
+            var report = _ruleLoader.ImportExternalRules(inputs);
+            if (report.LoadedCount == 0 && report.LoadedWithWarningsCount == 0 && report.SkippedCount > 0)
+            {
+                return BadRequest(report);
+            }
+
+            return Ok(report);
         }
         finally
         {

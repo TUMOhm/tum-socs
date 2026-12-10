@@ -51,6 +51,18 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         void RegisterRules(IEnumerable<SigmaRule> rules);
 
         /// <summary>
+        /// Atomically replaces the active rule set and rebuilds internal snapshots and logsource indices in a single swap,
+        /// so concurrent <see cref="Evaluate"/> callers observe either the previous complete snapshot or the new complete
+        /// snapshot, never an empty or partially populated rule set.
+        /// </summary>
+        /// <param name="rules">The complete replacement rule collection.</param>
+        void ReplaceRules(IEnumerable<SigmaRule> rules)
+        {
+            ClearRules();
+            RegisterRules(rules);
+        }
+
+        /// <summary>
         /// Evaluates a log entry against all compiled Sigma rules in memory.
         /// </summary>
         /// <param name="entry">The log entry to evaluate.</param>
