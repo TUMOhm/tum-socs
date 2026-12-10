@@ -8,6 +8,7 @@ import type {
   SigmaConditionNodeTrace,
   SigmaEngineConfig,
   SigmaEvaluationModeName,
+  SigmaLogSourceTags,
   SigmaRuleEvaluationTrace,
 } from '../../api/sigmaEngineApi';
 
@@ -247,4 +248,23 @@ export function mergeAliasSuggestion(
     ...currentAliases,
     [suggestion.from.trim().toLowerCase()]: suggestion.to.trim().toLowerCase(),
   };
+}
+
+/** Builds the alias map from editor rows; rows with a blank side are still being typed and are skipped. */
+export function aliasRowsToMap(rows: readonly { from: string; to: string }[]): Record<string, string> {
+  return Object.fromEntries(
+    rows.map((r) => [r.from.trim().toLowerCase(), r.to.trim().toLowerCase()]).filter(([from, to]) => from && to)
+  );
+}
+
+export function parseProductList(text: string): string[] {
+  return text
+    .split(/[,\n]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+export function formatLogSourceTags(tags: SigmaLogSourceTags): string {
+  const parts = (['product', 'service', 'category'] as const).filter((k) => tags[k]).map((k) => `${k}=${tags[k]}`);
+  return parts.join(' ') || '—';
 }
