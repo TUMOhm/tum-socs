@@ -43,7 +43,8 @@ using Xunit;
 
 namespace Tum.Log.Tests;
 
-public sealed class SigmaLogsourceRoutingTests
+[Collection(SigmaExplainTests.TraceCollection)]
+public sealed partial class SigmaLogsourceRoutingTests
 {
     private static readonly string[] ExpectedNormalizedGlobals = ["baseline_app", "custom_global"];
     private static readonly string[] EmptyStringGlobal = [""];

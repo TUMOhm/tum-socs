@@ -149,11 +149,6 @@ public sealed class SigmaExplainService : ISigmaExplainService
         ValidateOptionalIdentifier(request.SourceHint, nameof(request.SourceHint));
         ValidateOptionalIdentifier(request.EventId, nameof(request.EventId));
 
-        if (request.MaxRules.HasValue && request.MaxRules.Value < 1)
-        {
-            throw new ArgumentException("maxRules must be at least 1.", nameof(request));
-        }
-
         bool hasRawLog = !string.IsNullOrWhiteSpace(request.RawLog);
         bool hasEventId = !string.IsNullOrWhiteSpace(request.EventId);
         if (hasRawLog && hasEventId)
@@ -217,10 +212,6 @@ public sealed class SigmaExplainService : ISigmaExplainService
             sampleEntry = resolved.Entry;
         }
 
-        int maxRules = request.MaxRules.HasValue
-            ? Math.Clamp(request.MaxRules.Value, 1, SigmaExplainTracer.HardMaxRules)
-            : SigmaExplainTracer.DefaultMaxRules;
-
         var preview = SigmaExplainTracer.PreviewConfigImpact(
             _sigmaEngine.GetRules(),
             currentRouting,
@@ -228,7 +219,6 @@ public sealed class SigmaExplainService : ISigmaExplainService
             proposedRouting!,
             proposedMode!,
             sampleEntry: sampleEntry,
-            maxRules: maxRules,
             timeout: SigmaExplainTracer.DefaultTimeout,
             cancellationToken: cancellationToken);
 

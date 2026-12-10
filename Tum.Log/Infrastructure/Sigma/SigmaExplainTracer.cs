@@ -89,6 +89,21 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             TimeSpan? timeout = null,
             Func<string, string>? valueSanitizer = null,
             CancellationToken cancellationToken = default)
+            => TraceCore(entry, rules, routing, runtimeMode, routingLimits, ruleIdFilter,
+                Math.Clamp(maxRules <= 0 ? DefaultMaxRules : maxRules, 1, HardMaxRules),
+                timeout, valueSanitizer, cancellationToken);
+
+        private static SigmaEngineTraceResult TraceCore(
+            TumLogEntry entry,
+            IReadOnlyList<SigmaRule> rules,
+            SigmaLogsourceRoutingConfig routing,
+            SigmaEngineRuntimeMode runtimeMode,
+            SigmaLogsourceRoutingLimits? routingLimits,
+            string? ruleIdFilter,
+            int ruleCap,
+            TimeSpan? timeout,
+            Func<string, string>? valueSanitizer,
+            CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(entry);
             ArgumentNullException.ThrowIfNull(rules);
@@ -104,7 +119,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 budget = TimeSpan.Zero;
             }
 
-            int cappedMaxRules = Math.Clamp(maxRules <= 0 ? DefaultMaxRules : maxRules, 1, HardMaxRules);
             var effectiveLimits = routingLimits ?? SigmaLogsourceRoutingLimits.Default;
 
             // Correlation rules have no field detection block; trace detection rules only.
@@ -243,7 +257,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             ulong presentMask = SigmaFieldBitmask.ComputePresentFieldsMask(entry);
             var presentFields = SigmaFieldBitmask.GetFieldNames(presentMask);
 
-            var ruleTraces = new List<SigmaRuleEvaluationTrace>(Math.Min(Math.Max(rulesToTrace.Count, 1), cappedMaxRules));
+            var ruleTraces = new List<SigmaRuleEvaluationTrace>(Math.Min(Math.Max(rulesToTrace.Count, 1), ruleCap));
             int bitmaskPassed = 0;
             int bitmaskSkipped = 0;
             int evaluatedCount = 0;
@@ -283,7 +297,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (i >= cappedMaxRules)
+                if (i >= ruleCap)
                 {
                     truncated = true;
                     truncatedReason = "max_rules_cap";
@@ -421,7 +435,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 BitmaskStage = new SigmaBitmaskTraceStage
                 {
                     PresentFields = presentFields,
-                    CandidateCount = stage2CandidateCount(rulesToTrace, candidateSet),
+                    CandidateCount = CountCandidates(rulesToTrace, candidateSet),
                     PassedCount = bitmaskPassed,
                     SkippedCount = bitmaskSkipped
                 },
@@ -434,7 +448,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             };
         }
 
-        private static int stage2CandidateCount(List<SigmaRule> rulesToTrace, HashSet<SigmaRule> candidateSet)
+        private static int CountCandidates(List<SigmaRule> rulesToTrace, HashSet<SigmaRule> candidateSet)
         {
             int count = 0;
             for (int i = 0; i < rulesToTrace.Count; i++)
@@ -458,7 +472,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             SigmaLogsourceRoutingConfig proposedRouting,
             SigmaEngineRuntimeMode proposedMode,
             TumLogEntry? sampleEntry = null,
-            int maxRules = DefaultMaxRules,
             TimeSpan? timeout = null,
             CancellationToken cancellationToken = default)
         {
@@ -485,23 +498,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             if (sampleEntry != null)
             {
-                var beforeTrace = Trace(
-                    sampleEntry,
-                    detectionRules,
-                    currentRouting,
-                    currentMode,
-                    maxRules: maxRules,
-                    timeout: timeout,
-                    cancellationToken: cancellationToken);
-
-                var afterTrace = Trace(
-                    sampleEntry,
-                    detectionRules,
-                    proposedRouting,
-                    proposedMode,
-                    maxRules: maxRules,
-                    timeout: timeout,
-                    cancellationToken: cancellationToken);
+                // Every candidate is evaluated on both sides (bounded by the time budget only): a rule-count cap
+                // would cut the two candidate lists at different rules and report false match changes.
+                var beforeTrace = TraceCore(sampleEntry, detectionRules, currentRouting, currentMode,
+                    null, null, int.MaxValue, timeout, null, cancellationToken);
+                var afterTrace = TraceCore(sampleEntry, detectionRules, proposedRouting, proposedMode,
+                    null, null, int.MaxValue, timeout, null, cancellationToken);
 
                 truncated = beforeTrace.Truncated || afterTrace.Truncated;
                 truncatedReason = afterTrace.TruncatedReason ?? beforeTrace.TruncatedReason;
@@ -536,7 +538,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     .OrderBy(r => r.RuleId, StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
-                eventImpact = new SigmaDryRunEventImpact
+                // A timed-out side is partial, so a match diff would be wrong: report bucket counts only.
+                eventImpact = truncated ? null : new SigmaDryRunEventImpact
                 {
                     CandidateCountBefore = beforeTrace.LogsourceStage.CandidateRuleCount,
                     CandidateCountAfter = afterTrace.LogsourceStage.CandidateRuleCount,

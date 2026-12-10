@@ -119,7 +119,6 @@ public sealed class SigmaEngineDryRunRequest
     public string? RawLog { get; set; }
     public string? SourceHint { get; set; }
     public string? EventId { get; set; }
-    public int? MaxRules { get; set; }
 }
 
 /// <summary>

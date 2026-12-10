@@ -280,7 +280,6 @@ export interface SigmaEngineDryRunRequest {
   rawLog?: string;
   sourceHint?: string;
   eventId?: string;
-  maxRules?: number;
 }
 
 export interface SigmaEngineDryRunResponse {
