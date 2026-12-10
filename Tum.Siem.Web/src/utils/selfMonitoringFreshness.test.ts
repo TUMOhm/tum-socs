@@ -28,11 +28,18 @@ test('a never-evaluated or unreadable snapshot is stale', () => {
   assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: 'not-a-date' }, now), true);
 });
 
+test('the server minimum interval of five seconds gives a 70-second limit', () => {
+  const thresholds = { checkIntervalSeconds: 5 };
+  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(70), thresholds }, now), false); // boundary: 2*5+60
+  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(71), thresholds }, now), true);
+  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(71), thresholds: { checkIntervalSeconds: 1 } }, now), true);
+});
+
 test('a missing or invalid interval falls back to the minimum interval', () => {
-  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(80) }, now), false);
-  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(81), thresholds: { checkIntervalSeconds: 0 } }, now), true);
+  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(70) }, now), false);
+  assert.equal(isSelfMonitoringStale({ lastEvaluatedAtUtc: at(71), thresholds: { checkIntervalSeconds: 0 } }, now), true);
   assert.equal(
-    isSelfMonitoringStale({ lastEvaluatedAtUtc: at(81), thresholds: { checkIntervalSeconds: Number.NaN } }, now),
+    isSelfMonitoringStale({ lastEvaluatedAtUtc: at(71), thresholds: { checkIntervalSeconds: Number.NaN } }, now),
     true
   );
 });

@@ -8,7 +8,8 @@ export interface SelfMonitoringFreshnessInput {
   thresholds?: { checkIntervalSeconds?: number } | null;
 }
 
-const MIN_INTERVAL_SECONDS = 10;
+// Matches the server's smallest allowed check interval (SelfMonitoringOptions.MinCheckIntervalSeconds).
+const MIN_INTERVAL_SECONDS = 5;
 const GRACE_SECONDS = 60;
 
 /**
