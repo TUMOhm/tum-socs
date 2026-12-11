@@ -515,17 +515,31 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, capturedRouting);
             var newAliasMap = BuildAliasMap(newCompiledList);
 
-            // A correlation rule replaces any detection rule of the same id, so each one is validated against the
-            // detections that survive every accepted replacement, never against one it is about to displace itself.
-            // Rejecting a correlation hands its id back to the detection, so re-check until the set is stable.
+            // INVARIANT (correlation precedence): the outcome depends only on the submitted set, never on its order.
+            //  1. A correlation may displace a same-id detection only if it is usable on its own, i.e. valid against
+            //     the FULL detection catalog (nothing hidden). Unusable correlations are dropped first, so a rejected
+            //     override can never hide a detection or cause its dependents to be dropped.
+            //  2. Among the remaining winners, any whose inputs are displaced by another winner is dropped, all in the
+            //     same round (fail closed, no order dependence); repeat until stable. A dropped winner hands its id
+            //     back to the detection but dropped correlations are not re-admitted (simple, conservative).
             var validCorrelations = new List<SigmaRule>();
             var candidates = new List<SigmaRule>();
+            var fullAliasMap = BuildAliasMap(newCompiledList);
             foreach (var corrRule in pendingCorrelations)
             {
-                string? structural = SigmaCorrelationParser.Validate(corrRule.Correlation!);
-                if (structural != null)
+                string? problem = SigmaCorrelationParser.Validate(corrRule.Correlation!)
+                    ?? ValidateCorrelationAgainstAliasMap(corrRule.Correlation!, fullAliasMap);
+                if (problem == null &&
+                    compiledById.ContainsKey(corrRule.Id) &&
+                    SigmaCorrelationEngine.HasNoResolvableCountInputs(corrRule.Correlation!, fullAliasMap))
                 {
-                    _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(corrRule.Title), SanitizeForLog(corrRule.Id), SanitizeForLog(structural));
+                    // A count correlation that can never receive a match must not replace a working detection.
+                    problem = "correlation references no detection rule that is in the catalog, so it cannot replace the detection with its id";
+                }
+
+                if (problem != null)
+                {
+                    _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(corrRule.Title), SanitizeForLog(corrRule.Id), SanitizeForLog(problem));
                     continue;
                 }
 
@@ -537,22 +551,23 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var displacedIds = new HashSet<string>(candidates.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
                 survivingAliasMap = BuildAliasMap(newCompiledList.Where(r => !displacedIds.Contains(r.Rule.Id)).ToList());
-                int rejectedAt = -1;
-                string? problem = null;
-                for (int i = 0; i < candidates.Count && problem == null; i++)
+                var rejectedNow = new List<SigmaRule>();
+                foreach (var candidate in candidates)
                 {
-                    problem = ValidateCorrelationAgainstAliasMap(candidates[i].Correlation!, survivingAliasMap);
-                    rejectedAt = i;
+                    string? problem = ValidateCorrelationAgainstAliasMap(candidate.Correlation!, survivingAliasMap);
+                    if (problem != null)
+                    {
+                        _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(candidate.Title), SanitizeForLog(candidate.Id), SanitizeForLog(problem));
+                        rejectedNow.Add(candidate);
+                    }
                 }
 
-                if (problem == null)
+                if (rejectedNow.Count == 0)
                 {
                     break;
                 }
 
-                var rejected = candidates[rejectedAt];
-                _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(rejected.Title), SanitizeForLog(rejected.Id), SanitizeForLog(problem));
-                candidates.RemoveAt(rejectedAt);
+                candidates.RemoveAll(rejectedNow.Contains);
             }
 
             validCorrelations.AddRange(candidates);

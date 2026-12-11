@@ -103,7 +103,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     {
                         string key = line.Substring(0, colonIndex).Trim();
                         string rawVal = line.Substring(colonIndex + 1).Trim();
-                        string val = rawVal.Trim('\'', '"');
+                        string val = DecodeRootScalar(rawVal);
 
                         switch (key.ToLowerInvariant())
                         {
@@ -124,6 +124,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 break;
                             case "references":
                                 currentSection = "references";
+                                if (TryParseFlowSequence(rawVal, out var inlineReferences))
+                                {
+                                    foreach (string reference in inlineReferences)
+                                    {
+                                        rule.References.Add(reference);
+                                        hasReferences = true;
+                                    }
+                                }
                                 break;
                             case "correlation":
                                 if (rawVal.Length > 0)
@@ -148,8 +156,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 if (!string.IsNullOrWhiteSpace(val)) hasDescription = true;
                                 break;
                             case "status":
-                                rule.Status = val;
-                                if (!string.IsNullOrWhiteSpace(val)) hasStatus = true;
+                                // A blank status is treated like an omitted one (the model default stays).
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    rule.Status = val;
+                                    hasStatus = true;
+                                }
                                 break;
                             case "level":
                                 rule.Level = ParseLevel(val);
@@ -271,7 +283,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         else if (colonIdx > 0)
                         {
                             string field = trimmed.Substring(0, colonIdx).Trim();
-                            string val = trimmed.Substring(colonIdx + 1).Trim().Trim('\'', '"');
+                            string rawFieldValue = trimmed.Substring(colonIdx + 1).Trim();
+                            string val = rawFieldValue.Trim('\'', '"');
 
                             currentField = field;
                             if (!rule.Selections[currentSelector].TryGetValue(field, out var fieldValues))
@@ -280,7 +293,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 rule.Selections[currentSelector][field] = fieldValues;
                             }
 
-                            if (!string.IsNullOrEmpty(val))
+                            // An unquoted flow list is the same as the block list (a quoted '[a, b]' stays a literal).
+                            if (TryParseFlowSequence(rawFieldValue, out var flowItems))
+                            {
+                                fieldValues.AddRange(flowItems);
+                            }
+                            else if (!string.IsNullOrEmpty(val))
                             {
                                 fieldValues.Add(val);
                             }
@@ -591,6 +609,97 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
             value = string.Empty;
             return false;
+        }
+
+        /// <summary>
+        /// Decodes a root-level scalar. A fully quoted value is decoded as a pair (single quotes: '' is an apostrophe;
+        /// double quotes: \" and \\ are escapes), matching how the rule writer encodes author/title text that holds
+        /// both quote styles. Anything else keeps the legacy behaviour of trimming surrounding quotes.
+        /// </summary>
+        internal static string DecodeRootScalar(string raw)
+        {
+            if (raw.Length >= 2 && raw[0] == raw[^1] && raw[0] is '\'' or '"')
+            {
+                string inner = raw.Substring(1, raw.Length - 2);
+                if (raw[0] == '\'')
+                {
+                    return inner.Replace("''", "'");
+                }
+
+                var sb = new System.Text.StringBuilder(inner.Length);
+                for (int i = 0; i < inner.Length; i++)
+                {
+                    if (inner[i] == '\\' && i + 1 < inner.Length && inner[i + 1] is '"' or '\\')
+                    {
+                        i++;
+                    }
+
+                    sb.Append(inner[i]);
+                }
+
+                return sb.ToString();
+            }
+
+            return raw.Trim('\'', '"');
+        }
+
+        /// <summary>
+        /// Parses an unquoted YAML flow sequence ('[a, "b, c"]') into its items. Returns false for anything that is not
+        /// one (including a quoted '[a, b]' literal).
+        /// </summary>
+        internal static bool TryParseFlowSequence(string raw, out List<string> items)
+        {
+            items = new List<string>();
+            string t = raw.Trim();
+            if (t.Length < 2 || t[0] != '[' || t[^1] != ']')
+            {
+                return false;
+            }
+
+            string inner = t.Substring(1, t.Length - 2);
+            char quote = '\0';
+            int start = 0;
+            for (int i = 0; i <= inner.Length; i++)
+            {
+                if (i < inner.Length)
+                {
+                    char c = inner[i];
+                    if (quote != '\0')
+                    {
+                        if (quote == '"' && c == '\\' && i + 1 < inner.Length)
+                        {
+                            i++;
+                        }
+                        else if (c == quote)
+                        {
+                            quote = '\0';
+                        }
+
+                        continue;
+                    }
+
+                    if (c is '\'' or '"' && inner.Substring(start, i - start).Trim().Length == 0)
+                    {
+                        quote = c;
+                        continue;
+                    }
+
+                    if (c != ',')
+                    {
+                        continue;
+                    }
+                }
+
+                string item = inner.Substring(start, i - start).Trim().Trim('\'', '"');
+                if (item.Length > 0)
+                {
+                    items.Add(item);
+                }
+
+                start = i + 1;
+            }
+
+            return true;
         }
 
         /// <summary>

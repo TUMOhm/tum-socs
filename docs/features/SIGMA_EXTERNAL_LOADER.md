@@ -24,7 +24,7 @@ Every reload, and every import that has at least one candidate rule to persist, 
 | `Siem:ExternalRulesMaxFilesPerImport` | `50` | Maximum number of uploaded files per `POST /api/sigma/external/import` request. |
 | `Siem:ExternalRulesMaxZipEntries` | `500` | Maximum number of `.yml`/`.yaml` rule entries allowed in a single uploaded ZIP archive. |
 | `Siem:ExternalRulesMaxZipUncompressedBytes` | `10485760` (10 MB) | Maximum total decompressed UTF-8 bytes read from an uploaded ZIP archive (enforced by streaming bounded reads, not header claims). |
-| `Siem:ExternalRulesMaxDirectoryFiles` | `2000` | Maximum external YAML files scanned from `ExternalRulesDirectory` per run. |
+| `Siem:ExternalRulesMaxDirectoryFiles` | `2000` | Maximum external YAML files read and validated from `ExternalRulesDirectory` per run. It caps rules loaded, not traversal: the loader still enumerates every matching path to pick the first files in order and count the overflow, so this setting does not bound directory traversal time. |
 
 ZIP archives are pre-validated fail-closed before any rule is persisted or loaded: any entry attempting path traversal (`..`, leading `/` or `\`, drive/colon `:`, NUL byte, or root escape) or exceeding file-size, entry-count, or decompressed byte caps rejects the entire archive with `PathTraversal` or `ArchiveCapExceeded` and leaves the live engine untouched.
 

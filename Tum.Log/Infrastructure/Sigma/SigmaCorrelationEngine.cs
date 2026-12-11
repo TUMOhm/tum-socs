@@ -218,6 +218,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 && correlation.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered
                 && !correlation.Rules.All(aliasToCanonicalId.ContainsKey);
 
+        /// <summary>
+        /// A count correlation (event_count / value_count) with no resolvable referenced detection
+        /// can never receive a match, so it must not displace a working detection.
+        /// </summary>
+        internal static bool HasNoResolvableCountInputs(
+            SigmaCorrelation correlation,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+            => aliasToCanonicalId != null
+                && correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered)
+                && !correlation.Rules.Any(aliasToCanonicalId.ContainsKey);
+
         private bool HasDisabledTemporalInput(SigmaCorrelation correlation, IReadOnlyDictionary<string, string>? aliasToCanonicalId)
         {
             var isEnabled = IsBaseRuleEnabled;

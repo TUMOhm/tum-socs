@@ -3022,9 +3022,11 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
             swap = Task.Run(() => engine.ReplaceRules(
             [
                 SigmaRuleParser.ParseYaml(DetectionYaml("swap-base", "swap-marker-new")),
+                SigmaRuleParser.ParseYaml(DetectionYaml("swap-extra", "swap-extra-marker")),
                 SigmaRuleParser.ParseYaml(CorrelationYaml("swap-corr", "event_count", "  condition:\n    gte: 2", "swap-base"))
             ]));
             Assert.False(swap.Wait(TimeSpan.FromMilliseconds(300)), "a catalog swap must wait for the replay");
+            Assert.DoesNotContain(engine.GetRules(), r => r.Id == "swap-extra");
             yield return Marker("swap-marker");
         }
 
@@ -3250,6 +3252,212 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         Assert.Contains(engine.GetRules(), r => r.Id == "del-api");
         Assert.IsType<OkObjectResult>(controller.DeleteRule("del-api"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplaceRules_RejectedOverrideNeverCostsItsDependents_WhateverTheSubmissionOrder(bool overrideFirst)
+    {
+        var detections = new[]
+        {
+            SigmaRuleParser.ParseYaml(DetectionYaml("ord-x", "ord-x-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("ord-a", "ord-a-marker"))
+        };
+        var dependent = SigmaRuleParser.ParseYaml(CorrelationYaml("ord-t", "temporal", "", "ord-x", "ord-a"));
+        var badOverride = SigmaRuleParser.ParseYaml(CorrelationYaml("ord-x", "temporal", "", "ord-a", "ord-missing"));
+        var submitted = detections.Concat(overrideFirst ? [badOverride, dependent] : [dependent, badOverride]).ToList();
+
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(submitted);
+
+        var live = engine.GetRules();
+        Assert.Contains(live, r => r.Id == "ord-t" && r.Correlation != null);
+        Assert.Contains(live, r => r.Id == "ord-x" && r.Correlation == null);
+    }
+
+    [Fact]
+    public void ReplaceRules_CountCorrelationNeedsAResolvableInputToDisplaceADetection()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("cnt-x", "cnt-x-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("cnt-y", "cnt-y-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("cnt-x", "event_count", "  condition:\n    gte: 2", "cnt-missing")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("cnt-y", "event_count", "  condition:\n    gte: 2", "cnt-x", "cnt-missing"))
+        ]);
+
+        var live = engine.GetRules();
+        Assert.Contains(live, r => r.Id == "cnt-x" && r.Correlation == null);
+        Assert.Contains(live, r => r.Id == "cnt-y" && r.Correlation != null);
+    }
+
+    private static string FlowListYaml(string value, string extraRoot = "") => $"""
+        title: Flow list
+        id: flow-list-rule
+        status: stable
+        description: Flow list regression.
+        author: Test Author
+        level: medium
+        {extraRoot}
+        logsource:
+          product: tumlog
+        detection:
+          selection:
+            PayloadSanitized|contains: {value}
+          condition: selection
+        """;
+
+    [Fact]
+    public void FlowSequence_IsParsedAsSeparateValues_WhileAQuotedBracketTextStaysOneLiteral()
+    {
+        var list = SigmaRuleParser.ParseYaml(FlowListYaml("[alpha-one, 'beta, two']"));
+        Assert.Equal(["alpha-one", "beta, two"], list.Selections["selection"]["PayloadSanitized|contains"]);
+
+        var quoted = SigmaRuleParser.ParseYaml(FlowListYaml("'[alpha-one, beta-two]'"));
+        Assert.Equal(["[alpha-one, beta-two]"], quoted.Selections["selection"]["PayloadSanitized|contains"]);
+
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules([list]);
+        Assert.NotEmpty(engine.Evaluate(Marker("xx alpha-one xx")));
+        Assert.NotEmpty(engine.Evaluate(Marker("xx beta, two xx")));
+        Assert.Empty(engine.Evaluate(Marker("xx gamma xx")));
+    }
+
+    [Fact]
+    public void BlankStatus_KeepsTheStableDefault_AndInlineReferencesAreKept()
+    {
+        var rule = SigmaRuleParser.ParseYaml(FlowListYaml("alpha", "status:\nreferences: [https://example.invalid/one, 'https://example.invalid/two']"));
+        Assert.Equal("stable", rule.Status);
+        Assert.Equal(["https://example.invalid/one", "https://example.invalid/two"], rule.References);
+
+        var validated = SigmaRuleCompatibilityValidator.ValidateYaml(
+            "inline-refs.yml", FlowListYaml("alpha", "references: [https://example.invalid/one]"));
+        Assert.DoesNotContain(validated.Warnings, w => w.Message.Contains("'references'"));
+    }
+
+    [Fact]
+    public void CustomRuleAuthorWithBothQuoteStyles_SurvivesPersistAndReload()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_author");
+        string storageDir = Path.Combine(_tempRoot, "storage_author");
+        Directory.CreateDirectory(builtInDir);
+        const string author = "O'Brien \"Ops\" # Team";
+        foreach (string name in new[] { author, "Plain Name", "O'Brien # Team" })
+        {
+            var engine = new SigmaRuleEngine();
+            var loader = CreateLoader(engine, storageDir, builtInDir);
+            loader.LoadAllRules();
+            string escaped = name.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            loader.RegisterFromYaml(FlowListYaml("alpha").Replace("author: Test Author", $"author: \"{escaped}\""));
+
+            var reloadEngine = new SigmaRuleEngine();
+            CreateLoader(reloadEngine, storageDir, builtInDir).LoadAllRules();
+            Assert.Equal(name, Assert.Single(reloadEngine.GetRules(), r => r.Id == "flow-list-rule").Author);
+            Assert.True(loader.DeleteRule("flow-list-rule"));
+        }
+    }
+
+    [Fact]
+    public void FailedImport_WhoseCompensatingRebuildAlsoFails_RestoresThePreImportCatalog()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_imp_restore");
+        Directory.CreateDirectory(builtInDir);
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_imp_restore"), builtInDir);
+        loader.LoadAllRules();
+        loader.RegisterFromYaml(DetectionYaml("imp-keep", "imp-keep-marker"));
+
+        // Replace #1 publishes the upload and changes routing (forcing a retry); #2 (retry) and #3 (the rollback
+        // rebuild) fail the same way a directory that cannot be listed would; #4 is the direct restore.
+        int replaces = 0;
+        engine.BeforeNextReplace = () => inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            inner.GetLogsourceRoutingLimits()));
+        engine.BeforeEveryReplace = () =>
+        {
+            replaces++;
+            if (replaces is 2 or 3)
+            {
+                throw new IOException("directory cannot be listed");
+            }
+        };
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("imp-new", "imp-new-marker")));
+        Assert.Throws<IOException>(() => loader.ImportExternalRules([("new.yml", upload)]));
+
+        var live = inner.GetRules();
+        Assert.DoesNotContain(live, r => r.Id == "imp-new");
+        Assert.Contains(live, r => r.Id == "imp-keep");
+        Assert.Empty(inner.Evaluate(Marker("imp-new-marker")));
+    }
+
+    [Fact]
+    public void DeleteRule_WhenOneOfTwoBackingFilesCannotBeDeleted_KeepsBothFilesAndTheLiveRule()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // a per-file refusal needs a file lock; directory permissions would refuse both files at once
+        }
+
+        string builtInDir = Path.Combine(_tempRoot, "builtin_del_two");
+        string storageDir = Path.Combine(_tempRoot, "storage_del_two");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        using (var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("del-two", "del-two-marker"))))
+        {
+            loader.ImportExternalRules([("two.yml", upload)]);
+        }
+
+        loader.RegisterFromYaml(DetectionYaml("del-two", "del-two-marker"));
+        string custom = Assert.Single(Directory.GetFiles(Path.Combine(storageDir, "custom_rules"), "*.yml"));
+        string external = Assert.Single(Directory.GetFiles(Path.Combine(storageDir, "external_rules"), "*.yml"));
+        byte[] customBytes = File.ReadAllBytes(custom);
+
+        WithUndeletableFile(external, () => Assert.Throws<SigmaRuleStorageException>(() => loader.DeleteRule("del-two")));
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "del-two" && r.Source == "custom");
+        Assert.Equal(customBytes, File.ReadAllBytes(custom));
+        Assert.True(File.Exists(external));
+        Assert.Empty(Directory.GetFiles(Path.Combine(storageDir, "custom_rules"), "*.deleting"));
+    }
+
+    [Fact]
+    public void DeleteRule_WhenTheStorageFolderIsInaccessible_IsAStorageErrorNotASuccess()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return; // needs POSIX directory permissions and a non-root user
+        }
+
+        string builtInDir = Path.Combine(_tempRoot, "builtin_del_noaccess");
+        string storageDir = Path.Combine(_tempRoot, "storage_del_noaccess");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        using (var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("del-noaccess", "del-noaccess-marker"))))
+        {
+            loader.ImportExternalRules([("na.yml", upload)]);
+        }
+
+        string dir = Path.Combine(storageDir, "external_rules");
+        var mode = File.GetUnixFileMode(dir);
+        File.SetUnixFileMode(dir, UnixFileMode.None);
+        try
+        {
+            Assert.Throws<SigmaRuleStorageException>(() => loader.DeleteRule("del-noaccess"));
+            Assert.Contains(engine.GetRules(), r => r.Id == "del-noaccess");
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, mode);
+        }
     }
 
     private sealed class MinimalRuleEngine : ISigmaRuleEngine

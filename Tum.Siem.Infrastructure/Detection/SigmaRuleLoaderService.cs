@@ -201,6 +201,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 var writtenBackups = new List<(string TargetPath, bool ExistedBefore, byte[]? PreviousBytes, int ReportIndex, string RuleId)>(acceptedRules.Count);
                 Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto> rebuildOutcomes;
 
+                // INVARIANT (import rollback): a failed import must leave the live catalog exactly as it was before the
+                // import, and must not need any directory scan to do so. The pre-import catalog and rule ownership
+                // are captured here and re-published directly if the compensating rebuild cannot run.
+                var priorCatalog = _sigmaEngine.GetRules().ToList();
+                var priorConfiguredIds = _configuredExternalRuleIds;
+                var priorConfiguredIdsByFile = _configuredExternalRuleIdsByFile;
+
                 try
                 {
                     foreach (var (rule, rawYaml, reportIndex) in acceptedRules)
@@ -223,7 +230,10 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     }
                     catch (Exception rebuildEx)
                     {
-                        _logger.LogError(rebuildEx, "Failed to rebuild the Sigma catalog after rolling back a failed external import.");
+                        _logger.LogError(rebuildEx, "Failed to rebuild the Sigma catalog after rolling back a failed external import; restoring the pre-import catalog.");
+                        _sigmaEngine.ReplaceRules(priorCatalog);
+                        _configuredExternalRuleIds = priorConfiguredIds;
+                        _configuredExternalRuleIdsByFile = priorConfiguredIdsByFile;
                     }
 
                     throw;
@@ -1279,28 +1289,57 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 return false;
             }
 
+            // INVARIANT (delete): the live rule is removed only after every backing file is confirmed gone. Each
+            // existing file is first renamed aside (contents untouched, so it can be renamed back); only a confirmed
+            // missing file or folder counts as absent, any other failure (including an inaccessible folder) keeps the
+            // rule live and restores whatever was already moved aside.
+            var staged = new List<(string Original, string Aside)>(2);
             lock (_fileLock)
             {
-                // Remove the backing file first: if the storage refuses the delete the live rule stays active and the
-                // caller learns about it, instead of a success that the next reload silently undoes.
                 try
                 {
-                    string customFilePath = GetCustomRuleFilePath(trimmedId);
-                    if (File.Exists(customFilePath))
+                    foreach (string path in new[] { GetCustomRuleFilePath(trimmedId), GetExternalRuleFilePath(trimmedId) })
                     {
-                        File.Delete(customFilePath);
-                    }
-
-                    string externalFilePath = GetExternalRuleFilePath(trimmedId);
-                    if (File.Exists(externalFilePath))
-                    {
-                        File.Delete(externalFilePath);
+                        string aside = $"{path}.{Guid.NewGuid():N}.deleting";
+                        try
+                        {
+                            File.Move(path, aside);
+                            staged.Add((path, aside));
+                        }
+                        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                        {
+                            // Confirmed missing: nothing to delete for this location.
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    foreach (var (original, aside) in staged)
+                    {
+                        try
+                        {
+                            File.Move(aside, original);
+                        }
+                        catch (Exception restoreEx)
+                        {
+                            _logger.LogError(restoreEx, "Failed to restore a staged Sigma rule file after a failed delete.");
+                        }
+                    }
+
                     _logger.LogError(ex, "Failed to delete the persisted file of Sigma rule '{RuleId}'; the rule stays active.", SigmaLogText.Sanitize(trimmedId));
                     throw new SigmaRuleStorageException($"The persisted definition of Sigma rule '{trimmedId}' could not be deleted; the rule was not removed.", ex);
+                }
+
+                foreach (var (_, aside) in staged)
+                {
+                    try
+                    {
+                        File.Delete(aside);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Removed Sigma rule '{RuleId}' but could not clean up a staged file.", SigmaLogText.Sanitize(trimmedId));
+                    }
                 }
             }
 
@@ -2249,27 +2288,27 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     private static string SerializeRuleToYaml(SigmaRule rule)
     {
         var sb = new StringBuilder();
-        sb.Append("title: ").AppendLine(FormatYamlScalar(rule.Title));
-        sb.Append("id: ").AppendLine(FormatYamlScalar(rule.Id));
+        sb.Append("title: ").AppendLine(FormatYamlRootScalar(rule.Title));
+        sb.Append("id: ").AppendLine(FormatYamlRootScalar(rule.Id));
         if (!string.IsNullOrWhiteSpace(rule.Name))
         {
-            sb.Append("name: ").AppendLine(FormatYamlScalar(rule.Name));
+            sb.Append("name: ").AppendLine(FormatYamlRootScalar(rule.Name));
         }
-        sb.Append("status: ").AppendLine(FormatYamlScalar(string.IsNullOrWhiteSpace(rule.Status) ? "stable" : rule.Status));
+        sb.Append("status: ").AppendLine(FormatYamlRootScalar(string.IsNullOrWhiteSpace(rule.Status) ? "stable" : rule.Status));
 
         if (!string.IsNullOrWhiteSpace(rule.Description))
         {
-            sb.Append("description: ").AppendLine(FormatYamlScalar(rule.Description));
+            sb.Append("description: ").AppendLine(FormatYamlRootScalar(rule.Description));
         }
 
         if (!string.IsNullOrWhiteSpace(rule.Author))
         {
-            sb.Append("author: ").AppendLine(FormatYamlScalar(rule.Author));
+            sb.Append("author: ").AppendLine(FormatYamlRootScalar(rule.Author));
         }
 
         if (!string.IsNullOrWhiteSpace(rule.License))
         {
-            sb.Append("license: ").AppendLine(FormatYamlScalar(rule.License));
+            sb.Append("license: ").AppendLine(FormatYamlRootScalar(rule.License));
         }
 
         if (rule.References.Count > 0)
@@ -2423,6 +2462,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         if (seconds % 3600 == 0) return $"{seconds / 3600}h";
         if (seconds % 60 == 0) return $"{seconds / 60}m";
         return $"{seconds}s";
+    }
+
+    /// <summary>
+    /// Encoder paired with <c>SigmaRuleParser.DecodeRootScalar</c> for root-level fields: text holding an
+    /// apostrophe is double-quoted with \" and \\ escaped; every other value uses the plain scalar form.
+    /// </summary>
+    private static string FormatYamlRootScalar(string? value)
+    {
+        string singleLine = (value ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+        if (singleLine.Contains('\'') &&
+            !(singleLine.StartsWith('\'') || singleLine.EndsWith('\'') || singleLine.StartsWith('"') || singleLine.EndsWith('"')))
+        {
+            return "\"" + singleLine.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
+
+        return FormatYamlScalar(value);
     }
 
     private static string FormatYamlScalar(string? value)
