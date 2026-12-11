@@ -179,7 +179,7 @@ A DR drill passes (`"passed": true`, CLI exit code `0`) **only** when all of the
 - `manifestValid == true` and `manifestSignatureVerified != false`
 - `allFileHashesValid == true` (every restored segment matches manifest `sizeBytes` and `sha256`)
 - `merkleChainValid == true` (`recomputedChainHeadHash == expectedChainHeadHash` and `recomputedMerkleRoot == expectedMerkleRoot`)
-- `sequenceContinuous == true` (`verifiedRecordCount == expectedRecordCount` and `[verifiedFirstRecordSeq..verifiedLastRecordSeq]` matches manifest)
+- `sequenceContinuous == true` (the number of records *observed* in the restored segments equals the manifest's record count, and the observed first/last sequence numbers match the manifest bounds). This is about presence, not integrity: a record that fails its hash, link, or Merkle check still occupies its sequence position, so it lowers `verifiedRecordCount` (and raises `merkleChainValid == false` / chain findings) without producing gaps. Read `verifiedRecordCount` and `gapCount` separately so a chain failure is not diagnosed as missing records.
 - `missingSegmentCount == 0`, `tamperedCount == 0`, `gapCount == 0`, and `findings` is empty.
 
 ### Finding Codes & Operator Response
@@ -198,5 +198,37 @@ A DR drill passes (`"passed": true`, CLI exit code `0`) **only** when all of the
 
 ### Independent Report Integrity Verification
 
-- **Digest Check:** Run `WormDrDrillReport.VerifyReportSha256()` first; do not stop at recomputing the digest by hand. It recomputes `ComputeReportSha256()` (length-prefixed canonical payload excluding `reportSha256` and signature fields) and confirms equality with `reportSha256`, and it also rejects a structurally invalid report, such as a negative `omittedFindingCount`, which the canonical payload does not carry (so the digest and the signature alone would still match).
-- **Signature Check (when signed, only after the digest check passed):** Verify `reportSignatureBase64` over `ComputeCanonicalPayload()` using `ECDSA-P256-SHA256` and the trusted custody public key (`publicKeySpkiBase64`).
+- **Digest Check:** `WormDrDrillReport.VerifyReportSha256()` is a library method, not a command: no CLI verb re-verifies a saved report (the drill command only prints the digest when it runs a drill). It recomputes `ComputeReportSha256()` (length-prefixed canonical payload excluding `reportSha256` and signature fields) and confirms equality with `reportSha256`, and it also rejects a structurally invalid report, such as a negative `omittedFindingCount`, which the canonical payload does not carry (so the digest and the signature alone would still match). Do not stop at recomputing the digest by hand. The digest is unkeyed, so on its own it detects accidental change only, never authenticity.
+- **Signature Check (only after the digest check passed):** The verification key must come from an authoritative source outside the report, such as the custody key inventory or the key that was recorded when custody was provisioned. `publicKeySpkiBase64` is part of the file being verified: anyone able to replace the saved report can re-sign it under their own key, and that signature verifies against the key embedded next to it. If you use the embedded key, first require that it is an exact match for the trusted key; otherwise treat the report as unauthenticated. An unsigned report (no `reportSignatureBase64`) is not authenticated either, however its digest checks out.
+- **Runnable example** (a small .NET 8 console program referencing `Tum.Log`; pass the saved report path and the trusted SPKI public key, base64, obtained out of band). It exits non-zero on any failure, including a report that carries a negative `omittedFindingCount`, which `VerifyReportSha256()` rejects before the signature is looked at:
+
+```csharp
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Serialization;
+
+var report = JsonSerializer.Deserialize(File.ReadAllBytes(args[0]), TumLogJsonSerializerContext.Default.WormDrDrillReport);
+string trustedSpkiBase64 = args[1]; // from the custody key inventory, never from the report
+
+if (report is null || !report.VerifyReportSha256())
+{
+    Console.Error.WriteLine("REJECTED: digest mismatch or structurally invalid report");
+    return 1;
+}
+
+if (string.IsNullOrWhiteSpace(report.ReportSignatureBase64) || report.SignatureAlgorithm != "ECDSA-P256-SHA256" ||
+    !CryptographicOperations.FixedTimeEquals(Convert.FromBase64String(report.PublicKeySpkiBase64 ?? ""), Convert.FromBase64String(trustedSpkiBase64)))
+{
+    Console.Error.WriteLine("REJECTED: unsigned, wrong algorithm, or embedded key is not the trusted custody key");
+    return 1;
+}
+
+using var ecdsa = ECDsa.Create();
+ecdsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(trustedSpkiBase64), out _);
+bool signed = ecdsa.VerifyData(Encoding.UTF8.GetBytes(report.ComputeCanonicalPayload()),
+    Convert.FromBase64String(report.ReportSignatureBase64), HashAlgorithmName.SHA256);
+Console.WriteLine(signed ? "OK: report authentic" : "REJECTED: signature invalid");
+return signed ? 0 : 1;
+```

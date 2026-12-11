@@ -1208,10 +1208,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             // says; a checkpoint (its own or a successor's) vouches for stored values only, so it never stands in for
             // that replay. A failed replay blocks appends; an intact one leaves them available.
             bool pendingReplayIntact = true;
-            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, CancellationToken.None))
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, CancellationToken.None, out bool pendingUnreadable))
             {
                 pendingReplayIntact = false;
                 BlockAppendsForDamagedPendingSegment();
+                if (pendingUnreadable)
+                {
+                    // Fail closed without throwing: the fallback scan below would reopen the same unreadable file and
+                    // abort startup. Appends stay blocked and the head is not guessed; verification stays available.
+                    return;
+                }
             }
 
             // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
@@ -1312,7 +1318,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// every record parses, re-derives its own hash, links to the previous one and carries the rolling Merkle root,
         /// and the replay ends exactly where the anchor says. Reads the file's bytes: no checkpoint is consulted.
         /// </summary>
-        private bool PendingUnlinkReplaysIntact(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken)
+        private bool PendingUnlinkReplaysIntact(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken, out bool unreadable)
+        {
+            unreadable = false;
+            try
+            {
+                return ReplayPendingUnlinkSegment(file, anchor, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable segment is never a clean replay: report it as not intact (and unreadable) instead of faulting.
+                unreadable = true;
+                return false;
+            }
+        }
+
+        private bool ReplayPendingUnlinkSegment(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken)
         {
             string prev = anchor.PriorPreviousEntryHash;
             string merkle = anchor.PriorRollingMerkleRoot;
@@ -1456,7 +1477,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             // Same invariant as startup: nothing after a pending-unlink segment is sealed from a later checkpoint unless
             // that segment's bytes replay intact up to the committed anchor.
-            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, cancellationToken))
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, cancellationToken, out _))
             {
                 return 0; // a damaged pending segment seals nothing, its own checkpoint included
             }

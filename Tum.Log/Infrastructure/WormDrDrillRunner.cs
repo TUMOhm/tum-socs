@@ -575,8 +575,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (scan.ObservedRecords != seg.RecordCount)
                 {
                     sequenceContinuous = false;
-                    long delta = SafeAbsDiff(seg.RecordCount, scan.ObservedRecords);
-                    report.GapCount = SafeAddGap(report.GapCount, delta);
+                    if (scan.ObservedRecords < seg.RecordCount)
+                    {
+                        // Only absent records are gaps; extra records fail the count check without any being missing.
+                        report.GapCount = SafeAddGap(report.GapCount, seg.RecordCount - scan.ObservedRecords);
+                    }
+
                     AddFinding(report, new WormDrDrillFinding
                     {
                         Code = "RECORD_COUNT_MISMATCH",
@@ -669,7 +673,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (totalObservedRecords != manifest.TotalRecordCount)
             {
                 sequenceContinuous = false;
-                if (report.GapCount == 0)
+                if (report.GapCount == 0 && totalObservedRecords < manifest.TotalRecordCount)
                 {
                     report.GapCount = SafeAbsDiff(manifest.TotalRecordCount, totalObservedRecords);
                 }

@@ -2275,13 +2275,24 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
 
         string failingDir = SubDir("anchorflush_fail_ledger");
         var failingFiles = await SeedMultiDayLedgerAsync(failingDir, [today.AddDays(-120), today], entriesPerDay: 2);
-        var failing = new WormRetentionPurger(flushDirectory: _ => throw new IOException("flush failed"));
+        string failingAnchor = Path.Combine(failingDir, WormRetentionAnchor.AnchorFileName);
+        int failingFlushes = 0;
+        var failing = new WormRetentionPurger(flushDirectory: _ =>
+        {
+            failingFlushes++;
+            // Only the flush that commits the new anchor while the segment still exists fails; the preflight flush succeeds.
+            if (File.Exists(failingAnchor) && File.Exists(failingFiles[0]))
+            {
+                throw new IOException("flush failed");
+            }
+        });
 
         var stopped = await failing.PurgeExpiredSegmentsAsync(failingDir, 90, utcToday: today);
 
         Assert.False(stopped.Succeeded);
         Assert.Empty(stopped.PurgedSegments);
         Assert.True(File.Exists(failingFiles[0]));
+        Assert.True(failingFlushes >= 2, "the preflight flush must succeed and the anchor flush must be the one that fails");
     }
 
     [Theory]
@@ -2732,6 +2743,34 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         string[] lines = (await File.ReadAllLinesAsync(liveFiles[0])).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
         await File.WriteAllLinesAsync(liveFiles[0], lines[..^1]);
         Assert.False(await new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir }).VerifyChainIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task Unreadable_Failed_Unlink_Segment_Blocks_Appends_Seals_Nothing_And_Does_Not_Abort_Startup()
+    {
+        string ledgerDir = SubDir("pendingunreadable_ledger");
+        var today = new DateOnly(2026, 12, 10);
+        var liveFiles = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-80), today], entriesPerDay: 3);
+        string backup = Path.Combine(SubDir("pendingunreadable_backup"), Path.GetFileName(liveFiles[0]));
+        File.Copy(liveFiles[0], backup);
+        await new WormRetentionPurger().PurgeExpiredSegmentsAsync(ledgerDir, wormRetentionDays: 90, utcToday: today, dryRun: false);
+        File.Copy(backup, liveFiles[0]); // anchor committed, unlink "failed"
+
+        // Metadata stays visible, but the contents cannot be opened for reading.
+        using (new FileStream(liveFiles[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
+            var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => chain.AppendEntryAsync(new TumLogEntry
+            {
+                EventName = "SEC.EVENT.NEW",
+                StandardAction = "AUTH.LOGIN",
+                Category = LogCategory.AuditTrail,
+                TimestampUtc = new DateTimeOffset(today.Year, today.Month, today.Day, 12, 0, 0, TimeSpan.Zero)
+            }));
+            Assert.Contains("retention purge", ex.Message, StringComparison.Ordinal);
+            Assert.Equal(0, await chain.SealCompletedDayCheckpointsAsync(today));
+            Assert.False(File.Exists(liveFiles[0] + ".checkpoint.json"));
+        }
     }
 
     [Fact]
@@ -3586,6 +3625,22 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         Assert.Equal(0, report.GapCount);
         Assert.True(report.SequenceContinuous);
         Assert.DoesNotContain(report.Findings, f => f.Code is "SEQUENCE_GAP" or "RECORD_COUNT_MISMATCH" or "TOTAL_RECORD_COUNT_MISMATCH");
+    }
+
+    [Fact]
+    public async Task Drill_Does_Not_Report_Extra_Records_As_Gaps()
+    {
+        var source = await ArchiveOneSegmentAsync("extragap");
+        string segment = Path.Combine(source.BundleDir, source.Manifest.Segments[0].FileName);
+        string[] lines = (await File.ReadAllLinesAsync(segment)).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+        await File.WriteAllLinesAsync(segment, [.. lines, lines[^1]]); // a duplicate of the last record: nothing is missing
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(source.BundleDir, Path.Combine(_root, "extragap_restore"));
+
+        Assert.False(report.Passed);
+        Assert.False(report.SequenceContinuous);
+        Assert.Equal(0, report.GapCount);
+        Assert.Contains(report.Findings, f => f.Code == "RECORD_COUNT_MISMATCH");
     }
 
     [Fact]

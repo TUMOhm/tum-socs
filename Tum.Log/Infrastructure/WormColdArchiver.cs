@@ -454,6 +454,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// unlink, so its data is held; what a mutable directory cannot promise is that a sibling stays intact after
         /// that check. Closing that needs immutable storage (object lock on the offsite copy), not a faster recheck,
         /// and a later drill reports the damaged bundle.
+        /// Time boundary: the rehash proves the selected copy matched when it ran, not that it is still held at unlink
+        /// (the purger scans the segment, writes the retention anchor and flushes the directory in between). The retention
+        /// guarantee holds through deletion only when the storage that supplied this evidence keeps the verified copy
+        /// available until then; object lock on a separate offsite copy does not protect the local copy the guard checked.
+        /// A WORM or compliance claim also needs durability, tamper, clock, retention and recovery evidence beyond this check.
         /// </summary>
         internal sealed class DirectoryArchiveInventory
         {
