@@ -333,13 +333,21 @@ public sealed class LiveApiOperatorProofTests : IAsyncLifetime
         var created = await createResp.Content.ReadFromJsonAsync<SecurityIncidentDto>();
         Assert.Equal("open", created!.Status);
 
-        // Transition open -> investigating -> contained -> resolved -> false_positive
-        foreach (string nextStatus in new[] { "investigating", "contained", "resolved", "false_positive" })
+        // Transition open -> investigating -> resolved (with reason code) -> investigating (reopen) -> false_positive (with reason code)
+        var transitions = new (string Status, string? ReasonCode)[]
+        {
+            ("investigating", null),
+            ("resolved", "remediated"),
+            ("investigating", null),
+            ("false_positive", "false_positive_rule")
+        };
+        foreach (var (nextStatus, reasonCode) in transitions)
         {
             var patchResp = await _adminClient!.PatchAsJsonAsync($"/api/incidents/{created.IncidentId}", new UpdateIncidentRequest
             {
                 Status = nextStatus,
                 AssignedTo = "soc-lead",
+                ResolutionReasonCode = reasonCode,
                 AppendNote = $"Transitioned to {nextStatus}"
             });
             Assert.Equal(HttpStatusCode.OK, patchResp.StatusCode);
