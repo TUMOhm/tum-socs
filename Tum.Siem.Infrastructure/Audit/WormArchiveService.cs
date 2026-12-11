@@ -247,9 +247,9 @@ public sealed class WormArchiveService : IWormArchiveService
                 bundleDir,
                 restoreDir,
                 reportPath,
-                cancellationToken,
                 expectedTenantId: tenantId,
-                expectedArchiveId: request.ArchiveId).ConfigureAwait(false);
+                expectedArchiveId: request.ArchiveId,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
         }
         finally
         {

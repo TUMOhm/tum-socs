@@ -63,9 +63,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string archiveBundleDirectory,
             string restoreDirectory,
             string? reportOutputPath = null,
-            CancellationToken cancellationToken = default,
             string? expectedTenantId = null,
-            string? expectedArchiveId = null)
+            string? expectedArchiveId = null,
+            CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(archiveBundleDirectory))
             {

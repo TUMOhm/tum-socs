@@ -286,7 +286,7 @@ public static class LedgerCommand
                 signReport: signer,
                 trustedPublicKeysSpki: trustedKeys,
                 requireTrustedManifestSignature: requireSignature);
-            var report = await runner.RunDrillAsync(archiveBundleDir, restoreDir, reportPath, cancellationToken);
+            var report = await runner.RunDrillAsync(archiveBundleDir, restoreDir, reportPath, cancellationToken: cancellationToken);
 
             var output = report.Passed ? stdout : stderr;
             await output.WriteLineAsync(report.Summary);
