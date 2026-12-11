@@ -508,6 +508,41 @@ export interface NotificationDraft {
 }
 
 // ============================================================================
+// Appliance Self-Diagnostics
+// ============================================================================
+
+export type DiagnosticCheckStatus = 'pass' | 'warn' | 'fail' | 'skipped' | string;
+
+export interface DiagnosticCheckItem {
+  id: string;
+  name: string;
+  category: string;
+  status: DiagnosticCheckStatus;
+  message: string;
+  remediation?: string | null;
+  durationMs: number;
+  details?: Record<string, string> | null;
+}
+
+export interface DiagnosticsSummary {
+  totalChecks: number;
+  passedCount: number;
+  warnCount: number;
+  failCount: number;
+  skippedCount: number;
+}
+
+export interface DiagnosticsReport {
+  overallStatus: DiagnosticCheckStatus;
+  generatedAtUtc: string;
+  totalDurationMs: number;
+  engine: string;
+  version: string;
+  summary: DiagnosticsSummary;
+  checks: DiagnosticCheckItem[];
+}
+
+// ============================================================================
 // Normalization Helpers (Aligned with Tum.Siem.Server.Models)
 // ============================================================================
 
@@ -1202,5 +1237,13 @@ export const operationsApi = {
       { headers: { ...getAuthHeader() } }
     );
     return handleResponse<NotificationDraft>(res);
+  },
+
+  // --- Appliance Self-Diagnostics ---
+  async getDiagnostics(): Promise<DiagnosticsReport> {
+    const res = await authorizedFetch(`${API_BASE}/diagnostics`, {
+      headers: { ...getAuthHeader() },
+    });
+    return handleResponse<DiagnosticsReport>(res);
   },
 };

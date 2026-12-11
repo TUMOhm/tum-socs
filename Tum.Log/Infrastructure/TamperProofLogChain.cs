@@ -576,6 +576,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public string ExpectedPrev = GenesisHash;
             public string RollingMerkle = GenesisHash;
             public long EntryCount;
+            public long VerifiedCount;   // records that passed every check; EntryCount also counts the one that broke
             public bool KeyedSeen;
 
             /// <summary>
@@ -583,6 +584,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             /// scan replays it from the prior boundary and it must end exactly where the anchor committed.
             /// </summary>
             public WormRetentionAnchor? PendingUnlinkAnchor;
+
+            /// <summary>A copy of the chain state (not the file progress), so a file can be re-scanned from the same point.</summary>
+            public LedgerScanCursor ChainStateCopy() => new(Intact)
+            {
+                ExpectedPrev = ExpectedPrev,
+                RollingMerkle = RollingMerkle,
+                EntryCount = EntryCount,
+                VerifiedCount = VerifiedCount,
+                KeyedSeen = KeyedSeen
+            };
         }
 
         private void InitializeCursorAnchorLocked(LedgerScanCursor cursor, IReadOnlyList<(string Path, long Length)> frontier)
@@ -749,7 +760,312 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return from;
         }
 
+        /// <summary>Outcome of a read-only, non-initializing offline ledger snapshot verification.</summary>
+        public enum OfflineLedgerSnapshotStatus
+        {
+            VerifiedIntact = 0,
+            VerifiedSnapshotWithLiveWriter = 1,
+            TamperDetected = 2,
+            DirectoryMissing = 3,
+            /// <summary>The newest file shrank mid-scan (a failed write being rolled back, or truncation): no verdict.</summary>
+            SnapshotUnstable = 4
+        }
+
+        /// <summary>Result returned by <c>VerifyDirectorySnapshotAsync</c>.</summary>
+        public readonly record struct OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus Status, long EntriesVerified);
+
+        /// <summary>
+        /// Verifies ledger files in <paramref name="storageDirectory"/> against a consistent point-in-time
+        /// byte-length snapshot without creating directories, writing checkpoints, or comparing against a
+        /// separate startup head/count. Safe to invoke from offline CLI diagnostics even if a live server
+        /// appends concurrently.
+        /// </summary>
+        public static Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey = null,
+            CancellationToken cancellationToken = default)
+            => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
+
+        // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
+        // read, afterTailCheck once an unterminated tail has been found not to grow yet, and afterPendingTailCheck once that
+        // tail has been judged, afterTailScan once a stable tail has been read, and afterRollbackObserved once a cut-back
+        // has been seen and before its verdict is settled, so tests can change the files mid-scan.
+        internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey,
+            Action? afterFrontier,
+            CancellationToken cancellationToken,
+            Action? beforeTailRead = null,
+            Action? afterTailCheck = null,
+            Action? afterPendingTailCheck = null,
+            Action? afterTailScan = null,
+            Action? afterRollbackObserved = null)
+        {
+            if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
+            {
+                throw new ArgumentException($"LedgerHmacKey must be at least {MinHmacKeyBytes} bytes.", nameof(hmacKey));
+            }
+
+            if (string.IsNullOrWhiteSpace(storageDirectory) || !Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.DirectoryMissing, 0);
+            }
+
+            var files = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            var frontier = new List<(string Path, long Length)>(files.Count);
+            foreach (string file in files)
+            {
+                frontier.Add((file, new FileInfo(file).Length));
+            }
+
+            afterFrontier?.Invoke();
+
+            var cursor = new LedgerScanCursor(intact: true);
+            bool liveWriterObserved = false;
+
+            // An unterminated record at the newest file's captured end that had not grown when checked: possibly an append
+            // still being written. It is judged only after the complete lines, once it is known whether the file grew.
+            (string Path, long Start, long End)? pendingTail = null;
+
+            // The chain state before the newest file, so a rollback seen only at the pending-tail check is judged like one
+            // seen during the scan.
+            LedgerScanCursor? newestBefore = null;
+
+            // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
+            // captured length may have included it.
+            bool NewestFileShrank()
+            {
+                if (frontier.Count == 0)
+                {
+                    return false;
+                }
+
+                var newest = new FileInfo(frontier[^1].Path);
+                return newest.Exists && newest.Length < frontier[^1].Length;
+            }
+
+            async Task<bool> ScanFileAsync(LedgerScanCursor scan, string path, long scanEnd, long scanStart = 0)
+            {
+                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                fs.Seek(scanStart, SeekOrigin.Begin);
+                var limited = new LengthLimitedStream(fs, scanEnd - scanStart);
+                // As in the live verifier: only a file's first bytes can be a BOM. Resumed mid-file, "EF BB BF" must reach
+                // the parser and fail it instead of being skipped as a preamble.
+                using var reader = scanStart == 0
+                    ? new StreamReader(limited, Encoding.UTF8)
+                    : new StreamReader(limited, ResumedUtf8, detectEncodingFromByteOrderMarks: false);
+                string? line;
+                while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    CheckLine(scan, hmacKey, line, onEntry: null);
+                    if (!scan.Intact)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            // The newest file was cut back mid-scan. The cut can explain a failure only in the bytes it removed: re-scan the
+            // complete lines that are still there, which the writer never rewrites. A break among them is tampering.
+            async Task<OfflineLedgerSnapshotResult> RolledBackVerdictAsync(LedgerScanCursor before, string path, long capturedLength)
+            {
+                afterRollbackObserved?.Invoke();
+                long retainedEnd;
+                try
+                {
+                    retainedEnd = LastLineEnd(path, 0, Math.Min(capturedLength, new FileInfo(path).Length));
+                }
+                catch (Exception ex) when (ex is EndOfStreamException or FileNotFoundException)
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+                }
+
+                return retainedEnd > 0 && !await ScanFileAsync(before, path, retainedEnd).ConfigureAwait(false)
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, before.VerifiedCount)
+                    : new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+            }
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                (string path, long length) = frontier[i];
+                if (length == 0)
+                {
+                    continue;
+                }
+
+                bool newest = i == frontier.Count - 1;
+                long scanEnd = length;
+                if (newest)
+                {
+                    if (NewestFileShrank())
+                    {
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
+                    }
+
+                    beforeTailRead?.Invoke();
+                    long lastNewline;
+                    try
+                    {
+                        lastNewline = LastLineEnd(path, 0, length);
+                    }
+                    catch (EndOfStreamException) when (NewestFileShrank())
+                    {
+                        // Cut back between the length check and the tail read: the same rollback, caught one step later.
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
+                    }
+
+                    if (lastNewline < length)
+                    {
+                        if (!File.Exists(path))
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                        }
+
+                        long currentLen = new FileInfo(path).Length;
+                        if (currentLen > length)
+                        {
+                            // A live writer was mid-append at the snapshot boundary; verify up to the last complete line.
+                            liveWriterObserved = true;
+                        }
+                        else
+                        {
+                            // Not grown yet is not proof the record is finished: the writer may still complete it.
+                            pendingTail = (path, lastNewline, length);
+                        }
+
+                        scanEnd = lastNewline;
+                        afterTailCheck?.Invoke();
+                    }
+                }
+
+                var before = newest ? cursor.ChainStateCopy() : null;
+                newestBefore = before ?? newestBefore;
+                if (scanEnd <= 0)
+                {
+                    continue;
+                }
+
+                if (await ScanFileAsync(cursor, path, scanEnd).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                return before == null || !NewestFileShrank()
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount)
+                    : await RolledBackVerdictAsync(before, path, scanEnd).ConfigureAwait(false);
+            }
+
+            if (pendingTail is { } tail && File.Exists(tail.Path))
+            {
+                long tailLength = new FileInfo(tail.Path).Length;
+                if (tailLength < tail.End)
+                {
+                    // Cut back: the verdict is decided now, before a later append could grow the file past the old end and
+                    // read as a live writer.
+                    return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                }
+
+                if (tailLength > tail.End)
+                {
+                    // The writer finished (or extended) the record: only the complete prefix was verified.
+                    liveWriterObserved = true;
+                }
+                else if (tailLength == tail.End)
+                {
+                    // A stable tail is the file's real end and must verify like any record. It is read with a separate
+                    // cursor and counted only if the file is still at the captured end afterwards: an append that started
+                    // meanwhile may have joined this record to the next one on disk.
+                    var tailCursor = cursor.ChainStateCopy();
+                    bool tailVerified = await ScanFileAsync(tailCursor, tail.Path, tail.End, tail.Start).ConfigureAwait(false);
+                    afterTailScan?.Invoke();
+                    long afterLength = new FileInfo(tail.Path).Length;
+                    if (afterLength < tail.End)
+                    {
+                        return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                    }
+
+                    if (afterLength == tail.End)
+                    {
+                        if (!tailVerified)
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                        }
+
+                        cursor.ExpectedPrev = tailCursor.ExpectedPrev;
+                        cursor.RollingMerkle = tailCursor.RollingMerkle;
+                        cursor.EntryCount = tailCursor.EntryCount;
+                        cursor.VerifiedCount = tailCursor.VerifiedCount;
+                        cursor.KeyedSeen = tailCursor.KeyedSeen;
+                    }
+                    else
+                    {
+                        // Grew while it was being read: report only the complete prefix.
+                        liveWriterObserved = true;
+                    }
+                }
+
+                afterPendingTailCheck?.Invoke();
+            }
+
+            // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.
+            if (!Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+            }
+
+            var postFiles = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            if (postFiles.Count < frontier.Count)
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+            }
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                if (!string.Equals(postFiles[i], frontier[i].Path, StringComparison.Ordinal))
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                }
+
+                long postLength = new FileInfo(postFiles[i]).Length;
+                if (postLength < frontier[i].Length)
+                {
+                    return new OfflineLedgerSnapshotResult(
+                        i == frontier.Count - 1
+                            ? OfflineLedgerSnapshotStatus.SnapshotUnstable
+                            : OfflineLedgerSnapshotStatus.TamperDetected,
+                        cursor.VerifiedCount);
+                }
+
+                if (postLength > frontier[i].Length)
+                {
+                    liveWriterObserved = true;
+                }
+            }
+
+            if (postFiles.Count > frontier.Count)
+            {
+                liveWriterObserved = true;
+            }
+
+            return new OfflineLedgerSnapshotResult(
+                liveWriterObserved
+                    ? OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter
+                    : OfflineLedgerSnapshotStatus.VerifiedIntact,
+                cursor.VerifiedCount);
+        }
+
         private void CheckLine(LedgerScanCursor cursor, string line, Action<TumLogEntry>? onEntry)
+            => CheckLine(cursor, _hmacKey, line, onEntry);
+
+        private static void CheckLine(LedgerScanCursor cursor, byte[]? hmacKey, string line, Action<TumLogEntry>? onEntry)
         {
             var entry = TryParse(line);
             if (entry == null)
@@ -762,7 +1078,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             cursor.EntryCount++;
 
             cursor.RollingMerkle = ComputeMerkleNode(cursor.RollingMerkle, entry.TamperProofHash);
-            if (!IsLinkedEntry(entry, cursor.ExpectedPrev, cursor.RollingMerkle))
+            if (!IsLinkedEntry(entry, hmacKey, cursor.ExpectedPrev, cursor.RollingMerkle))
             {
                 cursor.Intact = false;
             }
@@ -779,6 +1095,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             cursor.ExpectedPrev = entry.TamperProofHash;
+            if (cursor.Intact)
+            {
+                cursor.VerifiedCount++;
+            }
         }
 
         /// <summary>Opens a ledger file for reading, positioned at <paramref name="offset"/>. Overridable so tests can pause a verify mid-scan.</summary>
@@ -1476,7 +1796,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         /// <summary>The entry's own hash re-derives, it links to the previous one, and its Merkle root is the rolling one.</summary>
         private bool IsLinkedEntry(TumLogEntry entry, string expectedPrev, string rollingMerkle)
-            => TryComputeEntryHash(entry, out string expectedEntryHash) &&
+            => IsLinkedEntry(entry, _hmacKey, expectedPrev, rollingMerkle);
+
+        private static bool IsLinkedEntry(TumLogEntry entry, byte[]? hmacKey, string expectedPrev, string rollingMerkle)
+            => TryComputeEntryHash(entry, hmacKey, out string expectedEntryHash) &&
                string.Equals(entry.PreviousEntryHash, expectedPrev, StringComparison.Ordinal) &&
                string.Equals(entry.TamperProofHash, expectedEntryHash, StringComparison.Ordinal) &&
                string.Equals(entry.MerkleRoot, rollingMerkle, StringComparison.Ordinal);
