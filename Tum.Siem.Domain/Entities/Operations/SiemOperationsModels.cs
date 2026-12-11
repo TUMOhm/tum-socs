@@ -154,6 +154,18 @@ public static class IncidentTaxonomy
         if (!string.IsNullOrWhiteSpace(status))
         {
             string trimmed = status.Trim().ToLowerInvariant();
+            if (trimmed == "new")
+            {
+                normalized = "open";
+                return true;
+            }
+
+            if (trimmed is "falsepositive" or "false-positive")
+            {
+                normalized = "false_positive";
+                return true;
+            }
+
             if (AllowedStatuses.Contains(trimmed))
             {
                 normalized = trimmed;
@@ -196,11 +208,20 @@ public sealed record SecurityIncidentDto
     public string? Category { get; set; }
     public string Description { get; set; } = string.Empty;
     public string? AssignedTo { get; init; }
+    public string? AssignedTier { get; init; }
     public string CreatedBy { get; set; } = "system";
     public string? SourceIp { get; init; }
+    public string? ResolutionReasonCode { get; init; }
+    public DateTimeOffset? AcknowledgedAtUtc { get; init; }
+    public DateTimeOffset? ResolvedAtUtc { get; init; }
+    public string? ResolvedBy { get; init; }
+    public IReadOnlyList<string> AllowedNextStatuses { get; set; } = Array.Empty<string>();
+    public IncidentSlaDto? Sla { get; init; }
     public IReadOnlyList<string> RelatedLogIds { get; set; } = Array.Empty<string>();
     public IReadOnlyList<string> MitreTechniques { get; set; } = Array.Empty<string>();
     public IReadOnlyList<IncidentNoteDto> Notes { get; set; } = Array.Empty<IncidentNoteDto>();
+    public IReadOnlyList<IncidentAssignmentAuditDto> AssignmentHistory { get; set; } = Array.Empty<IncidentAssignmentAuditDto>();
+    public IReadOnlyList<IncidentTransitionAuditDto> TransitionHistory { get; set; } = Array.Empty<IncidentTransitionAuditDto>();
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
@@ -212,6 +233,11 @@ public sealed record IncidentListResponse
     public int InvestigatingCount { get; init; }
     public int ContainedCount { get; init; }
     public int ResolvedCount { get; init; }
+    public int FalsePositiveCount { get; init; }
+    public int SlaOkCount { get; init; }
+    public int SlaAtRiskCount { get; init; }
+    public int SlaBreachedCount { get; init; }
+    public IReadOnlyList<string> ResolutionReasonCodes { get; set; } = Array.Empty<string>();
     public IReadOnlyList<SecurityIncidentDto> Items { get; set; } = Array.Empty<SecurityIncidentDto>();
 }
 
@@ -222,6 +248,7 @@ public sealed record CreateIncidentRequest
     public string? Category { get; init; }
     public string? Description { get; init; }
     public string? AssignedTo { get; init; }
+    public string? AssignedTier { get; init; }
     public IReadOnlyList<string>? RelatedLogIds { get; init; }
     public IReadOnlyList<string>? MitreTechniques { get; init; }
     public string? SourceIp { get; init; }
@@ -231,6 +258,9 @@ public sealed record UpdateIncidentRequest
 {
     public string? Status { get; init; }
     public string? AssignedTo { get; init; }
+    public string? AssignedTier { get; init; }
+    public string? AssignmentReason { get; init; }
+    public string? ResolutionReasonCode { get; init; }
     public string? AppendNote { get; init; }
     public string? Severity { get; init; }
 }

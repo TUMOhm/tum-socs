@@ -173,6 +173,91 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
+    public void Incident_Sla_Breach_Claim_Is_Exclusive_And_Flags_Never_Regress()
+    {
+        if (!Enabled) return;
+        string id = "it-sla-" + _suffix;
+        var at = Now;
+        var incident = new ControlPlaneIncidentRecord { IncidentId = id, Title = "SLA claim", Severity = "High", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at };
+        _store!.UpsertIncident(incident);
+        var lease = TimeSpan.FromMinutes(5);
+
+        var first = _store.ClaimIncidentSlaBreach(id, at, lease);
+        Assert.NotNull(first);
+        Assert.False(first.Escalated);
+        Assert.False(first.Notified);
+        Assert.NotNull(first.ClaimedAtUtc);
+        Assert.Null(_store.ClaimIncidentSlaBreach(id, at.AddMinutes(1), lease));            // held
+        var second = _store.ClaimIncidentSlaBreach(id, at.AddMinutes(6), lease);            // expired
+        Assert.NotNull(second);
+
+        // The first holder's late release must not clear the newer claim.
+        _store.ReleaseIncidentSlaBreachClaim(id, first.ClaimedAtUtc);
+        Assert.Null(_store.ClaimIncidentSlaBreach(id, at.AddMinutes(7), lease));
+        _store.ReleaseIncidentSlaBreachClaim(id, second.ClaimedAtUtc);
+
+        _store.UpsertIncident(incident with { SlaBreachEscalated = true, SlaBreachEscalatedAtUtc = at });
+        _store.UpsertIncident(incident);   // a replica with a stale copy
+        Assert.True(_store.LoadIncidents().Single(i => i.IncidentId == id).SlaBreachEscalated);
+        var third = _store.ClaimIncidentSlaBreach(id, at, lease);
+        Assert.NotNull(third);
+        Assert.True(third.Escalated);
+        Assert.False(third.Notified);
+        _store.ReleaseIncidentSlaBreachClaim(id, third.ClaimedAtUtc);
+
+        _store.UpsertIncident(incident with { SlaBreachNotifiedAtUtc = at });
+        Assert.Equal(at, _store.LoadIncidents().Single(i => i.IncidentId == id).SlaBreachNotifiedAtUtc);
+        Assert.Null(_store.ClaimIncidentSlaBreach(id, at, lease));                          // nothing pending
+        Assert.True(_store.DeleteIncident(id));
+    }
+
+    [Fact]
+    public void Incident_Conditional_Upsert_Commits_Only_Over_The_Expected_Status_And_Owner()
+    {
+        if (!Enabled) return;
+        string id = "it-cas-" + _suffix;
+        var at = Now;
+        var incident = new ControlPlaneIncidentRecord { IncidentId = id, Title = "CAS", Severity = "High", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at };
+        _store!.UpsertIncident(incident with { AssignedTo = "analyst1" });   // another replica took the case
+
+        Assert.False(_store.UpsertIncidentIfUnchanged(incident with { AssignedTo = "analyst2" }, "open", null));
+        Assert.Equal("analyst1", _store.LoadIncidents().Single(i => i.IncidentId == id).AssignedTo);
+        Assert.False(_store.UpsertIncidentIfUnchanged(incident with { Status = "investigating" }, "investigating", "analyst1"));
+
+        Assert.True(_store.UpsertIncidentIfUnchanged(incident with { AssignedTo = "analyst1", Status = "investigating" }, "open", "analyst1"));
+        Assert.Equal("investigating", _store.LoadIncidents().Single(i => i.IncidentId == id).Status);
+        Assert.True(_store.DeleteIncident(id));
+    }
+
+    [Fact]
+    public void Incident_Sla_Progress_Write_Touches_Only_Sla_Columns_And_Never_Recreates_A_Row()
+    {
+        if (!Enabled) return;
+        string id = "it-sla-mark-" + _suffix;
+        var at = Now;
+        var note = new IncidentNoteDto { NoteId = "n1", Author = "analyst", Content = "kept", CreatedAtUtc = at };
+        _store!.UpsertIncident(new ControlPlaneIncidentRecord
+        {
+            IncidentId = id, Title = "SLA mark", Severity = "Critical", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at, Notes = [note]
+        });
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, at, null, at.AddMinutes(1)));
+        var row = _store.LoadIncidents().Single(i => i.IncidentId == id);
+        Assert.True(row.SlaBreachEscalated);
+        Assert.Null(row.SlaBreachNotifiedAtUtc);
+        Assert.Single(row.Notes);
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, null, at.AddMinutes(2), at.AddMinutes(2)));
+        row = _store.LoadIncidents().Single(i => i.IncidentId == id);
+        Assert.True(row.SlaBreachEscalated);
+        Assert.Equal(at.AddMinutes(2), row.SlaBreachNotifiedAtUtc);
+
+        Assert.True(_store.DeleteIncident(id));
+        Assert.False(_store.MarkIncidentSlaBreachProgress(id, at, at, at));
+        Assert.DoesNotContain(_store.LoadIncidents(), i => i.IncidentId == id);
+    }
+
+    [Fact]
     public async Task A_Tenant_Schema_Holds_Its_Own_Rows_And_Tenant_Ids_Round_Trip()
     {
         if (!Enabled) return;
