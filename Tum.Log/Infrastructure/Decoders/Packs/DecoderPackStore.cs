@@ -18,17 +18,136 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
     /// </summary>
     public sealed class DecoderPackStore : IDecoderPackSnapshotProvider
     {
+        /// <summary>
+        /// Prefix of <see cref="CompiledDecoderPack.Source"/> for packs loaded from the local user-pack directory.
+        /// </summary>
+        public const string UserSourcePrefix = "user/";
+
         private readonly string _configuredDirectory;
+        private readonly string _userDirectory;
         private readonly string _baseDirectory;
         private readonly object _reloadLock = new();
+        private int _mutationDepth;
+        private bool _reloadDeferred;
+        private volatile bool _reloadsBlocked;
         private volatile DecoderPackSnapshot _current = DecoderPackSnapshot.Empty;
+        private volatile IReadOnlyList<CompiledDecoderPack> _builtInPacks = Array.Empty<CompiledDecoderPack>();
 
-        public DecoderPackStore(string? configuredDirectory = null, string? baseDirectory = null)
+        /// <param name="configuredDirectory">Built-in pack directory (never written by this store).</param>
+        /// <param name="baseDirectory">Base directory for relative paths.</param>
+        /// <param name="userDirectory">
+        /// Optional local directory for operator-authored packs. A user pack with the same id as a built-in pack overrides
+        /// it in the snapshot; the built-in pack files are never modified.
+        /// </param>
+        public DecoderPackStore(string? configuredDirectory = null, string? baseDirectory = null, string? userDirectory = null)
         {
             _configuredDirectory = configuredDirectory?.Trim() ?? string.Empty;
+            _userDirectory = userDirectory?.Trim() ?? string.Empty;
             _baseDirectory = string.IsNullOrWhiteSpace(baseDirectory)
                 ? AppContext.BaseDirectory
                 : Path.GetFullPath(baseDirectory);
+        }
+
+        /// <summary>
+        /// Built-in packs from the last reload, before any user-pack overrides were applied.
+        /// </summary>
+        public IReadOnlyList<CompiledDecoderPack> BuiltInPacks => _builtInPacks;
+
+        /// <summary>
+        /// Gets the resolved canonical user-pack directory path if configured and safe, otherwise <c>null</c>.
+        /// </summary>
+        /// <remarks>
+        /// Returns <c>null</c> when the user directory equals, contains, or lies inside the built-in directory, so a
+        /// built-in pack file can never be treated as (or deleted through) a user override.
+        /// </remarks>
+        public string? ResolvedUserDirectory =>
+            TryResolveSafeDirectory(_userDirectory, _baseDirectory, out string? resolved, out _) &&
+            resolved is not null && !OverlapsBuiltInDirectory(resolved)
+                ? resolved
+                : null;
+
+        /// <summary>
+        /// <c>true</c> after <see cref="BlockReloads"/> was called; every reload is then refused and the active snapshot is kept.
+        /// </summary>
+        public bool ReloadsBlocked => _reloadsBlocked;
+
+        /// <summary>
+        /// Refuses all further reloads (fail closed) because an unaudited on-disk change could not be rolled back.
+        /// The active snapshot stays as it was; operator action or a restart is required.
+        /// </summary>
+        public void BlockReloads()
+        {
+            lock (_reloadLock)
+            {
+                _reloadsBlocked = true;
+            }
+        }
+
+        /// <summary>
+        /// Opens a mutation scope. While any scope is open, <see cref="Reload"/> calls from other callers are deferred
+        /// so an unaudited file change is never published. Disposing the last scope runs one deferred reload, if any.
+        /// </summary>
+        public IDisposable BeginMutation()
+        {
+            lock (_reloadLock)
+            {
+                _mutationDepth++;
+            }
+
+            return new MutationScope(this);
+        }
+
+        /// <summary>
+        /// Reloads on behalf of the owner of the open mutation scope (not deferred).
+        /// </summary>
+        public DecoderPackSnapshot ReloadForMutation() => ReloadCore(honorSuspension: false);
+
+        private sealed class MutationScope(DecoderPackStore store) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    store.EndMutation();
+                }
+            }
+        }
+
+        private void EndMutation()
+        {
+            bool runDeferred;
+            lock (_reloadLock)
+            {
+                _mutationDepth--;
+                runDeferred = _mutationDepth == 0 && _reloadDeferred;
+            }
+
+            if (runDeferred)
+            {
+                ReloadCore(honorSuspension: true);
+            }
+        }
+
+        private bool OverlapsBuiltInDirectory(string resolvedUserDir)
+        {
+            if (!TryResolveSafeDirectory(_configuredDirectory, _baseDirectory, out string? builtIn, out _) || builtIn is null)
+            {
+                return false;
+            }
+
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string a = WithSingleTrailingSeparator(resolvedUserDir);
+            string b = WithSingleTrailingSeparator(builtIn);
+            return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
+
+        private static string WithSingleTrailingSeparator(string path)
+        {
+            // A volume root ("/" or "C:\\") keeps its separator when trimmed, so append only when absent.
+            string trimmed = Path.TrimEndingDirectorySeparator(path);
+            return Path.EndsInDirectorySeparator(trimmed) ? trimmed : trimmed + Path.DirectorySeparatorChar;
         }
 
         /// <inheritdoc />
@@ -70,149 +189,290 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         }
 
         /// <summary>
-        /// Reads, validates, and compiles all pack files in the configured directory and swaps the
-        /// immutable snapshot atomically so concurrent ingestion threads never observe partial state.
+        /// Reads, validates, and compiles all pack files in the configured directory (and the optional local user-pack
+        /// directory) and swaps the immutable snapshot atomically so concurrent ingestion threads never observe partial state.
+        /// A valid user pack whose id equals a built-in pack replaces that built-in pack in the snapshot; the built-in
+        /// file itself is never modified.
         /// </summary>
-        public DecoderPackSnapshot Reload()
+        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension)
         {
             lock (_reloadLock)
             {
+                if (_reloadsBlocked)
+                {
+                    return _current;
+                }
+
+                if (honorSuspension && _mutationDepth > 0)
+                {
+                    _reloadDeferred = true;
+                    return _current;
+                }
+
+                _reloadDeferred = false;
                 long nextGen = _current.Generation + 1;
                 DateTimeOffset now = DateTimeOffset.UtcNow;
 
-                if (string.IsNullOrWhiteSpace(_configuredDirectory))
-                {
-                    var disabled = new DecoderPackSnapshot(
-                        nextGen,
-                        now,
-                        "disabled",
-                        Array.Empty<CompiledDecoderPack>(),
-                        Array.Empty<DecoderPackValidationError>(),
-                        AhoCorasickRouter.Empty);
-                    Interlocked.Exchange(ref _current, disabled);
-                    return disabled;
-                }
-
-                if (!TryResolveSafeDirectory(_configuredDirectory, _baseDirectory, out string? resolvedDir, out DecoderPackValidationError? dirError) ||
-                    resolvedDir is null)
-                {
-                    var failed = new DecoderPackSnapshot(
-                        nextGen,
-                        now,
-                        "error",
-                        Array.Empty<CompiledDecoderPack>(),
-                        dirError is not null ? [dirError] : Array.Empty<DecoderPackValidationError>(),
-                        AhoCorasickRouter.Empty);
-                    Interlocked.Exchange(ref _current, failed);
-                    return failed;
-                }
-
-                if (!Directory.Exists(resolvedDir))
-                {
-                    var missing = new DecoderPackSnapshot(
-                        nextGen,
-                        now,
-                        "missing",
-                        Array.Empty<CompiledDecoderPack>(),
-                        Array.Empty<DecoderPackValidationError>(),
-                        AhoCorasickRouter.Empty);
-                    Interlocked.Exchange(ref _current, missing);
-                    return missing;
-                }
-
-                var loadedPacks = new List<CompiledDecoderPack>();
                 var errors = new List<DecoderPackValidationError>();
-                var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var builtIn = new List<CompiledDecoderPack>();
+                string status = LoadConfiguredDirectory(builtIn, errors);
+                CompiledDecoderPack[] builtInSnapshot = builtIn.ToArray();
 
-                string rootWithSep = resolvedDir.EndsWith(Path.DirectorySeparatorChar)
-                    ? resolvedDir
-                    : resolvedDir + Path.DirectorySeparatorChar;
-
-                StringComparison pathComparison = OperatingSystem.IsWindows()
-                    ? StringComparison.OrdinalIgnoreCase
-                    : StringComparison.Ordinal;
-
-                // Reject symlinked root directory
-                try
+                var merged = new List<CompiledDecoderPack>(builtIn);
+                if (!string.IsNullOrWhiteSpace(_userDirectory))
                 {
-                    var rootInfo = new DirectoryInfo(resolvedDir);
-                    if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0 || rootInfo.LinkTarget is not null)
-                    {
-                        errors.Add(new DecoderPackValidationError(
-                            "<directory>",
-                            null,
-                            "SYMLINK_REJECTED",
-                            "Configured decoder packs directory cannot be a symbolic link or reparse point."));
-                        var rejected = new DecoderPackSnapshot(nextGen, now, "error", Array.Empty<CompiledDecoderPack>(), errors, AhoCorasickRouter.Empty);
-                        Interlocked.Exchange(ref _current, rejected);
-                        return rejected;
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    errors.Add(new DecoderPackValidationError("<directory>", null, "DIRECTORY_ACCESS_ERROR", AccessErrorMessage("Unable to access the configured decoder packs directory", ex)));
-                    var inaccessible = new DecoderPackSnapshot(nextGen, now, "error", Array.Empty<CompiledDecoderPack>(), errors, AhoCorasickRouter.Empty);
-                    Interlocked.Exchange(ref _current, inaccessible);
-                    return inaccessible;
+                    LoadUserDirectory(merged, errors, ref status);
                 }
 
-                List<string> candidateFiles = EnumeratePackFilesSafely(resolvedDir, rootWithSep, pathComparison, errors);
-
-                foreach (string filePath in candidateFiles)
-                {
-                    string relativeName = Path.GetRelativePath(resolvedDir, filePath).Replace('\\', '/');
-
-                    if (loadedPacks.Count >= DecoderPackLimits.MaxPacksPerDirectory)
-                    {
-                        errors.Add(new DecoderPackValidationError(
-                            relativeName,
-                            null,
-                            "MAX_PACKS_EXCEEDED",
-                            $"Skipped because maximum allowed {DecoderPackLimits.MaxPacksPerDirectory} packs per directory was reached."));
-                        continue;
-                    }
-
-                    if (!TryReadPackFileBounded(filePath, relativeName, out string? content, out DecoderPackValidationError? readError) ||
-                        content is null)
-                    {
-                        if (readError is not null)
-                        {
-                            errors.Add(readError);
-                        }
-                        continue;
-                    }
-
-                    if (!CompiledDecoderPack.TryCompile(content, relativeName, out CompiledDecoderPack? compiled, out List<DecoderPackValidationError> packErrors) ||
-                        compiled is null)
-                    {
-                        errors.AddRange(packErrors);
-                        continue;
-                    }
-
-                    if (!seenIds.Add(compiled.Id))
-                    {
-                        errors.Add(new DecoderPackValidationError(
-                            relativeName,
-                            compiled.Id,
-                            "DUPLICATE_PACK_ID",
-                            $"Duplicate decoder pack id '{compiled.Id}'; only the first valid pack with this id is loaded."));
-                        continue;
-                    }
-
-                    loadedPacks.Add(compiled);
-                }
-
-                var router = new AhoCorasickRouter(loadedPacks);
+                var router = new AhoCorasickRouter(merged);
                 var snapshot = new DecoderPackSnapshot(
                     generation: nextGen,
                     loadedAtUtc: now,
-                    directoryStatus: "loaded",
+                    directoryStatus: status,
                     packs: router.OrderedPacks,
                     errors: errors.AsReadOnly(),
                     router: router);
 
+                _builtInPacks = Array.AsReadOnly(builtInSnapshot);
                 Interlocked.Exchange(ref _current, snapshot);
                 return snapshot;
+            }
+        }
+
+        private string LoadConfiguredDirectory(List<CompiledDecoderPack> loadedPacks, List<DecoderPackValidationError> errors)
+        {
+            if (string.IsNullOrWhiteSpace(_configuredDirectory))
+            {
+                return "disabled";
+            }
+
+            if (!TryResolveSafeDirectory(_configuredDirectory, _baseDirectory, out string? resolvedDir, out DecoderPackValidationError? dirError) ||
+                resolvedDir is null)
+            {
+                if (dirError is not null)
+                {
+                    errors.Add(dirError);
+                }
+
+                return "error";
+            }
+
+            if (!Directory.Exists(resolvedDir))
+            {
+                return "missing";
+            }
+
+            return LoadDirectoryPacks(resolvedDir, string.Empty, loadedPacks, errors) ? "loaded" : "error";
+        }
+
+        private void LoadUserDirectory(List<CompiledDecoderPack> merged, List<DecoderPackValidationError> errors, ref string status)
+        {
+            if (!TryResolveSafeDirectory(_userDirectory, _baseDirectory, out string? resolvedUserDir, out DecoderPackValidationError? userDirError) ||
+                resolvedUserDir is null)
+            {
+                if (userDirError is not null)
+                {
+                    errors.Add(userDirError with { Source = "<user-directory>" });
+                }
+
+                return;
+            }
+
+            if (OverlapsBuiltInDirectory(resolvedUserDir))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    "<user-directory>",
+                    null,
+                    "DIRECTORY_OVERLAP",
+                    "The user pack directory must not equal, contain, or lie inside the built-in decoder packs directory; it was ignored."));
+                return;
+            }
+
+            if (!Directory.Exists(resolvedUserDir))
+            {
+                return;
+            }
+
+            var userPacks = new List<CompiledDecoderPack>();
+            LoadDirectoryPacks(resolvedUserDir, UserSourcePrefix, userPacks, errors);
+
+            foreach (CompiledDecoderPack user in userPacks)
+            {
+                int existing = merged.FindIndex(p => string.Equals(p.Id, user.Id, StringComparison.OrdinalIgnoreCase));
+                if (existing >= 0)
+                {
+                    merged[existing] = user;
+                }
+                else
+                {
+                    merged.Add(user);
+                }
+            }
+
+            if (userPacks.Count > 0 && (status == "disabled" || status == "missing"))
+            {
+                status = "loaded";
+            }
+        }
+
+        /// <summary>
+        /// Enumerates, reads, and compiles packs under <paramref name="resolvedDir"/>. Returns <c>false</c> when the root
+        /// itself is rejected (symbolic link or inaccessible), in which case no packs are loaded.
+        /// </summary>
+        private static bool LoadDirectoryPacks(
+            string resolvedDir,
+            string sourcePrefix,
+            List<CompiledDecoderPack> loadedPacks,
+            List<DecoderPackValidationError> errors)
+        {
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string rootLabel = sourcePrefix.Length == 0 ? "<directory>" : "<user-directory>";
+
+            string rootWithSep = resolvedDir.EndsWith(Path.DirectorySeparatorChar)
+                ? resolvedDir
+                : resolvedDir + Path.DirectorySeparatorChar;
+
+            StringComparison pathComparison = OperatingSystem.IsWindows()
+                ? StringComparison.OrdinalIgnoreCase
+                : StringComparison.Ordinal;
+
+            // Reject symlinked root directory
+            try
+            {
+                var rootInfo = new DirectoryInfo(resolvedDir);
+                if ((rootInfo.Attributes & FileAttributes.ReparsePoint) != 0 || rootInfo.LinkTarget is not null)
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        rootLabel,
+                        null,
+                        "SYMLINK_REJECTED",
+                        "Configured decoder packs directory cannot be a symbolic link or reparse point."));
+                    return false;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                errors.Add(new DecoderPackValidationError(
+                    rootLabel,
+                    null,
+                    "DIRECTORY_ACCESS_ERROR",
+                    AccessErrorMessage("Unable to access the configured decoder packs directory", ex)));
+                return false;
+            }
+
+            var dirErrors = new List<DecoderPackValidationError>();
+            List<string> candidateFiles = EnumeratePackFilesSafely(resolvedDir, rootWithSep, pathComparison, dirErrors);
+            foreach (DecoderPackValidationError e in dirErrors)
+            {
+                errors.Add(sourcePrefix.Length == 0 ? e : e with { Source = sourcePrefix + e.Source });
+            }
+
+            foreach (string filePath in candidateFiles)
+            {
+                string relativeName = sourcePrefix + Path.GetRelativePath(resolvedDir, filePath).Replace('\\', '/');
+
+                if (loadedPacks.Count >= DecoderPackLimits.MaxPacksPerDirectory)
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        relativeName,
+                        null,
+                        "MAX_PACKS_EXCEEDED",
+                        $"Skipped because maximum allowed {DecoderPackLimits.MaxPacksPerDirectory} packs per directory was reached."));
+                    continue;
+                }
+
+                if (!TryReadPackFileBounded(filePath, relativeName, out string? content, out DecoderPackValidationError? readError) ||
+                    content is null)
+                {
+                    if (readError is not null)
+                    {
+                        errors.Add(readError);
+                    }
+                    continue;
+                }
+
+                if (!CompiledDecoderPack.TryCompile(content, relativeName, out CompiledDecoderPack? compiled, out List<DecoderPackValidationError> packErrors) ||
+                    compiled is null)
+                {
+                    errors.AddRange(packErrors);
+                    continue;
+                }
+
+                if (!seenIds.Add(compiled.Id))
+                {
+                    errors.Add(new DecoderPackValidationError(
+                        relativeName,
+                        compiled.Id,
+                        "DUPLICATE_PACK_ID",
+                        $"Duplicate decoder pack id '{compiled.Id}'; only the first valid pack with this id is loaded."));
+                    continue;
+                }
+
+                loadedPacks.Add(compiled);
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Reads the original text of a loaded pack from its source file (built-in directory, or the local user directory
+        /// for packs whose <see cref="CompiledDecoderPack.Source"/> starts with <see cref="UserSourcePrefix"/>).
+        /// The path comes from the store's own enumeration, is re-canonicalized under its root, and symbolic links are rejected.
+        /// </summary>
+        public bool TryReadPackSourceText(CompiledDecoderPack pack, out string? text)
+        {
+            ArgumentNullException.ThrowIfNull(pack);
+            text = null;
+            if (!TryResolvePackSourcePath(pack, out string? fullPath, out string relativeName) || fullPath is null)
+            {
+                return false;
+            }
+
+            return TryReadPackFileBounded(fullPath, relativeName, out text, out _);
+        }
+
+        /// <summary>
+        /// Resolves the canonical absolute file path backing a loaded pack, verifying it stays inside its root directory
+        /// and is not a symbolic link. Returns <c>false</c> when the pack has no safe backing file.
+        /// </summary>
+        public bool TryResolvePackSourcePath(CompiledDecoderPack pack, out string? fullPath, out string relativeName)
+        {
+            ArgumentNullException.ThrowIfNull(pack);
+            fullPath = null;
+            relativeName = pack.Source ?? string.Empty;
+
+            bool isUser = relativeName.StartsWith(UserSourcePrefix, StringComparison.Ordinal);
+            string? root = isUser ? ResolvedUserDirectory : ResolvedDirectory;
+            string relative = isUser ? relativeName[UserSourcePrefix.Length..] : relativeName;
+            if (root is null || string.IsNullOrWhiteSpace(relative) || relative.Contains('\0'))
+            {
+                return false;
+            }
+
+            try
+            {
+                string candidate = Path.GetFullPath(Path.Combine(root, relative));
+                string rootWithSep = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
+                StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!candidate.StartsWith(rootWithSep, cmp))
+                {
+                    return false;
+                }
+
+                var info = new FileInfo(candidate);
+                if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget is not null)
+                {
+                    return false;
+                }
+
+                fullPath = candidate;
+                return true;
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException or UnauthorizedAccessException)
+            {
+                return false;
             }
         }
 

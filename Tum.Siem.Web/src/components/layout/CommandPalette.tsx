@@ -61,6 +61,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'incidents', label: t.navIncidents, keywords: 'incidents cases triage' },
       { id: 'rules', label: t.navRules, keywords: 'sigma rules backtest detection' },
       { id: 'decoders', label: t.navDecoders, keywords: 'decoders parser log' },
+      { id: 'decoderStudio', label: t.navDecoderStudio, keywords: 'decoder studio pack author map sample yaml' },
       { id: 'posture', label: t.navPosture, keywords: 'cve kev sca posture vulnerability' },
       { id: 'agents', label: t.navAgents, keywords: 'agents endpoint enrollment' },
       { id: 'fim', label: t.navFim, keywords: 'fim file integrity sha256' },

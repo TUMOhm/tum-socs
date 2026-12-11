@@ -33,6 +33,8 @@ import { MitreMatrixView } from './components/mitre/MitreMatrixView';
 import { LogExplorerView } from './components/explorer/LogExplorerView';
 import { SigmaRulesView } from './components/rules/SigmaRulesView';
 import { DecodersView } from './components/decoders/DecodersView';
+import { DecoderStudioView } from './components/decoders/DecoderStudioView';
+import { decoderStudioViewKey } from './components/decoders/decoderStudioState';
 import { PostureCveView } from './components/posture/PostureCveView';
 import { AiThreatAnalyzerView } from './components/ai/AiThreatAnalyzerView';
 import { ComplianceView } from './components/compliance/ComplianceView';
@@ -381,6 +383,7 @@ export const App: React.FC = () => {
       incidents: t.navIncidents,
       rules: t.navRules,
       decoders: t.navDecoders,
+      decoderStudio: t.navDecoderStudio,
       posture: t.navPosture,
       agents: t.navAgents,
       fim: t.navFim,
@@ -886,6 +889,10 @@ export const App: React.FC = () => {
 
               {activeTab === 'decoders' && (
                 <DecodersView lang={lang} user={user} onIngested={() => void fetchTelemetry()} />
+              )}
+
+              {activeTab === 'decoderStudio' && (
+                <DecoderStudioView key={decoderStudioViewKey(sessionEpoch, user)} lang={lang} user={user} />
               )}
 
               {activeTab === 'posture' && <PostureCveView lang={lang} status={status} user={user} />}

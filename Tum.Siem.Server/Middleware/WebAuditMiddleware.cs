@@ -488,6 +488,30 @@ public sealed class WebAuditMiddleware
                 : $"Sigma engine configuration dry-run failed (HTTP {statusCode})", "sigma:engine-config:dry-run");
         }
 
+        if (routePath.StartsWith("/api/decoders/studio", StringComparison.OrdinalIgnoreCase))
+        {
+            // The pasted sample is never part of the path, query or description.
+            if (routePath.EndsWith("/analyze", StringComparison.OrdinalIgnoreCase))
+            {
+                return (statusCode < 400 ? "Analyzed a pasted sample in the Decoder Studio (sample not stored)" : $"Decoder Studio sample analysis failed (HTTP {statusCode})", "decoder-studio:analyze");
+            }
+
+            if (routePath.EndsWith("/preview", StringComparison.OrdinalIgnoreCase))
+            {
+                return (statusCode < 400 ? "Previewed a draft decoder pack in the Decoder Studio (sample not stored)" : $"Decoder Studio preview failed (HTTP {statusCode})", "decoder-studio:preview");
+            }
+
+            string? studioPack = ExtractThirdSegment(routePath, "/api/decoders/studio/packs/");
+            string verb = method switch
+            {
+                "GET" => "Inspected",
+                "DELETE" => "Deleted",
+                "PUT" => "Replaced",
+                _ => "Modified"
+            };
+            return ($"{verb} Decoder Studio pack {(studioPack ?? "inventory")}", studioPack != null ? $"decoder-studio:pack:{studioPack}" : "decoder-studio:packs");
+        }
+
         if (path.StartsWith("/api/sigma/engine/config", StringComparison.OrdinalIgnoreCase))
         {
             return ($"{(method == "GET" ? "Inspected" : "Updated")} Sigma engine logsource routing configuration", "sigma:engine-config");

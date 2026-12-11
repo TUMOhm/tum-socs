@@ -421,6 +421,113 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             };
         }
 
+        /// <summary>
+        /// Summarizes, with counts only, which scoped logsource bucket <paramref name="entry"/> lands in and which
+        /// bitmask-tracked event fields the bucket's enabled rules require but the entry does not carry. Uses the same
+        /// logsource index, alias resolution, present-field mask and required-field mask as <see cref="Trace"/>, but
+        /// never evaluates rule conditions. Global-bucket rules are counted but excluded from field requirements,
+        /// because they apply to every event regardless of the decoder.
+        /// </summary>
+        public static SigmaBucketFieldSummary SummarizeBucketFieldRequirements(
+            TumLogEntry entry,
+            IReadOnlyList<SigmaRule> rules,
+            SigmaLogsourceRoutingConfig routing,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(entry);
+            ArgumentNullException.ThrowIfNull(rules);
+            ArgumentNullException.ThrowIfNull(routing);
+
+            var detectionRules = rules.Where(r => r.Correlation == null).ToList();
+            var index = SigmaLogsourceIndex<SigmaRule>.Build(detectionRules, r => r.LogSource, routing);
+            var globalSet = new HashSet<SigmaRule>(index.GlobalBucket, ReferenceEqualityComparer.Instance);
+
+            bool hasTags = SigmaLogsourceIndex<SigmaRule>.TryGetEntryLogSource(entry, out string? rawProd, out string? rawSvc, out string? rawCat);
+            string? resolvedProd = index.ResolveSingleTag(rawProd, out _, out _);
+            string? resolvedSvc = index.ResolveSingleTag(rawSvc, out _, out _);
+            string? resolvedCat = index.ResolveSingleTag(rawCat, out _, out _);
+
+            var summary = new SigmaBucketFieldSummary
+            {
+                HasLogsourceTags = hasTags,
+                ResolvedLogSource = new SigmaLogSourceTags { Product = resolvedProd, Service = resolvedSvc, Category = resolvedCat },
+                TotalRuleCount = detectionRules.Count,
+                GlobalBucketRuleCount = index.GlobalBucket.Length
+            };
+
+            if (resolvedProd != null && index.ByProduct.TryGetValue(resolvedProd, out var prodRules))
+            {
+                summary.MatchedBuckets.Add($"product:{resolvedProd} ({prodRules.Length})");
+            }
+            if (resolvedSvc != null && index.ByService.TryGetValue(resolvedSvc, out var svcRules))
+            {
+                summary.MatchedBuckets.Add($"service:{resolvedSvc} ({svcRules.Length})");
+            }
+            if (resolvedCat != null && index.ByCategory.TryGetValue(resolvedCat, out var catRules))
+            {
+                summary.MatchedBuckets.Add($"category:{resolvedCat} ({catRules.Length})");
+            }
+
+            if (!hasTags)
+            {
+                return summary;
+            }
+
+            List<SigmaRule> candidates = index.GetCandidates(rawProd, rawSvc, rawCat);
+            summary.CandidateRuleCount = candidates.Count;
+
+            ulong presentMask = SigmaFieldBitmask.ComputePresentFieldsMask(entry);
+            var requiredCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var missingCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+            foreach (SigmaRule rule in candidates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (globalSet.Contains(rule))
+                {
+                    continue;
+                }
+
+                summary.ScopedCandidateRuleCount++;
+                if (!rule.Enabled)
+                {
+                    continue;
+                }
+
+                summary.EnabledScopedRuleCount++;
+                ulong required = ComputeRuleRequiredMask(rule);
+                ulong missing = required & ~presentMask;
+                if (missing != 0UL)
+                {
+                    summary.BlockedByMissingFieldsCount++;
+                }
+
+                foreach (string name in SigmaFieldBitmask.GetFieldNames(required))
+                {
+                    requiredCounts[name] = requiredCounts.GetValueOrDefault(name) + 1;
+                }
+
+                foreach (string name in SigmaFieldBitmask.GetFieldNames(missing))
+                {
+                    missingCounts[name] = missingCounts.GetValueOrDefault(name) + 1;
+                }
+            }
+
+            summary.Fields = requiredCounts
+                .Select(kv => new SigmaFieldRequirementCount
+                {
+                    FieldName = kv.Key,
+                    RequiredByRuleCount = kv.Value,
+                    MissingForRuleCount = missingCounts.GetValueOrDefault(kv.Key)
+                })
+                .OrderByDescending(f => f.MissingForRuleCount)
+                .ThenByDescending(f => f.RequiredByRuleCount)
+                .ThenBy(f => f.FieldName, StringComparer.Ordinal)
+                .ToList();
+
+            return summary;
+        }
+
         private static int CountCandidates(List<SigmaRule> rulesToTrace, HashSet<SigmaRule> candidateSet)
         {
             int count = 0;
