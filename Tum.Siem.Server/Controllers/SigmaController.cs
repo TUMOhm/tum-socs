@@ -293,6 +293,19 @@ public sealed class SigmaController : ControllerBase
     }
 
     /// <summary>
+    /// Returns logsource values of loaded rules that no decoder or alias covers (capped list), strict-allowlist alias
+    /// suggestions, and the number of quarantined (incompatible) rules. Read-only and informational: it never applies
+    /// an alias. Applying one goes through <c>PUT /api/sigma/engine/config</c> (administrator, validated, WORM-audited).
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesRead)]
+    [HttpGet("external/logsource-health")]
+    [ProducesResponseType(typeof(SigmaLogsourceHealthResponse), StatusCodes.Status200OK)]
+    public IActionResult GetLogsourceHealth()
+    {
+        return Ok(_ruleLoader.GetLogsourceHealth());
+    }
+
+    /// <summary>
     /// Rescans built-in, custom, and external Sigma rule directories, validates compatibility, resolves ID collisions
     /// deterministically (built-in wins), and atomically rebuilds the rule engine across all tenants.
     /// Admin-only (<c>rules:write</c>), fail closed.

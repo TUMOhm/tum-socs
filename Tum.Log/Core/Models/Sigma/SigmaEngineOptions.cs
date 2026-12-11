@@ -49,7 +49,7 @@ namespace Tum.Trust.Security.Core.Models.Sigma
         public const int AbsoluteMaxGlobalBucketProducts = 512;
         public const int DefaultMaxLogsourceValueLength = 64;
         public const int AbsoluteMaxLogsourceValueLength = 256;
-        public const int DefaultHybridLinearThreshold = 32;
+        public const int DefaultHybridLinearThreshold = 100;
         public const int MaxHybridLinearThreshold = 10000;
         public const int DefaultGlobalBucketWarningThreshold = 25;
         public const int MaxGlobalBucketWarningThreshold = 10000;

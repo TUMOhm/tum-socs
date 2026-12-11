@@ -72,4 +72,10 @@ public interface ISigmaRuleLoaderService
     /// Returns the compatibility report from the most recent startup scan, external reload, or external import.
     /// </summary>
     SigmaExternalLoadReport GetLastExternalLoadReport();
+
+    /// <summary>
+    /// Computes the unmapped logsource values of the loaded rules (capped lists, allowlisted alias suggestions) and the
+    /// count of rules the last load quarantined. Read-only: nothing is applied or persisted.
+    /// </summary>
+    SigmaLogsourceHealthResponse GetLogsourceHealth();
 }
