@@ -38,6 +38,7 @@ public sealed class WormArchiveService : IWormArchiveService
     private readonly ITenantContext? _tenantContext;
     private readonly TimeProvider _time;
     private readonly ILogger<WormArchiveService> _logger;
+    private readonly TimeSpan _auditAppendTimeout;
 
     public WormArchiveService(
         TumLogOptions logOptions,
@@ -47,8 +48,10 @@ public sealed class WormArchiveService : IWormArchiveService
         ILogger<WormArchiveService> logger,
         IKeyCustody? keyCustody = null,
         ITenantContext? tenantContext = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? auditAppendTimeout = null)
     {
+        _auditAppendTimeout = auditAppendTimeout is { } t && t > TimeSpan.Zero ? t : TimeSpan.FromSeconds(10);
         _logOptions = logOptions ?? throw new ArgumentNullException(nameof(logOptions));
         _archiveOptions = (archiveOptions ?? throw new ArgumentNullException(nameof(archiveOptions))).Value;
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
@@ -244,7 +247,9 @@ public sealed class WormArchiveService : IWormArchiveService
                 bundleDir,
                 restoreDir,
                 reportPath,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                expectedTenantId: tenantId,
+                expectedArchiveId: request.ArchiveId).ConfigureAwait(false);
         }
         finally
         {
@@ -433,7 +438,9 @@ public sealed class WormArchiveService : IWormArchiveService
             tenantRoot,
             durableBase: tenantId == TenantIds.Default ? null : configuredRoot,
             trustedPublicKeysSpki: BuildTrustedManifestPublicKeys(),
-            requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests);
+            requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests,
+            hmacKey: _logOptions.LedgerHmacKey,
+            tenantId: tenantId);
     }
 
     private string ResolveDrDrillRootDirectory(string tenantId)
@@ -504,6 +511,9 @@ public sealed class WormArchiveService : IWormArchiveService
     /// <summary>
     /// Appends an outcome event after the operation it describes has already committed. A failure is logged and returned
     /// (null when recorded) so the committed result is not lost; pre-operation events keep using the throwing append.
+    /// The wait is bounded: the append's cancellation only stops it while it is still queued, so a ledger write or
+    /// flush that stalls after the batch was selected would otherwise hold back a result that is already final. An
+    /// expired wait is reported as unconfirmed, not failed, because the append can still commit.
     /// </summary>
     private async Task<string?> TryAppendWormAuditAsync(
         string tenantId,
@@ -517,6 +527,11 @@ public sealed class WormArchiveService : IWormArchiveService
             await AppendWormAuditProtectedAsync(tenantId, actor, eventName, severity, payload).ConfigureAwait(false);
             return null;
         }
+        catch (TimeoutException ex)
+        {
+            _logger.LogError(ex, "WORM audit event '{EventName}' for tenant '{TenantId}' was not confirmed within {Seconds}s after the operation committed; it may still be recorded.", eventName, tenantId, _auditAppendTimeout.TotalSeconds);
+            return $"The operation completed but its '{eventName}' audit event is unconfirmed: the ledger did not acknowledge the append in time, and it may still be recorded.";
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "WORM audit event '{EventName}' for tenant '{TenantId}' could not be recorded after the operation committed.", eventName, tenantId);
@@ -524,6 +539,11 @@ public sealed class WormArchiveService : IWormArchiveService
         }
     }
 
+    /// <summary>
+    /// Appends an audit event and waits for its receipt for at most the audit append timeout, whether the append is
+    /// still queued (it is then cancelled and never written) or already selected (it cannot be cancelled and may still
+    /// commit). Throws <see cref="TimeoutException"/> when the wait expires, so a pre-operation event stays fail-closed.
+    /// </summary>
     private async Task AppendWormAuditProtectedAsync(
         string tenantId,
         string actor,
@@ -531,8 +551,22 @@ public sealed class WormArchiveService : IWormArchiveService
         string severity,
         string payload)
     {
-        using var auditCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await AppendWormAuditAsync(tenantId, actor, eventName, severity, payload, auditCts.Token).ConfigureAwait(false);
+        using var auditCts = new CancellationTokenSource(_auditAppendTimeout);
+        Task append = AppendWormAuditAsync(tenantId, actor, eventName, severity, payload, auditCts.Token);
+        try
+        {
+            await append.WaitAsync(_auditAppendTimeout + TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            // Still in flight: observe its eventual outcome so it is never an unobserved fault.
+            _ = append.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
     }
 
     private async Task AppendWormAuditAsync(

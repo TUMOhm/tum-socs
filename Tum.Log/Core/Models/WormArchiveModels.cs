@@ -141,7 +141,7 @@ namespace Tum.Trust.Security.Core.Models.Logging
         /// <summary>
         /// Structural checks the archive inventory (which can authorize purge) applies, matching what the DR drill
         /// rejects: safe, unique, chain-ordered segment names, non-negative sizes, and record counts that agree with
-        /// their sequence bounds.
+        /// their sequence bounds, and nonempty segments whose sequence ranges run on from one another from the manifest's first sequence.
         /// </summary>
         public bool HasValidStructure()
         {
@@ -151,7 +151,10 @@ namespace Tum.Trust.Security.Core.Models.Logging
                 return false;
             }
 
+            // The drill numbers the bundle from the manifest's first sequence and each record continues the one before:
+            // a nonempty segment must start where the previous one ended. An empty segment ([0,0]) does not advance it.
             long records = 0;
+            long nextSeq = TotalRecordCount > 0 ? FirstRecordSeq : 0;
             for (int i = 0; i < Segments.Count; i++)
             {
                 var seg = Segments[i];
@@ -159,9 +162,15 @@ namespace Tum.Trust.Security.Core.Models.Logging
                     seg.SizeBytes < 0 ||
                     !AreSequenceBoundsValid(seg.RecordCount, seg.FirstRecordSeq, seg.LastRecordSeq) ||
                     seg.RecordCount > TotalRecordCount - records ||
+                    (seg.RecordCount > 0 && seg.FirstRecordSeq != nextSeq) ||
                     (i > 0 && LedgerFileOrder.Comparer.Compare(Segments[i - 1].FileName, seg.FileName) >= 0))
                 {
                     return false;
+                }
+
+                if (seg.RecordCount > 0)
+                {
+                    nextSeq = seg.LastRecordSeq + 1;
                 }
 
                 records += seg.RecordCount;
@@ -303,6 +312,16 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public List<WormDrDrillSegmentResult> SegmentResults { get; set; } = new();
         public List<WormDrDrillFinding> Findings { get; set; } = new();
 
+        /// <summary>
+        /// Findings beyond <see cref="MaxRetainedFindings"/> that were counted but not kept, so a badly damaged archive
+        /// cannot make the drill hold or serialize an unbounded list. The first findings keep their exact offsets;
+        /// the failed verdict and the aggregate counts are unaffected.
+        /// </summary>
+        public long OmittedFindingCount { get; set; }
+
+        /// <summary>The most findings one drill report retains.</summary>
+        public const int MaxRetainedFindings = 1000;
+
         /// <summary>Canonical SHA-256 hash of this report (excluding <see cref="ReportSha256"/> and signature fields).</summary>
         public string ReportSha256 { get; set; } = string.Empty;
 
@@ -398,6 +417,13 @@ namespace Tum.Trust.Security.Core.Models.Logging
                 NullableNum(f.LineNumber);
                 NullableNum(f.SequenceNumber);
                 Field(f.Message);
+            }
+
+            if (OmittedFindingCount > 0)
+            {
+                // Only written when findings were dropped, so reports without omissions keep their original digest.
+                Field("omitted-findings");
+                Num(OmittedFindingCount);
             }
 
             return sb.ToString();

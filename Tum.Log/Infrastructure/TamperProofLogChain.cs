@@ -621,8 +621,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             cursor.RollingMerkle = startMerkle;
             cursor.EntryCount = startCount;
             cursor.KeyedSeen = startKeyed;
-            if (filePaths.Count > 0 &&
-                LedgerFileOrder.Comparer.Compare(Path.GetFileName(filePaths[0]), anchor.LastPurgedFileName) == 0)
+            if (filePaths.Count > 0 && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, filePaths[0]))
             {
                 cursor.PendingUnlinkAnchor = anchor;
             }
@@ -713,9 +712,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     cursor.PendingUnlinkAnchor = null;
                     if (cursor.Intact &&
-                        (cursor.EntryCount != pending.PurgedEntryCount ||
-                         !string.Equals(cursor.ExpectedPrev, pending.PreviousEntryHash, StringComparison.Ordinal) ||
-                         !string.Equals(cursor.RollingMerkle, pending.RollingMerkleRoot, StringComparison.Ordinal)))
+                        !WormRetentionAnchorStore.EndsAtCommittedAnchor(pending, cursor.EntryCount, cursor.ExpectedPrev, cursor.RollingMerkle))
                     {
                         cursor.Intact = false;
                     }
@@ -845,6 +842,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             var files = GetLedgerFilesInOrder().ToList();
             bool anchorKeyedSeen = false;
+            WormRetentionAnchor? pendingUnlink = null;
             if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
             {
                 _startupCorruptionDetected = true;
@@ -862,6 +860,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     _lastBlockHash = startPrev;
                     _currentMerkleRoot = startMerkle;
                     _totalEntryCount = startCount;
+                    if (files.Count > 0 && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, files[0]))
+                    {
+                        pendingUnlink = anchor;
+                    }
                 }
                 else
                 {
@@ -896,6 +898,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, checkpoint, boundaryHash);
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
+                    if (i == 0 && pendingUnlink != null)
+                    {
+                        // The failed-unlink file is sealed: its checkpoint must record the boundary the anchor committed.
+                        BlockAppendsUnlessEndsAtAnchor(pendingUnlink);
+                        pendingUnlink = null;
+                    }
 
                     // Warm recent entries backwards from the checkpointed file and earlier files if needed.
                     if (startIndex >= files.Count - 1)
@@ -941,6 +949,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
+                if (i == 0 && pendingUnlink != null)
+                {
+                    // Replayed from the prior boundary, this file must end where the committed anchor says; one that lost
+                    // its last whole records would otherwise become the head a later append links to.
+                    if (!BlockAppendsUnlessEndsAtAnchor(pendingUnlink))
+                    {
+                        sealable = false;
+                    }
+
+                    pendingUnlink = null;
+                }
+
                 // Seal completed prior-day files so future restarts fast-seek past them in O(1).
                 sealable &= !fileCorrupted;
                 if (sealable && i < files.Count - 1)
@@ -948,6 +968,24 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     TryWriteCheckpoint(file, fileLength, _lastBlockHash, _currentMerkleRoot, _totalEntryCount);
                 }
             }
+        }
+
+        /// <summary>
+        /// True when the head state just recovered equals the boundary a committed retention anchor recorded for its
+        /// pending-unlink file; otherwise appends stay blocked, because a receipt linked to a shortened file would be
+        /// durable proof of a chain verification rejects.
+        /// </summary>
+        private bool BlockAppendsUnlessEndsAtAnchor(WormRetentionAnchor pendingUnlink)
+        {
+            if (WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, _totalEntryCount, _lastBlockHash, _currentMerkleRoot))
+            {
+                return true;
+            }
+
+            _startupCorruptionDetected = true;
+            _appendBlockedReason =
+                "The ledger segment left behind by an unfinished retention purge does not end where the committed purge anchor says (it lost records, or was altered); refusing to append.";
+            return false;
         }
 
         /// <summary>
@@ -1010,6 +1048,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return 0;
             }
 
+            WormRetentionAnchor? pendingUnlink = anchor != null && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, files[0]) ? anchor : null;
             int lastCompletedIndex = files.Count - 2;
             if (utcToday.HasValue)
             {
@@ -1041,6 +1080,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     totalCount = cp.TotalEntryCount;
                     sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, cp, boundaryHash);
                     startIndex = i + 1;
+                    if (i == 0 && pendingUnlink != null &&
+                        !WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, totalCount, prevHash, merkleRoot))
+                    {
+                        return 0; // sealed at a boundary the committed anchor does not record: seal nothing after it
+                    }
+
                     break;
                 }
             }
@@ -1089,6 +1134,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 cancellationToken.ThrowIfCancellationRequested();
                 sealable &= !fileCorrupted;
+
+                // A segment left by a failed unlink is replayed from the prior boundary: sealing a prefix that ends before
+                // the anchor's committed boundary would turn lost records into sealed history (and every successor with it).
+                if (i == 0 && pendingUnlink != null &&
+                    !WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, totalCount, prevHash, merkleRoot))
+                {
+                    sealable = false;
+                }
+
                 if (sealable && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
                 {
                     written++;

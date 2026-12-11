@@ -190,7 +190,7 @@ public static class LedgerCommand
                 return 2;
             }
 
-            var target = new DirectoryWormArchiveTarget(archiveDir);
+            var target = new DirectoryWormArchiveTarget(archiveDir, hmacKey: hmacKey, tenantId: tenantId);
             var archiver = new WormColdArchiver(storage, target, hmacKey: hmacKey, tenantId: tenantId, signManifest: signer);
             var result = await archiver.ArchiveEligibleSegmentsAsync(
                 afterDays,

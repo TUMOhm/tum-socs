@@ -115,6 +115,25 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return false;
         }
 
+        /// <summary>
+        /// True when <paramref name="firstSurvivingFile"/> is the segment the anchor says was purged: the purge committed
+        /// the anchor but its unlink did not happen, so the file is replayed from the prior boundary.
+        /// </summary>
+        public static bool IsPendingUnlinkFile(WormRetentionAnchor? anchor, string? firstSurvivingFile)
+            => anchor != null &&
+               firstSurvivingFile != null &&
+               LedgerFileOrder.Comparer.Compare(Path.GetFileName(firstSurvivingFile), anchor.LastPurgedFileName) == 0;
+
+        /// <summary>
+        /// True when the chain state reached after replaying a pending-unlink file is exactly what the committed anchor
+        /// recorded for it. A file that lost its last whole records ends earlier and must neither be accepted as the
+        /// chain's head nor sealed as history.
+        /// </summary>
+        public static bool EndsAtCommittedAnchor(WormRetentionAnchor anchor, long entryCount, string lastHash, string merkleRoot)
+            => entryCount == anchor.PurgedEntryCount &&
+               string.Equals(lastHash, anchor.PreviousEntryHash, StringComparison.Ordinal) &&
+               string.Equals(merkleRoot, anchor.RollingMerkleRoot, StringComparison.Ordinal);
+
         public static Task WriteAnchorAtomicallyAsync(
             string ledgerDirectory,
             WormRetentionAnchor anchor,

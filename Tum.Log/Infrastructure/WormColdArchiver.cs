@@ -36,6 +36,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly Action<string> _flushDirectory;
         private readonly IReadOnlyList<byte[]> _trustedPublicKeysSpki;
         private readonly bool _requireTrustedManifestSignature;
+        private readonly WormDrDrillRunner _evidenceVerifier;
+        private readonly string? _expectedTenantId;
 
         /// <param name="rootDirectory">Archive root.</param>
         /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush"/>.</param>
@@ -50,13 +52,25 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// the manifest trust policy the DR drill applies; a bundle the drill would refuse never authorizes a purge.
         /// </param>
         /// <param name="requireTrustedManifestSignature">When true, an unsigned manifest is not evidence of archival.</param>
+        /// <param name="hmacKey">
+        /// The ledger HMAC key. Archive evidence verifies every archived record exactly as the DR drill does, and a keyed
+        /// (v3) record cannot be verified without it, so a target without the key never treats a keyed bundle as evidence.
+        /// </param>
+        /// <param name="tenantId">
+        /// When given, only a bundle whose manifest declares this tenant is evidence of archival, so another tenant's
+        /// bundle restored into this root cannot authorize a purge here.
+        /// </param>
         public DirectoryWormArchiveTarget(
             string rootDirectory,
             Action<string>? flushDirectory = null,
             string? durableBase = null,
             IReadOnlyCollection<byte[]>? trustedPublicKeysSpki = null,
-            bool requireTrustedManifestSignature = false)
+            bool requireTrustedManifestSignature = false,
+            byte[]? hmacKey = null,
+            string? tenantId = null)
         {
+            _evidenceVerifier = new WormDrDrillRunner(hmacKey);
+            _expectedTenantId = tenantId == null ? null : (string.IsNullOrWhiteSpace(tenantId) ? "default" : tenantId);
             _trustedPublicKeysSpki = trustedPublicKeysSpki != null
                 ? trustedPublicKeysSpki.Where(static k => k is { Length: > 0 }).Select(static k => (byte[])k.Clone()).ToList()
                 : new List<byte[]>();
@@ -87,6 +101,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// </summary>
         private void CreateRootDirectoryDurably()
         {
+            // A retry re-commits the chain only from the durable base (or the root) down, and one parent above it. A directory
+            // above that this target created and could not confirm would stay visible but never be flushed again, so the
+            // topmost directory this target may create needs a parent that already exists.
+            string top = _durableBase ?? _rootDirectory;
+            if (!Directory.Exists(top) &&
+                Path.GetDirectoryName(top) is { Length: > 0 } topParent &&
+                !Directory.Exists(topParent))
+            {
+                throw new DirectoryNotFoundException(
+                    $"The parent of the archive location '{top}' must already exist; create it first so every new directory entry can be made durable on retry.");
+            }
+
             string? highestCreated = null;
             for (string? dir = _rootDirectory; !string.IsNullOrEmpty(dir) && !Directory.Exists(dir); dir = Path.GetDirectoryName(dir))
             {
@@ -378,8 +404,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
+                // The bundle must resolve inside the archive root and its manifest inside the bundle: a manifest reached
+                // through a link to elsewhere in the root is not that bundle's, and the drill rejects it the same way.
                 string manifestPath = Path.Combine(subDir, WormArchiveManifest.ManifestFileName);
-                if (!File.Exists(manifestPath) || !IsResolvedInside(manifestPath, _rootDirectory))
+                if (!File.Exists(manifestPath) ||
+                    !IsResolvedInside(subDir, _rootDirectory) ||
+                    !IsResolvedInside(manifestPath, subDir))
                 {
                     continue;
                 }
@@ -412,43 +442,31 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         internal readonly record struct ArchivedSegmentCandidate(string ArchiveId, WormArchiveSegmentManifest Segment);
 
         /// <summary>
-        /// A manifest's segments with the chain state the DR drill carries into each one, and the bundle-level chain end
-        /// the manifest declares. The drill restores the whole bundle, so every one of these must hold for any of its
-        /// segments to count as recoverable.
-        /// </summary>
-        internal sealed record ArchivedBundle(
-            string ArchiveId,
-            IReadOnlyList<ArchivedBundleSegment> Segments,
-            string EndPreviousHash,
-            string EndMerkleRoot,
-            string DeclaredChainHeadHash,
-            string DeclaredMerkleRoot);
-
-        internal readonly record struct ArchivedBundleSegment(
-            WormArchiveSegmentManifest Segment,
-            string StartPreviousHash,
-            string StartMerkleRoot);
-
-        /// <summary>
         /// Pre-indexed manifest inventory for a single sweep so callers do not re-read every manifest per segment.
-        /// A segment counts as archived only when its whole bundle is complete and recoverable (every declared segment
-        /// present with its declared size, digest, record count and chain boundary, and the bundle's declared chain
-        /// end matching the carried end); that verdict is computed once per bundle per sweep.
+        /// A segment counts as archived only when its whole bundle is one the DR drill would pass, judged by the drill's
+        /// own read-only verification (<see cref="WormDrDrillRunner.VerifyBundleReadOnlyAsync"/>): archive evidence and
+        /// the drill share one decision, so they cannot drift apart. The expensive record scan is reused across the
+        /// segments of one bundle only while the bundle's files are provably unchanged since it ran; every deletion also
+        /// re-hashes the exact file it is about to rely on.
         /// </summary>
         internal sealed class DirectoryArchiveInventory
         {
             private readonly string _rootDirectory;
             private readonly Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>> _index;
-            private readonly Dictionary<string, ArchivedBundle> _bundles;
-            private readonly Dictionary<string, bool> _bundleVerdicts = new(StringComparer.Ordinal);
+            private readonly Dictionary<string, WormArchiveManifest> _bundles;
+            private readonly Dictionary<string, BundleVerdict> _bundleVerdicts = new(StringComparer.Ordinal);
+            private readonly WormDrDrillRunner _verifier;
 
             private readonly Action<string> _flushDirectory;
             private readonly Action _commitRootAncestors;
 
+            private sealed record BundleVerdict(bool Recoverable, string ManifestSha256, long ManifestLength, long ManifestWriteTicks, List<WormDrDrillRunner.ArchivedFileStamp> Stamps);
+
             public DirectoryArchiveInventory(
                 string rootDirectory,
                 Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>> index,
-                Dictionary<string, ArchivedBundle> bundles,
+                Dictionary<string, WormArchiveManifest> bundles,
+                WormDrDrillRunner verifier,
                 Action<string> flushDirectory,
                 Action commitRootAncestors)
             {
@@ -457,6 +475,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _rootDirectory = rootDirectory;
                 _index = index;
                 _bundles = bundles;
+                _verifier = verifier;
             }
 
             public async Task<bool> IsSegmentArchivedAsync(
@@ -487,14 +506,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                     try
                     {
-                        // Readable now is not enough to delete the live copy: the entries must survive a crash.
                         string bundleDir = ResolveContainedPath(_rootDirectory, candidate.ArchiveId);
+
+                        // A bundle's earlier verdict says nothing about this file now: the bytes about to be relied on
+                        // are read again, so a segment that vanished or changed since a sibling was checked is refused.
+                        if (!await ArchivedFileStillMatchesAsync(bundleDir, candidate.Segment.FileName, sizeBytes, key.Item3, cancellationToken).ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        // Readable now is not enough to delete the live copy: the entries must survive a crash.
                         _flushDirectory(bundleDir);
                         _flushDirectory(_rootDirectory);
                         _commitRootAncestors(); // the root's own name, e.g. a tenant root, up to the durable base
                         return true;
                     }
-                    catch (IOException)
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                     {
                         // Fail closed: try another candidate, else report not archived.
                     }
@@ -503,128 +530,112 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return false;
             }
 
-            private async Task<bool> IsBundleRecoverableAsync(string archiveId, CancellationToken cancellationToken)
-            {
-                if (_bundleVerdicts.TryGetValue(archiveId, out bool cached))
-                {
-                    return cached;
-                }
-
-                bool verdict = _bundles.TryGetValue(archiveId, out var bundle) &&
-                               await VerifyBundleAsync(bundle, cancellationToken).ConfigureAwait(false);
-                _bundleVerdicts[archiveId] = verdict;
-                return verdict;
-            }
-
-            private async Task<bool> VerifyBundleAsync(ArchivedBundle bundle, CancellationToken cancellationToken)
-            {
-                string bundleDir;
-                try
-                {
-                    bundleDir = ResolveContainedPath(_rootDirectory, bundle.ArchiveId);
-                }
-                catch (ArgumentException)
-                {
-                    return false;
-                }
-
-                if (!Directory.Exists(bundleDir) || !IsResolvedInside(bundleDir, _rootDirectory))
-                {
-                    return false;
-                }
-
-                foreach (var (segment, startPreviousHash, startMerkleRoot) in bundle.Segments)
-                {
-                    string archivedFile;
-                    try
-                    {
-                        archivedFile = ResolveContainedPath(bundleDir, segment.FileName);
-                    }
-                    catch (ArgumentException)
-                    {
-                        return false;
-                    }
-
-                    // The DR drill restores the segment from its declared bundle only: bytes reached through a link to
-                    // somewhere else (even inside the archive root) are not evidence that bundle can be restored.
-                    if (!File.Exists(archivedFile) ||
-                        !IsResolvedInside(archivedFile, bundleDir) ||
-                        new FileInfo(archivedFile).Length != segment.SizeBytes)
-                    {
-                        return false;
-                    }
-
-                    string archivedSha = await ComputeFileSha256Async(archivedFile, cancellationToken).ConfigureAwait(false);
-                    if (!string.Equals(archivedSha, segment.Sha256, StringComparison.OrdinalIgnoreCase) ||
-                        !await DeclaredBoundaryMatchesAsync(archivedFile, segment, startPreviousHash, startMerkleRoot, cancellationToken).ConfigureAwait(false))
-                    {
-                        return false;
-                    }
-                }
-
-                // The drill compares the recomputed end of the whole bundle with the manifest's bundle-level head and root.
-                return string.Equals(bundle.EndPreviousHash, bundle.DeclaredChainHeadHash, StringComparison.Ordinal) &&
-                       string.Equals(bundle.EndMerkleRoot, bundle.DeclaredMerkleRoot, StringComparison.Ordinal);
-            }
-
-            /// <summary>
-            /// The manifest's declared record count, start (the chain state the bundle declares before this segment) and
-            /// end (last entry hash and rolling Merkle root), as the DR drill checks them, must match the archived bytes.
-            /// Those bytes equal the live segment's, whose records and internal links the purge verifies.
-            /// </summary>
-            private static async Task<bool> DeclaredBoundaryMatchesAsync(
-                string archivedFile,
-                WormArchiveSegmentManifest segment,
-                string startPreviousHash,
-                string startMerkleRoot,
+            private static async Task<bool> ArchivedFileStillMatchesAsync(
+                string bundleDir,
+                string segmentFileName,
+                long sizeBytes,
+                string sha256,
                 CancellationToken cancellationToken)
             {
-                string? firstLine = null;
-                string? lastLine = null;
-                long records = 0;
-                await using (var fs = new FileStream(archivedFile, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-                using (var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true))
+                string archivedFile = ResolveContainedPath(bundleDir, segmentFileName);
+                return File.Exists(archivedFile) &&
+                       IsResolvedInside(archivedFile, bundleDir) &&
+                       new FileInfo(archivedFile).Length == sizeBytes &&
+                       string.Equals(
+                           await ComputeFileSha256Async(archivedFile, cancellationToken).ConfigureAwait(false),
+                           sha256,
+                           StringComparison.OrdinalIgnoreCase);
+            }
+
+            private async Task<bool> IsBundleRecoverableAsync(string archiveId, CancellationToken cancellationToken)
+            {
+                if (_bundleVerdicts.TryGetValue(archiveId, out var cached) &&
+                    (!cached.Recoverable || BundleUnchanged(archiveId, cached)))
                 {
-                    string? line;
-                    while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
-                    {
-                        if (!string.IsNullOrWhiteSpace(line))
-                        {
-                            firstLine ??= line;
-                            lastLine = line;
-                            records++;
-                        }
-                    }
+                    return cached.Recoverable;
                 }
 
-                if (records != segment.RecordCount)
+                if (!_bundles.TryGetValue(archiveId, out var manifest))
                 {
                     return false;
                 }
 
-                if (firstLine == null || lastLine == null)
-                {
-                    return true; // a correctly declared empty segment
-                }
+                var verdict = await VerifyBundleAsync(manifest, cancellationToken).ConfigureAwait(false);
+                _bundleVerdicts[archiveId] = verdict;
+                return verdict.Recoverable;
+            }
 
-                TumLogEntry? first;
-                TumLogEntry? last;
+            private async Task<BundleVerdict> VerifyBundleAsync(WormArchiveManifest indexed, CancellationToken cancellationToken)
+            {
+                var stamps = new List<WormDrDrillRunner.ArchivedFileStamp>(indexed.Segments.Count);
+                var failed = new BundleVerdict(false, string.Empty, 0, 0, stamps);
                 try
                 {
-                    first = JsonSerializer.Deserialize(firstLine, TumLogJsonSerializerContext.Default.TumLogEntry);
-                    last = JsonSerializer.Deserialize(lastLine, TumLogJsonSerializerContext.Default.TumLogEntry);
+                    string bundleDir = ResolveContainedPath(_rootDirectory, indexed.ArchiveId);
+                    if (!Directory.Exists(bundleDir) || !IsResolvedInside(bundleDir, _rootDirectory))
+                    {
+                        return failed;
+                    }
+
+                    // The manifest that is verified is the one on disk now, and it must be the one that was indexed.
+                    string manifestPath = ResolveContainedPath(bundleDir, WormArchiveManifest.ManifestFileName);
+                    if (!File.Exists(manifestPath) || !IsResolvedInside(manifestPath, bundleDir))
+                    {
+                        return failed;
+                    }
+
+                    var manifestInfo = new FileInfo(manifestPath);
+                    byte[] bytes = await File.ReadAllBytesAsync(manifestPath, cancellationToken).ConfigureAwait(false);
+                    var onDisk = JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormArchiveManifest);
+                    if (onDisk == null ||
+                        !string.Equals(onDisk.ManifestSha256, indexed.ManifestSha256, StringComparison.OrdinalIgnoreCase) ||
+                        !onDisk.VerifyManifestSha256())
+                    {
+                        return failed;
+                    }
+
+                    bool ok = await _verifier.VerifyBundleReadOnlyAsync(bundleDir, onDisk, stamps, cancellationToken).ConfigureAwait(false);
+                    return ok
+                        ? new BundleVerdict(true, onDisk.ManifestSha256, manifestInfo.Length, manifestInfo.LastWriteTimeUtc.Ticks, stamps)
+                        : failed;
                 }
-                catch (JsonException)
+                catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
+                {
+                    return failed;
+                }
+            }
+
+            /// <summary>True while the manifest and every declared segment still have the length and write time they had when verified.</summary>
+            private bool BundleUnchanged(string archiveId, BundleVerdict verdict)
+            {
+                try
+                {
+                    string bundleDir = ResolveContainedPath(_rootDirectory, archiveId);
+                    var manifestInfo = new FileInfo(ResolveContainedPath(bundleDir, WormArchiveManifest.ManifestFileName));
+                    if (!Directory.Exists(bundleDir) ||
+                        !manifestInfo.Exists ||
+                        manifestInfo.Length != verdict.ManifestLength ||
+                        manifestInfo.LastWriteTimeUtc.Ticks != verdict.ManifestWriteTicks ||
+                        Directory.GetFiles(bundleDir, LedgerFileReader.FilePattern).Length != verdict.Stamps.Count)
+                    {
+                        return false;
+                    }
+
+                    foreach (var stamp in verdict.Stamps)
+                    {
+                        var info = new FileInfo(ResolveContainedPath(bundleDir, stamp.FileName));
+                        if (!info.Exists || info.Length != stamp.Length || info.LastWriteTimeUtc.Ticks != stamp.LastWriteUtcTicks)
+                        {
+                            return false;
+                        }
+                    }
+
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 {
                     return false;
                 }
-
-                return first != null &&
-                       string.Equals(first.PreviousEntryHash, startPreviousHash, StringComparison.Ordinal) &&
-                       string.Equals(first.MerkleRoot, TamperProofLogChain.ComputeMerkleNode(startMerkleRoot, first.TamperProofHash), StringComparison.Ordinal) &&
-                       last != null &&
-                       string.Equals(last.TamperProofHash, segment.LastEntryHash, StringComparison.Ordinal) &&
-                       string.Equals(last.MerkleRoot, segment.MerkleRoot, StringComparison.Ordinal);
             }
         }
 
@@ -632,32 +643,20 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             var manifests = await ListManifestsAsync(cancellationToken).ConfigureAwait(false);
             var index = new Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>>();
-            var bundles = new Dictionary<string, ArchivedBundle>(StringComparer.Ordinal);
+            var bundles = new Dictionary<string, WormArchiveManifest>(StringComparer.Ordinal);
 
             foreach (var manifest in manifests)
             {
-                if (!manifest.HasValidStructure() || !ManifestSatisfiesTrustPolicy(manifest))
+                if (!manifest.HasValidStructure() ||
+                    !ManifestSatisfiesTrustPolicy(manifest) ||
+                    (_expectedTenantId != null &&
+                     !string.Equals(string.IsNullOrWhiteSpace(manifest.TenantId) ? "default" : manifest.TenantId, _expectedTenantId, StringComparison.Ordinal)))
                 {
                     continue;
                 }
 
-                string startPreviousHash = string.IsNullOrWhiteSpace(manifest.InitialPreviousEntryHash)
-                    ? TamperProofLogChain.GenesisHash
-                    : manifest.InitialPreviousEntryHash;
-                string startMerkleRoot = string.IsNullOrWhiteSpace(manifest.InitialMerkleRoot)
-                    ? TamperProofLogChain.GenesisHash
-                    : manifest.InitialMerkleRoot;
-                var bundleSegments = new List<ArchivedBundleSegment>(manifest.Segments.Count);
                 foreach (var seg in manifest.Segments)
                 {
-                    bundleSegments.Add(new ArchivedBundleSegment(seg, startPreviousHash, startMerkleRoot));
-                    if (seg.RecordCount > 0)
-                    {
-                        // The drill carries the chain state across the bundle's segments in order.
-                        startPreviousHash = seg.LastEntryHash;
-                        startMerkleRoot = seg.MerkleRoot;
-                    }
-
                     if (string.IsNullOrWhiteSpace(seg.Sha256))
                     {
                         continue;
@@ -673,16 +672,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     candidates.Add(new ArchivedSegmentCandidate(manifest.ArchiveId, seg));
                 }
 
-                bundles[manifest.ArchiveId] = new ArchivedBundle(
-                    manifest.ArchiveId,
-                    bundleSegments,
-                    startPreviousHash,
-                    startMerkleRoot,
-                    manifest.ChainHeadHash,
-                    manifest.MerkleRoot);
+                bundles[manifest.ArchiveId] = manifest;
             }
 
-            return new DirectoryArchiveInventory(_rootDirectory, index, bundles, _flushDirectory, () => CommitRootAncestors(null));
+            return new DirectoryArchiveInventory(_rootDirectory, index, bundles, _evidenceVerifier, _flushDirectory, () => CommitRootAncestors(null));
         }
 
         /// <summary>
