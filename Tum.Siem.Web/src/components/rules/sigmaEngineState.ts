@@ -6,6 +6,9 @@ import type { TumLogEntry } from '../../types/siem';
 import type {
   SigmaAliasSuggestion,
   SigmaBucketStats,
+  SigmaEngineDryRunResponse,
+  SigmaLogsourceDimension,
+  SigmaLogsourceHealth,
   SigmaConditionNodeTrace,
   SigmaEngineConfig,
   SigmaEvaluationModeName,
@@ -16,7 +19,8 @@ import type {
 
 export type EnginePresetId = 'balanced' | 'accuracy' | 'throughput' | 'custom';
 
-export const DEFAULT_HYBRID_LINEAR_THRESHOLD = 32;
+/** Must equal SigmaEngineOptions.DefaultHybridLinearThreshold on the server (asserted by the guided-setup tests). */
+export const DEFAULT_HYBRID_LINEAR_THRESHOLD = 100;
 export const DEFAULT_GLOBAL_BUCKET_WARNING_THRESHOLD = 25;
 
 export interface EnginePresetDefinition {
@@ -70,8 +74,9 @@ export function createEngineDraftFromConfig(config: SigmaEngineConfig): EngineCo
 }
 
 /**
- * Resolves the active preset card from draft/live settings.
- * Editing any advanced parameter (thresholds, alias map, global products) switches the preset to 'custom'.
+ * Resolves the active preset card from draft/live settings. A preset is highlighted only when every value it defines
+ * (effective evaluation mode, both thresholds) equals the live value; editing any advanced parameter (thresholds,
+ * alias map, global products) or running any other combination (for example plain Linear mode) is 'custom'.
  */
 export function resolveEnginePreset(draft: Pick<
   EngineConfigDraft,
@@ -80,22 +85,14 @@ export function resolveEnginePreset(draft: Pick<
   if (draft.advancedEdited) {
     return 'custom';
   }
-  if (
-    draft.hybridLinearThreshold !== DEFAULT_HYBRID_LINEAR_THRESHOLD ||
-    draft.globalBucketWarningThreshold !== DEFAULT_GLOBAL_BUCKET_WARNING_THRESHOLD
-  ) {
+  if (draft.globalBucketWarningThreshold !== DEFAULT_GLOBAL_BUCKET_WARNING_THRESHOLD) {
     return 'custom';
   }
-  if (draft.forceAuditLinear || draft.mode === 'ForceAuditLinear' || draft.mode === 'Linear') {
-    return 'accuracy';
-  }
-  if (draft.mode === 'Indexed') {
-    return 'throughput';
-  }
-  if (draft.mode === 'Hybrid') {
-    return 'balanced';
-  }
-  return 'custom';
+  const effectiveMode: SigmaEvaluationModeName = draft.forceAuditLinear ? 'ForceAuditLinear' : draft.mode;
+  const match = ENGINE_PRESETS.find(
+    (p) => p.mode === effectiveMode && p.hybridLinearThreshold === draft.hybridLinearThreshold
+  );
+  return match ? match.id : 'custom';
 }
 
 /**
@@ -320,4 +317,36 @@ export function parseProductList(text: string): string[] {
 export function formatLogSourceTags(tags: SigmaLogSourceTags): string {
   const parts = (['product', 'service', 'category'] as const).filter((k) => tags[k]).map((k) => `${k}=${tags[k]}`);
   return parts.join(' ') || '—';
+}
+
+/** The alert banner is shown whenever a logsource value is unmapped or a rule was quarantined as incompatible. */
+export function shouldShowLogsourceHealthBanner(health: SigmaLogsourceHealth | null | undefined): boolean {
+  if (!health) return false;
+  return (health.unmapped?.totalValues ?? 0) > 0 || (health.quarantinedRuleCount ?? 0) > 0;
+}
+
+/** Key of a suggestion row; the alias map is flat, so the `from` value identifies it. */
+export function suggestionKey(s: Pick<SigmaAliasSuggestion, 'dimension' | 'from' | 'to'>): string {
+  return `${s.dimension}:${s.from}->${s.to}`;
+}
+
+const DIMENSION_BUCKETS: Record<SigmaLogsourceDimension, 'productBuckets' | 'serviceBuckets' | 'categoryBuckets'> = {
+  product: 'productBuckets',
+  service: 'serviceBuckets',
+  category: 'categoryBuckets',
+};
+
+/**
+ * Rules that would newly route to the alias target, read from the existing dry-run (before and after bucket counts
+ * of the target value). Never negative.
+ */
+export function countNewlyRoutedRules(
+  preview: Pick<SigmaEngineDryRunResponse, 'before' | 'after'>,
+  suggestion: Pick<SigmaAliasSuggestion, 'dimension' | 'to'>
+): number {
+  const bucket = DIMENSION_BUCKETS[suggestion.dimension as SigmaLogsourceDimension];
+  if (!bucket) return 0;
+  const before = preview.before?.[bucket]?.[suggestion.to] ?? 0;
+  const after = preview.after?.[bucket]?.[suggestion.to] ?? 0;
+  return Math.max(0, after - before);
 }
