@@ -1798,13 +1798,47 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         string half = lines[2][..(lines[2].Length / 2)];
         await File.WriteAllTextAsync(newest, lines[0] + "\n" + lines[1] + "\n" + half);
 
-        // The batch is rolled back after its torn tail was seen, then the writer appends past the old end.
+        // The batch is rolled back after its torn tail was seen; the writer then appends past the old end while the
+        // verifier is still settling the rollback verdict.
+        bool regrown = false;
         var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
             ledgerDir, null, afterFrontier: null, CancellationToken.None,
             afterTailCheck: () => File.WriteAllText(newest, lines[0] + "\n"),
-            afterPendingTailCheck: () => File.WriteAllText(newest, string.Concat(lines.Select(l => l + "\n")) + lines[0] + "\n"));
+            afterRollbackObserved: () =>
+            {
+                File.WriteAllText(newest, string.Concat(lines.Select(l => l + "\n")) + lines[0] + "\n");
+                regrown = true;
+            });
 
+        Assert.True(regrown, "the regrowth must happen after the verifier observed the shrink");
         Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.SnapshotUnstable, result.Status);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Does_Not_Count_An_Unterminated_Tail_That_Grows_While_It_Is_Verified()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("tail-grows-ledger", 3);
+        // A complete record without its newline is accepted by the ledger at startup.
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + lines[1] + "\n" + lines[2]);
+
+        // Unchanged EOF record: still counted.
+        var stable = await TamperProofLogChain.VerifyDirectorySnapshotAsync(ledgerDir);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact, stable.Status);
+        Assert.Equal(3, stable.EntriesVerified);
+
+        // An append starts while the tail record is being verified: it may have joined that record, so only the
+        // complete prefix is reported.
+        bool grew = false;
+        var growing = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            afterTailScan: () =>
+            {
+                File.AppendAllText(newest, "{\"next\":");
+                grew = true;
+            });
+        Assert.True(grew);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter, growing.Status);
+        Assert.Equal(2, growing.EntriesVerified);
     }
 
     [Fact]
@@ -1826,6 +1860,8 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(DiagnosticStatus.Fail, ports.Status);
         Assert.Contains("V3Users", ports.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("not-a-protocol", ports.Message, StringComparison.Ordinal);
+        Assert.Contains("omitted", ports.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("refuse to start", ports.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1882,6 +1918,150 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             () => new HttpClient(handler)).RunAsync(CancellationToken.None);
 
         Assert.Equal(expected, checks.Single(c => c.Id == "clickhouse.disk").Status);
+    }
+
+    private static async Task<IReadOnlyList<DiagnosticCheckResult>> RunClickHouseChecker(string disksBody, string tablesBody, int retentionDays = 90)
+    {
+        var handler = new StubHttpHandler(req =>
+        {
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            return TextResponse(sql.Contains("system.disks", StringComparison.Ordinal) ? disksBody : tablesBody);
+        });
+        return await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = retentionDays },
+            new DiagnosticsOptions { ClickHouseDiskWarnPercent = 50.0, ClickHouseDiskFailPercent = 58.0 },
+            () => new HttpClient(handler)).RunAsync(CancellationToken.None);
+    }
+
+    private const string Ttl90Table = "{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE x ENGINE = MergeTree TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE\"}\n";
+
+    [Theory]
+    [InlineData("0")]                      // a broken disk reports zero capacity
+    [InlineData("18446744073709551615")]   // unlimited object storage reports UInt64.MaxValue
+    public async Task ClickHouse_Disk_Without_A_Valid_Capacity_Is_Never_Reported_As_Pass(string totalSpace)
+    {
+        var checks = await RunClickHouseChecker(
+            $"{{\"name\":\"s3\",\"path\":\"/s3\",\"free_space\":\"0\",\"total_space\":\"{totalSpace}\"}}\n", Ttl90Table);
+
+        var disk = checks.Single(c => c.Id == "clickhouse.disk");
+        Assert.Equal(DiagnosticStatus.Warn, disk.Status);
+        Assert.Contains("cannot be verified", disk.Message, StringComparison.Ordinal);
+        Assert.Equal("1", disk.Details!["unmeasurableDiskCount"]);
+    }
+
+    [Fact]
+    public async Task ClickHouse_Disk_Check_Still_Evaluates_Finite_Disks_Next_To_An_Unmeasurable_One()
+    {
+        var checks = await RunClickHouseChecker(
+            "{\"name\":\"s3\",\"path\":\"/s3\",\"free_space\":0,\"total_space\":18446744073709551615}\n" +
+            "{\"name\":\"d1\",\"path\":\"/d1\",\"free_space\":10,\"total_space\":100}\n", Ttl90Table);
+
+        var disk = checks.Single(c => c.Id == "clickhouse.disk");
+        Assert.Equal(DiagnosticStatus.Fail, disk.Status);
+        Assert.Equal("d1", disk.Details!["diskName"]);
+        Assert.Equal("1", disk.Details["unmeasurableDiskCount"]);
+    }
+
+    [Fact]
+    public async Task ClickHouse_Ttl_Remediation_Tells_Operators_To_Preserve_Other_Ttl_Rules()
+    {
+        string moveAndWrongDelete = "{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE x ENGINE = MergeTree TTL toDateTime(timestamp) + INTERVAL 30 DAY TO VOLUME 'cold', toDateTime(timestamp) + INTERVAL 10 DAY DELETE\"}\n";
+        var wrong = (await RunClickHouseChecker("{\"name\":\"d\",\"path\":\"/d\",\"free_space\":90,\"total_space\":100}\n", moveAndWrongDelete)).Single(c => c.Id == "clickhouse.ttl");
+        Assert.Equal(DiagnosticStatus.Fail, wrong.Status);
+        Assert.Contains("SHOW CREATE TABLE", wrong.Remediation, StringComparison.Ordinal);
+        Assert.Contains("TO VOLUME", wrong.Remediation, StringComparison.Ordinal);
+
+        var disabled = (await RunClickHouseChecker("{\"name\":\"d\",\"path\":\"/d\",\"free_space\":90,\"total_space\":100}\n", Ttl90Table, retentionDays: 0)).Single(c => c.Id == "clickhouse.ttl");
+        Assert.Equal(DiagnosticStatus.Fail, disabled.Status);
+        Assert.Contains("SHOW CREATE TABLE", disabled.Remediation, StringComparison.Ordinal);
+        Assert.Contains("whole TTL clause", disabled.Remediation, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Tls_Additional_Certificates_Whose_Names_Normalize_Alike_Get_Distinct_Check_Ids()
+    {
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions
+            {
+                AdditionalCertificates =
+                [
+                    new DiagnosticCertificateTarget { Name = "Lab CA", Path = Path.Combine(_tempRoot, "a-missing.pem") },
+                    new DiagnosticCertificateTarget { Name = "Lab-CA", Path = Path.Combine(_tempRoot, "b-missing.pem") },
+                    new DiagnosticCertificateTarget { Name = "Other", Path = Path.Combine(_tempRoot, "c-missing.pem") }
+                ]
+            },
+            new SiemServerOptions()).RunAsync(CancellationToken.None);
+
+        var ids = checks.Where(c => c.Id.StartsWith("tls.cert.", StringComparison.Ordinal)).Select(c => c.Id).ToList();
+        Assert.Equal(3, ids.Count);
+        Assert.Equal(3, ids.Distinct(StringComparer.Ordinal).Count());
+        Assert.Contains("tls.cert.lab-ca", ids);
+        Assert.Contains("tls.cert.other", ids);
+    }
+
+    [Theory]
+    [InlineData(false)]   // missing file
+    [InlineData(true)]    // present but holds no certificate
+    public async Task Syslog_Tls_Fails_When_The_Sender_Ca_Cannot_Be_Loaded_Even_Without_A_Crl(bool fileExists)
+    {
+        using var ca = new TestCa("Syslog Bad Sender CA");
+        string caPath = WriteFile("badsender-ca.pem", ca.ExportPem());
+        using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
+        string certPath = WriteFile("badsender-cert.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile("badsender-cert.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string senderCa = fileExists
+            ? WriteFile("badsender-empty.pem", "no certificates here")
+            : Path.Combine(_tempRoot, "badsender-missing.pem");
+
+        var checks = await new TlsCertificateDiagnosticsChecker(
+            new DiagnosticsOptions { ExpectedHostName = "syslog.local", CustomCaBundlePath = caPath },
+            new SiemServerOptions(),
+            syslogOptions: new SyslogListenerOptions
+            {
+                TlsPort = 6514,
+                TlsCertificatePath = certPath,
+                TlsCertificateKeyPath = keyPath,
+                TlsClientCaPath = senderCa
+            }).RunAsync(CancellationToken.None);
+
+        var crl = checks.Single(c => c.Id == "tls.crl");
+        Assert.Equal(DiagnosticStatus.Fail, crl.Status);
+        Assert.Contains("TlsClientCaPath", crl.Message, StringComparison.Ordinal);
+        Assert.Contains("refuse to start", crl.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Crl_Http_Client_Request_Uris_Are_Not_Logged()
+    {
+        var sink = new CapturingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(sink));
+        services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
+        services.AddLogging(logging => logging.AddFilter(
+            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
+        using var provider = services.BuildServiceProvider();
+
+        using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(ApplianceDiagnosticsService.CrlHttpClientName);
+        client.GetAsync("https://crl.example.test/list.crl?signature=SECRET").GetAwaiter().GetResult().Dispose();
+
+        Assert.DoesNotContain(sink.Messages, m => m.Contains("SECRET", StringComparison.Ordinal));
+    }
+
+    private sealed class CapturingLoggerProvider : ILoggerProvider
+    {
+        public System.Collections.Concurrent.ConcurrentBag<string> Messages { get; } = new();
+        public ILogger CreateLogger(string categoryName) => new Capture(Messages);
+        public void Dispose() { }
+
+        private sealed class Capture(System.Collections.Concurrent.ConcurrentBag<string> sink) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(LogLevel logLevel) => true;
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+                => sink.Add(formatter(state, exception));
+        }
     }
 
     [Fact]
@@ -1958,7 +2138,20 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(0, requests);
         Assert.Contains("https://", stderr.ToString(), StringComparison.Ordinal);
 
-        // An HTTPS target from the environment is accepted with the pin.
+        // An HTTPS target from the environment is accepted with the pin: the request reaches the remote client.
+        var passJson = JsonSerializer.Serialize(
+            MakeReport(DiagnosticStatus.Pass,
+                new DiagnosticCheckResult { Id = "worm.ledger", Name = "WORM", Category = "worm", Status = DiagnosticStatus.Pass, Message = "OK" }),
+            WebJsonOptions);
+        var remoteRequests = new List<Uri?>();
+        using var passClient = new HttpClient(new StubHttpHandler(request =>
+        {
+            remoteRequests.Add(request.RequestUri);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(passJson, Encoding.UTF8, "application/json")
+            };
+        }));
         int remoteExit = await DiagnoseCommand.RunAsync(
             ["--cert-sha256", new string('a', 64)],
             new StringWriter(),
@@ -1968,10 +2161,59 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
                 ranLocally = true;
                 return Task.FromResult(new DiagnosticsReport());
             },
-            remoteHttpClient: client,
+            remoteHttpClient: passClient,
             getEnvironmentVariable: name => name == DiagnoseCommand.UrlEnvVar ? "https://siem.example.test" : null);
-        Assert.NotEqual(2, remoteExit);
+        Assert.Equal(0, remoteExit);
         Assert.False(ranLocally);
+        var remoteRequest = Assert.Single(remoteRequests);
+        Assert.Equal(Uri.UriSchemeHttps, remoteRequest!.Scheme);
+        Assert.Equal("siem.example.test", remoteRequest.Host);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Diagnose_Rejects_An_Empty_Ca_Cert_Path(string value)
+    {
+        bool ranLocally = false;
+        var stderr = new StringWriter();
+
+        int exit = await DiagnoseCommand.RunAsync(
+            ["--ca-cert", value],
+            new StringWriter(),
+            stderr,
+            localRunner: _ =>
+            {
+                ranLocally = true;
+                return Task.FromResult(new DiagnosticsReport());
+            },
+            getEnvironmentVariable: _ => null);
+
+        Assert.Equal(2, exit);
+        Assert.False(ranLocally);
+        Assert.Contains("--ca-cert", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Local_Diagnostics_Reject_An_Out_Of_Range_Listener_Port_But_Keep_Zero_Valid()
+    {
+        var svc = BuildDiagnosticsService(
+            ledgerDir: Path.Combine(_tempRoot, "port-range"),
+            syslogOptions: new SyslogListenerOptions { UdpPort = 65536 });
+        var report = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        var ports = report.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Fail, ports.Status);
+        Assert.Contains("Siem:Syslog:UdpPort=65536", ports.Message, StringComparison.Ordinal);
+
+        var negative = await BuildDiagnosticsService(
+            ledgerDir: Path.Combine(_tempRoot, "port-range"),
+            snmpOptions: new SnmpTrapListenerOptions { UdpPort = -1 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.Equal(DiagnosticStatus.Fail, negative.Checks.Single(c => c.Id == "listeners.ports").Status);
+
+        var boundary = await BuildDiagnosticsService(
+            ledgerDir: Path.Combine(_tempRoot, "port-range"),
+            syslogOptions: new SyslogListenerOptions { UdpPort = 0, TcpPort = 65535 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.Equal(DiagnosticStatus.Warn, boundary.Checks.Single(c => c.Id == "listeners.ports").Status);
     }
 
     // =========================================================================

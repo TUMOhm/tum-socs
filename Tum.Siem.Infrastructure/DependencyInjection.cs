@@ -631,6 +631,8 @@ public static class DependencyInjection
         // Like ClickHouse above: a value the binder cannot convert (UdpPort=abc) fails the serving host here, but offline
         // diagnostics reports it on listeners.ports instead of exiting without a report.
         var listenerBindingErrors = new List<string>(2);
+        // Settings the binder drops without stopping the host: reported as failed, but not as a startup refusal.
+        var listenerOmissions = new List<string>(1);
         SyslogListenerOptions syslogBound;
         try
         {
@@ -670,7 +672,7 @@ public static class DependencyInjection
         int configuredV3Users = snmpSection.GetSection(nameof(SnmpTrapListenerOptions.V3Users)).GetChildren().Count();
         if (snmpBindable && snmpBound.V3Users.Count < configuredV3Users)
         {
-            listenerBindingErrors.Add($"an entry under {SnmpTrapListenerOptions.SectionName}:{nameof(SnmpTrapListenerOptions.V3Users)} has a value of the wrong type and cannot be read");
+            listenerOmissions.Add($"an entry under {SnmpTrapListenerOptions.SectionName}:{nameof(SnmpTrapListenerOptions.V3Users)} has a value of the wrong type and cannot be read, so that SNMPv3 user was omitted (the listener still starts with the remaining users and rejects traps from the omitted one)");
         }
 
         if (snmpBound.IsEnabled)
@@ -685,6 +687,11 @@ public static class DependencyInjection
         services.AddHttpClient(ApplianceDiagnosticsService.ClickHouseHttpClientName);
         services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+        // A signed CRL URL carries its signature in the query string, and the default HttpClient logging handlers write the
+        // full request URI at Information. Silence this client's handler categories (Microsoft.Extensions.Http 8.0 has no
+        // per-client opt-out); the checker reports its own sanitized outcome.
+        services.AddLogging(logging => logging.AddFilter(
+            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
         // Defer ITamperProofLogStorage resolution via factory so offline CLI diagnostics never construct
         // TamperProofLogChain (which would create a missing storage directory before checking it).
         services.AddSingleton<IApplianceDiagnosticsService>(sp =>
@@ -732,6 +739,7 @@ public static class DependencyInjection
                 ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
                 ClickHouseConfigurationError = clickHouseBindingError,
                 ListenerConfigurationError = listenerBindingErrors.Count > 0 ? string.Join("; ", listenerBindingErrors) : null,
+                ListenerConfigurationOmission = listenerOmissions.Count > 0 ? string.Join("; ", listenerOmissions) : null,
                 DiagnosticsConfigurationError = diagnosticsBindingError,
                 SyslogConfigurationUnreadable = !syslogBindable
             };

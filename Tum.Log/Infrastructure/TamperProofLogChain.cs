@@ -716,7 +716,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
         // read, afterTailCheck once an unterminated tail has been found not to grow yet, and afterPendingTailCheck once that
-        // tail has been judged, so tests can change the files mid-scan.
+        // tail has been judged, afterTailScan once a stable tail has been read, and afterRollbackObserved once a cut-back
+        // has been seen and before its verdict is settled, so tests can change the files mid-scan.
         internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
             string storageDirectory,
             byte[]? hmacKey,
@@ -724,7 +725,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken,
             Action? beforeTailRead = null,
             Action? afterTailCheck = null,
-            Action? afterPendingTailCheck = null)
+            Action? afterPendingTailCheck = null,
+            Action? afterTailScan = null,
+            Action? afterRollbackObserved = null)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -801,6 +804,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             // complete lines that are still there, which the writer never rewrites. A break among them is tampering.
             async Task<OfflineLedgerSnapshotResult> RolledBackVerdictAsync(LedgerScanCursor before, string path, long capturedLength)
             {
+                afterRollbackObserved?.Invoke();
                 long retainedEnd;
                 try
                 {
@@ -902,22 +906,38 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     // The writer finished (or extended) the record: only the complete prefix was verified.
                     liveWriterObserved = true;
                 }
-                else if (tailLength == tail.End &&
-                         !await ScanFileAsync(cursor, tail.Path, tail.End, tail.Start).ConfigureAwait(false))
+                else if (tailLength == tail.End)
                 {
-                    // A stable tail is the file's real end and must verify like any record, unless it grew meanwhile.
+                    // A stable tail is the file's real end and must verify like any record. It is read with a separate
+                    // cursor and counted only if the file is still at the captured end afterwards: an append that started
+                    // meanwhile may have joined this record to the next one on disk.
+                    var tailCursor = cursor.ChainStateCopy();
+                    bool tailVerified = await ScanFileAsync(tailCursor, tail.Path, tail.End, tail.Start).ConfigureAwait(false);
+                    afterTailScan?.Invoke();
                     long afterLength = new FileInfo(tail.Path).Length;
-                    if (afterLength == tail.End)
-                    {
-                        return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
-                    }
-
                     if (afterLength < tail.End)
                     {
                         return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
                     }
 
-                    liveWriterObserved |= afterLength > tail.End;
+                    if (afterLength == tail.End)
+                    {
+                        if (!tailVerified)
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                        }
+
+                        cursor.ExpectedPrev = tailCursor.ExpectedPrev;
+                        cursor.RollingMerkle = tailCursor.RollingMerkle;
+                        cursor.EntryCount = tailCursor.EntryCount;
+                        cursor.VerifiedCount = tailCursor.VerifiedCount;
+                        cursor.KeyedSeen = tailCursor.KeyedSeen;
+                    }
+                    else
+                    {
+                        // Grew while it was being read: report only the complete prefix.
+                        liveWriterObserved = true;
+                    }
                 }
 
                 afterPendingTailCheck?.Invoke();

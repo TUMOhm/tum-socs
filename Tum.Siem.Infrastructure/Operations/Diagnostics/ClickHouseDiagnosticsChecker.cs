@@ -226,7 +226,28 @@ public sealed partial class ClickHouseDiagnosticsChecker
                 cancellationToken).ConfigureAwait(false);
             sw.Stop();
 
-            var disks = ParseDiskRows(body);
+            var allDisks = ParseDiskRows(body);
+            var disks = allDisks.FindAll(d => d.Measurable);
+            int unmeasurable = allDisks.Count - disks.Count;
+            if (allDisks.Count > 0 && disks.Count == 0)
+            {
+                return new DiagnosticCheckResult
+                {
+                    Id = "clickhouse.disk",
+                    Name = "ClickHouse Disk Capacity",
+                    Category = CategoryName,
+                    Status = DiagnosticStatus.Warn,
+                    Message = "ClickHouse system.disks reported no disk with a valid capacity measurement (zero or unlimited total_space); usage cannot be verified.",
+                    Remediation = "Check the ClickHouse disk configuration (a broken disk reports zero capacity; object-storage disks report unlimited capacity) and monitor storage capacity outside ClickHouse.",
+                    DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                    Details = new Dictionary<string, string>
+                    {
+                        ["diskCount"] = allDisks.Count.ToString(CultureInfo.InvariantCulture),
+                        ["unmeasurableDiskCount"] = unmeasurable.ToString(CultureInfo.InvariantCulture)
+                    }
+                };
+            }
+
             if (disks.Count == 0)
             {
                 return new DiagnosticCheckResult
@@ -284,7 +305,8 @@ public sealed partial class ClickHouseDiagnosticsChecker
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = new Dictionary<string, string>
                 {
-                    ["diskCount"] = disks.Count.ToString(CultureInfo.InvariantCulture),
+                    ["diskCount"] = allDisks.Count.ToString(CultureInfo.InvariantCulture),
+                    ["unmeasurableDiskCount"] = unmeasurable.ToString(CultureInfo.InvariantCulture),
                     ["diskName"] = worst.Name,
                     ["dataPath"] = worst.Path,
                     ["freeBytes"] = worst.FreeSpace.ToString(CultureInfo.InvariantCulture),
@@ -382,7 +404,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
                     {
                         hasFailure = true;
                         issues.Add($"'{database}.{logTable}' has TTL {actualLogDays.Value}d but RetentionDays is 0 (disabled)");
-                        remediations.Add($"Run ALTER TABLE {database}.{logTable} REMOVE TTL or update RetentionDays.");
+                        remediations.Add($"Inspect SHOW CREATE TABLE {database}.{logTable} and drop only the deletion rule (REMOVE TTL clears the whole TTL clause, including any TO VOLUME or recompression rules); use ALTER TABLE {database}.{logTable} REMOVE TTL only when no other TTL rule must remain, or update RetentionDays.");
                     }
                 }
                 else if (actualLogDays != expectedLogDays)
@@ -390,7 +412,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
                     hasFailure = true;
                     string actualText = actualLogDays.HasValue ? $"{actualLogDays.Value}d" : "none";
                     issues.Add($"'{database}.{logTable}' TTL is {actualText} (expected {expectedLogDays}d)");
-                    remediations.Add($"Run ALTER TABLE {database}.{logTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedLogDays} DAY DELETE.");
+                    remediations.Add($"Inspect SHOW CREATE TABLE {database}.{logTable} first: MODIFY TTL replaces the whole TTL clause, so keep any TO VOLUME or recompression rules in the new definition. If the deletion rule is the only TTL rule, run ALTER TABLE {database}.{logTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedLogDays} DAY DELETE.");
                 }
             }
 
@@ -410,7 +432,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
                     hasFailure = true;
                     string actualText = actualOtDays.HasValue ? $"{actualOtDays.Value}d" : "none";
                     issues.Add($"'{database}.{otTable}' TTL is {actualText} (expected {expectedOtDays}d)");
-                    remediations.Add($"Run ALTER TABLE {database}.{otTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedOtDays} DAY.");
+                    remediations.Add($"Inspect SHOW CREATE TABLE {database}.{otTable} first: MODIFY TTL replaces the whole TTL clause, so keep any TO VOLUME or recompression rules in the new definition. If the deletion rule is the only TTL rule, run ALTER TABLE {database}.{otTable} MODIFY TTL toDateTime(timestamp) + INTERVAL {expectedOtDays} DAY.");
                 }
             }
             else
@@ -620,7 +642,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
         return $"{gib.ToString("F2", CultureInfo.InvariantCulture)} GiB";
     }
 
-    private sealed record DiskRow(string Name, string Path, long FreeSpace, long TotalSpace)
+    private sealed record DiskRow(string Name, string Path, long FreeSpace, long TotalSpace, bool Measurable = true)
     {
         public long UsedSpace => Math.Max(0, TotalSpace - FreeSpace);
         public double UsedFraction => TotalSpace > 0 ? (double)UsedSpace / TotalSpace : 0.0;
@@ -642,9 +664,14 @@ public sealed partial class ClickHouseDiagnosticsChecker
             var root = doc.RootElement;
             string name = root.TryGetProperty("name", out var nameProp) ? nameProp.GetString() ?? "default" : "default";
             string path = root.TryGetProperty("path", out var pathProp) ? pathProp.GetString() ?? string.Empty : string.Empty;
-            long freeSpace = ReadInt64(root, "free_space");
-            long totalSpace = ReadInt64(root, "total_space");
-            result.Add(new DiskRow(name, path, freeSpace, totalSpace));
+            // ClickHouse reports UInt64: zero for a broken disk, UInt64.MaxValue for unlimited object storage.
+            // Neither yields a usage percentage, so such rows are flagged instead of counted as 0% used.
+            ulong freeSpace = ReadUInt64(root, "free_space");
+            ulong totalSpace = ReadUInt64(root, "total_space");
+            bool measurable = totalSpace > 0 && totalSpace <= long.MaxValue;
+            result.Add(measurable
+                ? new DiskRow(name, path, (long)Math.Min(freeSpace, totalSpace), (long)totalSpace)
+                : new DiskRow(name, path, 0, 0, Measurable: false));
         }
 
         return result;
@@ -673,20 +700,20 @@ public sealed partial class ClickHouseDiagnosticsChecker
         return result;
     }
 
-    private static long ReadInt64(JsonElement obj, string propertyName)
+    private static ulong ReadUInt64(JsonElement obj, string propertyName)
     {
         if (!obj.TryGetProperty(propertyName, out var prop))
         {
             return 0;
         }
 
-        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt64(out long numeric))
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetUInt64(out ulong numeric))
         {
             return numeric;
         }
 
         if (prop.ValueKind == JsonValueKind.String &&
-            long.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed))
+            ulong.TryParse(prop.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong parsed))
         {
             return parsed;
         }

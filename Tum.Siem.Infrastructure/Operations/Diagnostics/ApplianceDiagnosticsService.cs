@@ -447,6 +447,9 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
     /// <summary>Why the Syslog or SNMP listener settings could not be bound (offline CLI only); reported as a failed port check.</summary>
     internal string? ListenerConfigurationError { get; init; }
 
+    /// <summary>A listener setting the binder dropped without preventing startup (for example one invalid SNMPv3 user).</summary>
+    internal string? ListenerConfigurationOmission { get; init; }
+
     /// <summary>
     /// The Syslog settings could not be bound, so no Syslog options were passed: the Syslog TLS check reports itself as
     /// unverified instead of reading their absence as a disabled listener.
@@ -521,6 +524,12 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         sw.Stop();
         details["chainStatus"] = snapshot.Status.ToString();
         details["entriesVerified"] = snapshot.EntriesVerified.ToString(CultureInfo.InvariantCulture);
+        if (snapshot.Status == TamperProofLogChain.OfflineLedgerSnapshotStatus.DirectoryMissing)
+        {
+            // The directory vanished after the earlier existence and write probes; do not keep reporting those as current.
+            details["directoryExists"] = "false";
+            details["writable"] = "false";
+        }
 
         return snapshot.Status switch
         {
@@ -701,6 +710,52 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
                 Status = DiagnosticStatus.Fail,
                 Message = $"Listener configuration invalid: {ListenerConfigurationError}. The server would refuse to start with these settings.",
                 Remediation = "Correct the listener settings (ports must be numbers) under Siem:Syslog and Siem:SnmpTrap.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+
+        if (ListenerConfigurationOmission != null)
+        {
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "listeners.ports",
+                Name = "Ingestion & API Listener Ports",
+                Category = "listeners",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Listener configuration partly invalid: {ListenerConfigurationOmission}.",
+                Remediation = "Correct the invalid SNMPv3 user entry under Siem:SnmpTrap:V3Users (check AuthProtocol and PrivProtocol), then restart.",
+                DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
+                Details = details
+            };
+        }
+
+        // A port the OS cannot bind is a configuration error, not an "offline, unverifiable" listener. 0 stays valid (ephemeral).
+        var outOfRange = new List<string>();
+        void CheckPortRange(string name, int? port)
+        {
+            if (port is < 0 or > 65535)
+            {
+                outOfRange.Add($"{name}={port}");
+            }
+        }
+
+        CheckPortRange("Siem:Syslog:UdpPort", _syslogOptions?.UdpPort);
+        CheckPortRange("Siem:Syslog:TcpPort", _syslogOptions?.TcpPort);
+        CheckPortRange("Siem:Syslog:TlsPort", _syslogOptions?.TlsPort);
+        CheckPortRange("Siem:SnmpTrap:UdpPort", _snmpOptions?.UdpPort);
+        if (outOfRange.Count > 0)
+        {
+            sw.Stop();
+            return new DiagnosticCheckResult
+            {
+                Id = "listeners.ports",
+                Name = "Ingestion & API Listener Ports",
+                Category = "listeners",
+                Status = DiagnosticStatus.Fail,
+                Message = $"Listener port out of range (0-65535): {string.Join(", ", outOfRange)}. The server cannot bind it.",
+                Remediation = "Set the listed ports to a number between 0 and 65535.",
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1),
                 Details = details
             };

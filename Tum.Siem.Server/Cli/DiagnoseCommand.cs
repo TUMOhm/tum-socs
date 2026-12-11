@@ -93,6 +93,13 @@ public static class DiagnoseCommand
                     break;
                 case "--ca-cert" when i + 1 < args.Length:
                     caCertPath = args[++i];
+                    if (string.IsNullOrWhiteSpace(caCertPath))
+                    {
+                        // e.g. --ca-cert "$UNSET": an empty path must not read as "no CA given" and fall through to a local run.
+                        await stderr.WriteLineAsync("Invalid --ca-cert: the value is empty.").ConfigureAwait(false);
+                        return 2;
+                    }
+
                     break;
                 case "--cert-sha256" when i + 1 < args.Length:
                     certSha256Raw = args[++i];

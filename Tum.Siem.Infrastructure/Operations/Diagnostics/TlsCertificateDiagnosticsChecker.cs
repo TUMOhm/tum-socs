@@ -88,10 +88,11 @@ public sealed class TlsCertificateDiagnosticsChecker
         }
         else
         {
+            var usedHttpsIds = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < httpCerts.Count; i++)
             {
                 var cert = httpCerts[i];
-                string id = httpCerts.Count == 1 ? "tls.https" : $"tls.https.{SanitizeId(cert.Name, i)}";
+                string id = httpCerts.Count == 1 ? "tls.https" : UniqueId($"tls.https.{SanitizeId(cert.Name, i)}", i, usedHttpsIds);
                 string label = httpCerts.Count == 1 ? "HTTPS TLS Certificate" : $"HTTPS TLS Certificate ({cert.Name})";
                 results.Add(InspectCertificate(
                     id,
@@ -152,12 +153,13 @@ public sealed class TlsCertificateDiagnosticsChecker
         // 3. Additional configured certificate files
         if (_diagnosticsOptions.AdditionalCertificates is { Count: > 0 } extras)
         {
+            var usedExtraIds = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < extras.Count; i++)
             {
                 var extra = extras[i];
                 string label = string.IsNullOrWhiteSpace(extra.Name) ? $"Extra Certificate #{i + 1}" : extra.Name.Trim();
                 results.Add(InspectCertificate(
-                    $"tls.cert.{SanitizeId(label, i)}",
+                    UniqueId($"tls.cert.{SanitizeId(label, i)}", i, usedExtraIds),
                     $"TLS Certificate ({label})",
                     extra.Path,
                     extra.KeyPath,
@@ -425,17 +427,28 @@ public sealed class TlsCertificateDiagnosticsChecker
         const string SyslogNoCrlIssue = "Syslog mutual TLS trusts the senders' CA (TlsClientCaPath) but no TlsClientCrlPath is set, so revoked sender certificates are accepted";
         const string SyslogNoCrlRemediation = "Set Siem:Syslog:TlsClientCrlPath to a current CRL for every client-issuing CA in Siem:Syslog:TlsClientCaPath.";
 
+        // The listener loads the sender CA before it binds and refuses to start if it is missing or empty,
+        // whether or not a CRL is configured.
+        string? senderCaProblem = syslogTrustWithoutCrl ? FindSyslogSenderCaProblem() : null;
+
         if (targets.Count == 0)
         {
             sw.Stop();
+            string noCrlStatus = senderCaProblem != null
+                ? DiagnosticStatus.Fail
+                : syslogTrustWithoutCrl ? DiagnosticStatus.Warn : DiagnosticStatus.Skipped;
             return new DiagnosticCheckResult
             {
                 Id = "tls.crl",
                 Name = "TLS Certificate Revocation List (CRL)",
                 Category = CategoryName,
-                Status = syslogTrustWithoutCrl ? DiagnosticStatus.Warn : DiagnosticStatus.Skipped,
-                Message = syslogTrustWithoutCrl ? SyslogNoCrlIssue + "." : "No CRL path or URL is configured; CRL check skipped.",
-                Remediation = syslogTrustWithoutCrl ? SyslogNoCrlRemediation : null,
+                Status = noCrlStatus,
+                Message = senderCaProblem != null
+                    ? senderCaProblem + "; " + SyslogNoCrlIssue + "."
+                    : syslogTrustWithoutCrl ? SyslogNoCrlIssue + "." : "No CRL path or URL is configured; CRL check skipped.",
+                Remediation = senderCaProblem != null
+                    ? "Point Siem:Syslog:TlsClientCaPath at an existing PEM file holding the senders' CA certificate(s); the Syslog listener refuses to start without it. " + SyslogNoCrlRemediation
+                    : syslogTrustWithoutCrl ? SyslogNoCrlRemediation : null,
                 DurationMs = Math.Round(sw.Elapsed.TotalMilliseconds, 1)
             };
         }
@@ -448,6 +461,13 @@ public sealed class TlsCertificateDiagnosticsChecker
         int unverifiedSignatureCrls = 0;
         var issues = new List<string>();
         var remediations = new List<string>();
+        if (senderCaProblem != null)
+        {
+            hasFail = true;
+            issues.Add(senderCaProblem);
+            remediations.Add("Point Siem:Syslog:TlsClientCaPath at an existing PEM file holding the senders' CA certificate(s); the Syslog listener refuses to start without it.");
+        }
+
         if (syslogTrustWithoutCrl)
         {
             // An unrelated CRL that passes says nothing about Syslog sender revocation.
@@ -1018,6 +1038,45 @@ public sealed class TlsCertificateDiagnosticsChecker
     private static bool IsWildcardHost(string host)
         => string.IsNullOrWhiteSpace(host) ||
            host is "*" or "+" or "0.0.0.0" or "::" or "[::]";
+
+    private string? FindSyslogSenderCaProblem()
+    {
+        string caPath = _syslogOptions!.TlsClientCaPath!.Trim();
+        try
+        {
+            if (!File.Exists(caPath))
+            {
+                return $"Siem:Syslog:TlsClientCaPath '{Path.GetFileName(caPath)}' does not exist, so the Syslog TLS listener will refuse to start";
+            }
+
+            var roots = new X509Certificate2Collection();
+            roots.ImportFromPem(File.ReadAllText(caPath, Encoding.UTF8).TrimStart('\uFEFF'));
+            return roots.Count == 0
+                ? $"Siem:Syslog:TlsClientCaPath '{Path.GetFileName(caPath)}' contains no certificates, so the Syslog TLS listener will refuse to start"
+                : null;
+        }
+        catch (Exception ex) when (ex is CryptographicException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return $"Siem:Syslog:TlsClientCaPath '{Path.GetFileName(caPath)}' cannot be read as PEM ({ex.GetType().Name}), so the Syslog TLS listener will refuse to start";
+        }
+    }
+
+    // Names that normalize to the same id (for example "Lab CA" and "Lab-CA") get a positional suffix, stable for a given configuration order.
+    private static string UniqueId(string baseId, int index, HashSet<string> used)
+    {
+        string id = baseId;
+        if (!used.Add(id))
+        {
+            id = $"{baseId}-{(index + 1).ToString(CultureInfo.InvariantCulture)}";
+            int n = index + 1;
+            while (!used.Add(id))
+            {
+                id = $"{baseId}-{(++n).ToString(CultureInfo.InvariantCulture)}";
+            }
+        }
+
+        return id;
+    }
 
     private static string SanitizeId(string value, int index)
     {
