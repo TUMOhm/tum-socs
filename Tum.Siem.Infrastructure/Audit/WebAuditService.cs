@@ -31,6 +31,18 @@ namespace Tum.Siem.Infrastructure.Audit;
 /// </summary>
 public sealed class WebAuditService : IWebAuditService
 {
+    /// <summary>
+    /// True for the WORM archive API itself (<c>/api/worm</c> or anything below it), on a path-segment boundary so an
+    /// unrelated route such as <c>/api/wormhole</c> is neither mirrored nor classified as compliance audit.
+    /// </summary>
+    public static bool IsWormRoute(string? path)
+    {
+        const string prefix = "/api/worm";
+        return path is not null &&
+               path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+               (path.Length == prefix.Length || path[prefix.Length] is '/' or '?');
+    }
+
     private const string AuditLogFileName = "web_audit_logs.jsonl";
     private const int MaxInMemoryCache = 20_000;
     private static readonly string GenesisHash = new('0', 64);
@@ -621,7 +633,7 @@ public sealed class WebAuditService : IWebAuditService
                entry.RequestPath.StartsWith("/api/agents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/agent-groups", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase) ||
-               entry.RequestPath.StartsWith("/api/worm", StringComparison.OrdinalIgnoreCase) ||
+               IsWormRoute(entry.RequestPath) ||
                entry.RequestPath.StartsWith("/api/incidents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/alerts", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/ai/config", StringComparison.OrdinalIgnoreCase) ||

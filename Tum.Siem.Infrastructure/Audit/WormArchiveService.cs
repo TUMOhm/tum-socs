@@ -76,7 +76,7 @@ public sealed class WormArchiveService : IWormArchiveService
         var latest = recent.FirstOrDefault();
         return new WormArchiveStatusResult
         {
-            BackgroundWorkerEnabled = _archiveOptions.Enabled,
+            BackgroundWorkerEnabled = _archiveOptions.Enabled && _archiveOptions.IsConfigured,
             ArchiveTargetConfigured = _archiveOptions.IsConfigured,
             TargetKind = "directory",
             ArchiveAfterDays = _archiveOptions.ArchiveAfterDays,
@@ -167,7 +167,8 @@ public sealed class WormArchiveService : IWormArchiveService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await AppendWormAuditProtectedAsync(
+            // The archiver's own failure is what the caller must see, even when it cannot be audited either.
+            await TryAppendWormAuditAsync(
                 tenantId,
                 actor,
                 eventName: "WORM.ARCHIVE.FAILED",
@@ -178,7 +179,8 @@ public sealed class WormArchiveService : IWormArchiveService
 
         if (result.ArchivedSegmentCount > 0 || !result.Succeeded)
         {
-            await AppendWormAuditProtectedAsync(
+            // The bundles are already published: an audit failure is reported on the result, never in place of it.
+            result.AuditRecordingError = await TryAppendWormAuditAsync(
                 tenantId,
                 actor,
                 eventName: result.Succeeded ? "WORM.ARCHIVE.COMPLETED" : "WORM.ARCHIVE.FAILED",
@@ -259,7 +261,8 @@ public sealed class WormArchiveService : IWormArchiveService
             }
         }
 
-        await AppendWormAuditProtectedAsync(
+        // The report file is already written and signed: an audit failure is reported beside it, never in place of it.
+        report.AuditRecordingError = await TryAppendWormAuditAsync(
             tenantId,
             actor,
             eventName: report.Passed ? "WORM.DR.DRILL.PASSED" : "WORM.DR.DRILL.FAILED",
@@ -321,7 +324,8 @@ public sealed class WormArchiveService : IWormArchiveService
             {
                 string outcomeKind = ex is OperationCanceledException ? "cancelled" : "failed";
                 string purgedSummary = purgedDuringRun.Count > 0 ? string.Join(", ", purgedDuringRun) : "none";
-                await AppendWormAuditProtectedAsync(
+                // Segments may already be deleted: the purge's own failure must reach the caller, audited or not.
+                await TryAppendWormAuditAsync(
                     tenantId,
                     actor,
                     eventName: "WORM.RETENTION.PURGE.FAILED",
@@ -340,7 +344,8 @@ public sealed class WormArchiveService : IWormArchiveService
                     ? "WORM.RETENTION.PURGE.FAILED"
                     : "WORM.RETENTION.PURGE.REFUSED";
 
-            await AppendWormAuditProtectedAsync(
+            // Segments are already deleted: an audit failure is reported on the result, never in place of it.
+            result.AuditRecordingError = await TryAppendWormAuditAsync(
                 tenantId,
                 actor,
                 eventName: eventName,
@@ -405,8 +410,30 @@ public sealed class WormArchiveService : IWormArchiveService
             throw new InvalidOperationException($"Archive directory for tenant '{tenantId}' is a link that leaves the configured archive root.");
         }
 
+        if (tenantId != TenantIds.Default)
+        {
+            // Staying inside the shared root is not tenant isolation: a link under 'tenants' that points at another
+            // tenant's directory resolves inside the root too. The shared root itself may be a mount or alias, so the
+            // tenant's location is compared with where its own name sits below the resolved root.
+            string expected = Path.Combine(DirectoryWormArchiveTarget.ResolveFilesystemPath(configuredRoot), "tenants", tenantId);
+            string actual = DirectoryWormArchiveTarget.ResolveFilesystemPath(tenantRoot);
+            var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!string.Equals(
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(expected)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(actual)),
+                    cmp))
+            {
+                throw new InvalidOperationException($"Archive directory for tenant '{tenantId}' is an alias that does not resolve to that tenant's own directory.");
+            }
+        }
+
         // For a tenant, the configured root is the durable base: a retry re-commits its own name, 'tenants' and the tenant's entry.
-        return new DirectoryWormArchiveTarget(tenantRoot, durableBase: tenantId == TenantIds.Default ? null : configuredRoot);
+        // Purge and archive evidence uses the same manifest trust policy as the DR drill, so a bundle the drill would refuse never authorizes deletion.
+        return new DirectoryWormArchiveTarget(
+            tenantRoot,
+            durableBase: tenantId == TenantIds.Default ? null : configuredRoot,
+            trustedPublicKeysSpki: BuildTrustedManifestPublicKeys(),
+            requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests);
     }
 
     private string ResolveDrDrillRootDirectory(string tenantId)
@@ -472,6 +499,29 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         return keys;
+    }
+
+    /// <summary>
+    /// Appends an outcome event after the operation it describes has already committed. A failure is logged and returned
+    /// (null when recorded) so the committed result is not lost; pre-operation events keep using the throwing append.
+    /// </summary>
+    private async Task<string?> TryAppendWormAuditAsync(
+        string tenantId,
+        string actor,
+        string eventName,
+        string severity,
+        string payload)
+    {
+        try
+        {
+            await AppendWormAuditProtectedAsync(tenantId, actor, eventName, severity, payload).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "WORM audit event '{EventName}' for tenant '{TenantId}' could not be recorded after the operation committed.", eventName, tenantId);
+            return $"The operation completed but its '{eventName}' audit event could not be recorded: {ex.Message}";
+        }
     }
 
     private async Task AppendWormAuditProtectedAsync(

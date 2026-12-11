@@ -179,6 +179,17 @@ public static class LedgerCommand
                 }
             }
 
+            // Only the archive root itself may be created: its parent must already exist, so a retry re-commits the
+            // root's entry in a directory this run did not create (nested new directories could leave an unflushed
+            // ancestor that no retry would revisit).
+            string fullArchiveDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(archiveDir));
+            string? archiveParent = Path.GetDirectoryName(fullArchiveDir);
+            if (!Directory.Exists(fullArchiveDir) && (string.IsNullOrEmpty(archiveParent) || !Directory.Exists(archiveParent)))
+            {
+                await stderr.WriteLineAsync("The parent of --archive must already exist; create it first so every new directory entry can be made durable on retry.");
+                return 2;
+            }
+
             var target = new DirectoryWormArchiveTarget(archiveDir);
             var archiver = new WormColdArchiver(storage, target, hmacKey: hmacKey, tenantId: tenantId, signManifest: signer);
             var result = await archiver.ArchiveEligibleSegmentsAsync(

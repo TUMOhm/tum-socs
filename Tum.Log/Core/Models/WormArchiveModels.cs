@@ -216,6 +216,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public List<string> PublishedArchiveIds { get; set; } = new();
         public List<string> UnsealedEligibleSegments { get; set; } = new();
         public string Message { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Set when the operation itself committed but its outcome could not be appended to the audit ledger: the result
+        /// above is still what happened, and the audit gap needs operator follow-up.
+        /// </summary>
+        public string? AuditRecordingError { get; set; }
     }
 
     /// <summary>
@@ -397,6 +403,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
             return sb.ToString();
         }
 
+        /// <summary>
+        /// Set by the API service on the returned copy only (never written to the signed report file, never part of the
+        /// digest) when the drill outcome could not be appended to the audit ledger.
+        /// </summary>
+        public string? AuditRecordingError { get; set; }
+
         public string ComputeReportSha256()
         {
             byte[] digest = SHA256.HashData(Encoding.UTF8.GetBytes(ComputeCanonicalPayload()));
@@ -427,6 +439,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public List<string> DeferredForContinuitySegments { get; set; } = new();
         public List<string> Errors { get; set; } = new();
         public string Message { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Set when the purge ran but its outcome could not be appended to the audit ledger: the purged segments above
+        /// are still what was deleted, and the audit gap needs operator follow-up.
+        /// </summary>
+        public string? AuditRecordingError { get; set; }
     }
 
     /// <summary>

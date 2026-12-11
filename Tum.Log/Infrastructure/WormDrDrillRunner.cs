@@ -1198,6 +1198,46 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return report;
         }
 
+        /// <summary>
+        /// The manifest trust decision of a drill with this policy, as a yes/no: the archive inventory uses it so a bundle
+        /// the drill would refuse for its signature (missing, invalid or untrusted signer) cannot authorize a purge.
+        /// </summary>
+        internal static bool ManifestSatisfiesTrustPolicy(
+            WormArchiveManifest manifest,
+            IReadOnlyList<byte[]> trustedKeys,
+            bool requireTrustedManifestSignature)
+        {
+            bool hasSignatureFields =
+                !string.IsNullOrWhiteSpace(manifest.ManifestSignatureBase64) ||
+                !string.IsNullOrWhiteSpace(manifest.PublicKeySpkiBase64);
+            if (!hasSignatureFields)
+            {
+                return !requireTrustedManifestSignature;
+            }
+
+            string canonicalPayload = manifest.ComputeCanonicalPayload();
+            if (!VerifyEmbeddedEcdsaSignature(
+                    canonicalPayload,
+                    manifest.PublicKeySpkiBase64,
+                    manifest.ManifestSignatureBase64,
+                    manifest.SignatureAlgorithm))
+            {
+                return false;
+            }
+
+            if (trustedKeys.Count > 0)
+            {
+                return VerifyAgainstTrustedKeys(
+                    canonicalPayload,
+                    manifest.PublicKeySpkiBase64,
+                    manifest.ManifestSignatureBase64,
+                    manifest.SignatureAlgorithm,
+                    trustedKeys);
+            }
+
+            return !requireTrustedManifestSignature;
+        }
+
         public static bool VerifyEmbeddedEcdsaSignature(
             string canonicalPayload,
             string? publicKeySpkiBase64,

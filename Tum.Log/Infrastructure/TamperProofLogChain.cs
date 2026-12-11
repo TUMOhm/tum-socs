@@ -577,6 +577,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public string RollingMerkle = GenesisHash;
             public long EntryCount;
             public bool KeyedSeen;
+
+            /// <summary>
+            /// Set when the first file is the one a committed retention anchor names but whose unlink never completed: the
+            /// scan replays it from the prior boundary and it must end exactly where the anchor committed.
+            /// </summary>
+            public WormRetentionAnchor? PendingUnlinkAnchor;
         }
 
         private void InitializeCursorAnchorLocked(LedgerScanCursor cursor, IReadOnlyList<(string Path, long Length)> frontier)
@@ -615,6 +621,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             cursor.RollingMerkle = startMerkle;
             cursor.EntryCount = startCount;
             cursor.KeyedSeen = startKeyed;
+            if (filePaths.Count > 0 &&
+                LedgerFileOrder.Comparer.Compare(Path.GetFileName(filePaths[0]), anchor.LastPurgedFileName) == 0)
+            {
+                cursor.PendingUnlinkAnchor = anchor;
+            }
         }
 
         /// <summary>
@@ -694,6 +705,20 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                     read += to - from;
                     cursor.Consumed[i] = to;
+                }
+
+                // A purge commits its anchor before unlinking: a segment left behind by a failed unlink is replayed from
+                // the prior boundary, so a file that has since lost whole trailing records would otherwise be accepted.
+                if (i == 0 && cursor.PendingUnlinkAnchor is { } pending && cursor.Consumed[0] == fileEnd)
+                {
+                    cursor.PendingUnlinkAnchor = null;
+                    if (cursor.Intact &&
+                        (cursor.EntryCount != pending.PurgedEntryCount ||
+                         !string.Equals(cursor.ExpectedPrev, pending.PreviousEntryHash, StringComparison.Ordinal) ||
+                         !string.Equals(cursor.RollingMerkle, pending.RollingMerkleRoot, StringComparison.Ordinal)))
+                    {
+                        cursor.Intact = false;
+                    }
                 }
 
                 if (to < fileEnd)
@@ -1083,6 +1108,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                || (TryLoadValidCheckpoint(ledgerFilePath, out var checkpoint)
                    && string.Equals(checkpoint.LastBlockHash, lastHash, StringComparison.Ordinal)
                    && checkpoint.TotalEntryCount == entryCount);
+
+        /// <summary>
+        /// True when the file has a valid sealed checkpoint whose head, Merkle root and entry count equal the chain state
+        /// a scan of the file ended at.
+        /// </summary>
+        internal static bool CheckpointMatchesScan(string ledgerFilePath, string lastHash, string merkleRoot, long entryCount)
+            => TryLoadValidCheckpoint(ledgerFilePath, out var checkpoint)
+               && string.Equals(checkpoint.LastBlockHash, lastHash, StringComparison.Ordinal)
+               && string.Equals(checkpoint.CurrentMerkleRoot, merkleRoot, StringComparison.Ordinal)
+               && checkpoint.TotalEntryCount == entryCount;
 
         private readonly record struct LedgerCheckpointData(
             string LedgerFileName,

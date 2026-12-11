@@ -311,7 +311,7 @@ public sealed class WebAuditMiddleware
             path.StartsWith("/api/vulnerabilities", StringComparison.OrdinalIgnoreCase)) return "PostureAndCve";
         if (path.StartsWith("/api/audit", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith("/api/worm", StringComparison.OrdinalIgnoreCase)) return "ComplianceAndAudit";
+            Tum.Siem.Infrastructure.Audit.WebAuditService.IsWormRoute(path)) return "ComplianceAndAudit";
         if (path.StartsWith("/api/integrations", StringComparison.OrdinalIgnoreCase)) return "Integrations";
         if (path.StartsWith("/api/threat-hunting", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/mitre", StringComparison.OrdinalIgnoreCase) ||
