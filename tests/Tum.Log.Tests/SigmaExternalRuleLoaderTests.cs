@@ -2391,7 +2391,15 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
         public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
         public void ClearRules() => inner.ClearRules();
-        public object? CaptureCatalogState() => inner.CaptureCatalogState();
+        public Action? AfterCapture { get; set; }
+
+        public object? CaptureCatalogState()
+        {
+            var state = inner.CaptureCatalogState();
+            AfterCapture?.Invoke();
+            return state;
+        }
+
         public void RestoreCatalogState(object state) => inner.RestoreCatalogState(state);
 
         public Action? BeforeNextReplace { get; set; }
@@ -3373,6 +3381,21 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.Empty(engine.Evaluate(Marker("xx gamma xx")));
     }
 
+    [Theory]
+    [InlineData("[ready,")]
+    [InlineData("[ready")]
+    [InlineData("[ready, 'done'")]
+    public void FlowSequence_SplitAcrossLines_IsUnsupportedSoTheRuleIsSkippedInsteadOfMatchingTheFirstLine(string firstLine)
+    {
+        string yaml = FlowListYaml(firstLine + "\n      done]");
+        Assert.Empty(SigmaRuleParser.ParseYaml(yaml).Selections["selection"]["PayloadSanitized|contains"]);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, SigmaRuleCompatibilityValidator.ValidateYaml("split.yml", yaml).Status);
+
+        // Quoted bracket text is still one scalar.
+        Assert.Equal(["[x"], SigmaRuleParser.ParseYaml(FlowListYaml("'[x'")).Selections["selection"]["PayloadSanitized|contains"]);
+        Assert.Equal(["[x"], SigmaRuleParser.ParseYaml(FlowListYaml("\"[x\"")).Selections["selection"]["PayloadSanitized|contains"]);
+    }
+
     [Fact]
     public void BlankStatus_KeepsTheStableDefault_AndInlineReferencesAreKept()
     {
@@ -3441,6 +3464,30 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.DoesNotContain(live, r => r.Id == "imp-new");
         Assert.Contains(live, r => r.Id == "imp-keep");
         Assert.Empty(inner.Evaluate(Marker("imp-new-marker")));
+    }
+
+    [Fact]
+    public void FailedImport_ThatFailsWhilePersistingBeforePublication_DoesNotOverwriteConcurrentEngineChanges()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_imp_prepub");
+        string storageDir = Path.Combine(_tempRoot, "storage_imp_prepub");
+        Directory.CreateDirectory(builtInDir);
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        // The first file cannot be written: a directory sits at its destination.
+        Directory.CreateDirectory(Path.Combine(storageDir, "external_rules", "flow-list-rule.yml"));
+        // A concurrent change (such as a deferred startup recovery) lands after the pre-import capture.
+        engine.AfterCapture = () => inner.RegisterRule(SigmaRuleParser.ParseYaml(DetectionYaml("imp-concurrent", "imp-concurrent-marker")));
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(FlowListYaml("alpha")));
+        Assert.ThrowsAny<Exception>(() => loader.ImportExternalRules([("new.yml", upload)]));
+
+        // Nothing was published, so nothing is restored over the concurrent change.
+        Assert.Contains(inner.GetRules(), r => r.Id == "imp-concurrent");
+        Assert.NotEmpty(inner.Evaluate(Marker("imp-concurrent-marker")));
     }
 
     [Fact]
@@ -3593,6 +3640,33 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.DoesNotContain(engine.Evaluate(Marker("dr-a-marker")), m => m.IsCorrelation);
         Assert.DoesNotContain(engine.Evaluate(Marker("dr-b-marker")), m => m.IsCorrelation);
         Assert.Contains(engine.Evaluate(Marker("dr-b-marker")), m => m.IsCorrelation);
+    }
+
+    [Fact]
+    public void CorrelationThatDisplacesNoDetection_DoesNotHideADetectionNamedLikeItsId()
+    {
+        SigmaRule[] Catalog() =>
+        [
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("nd-a", "nd-a-marker"), "nd-shared")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("nd-b", "nd-b-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("nd-t", "temporal", "", "nd-shared", "nd-b"))
+        ];
+        var unrelatedCount = SigmaRuleParser.ParseYaml(CorrelationYaml("nd-shared", "event_count", CountGte2, "nd-b"));
+
+        // Incremental registration: no detection has the id 'nd-shared', so nothing is displaced or reserved.
+        var incremental = new SigmaRuleEngine();
+        incremental.ReplaceRules(Catalog());
+        incremental.RegisterRule(unrelatedCount);
+        Assert.Contains(incremental.GetRules(), r => r.Id == "nd-t" && r.Correlation != null);
+        Assert.DoesNotContain(incremental.Evaluate(Marker("nd-a-marker")), m => m.IsCorrelation);
+        Assert.Contains(incremental.Evaluate(Marker("nd-b-marker")), m => m.IsCorrelation && m.RuleId == "nd-t");
+
+        // Bulk rebuild gives the same outcome.
+        var bulk = new SigmaRuleEngine();
+        bulk.ReplaceRules(Catalog().Append(unrelatedCount));
+        Assert.Contains(bulk.GetRules(), r => r.Id == "nd-t" && r.Correlation != null);
+        Assert.DoesNotContain(bulk.Evaluate(Marker("nd-a-marker")), m => m.IsCorrelation);
+        Assert.Contains(bulk.Evaluate(Marker("nd-b-marker")), m => m.IsCorrelation && m.RuleId == "nd-t");
     }
 
     [Fact]

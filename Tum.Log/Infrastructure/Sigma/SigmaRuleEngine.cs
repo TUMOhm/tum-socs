@@ -72,6 +72,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private volatile EngineSnapshot _snapshot = EngineSnapshot.Empty;
         private readonly object _lock = new();
 
+        // Ids a registered correlation took over from a detection of the same id. A detection named like one of these
+        // must not take over references to it. A correlation that displaced nothing reserves nothing.
+        private HashSet<string> _displacedIds = new(StringComparer.OrdinalIgnoreCase);
+
         // Live evaluations hold the read side; a correlation replay holds the write side, so no live event can land
         // in the windows half-way through a replay (its match would be lost or the replay would swallow it).
         private readonly ReaderWriterLockSlim _replayGate = new(LockRecursionPolicy.SupportsRecursion);
@@ -136,6 +140,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 if (_correlations.Remove(trimmedId, aliasMap, out var corrSnapshot))
                 {
                     removed++;
+                    _displacedIds.Remove(trimmedId);
                 }
 
                 if (removed > 0)
@@ -381,6 +386,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     });
                     var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id);
                     _correlations.Remove(rule.Id, aliasMap, out var corrSnapshot);
+                    _displacedIds.Remove(rule.Id);
                     PublishSnapshotUnderLock(aliasMap, corrSnapshot);
                 }
 
@@ -405,9 +411,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string? problem = SigmaCorrelationParser.Validate(rule.Correlation!);
             lock (_lock)
             {
-                _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                // The correlation's own id stays reserved: a detection named like it must not feed it.
-                var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id, reserveId: rule.Id);
+                bool displaces = _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase)) > 0
+                    || _displacedIds.Contains(rule.Id);
+                // An id the correlation took over from a detection stays reserved: a detection named like it must not feed it.
+                var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id, reserveId: displaces ? rule.Id : null);
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
                 // two events of one detection) satisfy a temporal correlation. Compare what they resolve to.
@@ -419,11 +426,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 SigmaCorrelationEngine.CorrelationSnapshot corrSnapshot;
                 if (problem != null)
                 {
+                    _displacedIds.Remove(rule.Id);
                     aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id);
                     _correlations.Remove(rule.Id, aliasMap, out corrSnapshot);
                 }
                 else
                 {
+                    if (displaces)
+                    {
+                        _displacedIds.Add(rule.Id);
+                    }
+
                     corrSnapshot = _correlations.Register(rule, aliasMap);
                 }
 
@@ -560,7 +573,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             Dictionary<string, string> survivingAliasMap;
             while (true)
             {
-                var displacedIds = new HashSet<string>(candidates.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+                var displacedIds = new HashSet<string>(
+                    candidates.Where(c => compiledById.ContainsKey(c.Id)).Select(c => c.Id),
+                    StringComparer.OrdinalIgnoreCase);
                 // Displaced ids stay reserved: a surviving detection's name must not take over a reference to a removed id.
                 survivingAliasMap = BuildAliasMapFromRules(
                     newCompiledList.Where(r => !displacedIds.Contains(r.Rule.Id)).Select(r => r.Rule),
@@ -595,6 +610,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             validCorrelations.AddRange(candidates);
+            var newDisplacedIds = new HashSet<string>(
+                validCorrelations.Where(c => compiledById.ContainsKey(c.Id)).Select(c => c.Id),
+                StringComparer.OrdinalIgnoreCase);
             if (validCorrelations.Count > 0)
             {
                 var displaced = new HashSet<string>(validCorrelations.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
@@ -640,6 +658,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     var previousAliasMap = _snapshot.AliasMap;
                     _rules.Clear();
                     _rules.AddRange(newCompiledList);
+                    _displacedIds = newDisplacedIds;
                     var corrSnapshot = _correlations.ReplaceAll(
                         validCorrelations,
                         previousBaseRules,
@@ -658,14 +677,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private sealed record CatalogState(
             CompiledSigmaRule[] Rules,
             EngineSnapshot Snapshot,
-            Dictionary<string, SigmaCorrelationEngine.CorrelationState> States);
+            Dictionary<string, SigmaCorrelationEngine.CorrelationState> States,
+            HashSet<string> DisplacedIds);
 
         /// <inheritdoc />
         public object? CaptureCatalogState()
         {
             lock (_lock)
             {
-                return new CatalogState(_rules.ToArray(), _snapshot, _correlations.CaptureStates());
+                return new CatalogState(_rules.ToArray(), _snapshot, _correlations.CaptureStates(), new HashSet<string>(_displacedIds, StringComparer.OrdinalIgnoreCase));
             }
         }
 
@@ -690,6 +710,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     _rules.Clear();
                     _rules.AddRange(captured.Rules);
                     _correlations.RestoreStates(captured.States);
+                    _displacedIds = new HashSet<string>(captured.DisplacedIds, StringComparer.OrdinalIgnoreCase);
                     _snapshot = new EngineSnapshot(
                         captured.Snapshot.Rules,
                         index,
@@ -925,6 +946,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.Clear();
+                _displacedIds.Clear();
                 var corrSnapshot = _correlations.Clear();
                 var routing = _snapshot.Routing;
                 var emptyIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(
@@ -973,17 +995,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             => BuildAliasMapFromRules(rules.Select(r => r.Rule));
 
         /// <summary>
-        /// Alias map for the current detections where every registered correlation id stays reserved, as in the bulk
-        /// rebuild: a detection named like a correlation's (possibly displaced) id must not take over references to it.
+        /// Alias map for the current detections where every id a correlation displaced stays reserved, as in the bulk
+        /// rebuild: a detection named like a displaced id must not take over references to it. Correlations that
+        /// displaced no detection reserve nothing.
         /// </summary>
         private Dictionary<string, string> BuildAliasMapUnderLock(string? excludeCorrelationId = null, string? reserveId = null)
         {
             var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var corr in _correlations.Rules)
+            foreach (string id in _displacedIds)
             {
-                if (!string.Equals(corr.Id, excludeCorrelationId, StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(id, excludeCorrelationId, StringComparison.OrdinalIgnoreCase))
                 {
-                    reserved.Add(corr.Id);
+                    reserved.Add(id);
                 }
             }
 

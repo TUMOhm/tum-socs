@@ -310,6 +310,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                                 fieldValues.AddRange(flowItems);
                             }
+                            else if (rawFieldValue.StartsWith('['))
+                            {
+                                // An unquoted '[' that is not a complete one-line flow list (e.g. the first line of a
+                                // list continued on the next line) is unsupported: no values, so the rule is skipped
+                                // instead of matching the literal first line.
+                                fieldValues.Clear();
+                            }
                             else if (!string.IsNullOrEmpty(val))
                             {
                                 fieldValues.Add(val);

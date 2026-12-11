@@ -208,6 +208,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 var priorState = _sigmaEngine.CaptureCatalogState();
                 var priorConfiguredIds = _configuredExternalRuleIds;
                 var priorConfiguredIdsByFile = _configuredExternalRuleIdsByFile;
+                bool mayHavePublished = false;
 
                 try
                 {
@@ -217,6 +218,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         writtenBackups.Add((targetPath, existedBefore, previousBytes, reportIndex, rule.Id));
                     }
 
+                    // From here the import may change the live catalog; before this point only files were written.
+                    mayHavePublished = true;
+
                     // Atomically rebuild the engine (built-in + custom + configured external dir + persisted imported external rules).
                     (rebuildReport, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
                 }
@@ -224,8 +228,10 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 {
                     // Put the engine back from what was captured before the import, in-progress correlation windows
                     // included. Never rebuild from disk here: that would publish files edited since the last load.
-                    bool restored = false;
-                    if (priorState != null)
+                    // A failure while persisting files (before publication) never touched the engine, so restoring it
+                    // would only overwrite concurrent changes such as a deferred startup recovery: roll back files only.
+                    bool restored = !mayHavePublished;
+                    if (mayHavePublished && priorState != null)
                     {
                         try
                         {
