@@ -828,4 +828,85 @@ public sealed class SigmaKeywordPrefilterTests
             Attributes = attrs.Count > 0 ? attrs : null
         };
     }
+
+    private static SigmaRule KeywordRule(string id, string keyword) => SigmaRuleParser.ParseYaml($"""
+        title: Prefilter {id}
+        id: {id}
+        status: stable
+        description: Prefilter catalog consistency rule.
+        level: medium
+        logsource:
+          product: tumlog
+        detection:
+          selection:
+            PayloadSanitized|contains: '{keyword}'
+          condition: selection
+        """);
+
+    private static TumLogEntry Probe(string payload) => new() { EventName = "PROC.EXEC", PayloadSanitized = payload };
+
+    private static void AssertPrefilteredMatchesLinear(SigmaRuleEngine engine, params string[] payloads)
+    {
+        foreach (string payload in payloads)
+        {
+            var entry = Probe(payload);
+            var linear = engine.EvaluateLinear(entry).Select(m => m.RuleId).ToList();
+            Assert.Equal(linear, engine.Evaluate(entry).Select(m => m.RuleId).ToList());
+            Assert.Equal(linear, engine.EvaluateIndexed(entry).Select(m => m.RuleId).ToList());
+        }
+    }
+
+    [Fact]
+    public void Prefilter_StaysConsistentAcrossReplaceRestoreAndIncrementalChanges()
+    {
+        var engine = new SigmaRuleEngine(new SigmaEngineOptions
+        {
+            Mode = SigmaEvaluationMode.Hybrid,
+            HybridLinearThreshold = 0,
+            EnableKeywordPrefilter = true
+        });
+
+        engine.ReplaceRules([KeywordRule("pf-a", "kw-alpha")]);
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("x KW-ALPHA y")).Select(m => m.RuleId));
+        Assert.Empty(engine.Evaluate(Probe("kw-beta")));
+
+        object? state = engine.CaptureCatalogState();
+        Assert.NotNull(state);
+
+        // Replace with a disjoint catalog of the same size: a stale automaton would still only know "kw-alpha".
+        engine.ReplaceRules([KeywordRule("pf-b", "kw-beta")]);
+        Assert.Empty(engine.Evaluate(Probe("kw-alpha")));
+        Assert.Equal(["pf-b"], engine.Evaluate(Probe("kw-beta")).Select(m => m.RuleId));
+        Assert.Equal(1, engine.GetKeywordPrefilterStats().IndexedRules);
+
+        // Restoring the captured catalog must restore its pre-filter too.
+        engine.RestoreCatalogState(state!);
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("kw-alpha")).Select(m => m.RuleId));
+        Assert.Empty(engine.Evaluate(Probe("kw-beta")));
+        AssertPrefilteredMatchesLinear(engine, "kw-alpha", "kw-beta", "none");
+
+        // Incremental register, disable, enable and remove each republish a consistent snapshot.
+        engine.RegisterRule(KeywordRule("pf-c", "kw-gamma"));
+        Assert.Equal(["pf-c"], engine.Evaluate(Probe("kw-gamma")).Select(m => m.RuleId));
+        Assert.Equal(2, engine.GetKeywordPrefilterStats().IndexedRules);
+
+        Assert.True(engine.SetRuleEnabled("pf-a", false));
+        Assert.Empty(engine.Evaluate(Probe("kw-alpha")));
+        Assert.True(engine.SetRuleEnabled("pf-a", true));
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("kw-alpha")).Select(m => m.RuleId));
+
+        Assert.True(engine.RemoveRule("pf-c"));
+        Assert.Empty(engine.Evaluate(Probe("kw-gamma")));
+        engine.RegisterRule(KeywordRule("pf-a", "kw-delta"));
+        Assert.Empty(engine.Evaluate(Probe("kw-alpha")));
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("kw-delta")).Select(m => m.RuleId));
+        AssertPrefilteredMatchesLinear(engine, "kw-alpha", "kw-gamma", "kw-delta", "none");
+
+        // Runtime toggle republishes too, in both directions.
+        engine.SetKeywordPrefilterEnabled(false);
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("kw-delta")).Select(m => m.RuleId));
+        engine.SetKeywordPrefilterEnabled(true);
+        Assert.Equal(["pf-a"], engine.Evaluate(Probe("kw-delta")).Select(m => m.RuleId));
+        Assert.Empty(engine.Evaluate(Probe("kw-alpha")));
+    }
 }
