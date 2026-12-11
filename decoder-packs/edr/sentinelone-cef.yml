@@ -1,0 +1,47 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: sentinelone-cef
+version: "1.0.0"
+vendor: SentinelOne
+name: SentinelOne Management Console (CEF)
+description: Decodes SentinelOne Management Console syslog CEF threat, mitigation, and agent security alerts.
+priority: 32
+format: SentinelOne-CEF
+category: SecurityThreat
+
+logsource:
+  product: sentinelone
+  service: mgmt
+  category: edr
+
+match:
+  literals:
+    - "CEF:0|SentinelOne|"
+  ignore_case: true
+
+parse:
+  primitive: cef_leef
+  variant: cef
+
+mappings:
+  client_ip: [src, sourceAddress]
+  destination_ip: [dst, destinationAddress]
+  source_port: spt
+  destination_port: dpt
+  protocol: proto
+  user_id: [suser, duser]
+  hostname: [dvchost, shost, dhost]
+  application_name: [fname, cef_product]
+  action: [act, deviceAction]
+  severity: cef_severity
+  event_name: [cef_name, cef_signature_id]
+  message: [msg, cef_name]
+  attributes:
+    rule_name: cef_signature_id
+    file_name: fname
+    sha256: fileHash
+    classification: cs1
+    confidence: cs2
+    cef_product: cef_product

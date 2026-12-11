@@ -14,10 +14,16 @@ public sealed class DecoderPacksOptions
     public const string SectionName = "Siem:DecoderPacks";
 
     /// <summary>
-    /// Directory containing declarative <c>.yml</c>/<c>.yaml</c>/<c>.json</c> decoder packs.
-    /// Empty disables directory loading (only built-in C# decoders run).
+    /// Default relative directory containing built-in declarative YAML decoder packs.
     /// </summary>
-    public string Directory { get; set; } = string.Empty;
+    public const string DefaultDirectory = "decoder-packs";
+
+    /// <summary>
+    /// Directory containing declarative <c>.yml</c>/<c>.yaml</c>/<c>.json</c> decoder packs.
+    /// Defaults to <see cref="DefaultDirectory"/> so built-in packs load automatically; set to a custom directory
+    /// to override or set to an empty string to disable directory pack loading.
+    /// </summary>
+    public string Directory { get; set; } = DefaultDirectory;
 
     /// <summary>
     /// When <c>true</c>, watches <see cref="Directory"/> for file changes and performs atomic snapshot reloads.

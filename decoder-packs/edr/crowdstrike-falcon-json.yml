@@ -1,0 +1,53 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: crowdstrike-falcon-json
+version: "1.0.0"
+vendor: CrowdStrike
+name: CrowdStrike Falcon Event Stream (JSON)
+description: Decodes CrowdStrike Falcon Event Streams JSON detection and incident telemetry (DetectionSummaryEvent, EppDetectionSummaryEvent, IncidentSummaryEvent).
+priority: 32
+format: CrowdStrike-Falcon-JSON
+category: SecurityThreat
+
+logsource:
+  product: crowdstrike
+  service: falcon
+  category: edr
+
+match:
+  literals:
+    - "\"DetectionSummaryEvent\""
+    - "\"EppDetectionSummaryEvent\""
+    - "\"IncidentSummaryEvent\""
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: [metadata.eventCreationTime, event.ProcessStartTime, event.Timestamp]
+  hostname: [event.ComputerName, event.Hostname, event.HostName]
+  client_ip: [event.LocalIP, event.ExternalIP, event.SourceIp]
+  destination_ip: [event.RemoteIP, event.DestinationIp]
+  source_port: event.LocalPort
+  destination_port: event.RemotePort
+  user_id: [event.UserName, event.UserPrincipal]
+  application_name: [event.FileName, event.ProcessName]
+  action: [event.PatternDispositionDescription, event.Disposition, event.Action]
+  severity: [event.SeverityName, event.Severity]
+  event_name: [event.DetectName, event.Name, metadata.eventType]
+  message: [event.DetectDescription, event.Description, event.DetectName]
+  attributes:
+    detect_id: [event.DetectId, event.CompositeId]
+    sensor_id: [event.SensorId, event.AgentId]
+    rule_name: [event.DetectName, event.Name, event.Objective]
+    mitre_tactic: event.Tactic
+    mitre_technique: [event.TechniqueId, event.Technique]
+    command_line: event.CommandLine
+    file_path: event.FilePath
+    sha256: event.SHA256String
+    process_id: event.ProcessId
+    parent_process_id: event.ParentProcessId
+    event_type: metadata.eventType

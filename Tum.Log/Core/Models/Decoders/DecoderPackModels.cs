@@ -130,6 +130,8 @@ namespace Tum.Log.Core.Models.Decoders
         public bool TrimFields { get; set; } = true;
         public int? MinColumns { get; set; }
         public bool StrictColumns { get; set; }
+        public string? ExpectColumn { get; set; }
+        public string? ExpectValue { get; set; }
 
         // cef_leef options
         public string? Variant { get; set; }

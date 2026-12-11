@@ -1,0 +1,53 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: fortigate-syslog
+version: "1.0.0"
+vendor: Fortinet
+name: FortiGate FortiOS Syslog (KV)
+description: Decodes Fortinet FortiGate FortiOS traffic, UTM (IPS/AV/WebFilter), and system/VPN event key-value syslog messages.
+priority: 32
+format: FortiGate-Syslog-KV
+
+logsource:
+  product: fortigate
+  service: fortios
+  category: firewall
+
+match:
+  literals:
+    - "devname="
+    - "logid="
+  condition: all
+
+parse:
+  primitive: kv
+
+mappings:
+  client_ip: [srcip, remip]
+  destination_ip: [dstip, locip]
+  source_port: srcport
+  destination_port: dstport
+  protocol: [service, proto]
+  user_id: [user, unauthuser]
+  hostname: devname
+  application_name: [app, service, subtype]
+  action: [action, status]
+  severity: [severity, level]
+  timestamp: eventtime
+  event_name: [attack, logdesc]
+  message: [msg, attack, logdesc]
+  attributes:
+    rule_name: [policyname, policyid]
+    policy_id: policyid
+    log_id: logid
+    fortigate_type: type
+    fortigate_subtype: subtype
+    vdom: vd
+    dev_id: devid
+    in_interface: srcintf
+    out_interface: dstintf
+    BytesReceived: rcvdbyte
+    bytes_sent: sentbyte
+    reason: reason

@@ -90,6 +90,7 @@ services:
     volumes:
       - tum_worm_storage:/app/tum_logs
       - ./rules:/app/rules:ro
+      - ./decoder-packs:/app/decoder-packs:ro
     depends_on:
       ledger-permissions:
         condition: service_completed_successfully

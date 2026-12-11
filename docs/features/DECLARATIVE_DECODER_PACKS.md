@@ -1,7 +1,7 @@
 # Declarative YAML / JSON Decoder Packs (`IMPLEMENTED`)
 
 - **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · **Code References:** [`DecoderPackModels.cs`](../../Tum.Log/Core/Models/Decoders/DecoderPackModels.cs), [`DecoderPackParser.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackParser.cs), [`DecoderPackPrimitives.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackPrimitives.cs), [`CompiledDecoderPack.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/CompiledDecoderPack.cs), [`AhoCorasickRouter.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/AhoCorasickRouter.cs), [`DecoderPackStore.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackStore.cs), [`LogDecoderPipeline.cs`](../../Tum.Log/Infrastructure/Decoders/LogDecoderPipeline.cs), [`DecodersController.cs`](../../Tum.Siem.Server/Controllers/DecodersController.cs)
-- **Verification Evidence:** [`DeclarativeDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/DeclarativeDecoderPacksTests.cs)
+- **Verification Evidence:** [`DeclarativeDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/DeclarativeDecoderPacksTests.cs), [`SeaDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/SeaDecoderPacksTests.cs)
 
 ---
 
@@ -57,7 +57,7 @@ Pack files are read strictly. A pack is a single YAML document (an optional lead
 | :--- | :--- | :--- |
 | `kv` | `delimiter` (default whitespace), `kv_separator` (default `=`), `quote` (default `"`), `prefix` (optional) | Span-based `key=value` scanner supporting single/double quoting and `\"`/`\\` escapes. Fails closed on unterminated quotes. |
 | `cef_leef` | `variant`: `auto` (default), `cef`, `leef` | Reuses existing `CefLogDecoder` and `LeefLogDecoder` parsers, then overlays pack mappings and canonical `logsource`. |
-| `delimited` | `headers` (required, `1..64` unique column names), `delimiter` (default `,`; use `"\t"` for TSV), `quote` (default `"`), `trim_fields` (default `true`), `min_columns` (default `min(2, headers.Count)`), `strict_columns` (default `false`) | Span-based RFC 4180 CSV/TSV parser supporting quoted fields and `""` escapes. Fails closed on unclosed quotes or malformed quoting. |
+| `delimited` | `headers` (required, `1..64` unique column names), `delimiter` (default `,`; use `"\t"` for TSV), `quote` (default `"`), `trim_fields` (default `true`), `min_columns` (default `min(2, headers.Count)`), `strict_columns` (default `false`), `expect_column` + `expect_value` (optional; the parsed column must equal the value, case-insensitive) | Span-based RFC 4180 CSV/TSV parser supporting quoted fields and `""` escapes. Fails closed on unclosed quotes or malformed quoting. |
 | `json` | *(none)* | Reuses `GenericJsonDecoder`'s bounded `JsonDocument` flattening (`MaxDepth=6`) with explicit priority extraction of mapped dotted paths (e.g. `network.source.ip`, `actor.role.name`). |
 | `regex` | `pattern` (required, max 1024 chars, >= 1 named group), `ignore_case` (default `false`), `timeout_ms` (`10..250`, default `100`) | Compiled strictly with `RegexOptions.NonBacktracking` + match timeout. Rejects backreferences, lookarounds, atomic groups, and other constructs unsupported by the linear-time engine. |
 
@@ -118,13 +118,15 @@ Configure pack directory loading under `Siem:DecoderPacks` in `appsettings.json`
 {
   "Siem": {
     "DecoderPacks": {
-      "Directory": "decoders/packs",
+      "Directory": "decoder-packs",
       "EnableHotReload": true,
       "ReloadDebounceMs": 300
     }
   }
 }
 ```
+
+`Directory` defaults to `decoder-packs`, resolved against the application directory (see [Built-In Vendor Packs](#6-built-in-vendor-packs)).
 
 ### REST Endpoints (`DecodersController`)
 
@@ -138,7 +140,65 @@ The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only
 
 ---
 
-## 6. Security Review Notes
+## 6. Built-In Vendor Packs
+
+22 packs ship in [`decoder-packs/`](../../decoder-packs/) and load by default. They are copied next to the server binaries at build and publish time and into the container image.
+
+- **Override:** set `Siem:DecoderPacks:Directory` to your own directory. It replaces the built-in set, so copy over any built-in packs you still want.
+- **Disable:** set it to an empty string.
+- **Evidence:** every pack is tested against hand-written, sanitized samples in [`tests/Tum.Log.Tests/Fixtures/DecoderPacks/`](../../tests/Tum.Log.Tests/Fixtures/DecoderPacks/) by [`SeaDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/SeaDecoderPacksTests.cs). None has been verified against output from a vendor device or tenant, so validate each against your own logs before relying on it.
+- **`logsource` values** follow SigmaHQ naming where a convention exists. They have not been validated against the SigmaHQ rule corpus.
+
+| Pack id | Primitive | `product` / `service` / `category` | Normalized targets | `TumLogEntry.Attributes` |
+| :--- | :--- | :--- | :--- | :--- |
+| `fortigate-syslog` | `kv` | `fortigate` / `fortios` / `firewall` | `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `timestamp`, `event_name`, `message` | `rule_name`, `policy_id`, `log_id`, `fortigate_type`, `fortigate_subtype`, `vdom`, `dev_id`, `in_interface`, `out_interface`, `BytesReceived`, `bytes_sent`, `reason` |
+| `paloalto-panos-traffic` | `delimited` | `paloalto` / `traffic` / `firewall` | `timestamp`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action` | `rule_name`, `serial_number`, `subtype`, `from_zone`, `to_zone`, `in_interface`, `out_interface`, `session_end_reason`, `BytesReceived`, `bytes_sent` |
+| `paloalto-panos-threat` | `delimited` | `paloalto` / `threat` / `firewall` | `timestamp`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `threat_id`, `subtype`, `from_zone`, `to_zone`, `direction`, `serial_number`, `url_category` |
+| `paloalto-panos-system` | `delimited` | `paloalto` / `system` / `firewall` | `timestamp`, `hostname`, `application_name`, `severity`, `event_name`, `message` | `event_id`, `subtype`, `module`, `object_name`, `serial_number` |
+| `sophos-firewall-kv` | `kv` | `sophos` / `xg` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_id`, `log_id`, `log_type`, `log_component`, `log_subtype`, `device_model`, `in_interface`, `out_interface`, `BytesReceived`, `bytes_sent` |
+| `mikrotik-routeros-firewall` | `regex` | `mikrotik` / `firewall` / `firewall` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `severity` | `rule_name`, `chain`, `in_interface`, `out_interface`, `packet_len` |
+| `mikrotik-routeros-dhcp` | `regex` | `mikrotik` / `dhcp` / `dhcp` | `hostname`, `client_ip`, `severity`, `action`, `application_name`, `event_name` | `dhcp_server`, `client_mac`, `client_hostname` |
+| `mikrotik-routeros-auth` | `regex` | `mikrotik` / `system` / `authentication` | `hostname`, `user_id`, `client_ip`, `destination_ip`, `protocol`, `action`, `severity`, `event_name` | `topic` |
+| `m365-entra-signinlogs` | `json` | `azure` / `signinlogs` / `authentication` | `timestamp`, `client_ip`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `tenant_id`, `error_code`, `client_app`, `risk_level`, `conditional_access`, `rule_name`, `correlation_id` |
+| `m365-entra-auditlogs` | `json` | `azure` / `auditlogs` / `audit` | `timestamp`, `client_ip`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `tenant_id`, `target_user`, `target_resource`, `target_type`, `audit_category`, `correlation_id` |
+| `m365-defender-alerts` | `json` | `m365` / `threat_detection` / `antimalware` | `timestamp`, `hostname`, `client_ip`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `alert_id`, `incident_id`, `mitre_technique`, `rule_name`, `threat_category`, `tenant_id` |
+| `cisco-asa-connection` | `regex` | `cisco` / `asa` / `firewall` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `action`, `event_name` | `cisco_message_id`, `cisco_severity`, `connection_id`, `direction`, `in_interface`, `out_interface`, `duration`, `BytesReceived` |
+| `cisco-asa-deny` | `regex` | `cisco` / `asa` / `firewall` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `action` | `cisco_message_id`, `cisco_severity`, `rule_name`, `in_interface`, `out_interface` |
+| `cisco-asa-auth` | `regex` | `cisco` / `asa` / `authentication` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `protocol`, `user_id`, `action` | `cisco_message_id`, `cisco_severity`, `vpn_group`, `in_interface`, `duration`, `bytes_sent`, `BytesReceived`, `reason` |
+| `checkpoint-syslog-kv` | `kv` | `checkpoint` / `firewall` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `product`, `in_interface`, `in_zone`, `out_zone`, `log_uid` |
+| `checkpoint-syslog-native` | `kv` | `checkpoint` / `firewall` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `product`, `in_interface`, `in_zone`, `out_zone`, `log_uid` |
+| `checkpoint-cef` | `cef_leef` | `checkpoint` / `firewall` / `firewall` | `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `in_zone`, `out_zone`, `cef_product`, `cef_signature_id` |
+| `huawei-usg-syslog` | `kv` | `huawei` / `usg` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `vsys`, `src_zone`, `dst_zone`, `attack_name`, `syslog_id` |
+| `crowdstrike-falcon-json` | `json` | `crowdstrike` / `falcon` / `edr` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `detect_id`, `sensor_id`, `rule_name`, `mitre_tactic`, `mitre_technique`, `command_line`, `file_path`, `sha256`, `process_id`, `parent_process_id`, `event_type` |
+| `sentinelone-cef` | `cef_leef` | `sentinelone` / `mgmt` / `edr` | `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `file_name`, `sha256`, `classification`, `confidence`, `cef_product` |
+| `sentinelone-json` | `json` | `sentinelone` / `threats` / `edr` | `timestamp`, `hostname`, `client_ip`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `threat_id`, `rule_name`, `classification`, `confidence`, `mitigation_status`, `file_path`, `sha256`, `agent_uuid`, `site_name` |
+| `sangfor-ngaf-syslog` | `kv` | `sangfor` / `ngaf` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_id`, `log_type`, `src_zone`, `dst_zone`, `attack_type` |
+
+A target or attribute is filled only when the source line carries it. Unmapped keys are kept in the decoded fields.
+
+### Known Limits
+
+- **FortiGate:** `protocol` is the `service` name (for example `HTTPS`) when present, otherwise the `proto` number.
+- **Palo Alto PAN-OS:** column positions follow the default syslog CSV layout; custom log formats are not handled. `system` records carry no IP or user columns.
+- **Sophos:** keyed on `device_name` and `log_component`. The event time is `timestamp` when present, otherwise `date`, `time` and `timezone` joined; a `timezone` that is not UTC/GMT/Z or a numeric offset (for example a zone abbreviation) leaves the time unset, so ingestion time is used.
+- **MikroTik:** firewall lines state no verdict, so `action` is not set; the log prefix is in `rule_name`. The firewall pack reads the syslog header time; the header has no year or zone, so it is taken as UTC in the current year.
+- **Entra ID:** diagnostic export records with a `category` of `SignInLogs`, `NonInteractiveUserSignInLogs`, `ServicePrincipalSignInLogs` or `AuditLogs`; Microsoft Graph API objects without it are not matched. The sign-in `action` is the result code (`0` is success); Conditional Access status is in `conditional_access`.
+- **Cisco ASA/FTD:** only message ids 302013-302016, 106001, 106006, 106007, 106015, 106023, 106100, 113004, 113005, 113019, 605004 and 605005. Teardown messages state no direction, so source and destination keep the order logged.
+- **Check Point, SentinelOne:** CEF, key-value (`key=value`, the Generic export) and for Check Point the native Log Exporter syslog layout (`[key:"value"; ...]`, pack `checkpoint-syslog-native`) or JSON forms only; LEEF is not covered.
+- **Huawei USG, Sangfor NGAF:** formats vary between firmware releases; the packs cover the key-value layouts shown in the samples.
+
+### Engine Behaviour the Packs Rely On
+
+- `kv` skips a leading syslog `<PRI>` of one to three digits.
+- Epoch timestamps may be in seconds, milliseconds or nanoseconds.
+- A `timestamp` mapping source written `date+time` or `date+time+timezone` joins those fields; the timezone must be UTC/GMT/Z or a numeric offset (`+07`, `+0700`, `+07:00`), otherwise that source is skipped.
+- `delimited` accepts `expect_column` with `expect_value`: the parsed column must equal the value (case-insensitive) or the pack does not match, so a literal in a free-text column cannot pull a record of another type into the pack. The PAN-OS packs check `log_type`.
+- A numeric segment in a `json` source path selects an array element, for the first 64 elements (`evidence.0.hostName`).
+- The shared severity and action normalizers also recognise `emergency`, `malicious`, `suspicious`, `accept`, `permitted`, `reject`, `reset-*`, `prevent` and `kill` forms, so built-in C# decoders classify these words the same way.
+
+---
+
+## 7. Security Review Notes
 
 1. **ReDoS Posture (`regex` primitive):**
    - Every `regex` pack is compiled exclusively with `RegexOptions.NonBacktracking | RegexOptions.CultureInvariant` and an explicit match timeout (`100ms` default, capped at `250ms` max).

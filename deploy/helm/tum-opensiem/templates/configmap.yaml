@@ -16,6 +16,11 @@ data:
         "WormRetentionDays": {{ .Values.siemConfig.wormRetentionDays }},
         "StorageDirectory": "{{ .Values.persistence.mountPath }}",
         "RulesDirectory": "rules",
+        "DecoderPacks": {
+          "Directory": "decoder-packs",
+          "EnableHotReload": true,
+          "ReloadDebounceMs": 300
+        },
         "AlertRiskThreshold": {{ .Values.siemConfig.alertRiskThreshold }},
         "NtpServerHost": "{{ .Values.siemConfig.ntpServerHost }}",
         "CorsOrigins": {{ .Values.siemConfig.corsOrigins | toJson }},

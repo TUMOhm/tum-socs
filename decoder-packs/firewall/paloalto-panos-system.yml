@@ -1,0 +1,67 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: paloalto-panos-system
+version: "1.0.0"
+vendor: Palo Alto Networks
+name: Palo Alto PAN-OS System (CSV Syslog)
+description: Decodes Palo Alto Networks PAN-OS SYSTEM CSV syslog records (admin auth, HA, VPN, GlobalProtect, general events).
+priority: 32
+format: PAN-OS-System-CSV
+
+logsource:
+  product: paloalto
+  service: system
+  category: firewall
+
+match:
+  literals:
+    - ",SYSTEM,"
+  exclude_literals:
+    - "CEF:0|"
+
+parse:
+  primitive: delimited
+  expect_column: log_type
+  expect_value: SYSTEM
+  delimiter: ","
+  min_columns: 15
+  headers:
+    - future_use_1
+    - receive_time
+    - serial_number
+    - log_type
+    - subtype
+    - future_use_2
+    - generated_time
+    - vsys
+    - event_id
+    - object_name
+    - future_use_3
+    - future_use_4
+    - module
+    - severity
+    - opaque
+    - seqno
+    - action_flags
+    - dg_hier_l1
+    - dg_hier_l2
+    - dg_hier_l3
+    - dg_hier_l4
+    - vsys_name
+    - device_name
+
+mappings:
+  timestamp: [generated_time, receive_time]
+  hostname: [device_name, serial_number]
+  application_name: [module, subtype]
+  severity: severity
+  event_name: [event_id, subtype]
+  message: opaque
+  attributes:
+    event_id: event_id
+    subtype: subtype
+    module: module
+    object_name: object_name
+    serial_number: serial_number

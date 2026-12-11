@@ -43,6 +43,7 @@ COPY Tum.Siem.Application/ ./Tum.Siem.Application/
 COPY Tum.Siem.Infrastructure/ ./Tum.Siem.Infrastructure/
 COPY Tum.Siem.Server/ ./Tum.Siem.Server/
 COPY rules/ ./rules/
+COPY decoder-packs/ ./decoder-packs/
 
 # Copy compiled Web HUD from Stage 1 into Tum.Siem.Server/wwwroot
 COPY --from=web-builder /Tum.Siem.Server/wwwroot ./Tum.Siem.Server/wwwroot
@@ -66,11 +67,12 @@ RUN apt-get update && \
 # Upgrading from an image that used an auto-allocated UID: existing ledger volumes are re-owned by the compose
 # ledger-permissions step (Helm: fsGroup 1000). Elsewhere: chown -R 1000:1000 the volume once before starting.
 RUN groupadd -r -g 1000 tumsiem && useradd -r -u 1000 -g 1000 -d /app -s /sbin/nologin tumsiem && \
-    mkdir -p /app/tum_logs /app/rules /app/certs && \
+    mkdir -p /app/tum_logs /app/rules /app/decoder-packs /app/certs && \
     chown -R tumsiem:tumsiem /app
 
 COPY --from=dotnet-builder --chown=tumsiem:tumsiem /app/publish .
 COPY --chown=tumsiem:tumsiem rules ./rules
+COPY --chown=tumsiem:tumsiem decoder-packs ./decoder-packs
 
 USER tumsiem
 

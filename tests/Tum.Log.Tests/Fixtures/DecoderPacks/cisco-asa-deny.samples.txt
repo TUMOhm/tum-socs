@@ -1,0 +1,4 @@
+<164>Apr 15 10:22:10 asa-bkk-01 %ASA-4-106023: Deny tcp src outside:203.0.113.77/48210 dst dmz:192.0.2.80/22 by access-group "outside_access_in" [0x0, 0x0]
+<166>Apr 15 10:22:15 asa-bkk-01 %ASA-6-106100: access-list outside_access_in denied tcp outside/203.0.113.77(48210) -> dmz/192.0.2.80(445) hit-cnt 1 first hit [0x1a2b3c4d, 0x0]
+<162>Apr 15 10:22:20 asa-bkk-01 %ASA-2-106001: Inbound TCP connection denied from 203.0.113.99/51234 to 192.0.2.10/22 flags SYN on interface outside
+<166>Apr 15 10:22:25 ftd-bkk-02 %FTD-6-106015: Deny TCP (no connection) from 203.0.113.99/51234 to 192.0.2.10/443 flags FIN ACK on interface outside

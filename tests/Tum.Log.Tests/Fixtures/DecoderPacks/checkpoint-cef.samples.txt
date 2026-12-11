@@ -1,0 +1,2 @@
+CEF:0|Check Point|VPN-1 & FireWall-1|Check Point|Accept|Accept|Low|act=Accept app=HTTPS dst=198.51.100.80 dpt=443 src=192.0.2.25 spt=52340 proto=TCP dvchost=cp-gw-bkk-01 inzone=Internal outzone=External rule_name=Allow_Web_Out rule_uid=11111111-2222-3333-4444-555555555555 suser=somchai.k
+<134>Apr 15 10:24:00 cp-gw-bkk-01 checkpoint: CEF:0|Check Point|SmartDefense|Check Point|Drop|SQL Injection|High|act=Prevent dst=198.51.100.10 dpt=443 src=203.0.113.77 spt=48112 proto=TCP dvchost=cp-gw-bkk-01 rule_name=IPS_Strict msg=SQL Injection attempt detected

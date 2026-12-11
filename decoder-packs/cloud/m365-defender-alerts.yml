@@ -1,0 +1,54 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: m365-defender-alerts
+version: "1.0.0"
+vendor: Microsoft
+name: Microsoft Defender Alerts (JSON)
+description: Decodes Microsoft Defender XDR / Graph Security API alert JSON telemetry (Endpoint, Office 365, Identity, Cloud Apps).
+priority: 32
+format: Microsoft-Defender-Alert-JSON
+category: SecurityThreat
+
+logsource:
+  product: m365
+  service: threat_detection
+  category: antimalware
+
+match:
+  literals:
+    - "microsoftDefenderForEndpoint"
+    - "microsoftDefenderForOffice365"
+    - "microsoftDefenderForIdentity"
+    - "microsoftDefenderForCloudApps"
+    - "MicrosoftDefenderATP"
+    - "microsoft365Defender"
+  exclude_literals:
+    - "\"AuditLogs\""
+    - "\"SignInLogs\""
+    - "\"NonInteractiveUserSignInLogs\""
+    - "\"ServicePrincipalSignInLogs\""
+  condition: any
+  ignore_case: true
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: [createdDateTime, firstActivityDateTime, alertCreationTime]
+  hostname: [evidence.0.hostName, evidence.0.deviceDnsName, evidence.1.hostName, evidence.1.deviceDnsName, deviceName, machineName]
+  client_ip: [evidence.0.lastIpAddress, evidence.0.ipAddress, evidence.1.lastIpAddress, evidence.1.ipAddress, ipAddress]
+  user_id: [evidence.0.loggedOnUsers.0.accountName, evidence.0.userAccount.userPrincipalName, evidence.1.userAccount.userPrincipalName, userPrincipalName, accountName]
+  application_name: [serviceSource, detectionSource]
+  action: [status, determination, classification]
+  severity: severity
+  event_name: [title, category]
+  message: [description, title]
+  attributes:
+    alert_id: [id, providerAlertId]
+    incident_id: incidentId
+    mitre_technique: mitreTechniques.0
+    rule_name: [detectorId, detectionSource]
+    threat_category: category
+    tenant_id: tenantId

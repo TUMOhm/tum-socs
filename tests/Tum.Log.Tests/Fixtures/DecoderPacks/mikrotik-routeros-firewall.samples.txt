@@ -1,0 +1,2 @@
+<134>Apr 15 10:15:20 mt-edge01 firewall,info DROP-WAN forward: in:ether1 out:bridge-lan, connection-state:new src-mac 00:00:5e:00:53:01, proto TCP (SYN), 203.0.113.99:54321->192.0.2.15:22, len 60
+<134>Apr 15 10:15:25 mt-edge01 firewall,warning input: in:ether1 out:(unknown 0), proto ICMP (type 8, code 0), 203.0.113.100->192.0.2.1, len 84

@@ -1,0 +1,47 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: sentinelone-json
+version: "1.0.0"
+vendor: SentinelOne
+name: SentinelOne Threats (JSON)
+description: Decodes SentinelOne Management API / Cloud Funnel JSON threat and mitigation records.
+priority: 32
+format: SentinelOne-JSON
+category: SecurityThreat
+
+logsource:
+  product: sentinelone
+  service: threats
+  category: edr
+
+match:
+  literals:
+    - "\"threatInfo\""
+    - "\"agentRealtimeInfo\""
+  condition: all
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: [threatInfo.createdAt, threatInfo.identifiedAt, createdAt]
+  hostname: [agentRealtimeInfo.agentComputerName, agentDetectionInfo.agentComputerName]
+  client_ip: [agentDetectionInfo.agentIpV4, agentRealtimeInfo.networkInterfaces.0.inet.0, agentDetectionInfo.externalIp]
+  user_id: [agentDetectionInfo.agentLastLoggedInUserName, agentDetectionInfo.agentLastLoggedInUpn]
+  application_name: [threatInfo.originatorProcess, threatInfo.threatName]
+  action: [mitigationStatus.0.action, threatInfo.mitigationStatus]
+  severity: [threatInfo.confidenceLevel, threatInfo.analystVerdict]
+  event_name: [threatInfo.classification, threatInfo.threatName]
+  message: [threatInfo.threatName, threatInfo.classification]
+  attributes:
+    threat_id: id
+    rule_name: [threatInfo.engines.0, threatInfo.detectionType]
+    classification: threatInfo.classification
+    confidence: threatInfo.confidenceLevel
+    mitigation_status: threatInfo.mitigationStatus
+    file_path: threatInfo.filePath
+    sha256: threatInfo.sha256
+    agent_uuid: agentRealtimeInfo.agentUuid
+    site_name: agentDetectionInfo.siteName

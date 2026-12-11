@@ -370,6 +370,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     case "strict_columns":
                         if (ReadJsonBool(prop, source, def.Id, errors) is { } sc) def.Parse.StrictColumns = sc;
                         break;
+                    case "expect_column":
+                        def.Parse.ExpectColumn = ReadJsonScalarString(prop, source, def.Id, errors);
+                        break;
+                    case "expect_value":
+                        def.Parse.ExpectValue = ReadJsonScalarString(prop, source, def.Id, errors);
+                        break;
                     case "variant":
                         def.Parse.Variant = ReadJsonScalarString(prop, source, def.Id, errors);
                         break;
@@ -964,6 +970,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                             break;
                         case "strict_columns":
                             if (ParseYamlBool(rawVal, key, lineNo, source, def.Id, errors) is { } sc) def.Parse.StrictColumns = sc;
+                            break;
+                        case "expect_column":
+                            if (TryParseYamlScalar(rawVal, lineNo, source, def.Id, errors, out string expColVal)) def.Parse.ExpectColumn = expColVal;
+                            break;
+                        case "expect_value":
+                            if (TryParseYamlScalar(rawVal, lineNo, source, def.Id, errors, out string expValVal)) def.Parse.ExpectValue = expValVal;
                             break;
                         case "variant":
                             if (TryParseYamlScalar(rawVal, lineNo, source, def.Id, errors, out string varVal)) def.Parse.Variant = varVal;

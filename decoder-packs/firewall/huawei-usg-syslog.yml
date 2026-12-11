@@ -1,0 +1,55 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: huawei-usg-syslog
+version: "1.0.0"
+vendor: Huawei
+name: Huawei USG Firewall Syslog (KV)
+description: Decodes Huawei USG6000 / HiSecEngine VRP policy, session, IPS, and threat syslog key-value messages.
+priority: 32
+format: Huawei-USG-Syslog-KV
+
+logsource:
+  product: huawei
+  service: usg
+  category: firewall
+
+match:
+  literals:
+    - "%%01POLICY/"
+    - "%%01IPS/"
+    - "%%01SEC/"
+    - "%%01FIREWALL/"
+    - "%%01SESSION/"
+    - "%%01AUTH/"
+    - "%%01URL/"
+    - "%%01AV/"
+  condition: any
+  exclude_literals:
+    - "logid="
+
+parse:
+  primitive: kv
+
+mappings:
+  timestamp: [time, event-time]
+  hostname: [devname, host, hostname]
+  client_ip: [source-ip, src-ip, srcip, SourceIP]
+  destination_ip: [destination-ip, dst-ip, dstip, DestinationIP]
+  source_port: [source-port, src-port, srcport, SourcePort]
+  destination_port: [destination-port, dst-port, dstport, DestinationPort]
+  protocol: [protocol, proto, Protocol]
+  user_id: [user, username, User]
+  application_name: [app, application, service]
+  action: [action, Action]
+  severity: [severity, level]
+  event_name: [attack-name, threat-name, signature]
+  message: [msg, attack-name, reason]
+  attributes:
+    rule_name: [policy, policy-name, PolicyName]
+    vsys: vsys
+    src_zone: [source-zone, src-zone, SrcZone]
+    dst_zone: [destination-zone, dst-zone, DstZone]
+    attack_name: attack-name
+    syslog_id: [syslog-id, SyslogId]

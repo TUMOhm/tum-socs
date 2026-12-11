@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using Tum.Log.Core.Models;
 using Tum.Log.Core.Models.Decoders;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -255,7 +256,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             string? httpMethod = ResolveMapped(rawFields, resolved, "http_method") ?? CapFallback(baseResult?.HttpMethod);
             string? requestPath = ResolveMapped(rawFields, resolved, "request_path") ?? CapFallback(baseResult?.RequestPath);
             int? statusCode = ParseStatusCode(ResolveMapped(rawFields, resolved, "status_code")) ?? baseResult?.StatusCode;
-            DateTimeOffset? timestampUtc = ParseTimestamp(ResolveMapped(rawFields, resolved, "timestamp")) ?? baseResult?.TimestampUtc;
+            DateTimeOffset? timestampUtc = ResolveTimestamp(rawFields, resolved) ?? baseResult?.TimestampUtc;
             string? mappedEventName = ResolveMapped(rawFields, resolved, "event_name");
             string? mappedCategory = ResolveMapped(rawFields, resolved, "category");
             string? mappedMessage = ResolveMapped(rawFields, resolved, "message");
@@ -898,7 +899,28 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         return null;
                     }
 
-                    return new DelimitedPackPrimitive(delim, quote, cleanHeaders, parse.TrimFields, minCols, parse.StrictColumns);
+                    string? expectColumn = null;
+                    string? expectValue = null;
+                    if (parse.ExpectColumn is not null || parse.ExpectValue is not null)
+                    {
+                        expectColumn = parse.ExpectColumn?.Trim();
+                        expectValue = parse.ExpectValue?.Trim();
+                        if (string.IsNullOrEmpty(expectColumn) || string.IsNullOrEmpty(expectValue) ||
+                            !seenHeaders.Contains(expectColumn))
+                        {
+                            errors.Add(new DecoderPackValidationError(
+                                source,
+                                packId,
+                                "INVALID_PRIMITIVE_OPTION",
+                                "'parse.expect_column' must name one of the headers and be paired with a non-empty 'parse.expect_value'."));
+                            return null;
+                        }
+
+                        // Resolve to the canonical header spelling (headers are case-insensitively unique).
+                        expectColumn = Array.Find(cleanHeaders, h => string.Equals(h, expectColumn, StringComparison.OrdinalIgnoreCase))!;
+                    }
+
+                    return new DelimitedPackPrimitive(delim, quote, cleanHeaders, parse.TrimFields, minCols, parse.StrictColumns, expectColumn, expectValue);
                 }
 
                 case "json":
@@ -939,6 +961,118 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             return GetFirstValue(rawFields, resolved, sourceKeys);
+        }
+
+        /// <summary>
+        /// Resolves the event time. A mapping source written <c>date+time</c> or <c>date+time+timezone</c> joins those
+        /// separate fields; the timezone must be UTC/GMT/Z or a numeric offset, otherwise that source is skipped
+        /// (fail closed) rather than guessing an offset.
+        /// </summary>
+        private DateTimeOffset? ResolveTimestamp(Dictionary<string, string> rawFields, Dictionary<string, string>? resolved)
+        {
+            if (!_normalizedMappings.TryGetValue("timestamp", out string[]? sourceKeys))
+            {
+                return null;
+            }
+
+            foreach (string key in sourceKeys)
+            {
+                DateTimeOffset? parsed;
+                if (key.Contains('+', StringComparison.Ordinal))
+                {
+                    parsed = ResolveCompositeTimestamp(rawFields, resolved, key);
+                }
+                else
+                {
+                    parsed = ParseTimestamp(GetFirstValue(rawFields, resolved, new[] { key }));
+                }
+
+                if (parsed.HasValue)
+                {
+                    return parsed;
+                }
+            }
+
+            return null;
+        }
+
+        private static DateTimeOffset? ResolveCompositeTimestamp(Dictionary<string, string> rawFields, Dictionary<string, string>? resolved, string key)
+        {
+            string[] parts = key.Split('+', StringSplitOptions.TrimEntries);
+            if (parts.Length is < 2 or > 3 || Array.Exists(parts, p => p.Length == 0))
+            {
+                return null;
+            }
+
+            string? date = GetFirstValue(rawFields, resolved, new[] { parts[0] })?.Trim();
+            string? time = GetFirstValue(rawFields, resolved, new[] { parts[1] })?.Trim();
+            if (string.IsNullOrEmpty(date) || string.IsNullOrEmpty(time))
+            {
+                return null;
+            }
+
+            TimeSpan offset = TimeSpan.Zero;
+            if (parts.Length == 3)
+            {
+                string? zone = GetFirstValue(rawFields, resolved, new[] { parts[2] })?.Trim();
+                if (!TryParseUtcOffset(zone, out offset))
+                {
+                    return null;
+                }
+            }
+
+            if (DateTime.TryParse(
+                    date + " " + time,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out DateTime local) && local.Kind == DateTimeKind.Unspecified)
+            {
+                return new DateTimeOffset(local, offset).ToUniversalTime();
+            }
+
+            return null;
+        }
+
+        private static bool TryParseUtcOffset(string? zone, out TimeSpan offset)
+        {
+            offset = TimeSpan.Zero;
+            if (string.IsNullOrEmpty(zone))
+            {
+                return false;
+            }
+
+            if (zone.Equals("UTC", StringComparison.OrdinalIgnoreCase) ||
+                zone.Equals("GMT", StringComparison.OrdinalIgnoreCase) ||
+                zone.Equals("Z", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (zone[0] is not ('+' or '-'))
+            {
+                return false;
+            }
+
+            string digits = zone[1..].Replace(":", string.Empty, StringComparison.Ordinal);
+            if (digits.Length is not (2 or 4) || !digits.All(char.IsAsciiDigit))
+            {
+                return false;
+            }
+
+            int hours = int.Parse(digits.AsSpan(0, 2), CultureInfo.InvariantCulture);
+            int minutes = digits.Length == 4 ? int.Parse(digits.AsSpan(2, 2), CultureInfo.InvariantCulture) : 0;
+            if (hours > 14 || minutes > 59)
+            {
+                return false;
+            }
+
+            offset = new TimeSpan(hours, minutes, 0);
+            if (zone[0] == '-')
+            {
+                offset = -offset;
+            }
+
+            return true;
         }
 
         private static string? GetFirstValue(Dictionary<string, string> rawFields, Dictionary<string, string>? resolved, string[] sourceKeys)
@@ -994,7 +1128,14 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return dto;
             }
 
-            // Unix epoch seconds or milliseconds fallback
+            // BSD syslog header time ("Apr 15 10:15:20"): no year or zone, so the year is inferred and UTC assumed.
+            string[] bsd = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (bsd.Length == 3 && bsd[0].Length == 3 && char.IsAsciiLetter(bsd[0][0]))
+            {
+                return OpenSshAuthLogDecoder.ParseBsdTimestamp(bsd[0], bsd[1], bsd[2]);
+            }
+
+            // Unix epoch seconds, milliseconds, or nanoseconds fallback
             if (long.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out long epoch))
             {
                 try
@@ -1006,6 +1147,10 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     if (epoch is >= 946_684_800_000 and <= 4_102_444_800_000)
                     {
                         return DateTimeOffset.FromUnixTimeMilliseconds(epoch);
+                    }
+                    if (epoch is >= 946_684_800_000_000_000L and <= 4_102_444_800_000_000_000L)
+                    {
+                        return DateTimeOffset.FromUnixTimeMilliseconds(epoch / 1_000_000L);
                     }
                 }
                 catch (ArgumentOutOfRangeException)

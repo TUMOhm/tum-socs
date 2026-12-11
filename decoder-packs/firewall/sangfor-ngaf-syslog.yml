@@ -1,0 +1,54 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: sangfor-ngaf-syslog
+version: "1.0.0"
+vendor: Sangfor
+name: Sangfor NGAF Syslog (KV)
+description: Decodes Sangfor Next-Generation Application Firewall (NGAF) firewall, IPS, and WAF key-value syslog messages.
+priority: 32
+format: Sangfor-NGAF-Syslog-KV
+
+logsource:
+  product: sangfor
+  service: ngaf
+  category: firewall
+
+match:
+  literals:
+    - "sangfor:"
+    - "sangfor_ngaf:"
+    - "vendor=Sangfor"
+  condition: any
+  ignore_case: true
+  exclude_literals:
+    - "CEF:0|"
+    - "devname="
+    - "device_name="
+    - "log_component="
+
+parse:
+  primitive: kv
+
+mappings:
+  timestamp: [timestamp, time]
+  hostname: [dev_name, host, hostname]
+  client_ip: [src_ip, sip]
+  destination_ip: [dst_ip, dip]
+  source_port: [src_port, sport]
+  destination_port: [dst_port, dport]
+  protocol: [proto, protocol]
+  user_id: [user, username]
+  application_name: [app, log_type]
+  action: action
+  severity: [level, severity]
+  event_name: [attack_type, rule_name, log_type]
+  message: [msg, attack_type]
+  attributes:
+    rule_name: [policy_name, rule_name]
+    rule_id: [rule_id, sig_id]
+    log_type: log_type
+    src_zone: src_zone
+    dst_zone: dst_zone
+    attack_type: attack_type

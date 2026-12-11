@@ -24,6 +24,7 @@ namespace Tum.Log.Infrastructure.Decoders
         public const int MaxRawLogLength = 32 * 1024;
         private const int MaxExtractedKeys = 48;
         private const int MaxFlattenDepth = 3;
+        private const int MaxArrayPathIndex = 64;
         private static readonly string[] Formats = ["JSON-Structured"];
 
         public string Name => nameof(GenericJsonDecoder);
@@ -244,37 +245,46 @@ namespace Tum.Log.Infrastructure.Decoders
                 return false;
             }
 
-            JsonObjectIndex current = root;
+            JsonMember? member = null;
             var matched = new string[segments.Length];
             for (int i = 0; i < segments.Length; i++)
             {
-                if (!current.TryGet(segments[i], ignoreCase: false, out JsonMember? member) &&
-                    !(ignoreCase && current.TryGet(segments[i], ignoreCase: true, out member)))
+                if (member is not null && member.Value.ValueKind == JsonValueKind.Array)
                 {
-                    return false;
-                }
-
-                matched[i] = member.Name;
-                if (i == segments.Length - 1)
-                {
-                    if (!TryExtractScalar(member.Value, out value))
+                    // A numeric segment addresses one array element (bounded to the first 64).
+                    if (!int.TryParse(segments[i], NumberStyles.None, CultureInfo.InvariantCulture, out int index) ||
+                        index >= MaxArrayPathIndex || index >= member.Value.GetArrayLength())
                     {
                         return false;
                     }
 
-                    resolvedKey = ignoreCase ? string.Join('.', matched) : dottedPath;
-                    return true;
+                    member = member.Element(index, segments[i]);
                 }
-
-                if (member.Value.ValueKind != JsonValueKind.Object)
+                else
                 {
-                    return false;
+                    if (member is not null && member.Value.ValueKind != JsonValueKind.Object)
+                    {
+                        return false;
+                    }
+
+                    JsonObjectIndex current = member is null ? root : member.Child;
+                    if (!current.TryGet(segments[i], ignoreCase: false, out member) &&
+                        !(ignoreCase && current.TryGet(segments[i], ignoreCase: true, out member)))
+                    {
+                        return false;
+                    }
                 }
 
-                current = member.Child;
+                matched[i] = member.Name;
             }
 
-            return false;
+            if (member is null || !TryExtractScalar(member.Value, out value))
+            {
+                return false;
+            }
+
+            resolvedKey = ignoreCase ? string.Join('.', matched) : dottedPath;
+            return true;
         }
 
         /// <summary>
@@ -303,11 +313,24 @@ namespace Tum.Log.Infrastructure.Decoders
         private sealed class JsonMember(string name, JsonElement value)
         {
             private JsonObjectIndex? _child;
+            private Dictionary<int, JsonMember>? _elements;
 
             public string Name { get; } = name;
             public JsonElement Value { get; } = value;
 
             /// <summary>Index of this member's object value; only valid when <see cref="Value"/> is an object.</summary>
+            public JsonMember Element(int index, string segment)
+            {
+                _elements ??= new Dictionary<int, JsonMember>();
+                if (!_elements.TryGetValue(index, out JsonMember? element))
+                {
+                    element = new JsonMember(segment, Value[index]);
+                    _elements[index] = element;
+                }
+
+                return element;
+            }
+
             public JsonObjectIndex Child => _child ??= new JsonObjectIndex(Value);
         }
 
