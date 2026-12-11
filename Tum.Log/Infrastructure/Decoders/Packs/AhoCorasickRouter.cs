@@ -125,6 +125,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 .ThenBy(p => p.Id, StringComparer.Ordinal)
                 .ToArray();
 
+            // Candidate merging keys packs by (Priority, Id), so two distinct packs sharing an id would be conflated.
+            var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pack in _packs)
+            {
+                if (!seenIds.Add(pack.Id))
+                {
+                    throw new ArgumentException($"Duplicate decoder pack id '{pack.Id}'; pack ids must be unique.", nameof(packs));
+                }
+            }
+
             _unrouted = new bool[_packs.Length];
             if (_packs.Length == 0)
             {

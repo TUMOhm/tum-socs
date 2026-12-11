@@ -1345,7 +1345,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     continue;
                 }
 
-                if (!atEnd && (c is '\'' or '"'))
+                // A quote opens a quoted item only as the item's first non-blank
+                // character; an apostrophe inside a plain item (don't) is literal.
+                if (!atEnd && (c is '\'' or '"') && inner.AsSpan(start, i - start).IsWhiteSpace())
                 {
                     quote = c;
                     continue;
@@ -1369,6 +1371,13 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                     if (token.Length > 0)
                     {
+                        // Flow indicators cannot appear in a plain item; a nested collection must not be split into scalars.
+                        if (token[0] is not ('\'' or '"') && token.AsSpan().IndexOfAny("[]{}") >= 0)
+                        {
+                            errors.Add(new DecoderPackValidationError(source, NullIfEmpty(packId), "INVALID_YAML", $"Line {lineNo}: nested collections are not supported inside a flow list; quote the item."));
+                            return false;
+                        }
+
                         if (!TryParseYamlScalar(token, lineNo, source, packId, errors, out string item))
                         {
                             return false;

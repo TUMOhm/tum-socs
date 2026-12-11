@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Core.Models.Sigma;
 
@@ -52,6 +53,31 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         void RegisterRules(IEnumerable<SigmaRule> rules);
 
         /// <summary>
+        /// Atomically replaces the active rule set and rebuilds internal snapshots and logsource indices in a single swap,
+        /// so concurrent <see cref="Evaluate"/> callers observe either the previous complete snapshot or the new complete
+        /// snapshot, never an empty or partially populated rule set.
+        /// </summary>
+        /// <param name="rules">The complete replacement rule collection.</param>
+        void ReplaceRules(IEnumerable<SigmaRule> rules)
+        {
+            ClearRules();
+            RegisterRules(rules);
+        }
+
+        /// <summary>
+        /// Captures the complete catalog state, including in-progress correlation windows, for
+        /// <see cref="RestoreCatalogState"/>. Returns <c>null</c> when the engine cannot restore its state exactly.
+        /// </summary>
+        object? CaptureCatalogState() => null;
+
+        /// <summary>
+        /// Puts back a state returned by <see cref="CaptureCatalogState"/>, so a failed multi-step update leaves no
+        /// trace (rules, correlation windows) of the attempt.
+        /// </summary>
+        void RestoreCatalogState(object state)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation cannot restore a captured catalog state.");
+
+        /// <summary>
         /// Evaluates a log entry against all compiled Sigma rules in memory.
         /// </summary>
         /// <param name="entry">The log entry to evaluate.</param>
@@ -93,5 +119,39 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// </summary>
         void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
             => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime logsource routing updates.");
+
+        /// <summary>
+        /// Gets the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        SigmaEngineRuntimeMode GetEvaluationSettings() => SigmaEngineRuntimeMode.Default;
+
+        /// <summary>
+        /// Atomically replaces the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime evaluation mode updates.");
+
+        /// <summary>
+        /// Replaces the logsource routing and the runtime evaluation settings together. Engines with a single
+        /// published snapshot apply both in one step, so concurrent evaluations see either the previous pair or
+        /// the new pair, never a mix. The default applies the two updates one after the other.
+        /// </summary>
+        void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        {
+            UpdateLogsourceRouting(routing);
+            UpdateEvaluationSettings(settings);
+        }
+
+        /// <summary>
+        /// Rules, routing and runtime settings read from one consistent engine state for off-path diagnostics.
+        /// The rules are copies, so later enable/disable changes do not alter the snapshot.
+        /// </summary>
+        SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot()
+            => new(GetRules().Select(r => r.ShallowCopy()).ToList(), GetLogsourceRouting(), GetEvaluationSettings());
+
+        /// <summary>
+        /// Computes live rule distribution statistics across the Global Bucket and scoped logsource buckets.
+        /// </summary>
+        SigmaBucketStats GetBucketStats() => new();
     }
 }

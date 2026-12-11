@@ -242,18 +242,18 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
-            string? clientIp = ResolveMapped(rawFields, resolved, "client_ip") ?? baseResult?.ClientIp;
-            string? destinationIp = ResolveMapped(rawFields, resolved, "destination_ip") ?? baseResult?.DestinationIp;
+            string? clientIp = ResolveMapped(rawFields, resolved, "client_ip") ?? CapFallback(baseResult?.ClientIp);
+            string? destinationIp = ResolveMapped(rawFields, resolved, "destination_ip") ?? CapFallback(baseResult?.DestinationIp);
             int? sourcePort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, resolved, "source_port")) ?? baseResult?.SourcePort;
             int? destinationPort = DecoderFieldHelpers.ParsePort(ResolveMapped(rawFields, resolved, "destination_port")) ?? baseResult?.DestinationPort;
-            string? protocol = ResolveMapped(rawFields, resolved, "protocol") ?? baseResult?.Protocol;
-            string? userId = ResolveMapped(rawFields, resolved, "user_id") ?? baseResult?.UserId;
-            string? hostname = ResolveMapped(rawFields, resolved, "hostname") ?? baseResult?.Hostname;
-            string? appName = ResolveMapped(rawFields, resolved, "application_name") ?? baseResult?.ApplicationName ?? LogSource.Service;
-            string? action = ResolveMapped(rawFields, resolved, "action") ?? baseResult?.Action;
-            string? rawSeverity = ResolveMapped(rawFields, resolved, "severity") ?? baseResult?.Severity ?? _defaultSeverity;
-            string? httpMethod = ResolveMapped(rawFields, resolved, "http_method") ?? baseResult?.HttpMethod;
-            string? requestPath = ResolveMapped(rawFields, resolved, "request_path") ?? baseResult?.RequestPath;
+            string? protocol = ResolveMapped(rawFields, resolved, "protocol") ?? CapFallback(baseResult?.Protocol);
+            string? userId = ResolveMapped(rawFields, resolved, "user_id") ?? CapFallback(baseResult?.UserId);
+            string? hostname = ResolveMapped(rawFields, resolved, "hostname") ?? CapFallback(baseResult?.Hostname);
+            string? appName = ResolveMapped(rawFields, resolved, "application_name") ?? CapFallback(baseResult?.ApplicationName) ?? LogSource.Service;
+            string? action = ResolveMapped(rawFields, resolved, "action") ?? CapFallback(baseResult?.Action);
+            string? rawSeverity = ResolveMapped(rawFields, resolved, "severity") ?? CapFallback(baseResult?.Severity) ?? _defaultSeverity;
+            string? httpMethod = ResolveMapped(rawFields, resolved, "http_method") ?? CapFallback(baseResult?.HttpMethod);
+            string? requestPath = ResolveMapped(rawFields, resolved, "request_path") ?? CapFallback(baseResult?.RequestPath);
             int? statusCode = ParseStatusCode(ResolveMapped(rawFields, resolved, "status_code")) ?? baseResult?.StatusCode;
             DateTimeOffset? timestampUtc = ParseTimestamp(ResolveMapped(rawFields, resolved, "timestamp")) ?? baseResult?.TimestampUtc;
             string? mappedEventName = ResolveMapped(rawFields, resolved, "event_name");
@@ -801,6 +801,13 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         quoteChar = parse.Quote[0];
                     }
 
+                    // The scanner also accepts single-quoted values when the quote is the default double quote.
+                    if (pairDelim is char d && (d == quoteChar || (quoteChar == '"' && d == '\'')))
+                    {
+                        errors.Add(new DecoderPackValidationError(source, packId, "INVALID_PRIMITIVE_OPTION", "'parse.delimiter' for 'kv' must differ from every value quote character."));
+                        return null;
+                    }
+
                     return new KvPackPrimitive(pairDelim, kvSep, quoteChar, parse.Prefix);
                 }
 
@@ -959,6 +966,11 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
             return null;
         }
+
+        // Typed values a built-in primitive parsed (for example cef_leef) bypass the
+        // per-field cap applied to extracted fields, so cap them here too.
+        private static string? CapFallback(string? value) =>
+            value is null ? null : GenericJsonDecoder.TruncateValue(value, TumLogAttributes.MaxValueLength);
 
         private static int? ParseStatusCode(string? raw)
         {

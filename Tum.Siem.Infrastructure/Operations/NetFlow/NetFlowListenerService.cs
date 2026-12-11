@@ -100,6 +100,12 @@ public sealed class NetFlowListenerService : BackgroundService, IDisposable
     /// <summary>UDP datagrams discarded because the queue/byte budget was full or the datagram exceeded <see cref="NetFlowListenerOptions.MaxDatagramBytes"/>.</summary>
     public long DroppedPackets => Interlocked.Read(ref _droppedPackets);
 
+    /// <summary>Current number of NetFlow/IPFIX datagrams queued awaiting parsing and ingestion.</summary>
+    public int QueueDepth => _queue.Reader.Count;
+
+    /// <summary>Configured bounded capacity of the NetFlow/IPFIX receive queue.</summary>
+    public int QueueCapacity => Math.Max(1, _options.QueueCapacity);
+
     /// <summary>UDP datagrams rejected by <see cref="NetFlowParser"/> as malformed, truncated, or exceeding record limits.</summary>
     public long MalformedPackets => Interlocked.Read(ref _malformedPackets);
 

@@ -200,33 +200,59 @@ public sealed class ExternalNotificationService : IExternalNotificationService
             .Select(r => string.IsNullOrWhiteSpace(r.RuleId) ? AiEgressRedactor.Redact(r.RuleTitle) : r.RuleId)
             .ToList();
 
-        int deliveredCount = 0;
-        foreach (var channel in channels)
+        // Channels are independent destinations: deliver to all of them at once, so a slow or unresponsive one cannot
+        // use up the caller's deadline before the others are even tried.
+        var deliveries = channels
+            .Where(channel => MatchesChannel(channel, alert))
+            .Select(channel => DeliverAndAuditAsync(tid, channel, alert, redactedTitle, redactedDesc, redactedRules, cancellationToken))
+            .ToArray();
+        try
         {
-            if (!MatchesChannel(channel, alert))
+            await Task.WhenAll(deliveries).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Inspected below: channels that already accepted the alert still count.
+        }
+
+        int deliveredCount = deliveries.Count(t => t.IsCompletedSuccessfully && t.Result);
+        if (deliveries.Any(t => t.IsCanceled))
+        {
+            if (deliveredCount == 0)
             {
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
             }
 
-            var audit = await DeliverWithRetryAsync(
-                tid,
-                channel,
-                alert,
-                redactedTitle,
-                redactedDesc,
-                redactedRules,
-                cancellationToken).ConfigureAwait(false);
-
-            RecordAudit(audit);
-            await AppendWormAuditAsync(audit, cancellationToken).ConfigureAwait(false);
-
-            if (audit.Succeeded)
-            {
-                deliveredCount++;
-            }
+            // A destination already accepted the alert: report it, so a caller's retry does not send it there again.
+            _logger.LogWarning(
+                "External notification dispatch was cancelled after {Delivered} channel(s) accepted the alert; the remaining channels were not completed.",
+                deliveredCount);
         }
 
         return deliveredCount;
+    }
+
+    private async Task<bool> DeliverAndAuditAsync(
+        string tenantId,
+        DispatchableAlertChannel channel,
+        AlertNotification alert,
+        string redactedTitle,
+        string redactedDesc,
+        IReadOnlyList<string> redactedRules,
+        CancellationToken cancellationToken)
+    {
+        var audit = await DeliverWithRetryAsync(
+            tenantId,
+            channel,
+            alert,
+            redactedTitle,
+            redactedDesc,
+            redactedRules,
+            cancellationToken).ConfigureAwait(false);
+
+        RecordAudit(audit);
+        await AppendWormAuditAsync(audit, cancellationToken).ConfigureAwait(false);
+        return audit.Succeeded;
     }
 
     public IReadOnlyList<NotificationDeliveryAuditRecord> GetRecentDeliveries(string tenantId, int limit = 100)
@@ -267,7 +293,10 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                         string.Equals(r.RuleId, tag, StringComparison.OrdinalIgnoreCase) ||
                         r.MitreTechniques.Any(m => string.Equals(m, tag, StringComparison.OrdinalIgnoreCase))) ||
                     alert.MitreTechniques.Any(m => string.Equals(m, tag, StringComparison.OrdinalIgnoreCase)) ||
-                    string.Equals(alert.StandardAction, tag, StringComparison.OrdinalIgnoreCase));
+                    string.Equals(alert.StandardAction, tag, StringComparison.OrdinalIgnoreCase) ||
+                    (string.Equals(tag, SelfMonitoringTaxonomy.Category, StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrEmpty(alert.StandardAction) &&
+                     alert.StandardAction.StartsWith(SelfMonitoringTaxonomy.Category + "_", StringComparison.OrdinalIgnoreCase)));
             if (!tagMatched)
             {
                 return false;

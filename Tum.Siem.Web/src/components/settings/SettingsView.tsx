@@ -24,6 +24,7 @@ import {
   ChevronRight,
   FolderLock,
   Palette,
+  Activity,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
 import { ReadOnlyApiKeysPanel } from './ReadOnlyApiKeysPanel';
@@ -53,13 +54,16 @@ import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
   hasAnyPermission,
+  hasPermission,
   PERMISSIONS,
 } from '../../utils/permissions';
+import { SigmaEnginePanel } from './SigmaEnginePanel';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
 import { PermissionGroupsPanel } from './PermissionGroupsPanel';
 import { OidcSsoSettingsTab } from './OidcSsoSettingsTab';
+import { DiagnosticsTab } from './DiagnosticsTab';
 
-type SettingsTab = 'users' | 'alerts' | 'system' | 'oidc';
+type SettingsTab = 'users' | 'alerts' | 'system' | 'oidc' | 'diagnostics';
 
 interface SettingsViewProps {
   lang: Language;
@@ -70,7 +74,13 @@ interface SettingsViewProps {
 
 function parseInitialTab(): SettingsTab {
   const param = getQueryParam('section') ?? getQueryParam('tab');
-  if (param === 'alerts' || param === 'system' || param === 'users' || param === 'oidc') {
+  if (
+    param === 'alerts' ||
+    param === 'system' ||
+    param === 'users' ||
+    param === 'oidc' ||
+    param === 'diagnostics'
+  ) {
     return param;
   }
   return 'users';
@@ -133,6 +143,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   if (canManageSettings) {
     allowedTabs.push('system');
     allowedTabs.push('oidc');
+    allowedTabs.push('diagnostics');
   }
 
   const [requestedTab, setRequestedTab] = useState<SettingsTab>(() => parseInitialTab());
@@ -811,6 +822,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               >
                 <KeyRound className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
                 <span>OAuth 2.0 / OIDC SSO</span>
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'diagnostics'}
+                onClick={() => handleTabChange('diagnostics')}
+                className={`px-3 py-1.5 rounded-[2px] text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTab === 'diagnostics'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
+                    : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5 text-[var(--accent-dispatch)] shrink-0" />
+                <span>{tr(lang).settingsDiagnostics}</span>
               </button>
             </>
           )}
@@ -1897,6 +1923,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* ==================================================================== */}
       {activeTab === 'system' && canManageSettings && (
         <div className="space-y-5">
+          {/* The engine config API is platform-Administrator only. */}
+          {user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_READ) && (
+            <SigmaEnginePanel lang={lang} canManage={hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)} />
+          )}
+
           {settingsError && (
             <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2219,6 +2250,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* ==================================================================== */}
       {activeTab === 'oidc' && canManageSettings && (
         <OidcSsoSettingsTab lang={lang} canManageSettings={canManageSettings} />
+      )}
+
+      {/* ==================================================================== */}
+      {/* TAB 5: APPLIANCE SELF-DIAGNOSTICS & DAY-0 CHECKLIST                  */}
+      {/* ==================================================================== */}
+      {activeTab === 'diagnostics' && canManageSettings && (
+        <DiagnosticsTab lang={lang} />
       )}
     </div>
   );

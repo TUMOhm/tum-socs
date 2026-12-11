@@ -30,6 +30,7 @@ using Tum.Siem.Infrastructure.Endpoint;
 using Tum.Siem.Infrastructure.Identity;
 using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Siem.Infrastructure.Operations;
+using Tum.Siem.Infrastructure.Operations.Diagnostics;
 using Tum.Siem.Infrastructure.Operations.NetFlow;
 using Tum.Siem.Infrastructure.Operations.Snmp;
 using Tum.Siem.Infrastructure.Operations.Syslog;
@@ -55,7 +56,8 @@ public static class DependencyInjection
     public static IServiceCollection AddSiemInfrastructureLayer(
         this IServiceCollection services,
         IConfiguration configuration,
-        SiemServerOptions siemOptions)
+        SiemServerOptions siemOptions,
+        bool offlineDiagnostics = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
@@ -69,9 +71,46 @@ public static class DependencyInjection
         // Registered before AddTumLog so its TryAdd registration of ClickHouseSinkAdapter picks up these options.
         var clickHouseSection = configuration.GetSection(ClickHouseStorageOptions.SectionName);
         services.Configure<ClickHouseStorageOptions>(clickHouseSection);
-        var clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>()
-            ?? new ClickHouseStorageOptions();
-        clickHouseOptions.Validate();
+        // The serving host fails fast on invalid settings; offline diagnostics must survive them and report them. A value
+        // the binder cannot convert (BatchSize=abc) throws here already, so the binding is guarded as well as Validate().
+        ClickHouseStorageOptions clickHouseOptions;
+        string? clickHouseBindingError = null;
+        try
+        {
+            clickHouseOptions = clickHouseSection.Get<ClickHouseStorageOptions>() ?? new ClickHouseStorageOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            clickHouseOptions = new ClickHouseStorageOptions();
+            clickHouseBindingError = $"a value under {ClickHouseStorageOptions.SectionName} has the wrong type and cannot be read.";
+        }
+
+        bool clickHouseValid = clickHouseBindingError == null;
+        try
+        {
+            clickHouseOptions.Validate();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            clickHouseValid = false;
+        }
+
+        bool useClickHouse = clickHouseValid && clickHouseOptions.IsConfigured;
+
+        // The serving host fails fast on invalid archive settings; offline diagnostics survives them, starts no archive
+        // worker, and reports the error beside the other checks.
+        var wormArchiveSection = configuration.GetSection(WormArchiveOptions.SectionName);
+        var wormArchiveOptions = wormArchiveSection.Get<WormArchiveOptions>() ?? new WormArchiveOptions();
+        string? wormArchiveConfigurationError = null;
+        try
+        {
+            wormArchiveOptions.Validate();
+        }
+        catch (ArgumentOutOfRangeException ex) when (offlineDiagnostics)
+        {
+            wormArchiveConfigurationError = ex.Message;
+        }
+
         var persistedWorm = new TumLogOptions { StorageDirectory = storageDirectory, WormRetentionDays = -1 };
         Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(persistedWorm);
         if (persistedWorm.WormRetentionDays >= 0)
@@ -79,7 +118,7 @@ public static class DependencyInjection
             clickHouseOptions.RetentionDays = persistedWorm.WormRetentionDays > 0 ? Math.Max(90, persistedWorm.WormRetentionDays) : 0;
             services.PostConfigure<ClickHouseStorageOptions>(opts => opts.RetentionDays = clickHouseOptions.RetentionDays);
         }
-        if (clickHouseOptions.IsConfigured)
+        if (useClickHouse)
         {
             string trimmedEndpoint = clickHouseOptions.Endpoint!.Trim();
             bool hasCredentials = !string.IsNullOrEmpty(clickHouseOptions.Username) || !string.IsNullOrEmpty(clickHouseOptions.Password);
@@ -217,6 +256,7 @@ public static class DependencyInjection
         services.Configure<SigmaEngineOptions>(sigmaEngineSection);
         var sigmaEngineOptions = sigmaEngineSection.Get<SigmaEngineOptions>() ?? new SigmaEngineOptions();
         var sigmaRoutingLimits = SigmaLogsourceRoutingLimits.FromOptions(sigmaEngineOptions);
+        _ = SigmaEngineRuntimeMode.FromOptions(sigmaEngineOptions);
         _ = SigmaLogsourceRoutingConfig.Create(
             sigmaEngineOptions.LogsourceAliases,
             sigmaEngineOptions.GlobalBucketProducts,
@@ -243,7 +283,7 @@ public static class DependencyInjection
             sp.GetService<ClickHouseSinkAdapter>(),
             sp.GetService<ILogger<Tum.Siem.Infrastructure.Persistence.ClickHouseRetentionSyncService>>(),
             sp.GetService<Tum.Siem.Infrastructure.Tenancy.TenantClickHouse>()));
-        if (clickHouseOptions.IsConfigured)
+        if (useClickHouse)
         {
             // Each tenant queries its own ClickHouse table (full history); the default tenant the configured one.
             // Events sealed but not yet replicated are added from the ledger tail, so a query right after an
@@ -298,6 +338,11 @@ public static class DependencyInjection
         services.AddHostedService<SigmaEngineConfigSyncWorker>();
         services.AddSingleton<IPurpleRuleSynthesisService, PurpleRuleSynthesisService>();
         services.AddSingleton<ISigmaBacktestService, SigmaBacktestService>();
+        services.AddSingleton<ISigmaExplainService>(sp => new SigmaExplainService(
+            sp.GetRequiredService<ISigmaRuleEngine>(),
+            sp.GetRequiredService<ILogDecoderPipeline>(),
+            sp.GetRequiredService<ITamperProofLogStorage>(),
+            sp.GetRequiredService<ITumPiiSanitizer>()));
         services.AddSingleton<IDigitalReceiptService, DigitalReceiptService>();
         // ponytail: software key next to the ledger by default; point Siem:KeyCustody:KeyPath elsewhere or register an HSM IKeyCustody.
         services.AddSingleton<IKeyCustody>(_ => new SoftwareKeyCustody(configuration["Siem:KeyCustody:KeyPath"] ?? Path.Combine(storageDirectory, "keys", "ledger-signing.p8")));
@@ -442,17 +487,47 @@ public static class DependencyInjection
                 sp.GetService<ITenantContext>(),
                 manifest.Get);
         });
-        services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
-            new IncidentManagementService(
+        // SLA breach alerts go to the incident tenant's own enabled channels, never a shared channel list.
+        Func<Tum.Trust.Security.Core.Models.Alerts.AlertNotification, CancellationToken, Task<bool>> SlaNotifier(IServiceProvider sp, string tenant)
+            => IncidentSlaChannelNotifier.Create(
+                tenant,
+                sp.GetRequiredService<IAlertChannelManagerService>(),
+                sp.GetRequiredService<IExternalNotificationService>());
+        services.AddSingleton<IIncidentManagementService>(sp =>
+        {
+            var defaultIncidents = new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
                 sp.GetRequiredService<ILogger<IncidentManagementService>>(),
                 sp.GetService<TimeProvider>(),
-                sp.GetService<IControlPlaneStore>()),
-            tenant => new IncidentManagementService(
-                Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
-                sp.GetRequiredService<ILogger<IncidentManagementService>>(),
-                sp.GetService<TimeProvider>(),
-                TenantStore(sp, tenant))));
+                sp.GetService<IControlPlaneStore>(),
+                SlaNotifier(sp, Tum.Siem.Domain.Entities.Identity.TenantIds.Default),
+                sp.GetService<ITamperProofLogStorage>());
+
+            return Tenanted<IIncidentManagementService>(sp,
+                defaultIncidents,
+                tenant =>
+                {
+                    // The directory is how the SLA monitor finds this tenant again after a restart.
+                    Directory.CreateDirectory(TenantDir(tenant));
+                    return new IncidentManagementService(
+                        Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
+                        sp.GetRequiredService<ILogger<IncidentManagementService>>(),
+                        sp.GetService<TimeProvider>(),
+                        TenantStore(sp, tenant),
+                        SlaNotifier(sp, tenant),
+                        sp.GetService<ITamperProofLogStorage>());
+                });
+        });
+        services.AddHostedService(sp => new IncidentSlaMonitor(
+            () =>
+            {
+                var incidents = sp.GetRequiredService<IIncidentManagementService>();
+                IReadOnlyList<string> tenants = tenancyEnabled
+                    ? IncidentSlaMonitor.PersistedTenantIds(storageDirectory)
+                    : [Tum.Siem.Domain.Entities.Identity.TenantIds.Default];
+                return tenants.Select(t => (t, incidents));
+            },
+            sp.GetRequiredService<ILogger<IncidentSlaMonitor>>()));
         // AI provider configuration and analysis history per tenant (a tenant brings its own model/endpoint).
         services.AddSingleton<IAiThreatAnalyzerService>(sp => Tenanted<IAiThreatAnalyzerService>(sp,
             new AiThreatAnalyzerService(
@@ -597,21 +672,124 @@ public static class DependencyInjection
 
         // 5. Syslog receiver (registered ONLY when Siem:Syslog:UdpPort and/or TcpPort is configured)
         var syslogSection = configuration.GetSection(SyslogListenerOptions.SectionName);
-        if ((syslogSection.Get<SyslogListenerOptions>() ?? new SyslogListenerOptions()).IsEnabled)
+        services.Configure<SyslogListenerOptions>(syslogSection);
+        // Like ClickHouse above: a value the binder cannot convert (UdpPort=abc) fails the serving host here, but offline
+        // diagnostics reports it on listeners.ports instead of exiting without a report.
+        var listenerBindingErrors = new List<string>(2);
+        // Settings the binder drops without stopping the host: reported as failed, but not as a startup refusal.
+        var listenerOmissions = new List<string>(1);
+        SyslogListenerOptions syslogBound;
+        try
         {
-            services.Configure<SyslogListenerOptions>(syslogSection);
+            syslogBound = syslogSection.Get<SyslogListenerOptions>() ?? new SyslogListenerOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            syslogBound = new SyslogListenerOptions();
+            listenerBindingErrors.Add($"a value under {SyslogListenerOptions.SectionName} has the wrong type and cannot be read");
+        }
+
+        bool syslogBindable = listenerBindingErrors.Count == 0;
+        if (syslogBound.IsEnabled)
+        {
             services.AddSingleton<SyslogListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SyslogListenerService>());
         }
 
         // 5.5 SNMP Trap receiver (registered ONLY when Siem:SnmpTrap:UdpPort is configured)
         var snmpSection = configuration.GetSection(SnmpTrapListenerOptions.SectionName);
-        if ((snmpSection.Get<SnmpTrapListenerOptions>() ?? new SnmpTrapListenerOptions()).IsEnabled)
+        services.Configure<SnmpTrapListenerOptions>(snmpSection);
+        SnmpTrapListenerOptions snmpBound;
+        bool snmpBindable = true;
+        try
         {
-            services.Configure<SnmpTrapListenerOptions>(snmpSection);
+            snmpBound = snmpSection.Get<SnmpTrapListenerOptions>() ?? new SnmpTrapListenerOptions();
+        }
+        catch (InvalidOperationException) when (offlineDiagnostics)
+        {
+            snmpBound = new SnmpTrapListenerOptions();
+            snmpBindable = false;
+            listenerBindingErrors.Add($"a value under {SnmpTrapListenerOptions.SectionName} has the wrong type and cannot be read");
+        }
+
+        // The binder skips a collection element it cannot convert (V3Users:0:AuthProtocol=bogus) without throwing: the
+        // listener would then reject that user's traps as unknown. Report it; the readable users stay bound.
+        int configuredV3Users = snmpSection.GetSection(nameof(SnmpTrapListenerOptions.V3Users)).GetChildren().Count();
+        if (snmpBindable && snmpBound.V3Users.Count < configuredV3Users)
+        {
+            listenerOmissions.Add($"an entry under {SnmpTrapListenerOptions.SectionName}:{nameof(SnmpTrapListenerOptions.V3Users)} has a value of the wrong type and cannot be read, so that SNMPv3 user was omitted (the listener still starts with the remaining users and rejects traps from the omitted one)");
+        }
+
+        if (snmpBound.IsEnabled)
+        {
             services.AddSingleton<SnmpTrapListenerService>();
             services.AddHostedService(sp => sp.GetRequiredService<SnmpTrapListenerService>());
         }
+
+        // 5.6 Appliance self-diagnostics engine (on-demand checks for GET /api/diagnostics and --diagnose)
+        services.Configure<DiagnosticsOptions>(configuration.GetSection(DiagnosticsOptions.SectionName));
+        services.TryAddSingleton<CachedLedgerIntegrityVerifier>();
+        services.AddHttpClient(ApplianceDiagnosticsService.ClickHouseHttpClientName);
+        services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+        // A signed CRL URL carries its signature in the query string, and the default HttpClient logging handlers write the
+        // full request URI at Information. Silence this client's handler categories (Microsoft.Extensions.Http 8.0 has no
+        // per-client opt-out); the checker reports its own sanitized outcome.
+        services.AddLogging(logging => logging.AddFilter(
+            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
+        // Defer ITamperProofLogStorage resolution via factory so offline CLI diagnostics never construct
+        // TamperProofLogChain (which would create a missing storage directory before checking it).
+        services.AddSingleton<IApplianceDiagnosticsService>(sp =>
+        {
+            // A malformed Siem:Diagnostics value (ProbeTimeoutSeconds=abc) must not stop every check, offline or on the
+            // live API: run with the default thresholds and report the configuration error as a failed check.
+            DiagnosticsOptions diagnosticsOptions;
+            string? diagnosticsBindingError = null;
+            try
+            {
+                diagnosticsOptions = sp.GetRequiredService<IOptions<DiagnosticsOptions>>().Value;
+            }
+            catch (InvalidOperationException)
+            {
+                diagnosticsOptions = new DiagnosticsOptions();
+                diagnosticsBindingError = $"a value under {DiagnosticsOptions.SectionName} has the wrong type and cannot be read";
+            }
+
+            return new ApplianceDiagnosticsService(
+                () => sp.GetRequiredService<ITamperProofLogStorage>(),
+                sp.GetRequiredService<CachedLedgerIntegrityVerifier>(),
+                sp.GetRequiredService<TumLogOptions>(),
+                sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+                // Re-binding the section through IOptions would throw the same binder error the offline check must report.
+                clickHouseBindingError != null
+                    ? Options.Create(clickHouseOptions)
+                    : sp.GetRequiredService<IOptions<ClickHouseStorageOptions>>(),
+                Options.Create(diagnosticsOptions),
+                sp.GetRequiredService<IConfiguration>(),
+                sp.GetRequiredService<IHttpClientFactory>(),
+                controlPlaneStore: null,
+                // Reading an unbindable section through IOptions would throw the same binder error.
+                syslogBindable ? sp.GetService<IOptions<SyslogListenerOptions>>() : null,
+                // Offline, nothing is bound: constructing a listener only parses its settings, and a bad CIDR would throw
+                // before any check runs. The offline port check works from the options alone.
+                offlineDiagnostics ? null : sp.GetService<SyslogListenerService>(),
+                snmpBindable ? sp.GetService<IOptions<SnmpTrapListenerOptions>>() : null,
+                offlineDiagnostics ? null : sp.GetService<SnmpTrapListenerService>(),
+                sp.GetService<IHttpListenerInfoProvider>(),
+                sp.GetService<ITenantContext>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetService<ILogger<ApplianceDiagnosticsService>>())
+            {
+                // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
+                ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
+                ClickHouseConfigurationError = clickHouseBindingError,
+                WormArchiveConfigurationError = wormArchiveConfigurationError,
+                ListenerConfigurationError = listenerBindingErrors.Count > 0 ? string.Join("; ", listenerBindingErrors) : null,
+                ListenerConfigurationOmission = listenerOmissions.Count > 0 ? string.Join("; ", listenerOmissions) : null,
+                DiagnosticsConfigurationError = diagnosticsBindingError,
+                SyslogConfigurationUnreadable = !syslogBindable
+            };
+        });
 
         // 6. NetFlow / IPFIX receiver (registered ONLY when Siem:NetFlow:UdpPort is configured)
         var netFlowSection = configuration.GetSection(NetFlowListenerOptions.SectionName);
@@ -648,6 +826,35 @@ public static class DependencyInjection
             sp.GetService<TimeProvider>()));
         services.AddSingleton<SensorSilenceMonitor>();
         services.AddHostedService(sp => sp.GetRequiredService<SensorSilenceMonitor>());
+
+        // Continuous background SIEM self-monitoring (UDP kernel drops, queue saturation, WORM/ClickHouse disk, silent assets)
+        services.Configure<SelfMonitoringOptions>(configuration.GetSection(SelfMonitoringOptions.SectionName));
+        services.TryAddSingleton<ILogSourceActivityTracker, LogSourceActivityTracker>();
+        services.TryAddSingleton<IUdpKernelDropProbe>(_ => new LinuxProcUdpKernelDropProbe());
+        services.TryAddSingleton<IIngestionQueueProbe>(sp => new PipelineIngestionQueueProbe(
+            sp.GetService<ITumRingBufferIngestor>(),
+            sp.GetService<SyslogListenerService>(),
+            sp.GetService<SnmpTrapListenerService>(),
+            sp.GetService<ClickHouseOtTelemetryStore>(),
+            sp.GetService<NetFlowListenerService>()));
+        services.TryAddSingleton<IStorageDiskProbe>(sp => new StorageDiskWatermarkProbe(
+            sp.GetService<TumLogOptions>(),
+            sp.GetService<IOptions<SiemServerOptions>>(),
+            sp.GetService<IOptions<ClickHouseStorageOptions>>(),
+            sp.GetService<ClickHouseSinkAdapter>(),
+            sp.GetService<ILogger<StorageDiskWatermarkProbe>>()));
+        services.TryAddSingleton<ISelfMonitoringService>(sp => new SelfMonitoringService(
+            sp.GetRequiredService<IOptions<SelfMonitoringOptions>>(),
+            sp.GetRequiredService<IUdpKernelDropProbe>(),
+            sp.GetRequiredService<IIngestionQueueProbe>(),
+            sp.GetRequiredService<IStorageDiskProbe>(),
+            sp.GetRequiredService<IAgentFleetService>(),
+            sp.GetRequiredService<ILogSourceActivityTracker>(),
+            sp.GetRequiredService<IIncidentManagementService>(),
+            sp.GetService<IAlertDispatcher>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<SelfMonitoringService>>()));
+        services.AddHostedService<SelfMonitoringBackgroundService>();
         if (services.LastOrDefault(d => d.ServiceType == typeof(IAlertDispatcher)) is { } dispatcher)
         {
             services.Remove(dispatcher);
@@ -681,6 +888,17 @@ public static class DependencyInjection
         services.TryAddSingleton<IStoragePolicyProvider, OssStoragePolicyProvider>();
         services.TryAddSingleton<ICompliancePackProvider, EmptyCompliancePackProvider>();
         services.TryAddSingleton<ICustomReportProvider, EmptyCustomReportProvider>();
+
+        // WORM cold archive, retention purge archive-guard, and isolated DR restore-and-verify drill.
+        // (Bound and validated near the top of this method so offline diagnostics can report an invalid setting.)
+        services.Configure<WormArchiveOptions>(wormArchiveSection);
+        bool wormTenancyEnabled = bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool wormTenancyFlag) && wormTenancyFlag;
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<WormArchiveService>(sp, wormTenancyEnabled));
+        services.AddSingleton<IWormArchiveService>(sp => sp.GetRequiredService<WormArchiveService>());
+        if (wormArchiveOptions.Enabled && wormArchiveOptions.IsConfigured && wormArchiveConfigurationError == null)
+        {
+            services.AddHostedService<WormArchiveBackgroundService>();
+        }
 
         return services;
     }

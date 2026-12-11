@@ -22,6 +22,9 @@ public sealed record SigmaRuleItemDto
     public string Condition { get; init; } = string.Empty;
     public Dictionary<string, Dictionary<string, List<string>>> Selections { get; init; } = new();
     public IReadOnlyList<string> FalsePositives { get; init; } = Array.Empty<string>();
+    public string? Author { get; init; }
+    public string? License { get; init; }
+    public IReadOnlyList<string> References { get; init; } = Array.Empty<string>();
     public bool Enabled { get; init; } = true;
     public string Source { get; init; } = "standard";
 }

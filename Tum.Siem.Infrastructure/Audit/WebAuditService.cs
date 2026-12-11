@@ -31,6 +31,18 @@ namespace Tum.Siem.Infrastructure.Audit;
 /// </summary>
 public sealed class WebAuditService : IWebAuditService
 {
+    /// <summary>
+    /// True for the WORM archive API itself (<c>/api/worm</c> or anything below it), on a path-segment boundary so an
+    /// unrelated route such as <c>/api/wormhole</c> is neither mirrored nor classified as compliance audit.
+    /// </summary>
+    public static bool IsWormRoute(string? path)
+    {
+        const string prefix = "/api/worm";
+        return path is not null &&
+               path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+               (path.Length == prefix.Length || path[prefix.Length] is '/' or '?');
+    }
+
     private const string AuditLogFileName = "web_audit_logs.jsonl";
     private const int MaxInMemoryCache = 20_000;
     private static readonly string GenesisHash = new('0', 64);
@@ -47,6 +59,7 @@ public sealed class WebAuditService : IWebAuditService
         WriteIndented = true
     };
 
+    private readonly TimeSpan _mirrorWaitLimit;
     private readonly string _auditFilePath;
     private readonly ITamperProofLogStorage? _wormStorage;
     private readonly ITumPiiSanitizer? _piiSanitizer;
@@ -68,8 +81,10 @@ public sealed class WebAuditService : IWebAuditService
         ILogger<WebAuditService> logger,
         ITamperProofLogStorage? wormStorage = null,
         ITumPiiSanitizer? piiSanitizer = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        TimeSpan? wormMirrorWaitLimit = null)
     {
+        _mirrorWaitLimit = wormMirrorWaitLimit is { } limit && limit > TimeSpan.Zero ? limit : TimeSpan.FromSeconds(5);
         var opts = options?.Value ?? new SiemServerOptions();
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -181,7 +196,30 @@ public sealed class WebAuditService : IWebAuditService
                         $"auditHash={chained.IntegrityHashSha256[..16]}"
                 };
 
-                await _wormStorage.AppendEntryAsync(wormEntry, cancellationToken).ConfigureAwait(false);
+                // Invariant: the caller never waits on the mirror longer than its own deadline, started only now (the
+                // caller's may have run out while the JSONL write was syncing). The token only stops an append that is
+                // still queued; once the ledger has selected it, a stalled write or flush cannot be cancelled, so the
+                // wait itself is bounded. An expired wait leaves the mirror unconfirmed (it may still commit) and its
+                // eventual outcome is observed, never abandoned as an unobserved fault.
+                var mirrorDeadline = new CancellationTokenSource(_mirrorWaitLimit);
+                Task mirror = Task.Run(() => _wormStorage.AppendEntryAsync(wormEntry, mirrorDeadline.Token), CancellationToken.None);
+                _ = mirror.ContinueWith(
+                    static (t, state) =>
+                    {
+                        ((CancellationTokenSource)state!).Dispose();
+                        _ = t.Exception;
+                    },
+                    mirrorDeadline,
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                // Explicitly not the caller's token: the record is already durable and mirrored, a client that disconnects
+                // must not abandon the mirror's outcome; the time limit alone bounds this wait.
+                await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (TimeoutException ex)
+            {
+                _logger.LogWarning(ex, "WORM mirror of web audit event '{EventId}' was not confirmed in time; it may still be recorded.", chained.EventId);
             }
             catch (Exception ex)
             {
@@ -618,6 +656,7 @@ public sealed class WebAuditService : IWebAuditService
                entry.RequestPath.StartsWith("/api/agents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/agent-groups", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase) ||
+               IsWormRoute(entry.RequestPath) ||
                entry.RequestPath.StartsWith("/api/incidents", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/alerts", StringComparison.OrdinalIgnoreCase) ||
                entry.RequestPath.StartsWith("/api/ai/config", StringComparison.OrdinalIgnoreCase) ||

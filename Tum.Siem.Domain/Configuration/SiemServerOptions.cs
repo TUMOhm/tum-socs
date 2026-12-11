@@ -33,6 +33,27 @@ public sealed class SiemServerOptions
     public string RulesDirectory { get; set; } = "rules";
 
     /// <summary>
+    /// Optional directory scanned at startup and on explicit reload for operator-supplied external Sigma (.yml/.yaml) rules
+    /// (for example, an external SigmaHQ pack mounted outside the repository). Unset or empty disables folder scanning.
+    /// </summary>
+    public string? ExternalRulesDirectory { get; set; }
+
+    /// <summary>Maximum allowed byte size of a single external Sigma YAML rule file (default 512 KB).</summary>
+    public long ExternalRulesMaxFileBytes { get; set; } = 512 * 1024;
+
+    /// <summary>Maximum number of files accepted per external rule import request (default 50).</summary>
+    public int ExternalRulesMaxFilesPerImport { get; set; } = 50;
+
+    /// <summary>Maximum number of rule entries extracted from a single external ZIP archive (default 500).</summary>
+    public int ExternalRulesMaxZipEntries { get; set; } = 500;
+
+    /// <summary>Maximum total uncompressed bytes allowed when reading an external ZIP archive (default 10 MB).</summary>
+    public long ExternalRulesMaxZipUncompressedBytes { get; set; } = 10 * 1024 * 1024;
+
+    /// <summary>Maximum number of external YAML files scanned from <see cref="ExternalRulesDirectory"/> during startup or reload (default 2000).</summary>
+    public int ExternalRulesMaxDirectoryFiles { get; set; } = 2000;
+
+    /// <summary>
     /// HMAC-SHA256 key (at least 32 characters) that signs SOAR automation webhooks and verifies the automation's
     /// callbacks (<c>Siem:SoarWebhookSigningKey</c>). Unset: webhooks are sent unsigned and callbacks are refused.
     /// </summary>

@@ -26,6 +26,7 @@ namespace Tum.Siem.Server.Controllers;
 [Produces("application/json")]
 public sealed class SigmaController : ControllerBase
 {
+    public const long MaxExplainPayloadBytes = 64 * 1024;
     private static readonly JsonSerializerOptions AiRequestJson = new(JsonSerializerDefaults.Web);
 
     private readonly ISigmaRuleEngine _sigmaEngine;
@@ -94,6 +95,9 @@ public sealed class SigmaController : ControllerBase
                 Condition = r.Condition,
                 Selections = r.Selections,
                 FalsePositives = r.FalsePositives,
+                Author = r.Author,
+                License = r.License,
+                References = r.References,
                 Enabled = r.Enabled,
                 Source = string.IsNullOrWhiteSpace(r.Source) ? "standard" : r.Source
             })
@@ -277,6 +281,105 @@ public sealed class SigmaController : ControllerBase
     }
 
     /// <summary>
+    /// Returns the compatibility and bucket-placement report from the most recent external Sigma rule load, reload, or import.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpGet("external/report")]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    public IActionResult GetExternalRulesReport()
+    {
+        return Ok(_ruleLoader.GetLastExternalLoadReport());
+    }
+
+    /// <summary>
+    /// Rescans built-in, custom, and external Sigma rule directories, validates compatibility, resolves ID collisions
+    /// deterministically (built-in wins), and atomically rebuilds the rule engine across all tenants.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("external/reload")]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    public IActionResult ReloadExternalRules()
+    {
+        return Ok(_ruleLoader.ReloadExternalRules());
+    }
+
+    private const long MaxExternalImportRequestBytes = 5 * 1024 * 1024;
+    private const int MaxExternalImportFilesHardCap = 200;
+
+    /// <summary>
+    /// Imports external Sigma YAML rules from a single <c>.yml</c>/<c>.yaml</c> file or a <c>.zip</c> archive of YAML rules
+    /// with size, entry-count, decompression, and path-traversal guards, then atomically rebuilds the engine.
+    /// Admin-only (<c>rules:write</c>), fail closed.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("external/import")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxExternalImportRequestBytes)]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(SigmaExternalLoadReport), StatusCodes.Status400BadRequest)]
+    public IActionResult ImportExternalRules(IFormFileCollection? files)
+    {
+        if (files == null || files.Count == 0)
+        {
+            var emptyReport = _ruleLoader.ImportExternalRules(Array.Empty<(string, Stream)>());
+            return BadRequest(emptyReport);
+        }
+
+        if (files.Count > MaxExternalImportFilesHardCap)
+        {
+            return BadRequest(new SigmaExternalLoadReport
+            {
+                HasRun = true,
+                Trigger = "import",
+                LoadedAtUtc = DateTimeOffset.UtcNow,
+                TotalEvaluated = 1,
+                SkippedCount = 1,
+                ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
+                TotalRuleCount = _sigmaEngine.GetRules().Count,
+                Rules = new[]
+                {
+                    new SigmaExternalRuleReportItemDto
+                    {
+                        SourceFile = "(request)",
+                        Status = "skipped",
+                        SkipCode = "ImportCapExceeded",
+                        SkipReason = $"Maximum {MaxExternalImportFilesHardCap} files allowed per external import request."
+                    }
+                }
+            });
+        }
+
+        var openedStreams = new List<Stream>();
+        try
+        {
+            var inputs = new List<(string FileName, Stream Content)>();
+            foreach (var file in files)
+            {
+                var stream = file.OpenReadStream();
+                openedStreams.Add(stream);
+                inputs.Add((file.FileName, stream));
+            }
+
+            var report = _ruleLoader.ImportExternalRules(inputs);
+            if (report.LoadedCount == 0 && report.LoadedWithWarningsCount == 0 && report.SkippedCount > 0)
+            {
+                return BadRequest(report);
+            }
+
+            return Ok(report);
+        }
+        finally
+        {
+            foreach (var stream in openedStreams)
+            {
+                stream.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
     /// Enables or disables a Sigma detection rule without deleting it.
     /// </summary>
     [Authorize(Policy = SiemPermissions.RulesWrite)]
@@ -403,12 +506,78 @@ public sealed class SigmaController : ControllerBase
     }
 
     /// <summary>
+    /// Runs a strictly off-hot-path, bounded 4-stage "Test &amp; Explain" sandbox trace
+    /// (Decoder -&gt; Logsource/Alias -&gt; Required-Field Bitmask -&gt; Condition AST)
+    /// against one pasted raw log line OR one recent stored event ID without persisting.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("explain")]
+    [RequestSizeLimit(MaxExplainPayloadBytes)]
+    [ProducesResponseType(typeof(SigmaExplainResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Explain(
+        [FromBody] SigmaExplainRequest? request,
+        [FromServices] ISigmaExplainService explainService,
+        CancellationToken cancellationToken)
+    {
+        if (request == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Trace Payload",
+                Detail = "A JSON trace payload containing either 'rawLog' or 'eventId' is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        bool allowStoredEventLookup = User?.HasClaim(SiemPermissions.ClaimType, SiemPermissions.LogsRead) ?? false;
+
+        try
+        {
+            var result = await explainService
+                .ExplainAsync(request, allowStoredEventLookup, cancellationToken)
+                .ConfigureAwait(false);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+            {
+                Title = "Stored Event Access Denied",
+                Detail = ex.Message,
+                Status = StatusCodes.Status403Forbidden
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Title = "Recent Event Not Found",
+                Detail = ex.Message,
+                Status = StatusCodes.Status404NotFound
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Trace Request",
+                Detail = ex.Message,
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+    }
+
+    /// <summary>
     /// Removes an active Sigma detection rule from the engine and deletes persisted custom rule artifacts.
     /// </summary>
     [Authorize(Policy = SiemPermissions.RulesDelete)]
     [HttpDelete("rules/{ruleId}")]
     [ProducesResponseType(typeof(DeleteSigmaRuleResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public IActionResult DeleteRule(string ruleId)
     {
         if (string.IsNullOrWhiteSpace(ruleId))
@@ -421,7 +590,21 @@ public sealed class SigmaController : ControllerBase
             });
         }
 
-        bool removed = _ruleLoader.DeleteRule(ruleId);
+        bool removed;
+        try
+        {
+            removed = _ruleLoader.DeleteRule(ruleId);
+        }
+        catch (SigmaRuleStorageException ex)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new ProblemDetails
+            {
+                Title = "Sigma Rule Storage Error",
+                Detail = ex.Message,
+                Status = StatusCodes.Status500InternalServerError
+            });
+        }
+
         if (!removed)
         {
             return NotFound(new ProblemDetails

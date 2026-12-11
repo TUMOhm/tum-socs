@@ -67,6 +67,9 @@ public sealed class DecoderPackWatcherHostedService : IHostedService, IDisposabl
             _watcher.EnableRaisingEvents = true;
 
             _logger.LogInformation("Decoder pack hot-reload watcher started for directory '{Directory}'.", resolvedDir);
+
+            // Changes made between the initial load and enabling events raised no event; reconcile them now.
+            OnDebounceElapsed(null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

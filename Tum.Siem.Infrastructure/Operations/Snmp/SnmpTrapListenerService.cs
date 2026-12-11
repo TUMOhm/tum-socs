@@ -87,6 +87,8 @@ public sealed class SnmpTrapListenerService : BackgroundService
     public IPEndPoint? UdpEndpoint { get; private set; }
 
     public long DroppedMessages => Interlocked.Read(ref _droppedMessages);
+    public int QueueDepth => _queue.Reader.Count;
+    public int QueueCapacity => Math.Max(1, _options.QueueCapacity);
     public long IngestedMessages => Interlocked.Read(ref _ingestedMessages);
     public long RejectedMessages => Interlocked.Read(ref _rejectedMessages);
     public long FailedSeals => Interlocked.Read(ref _failedSeals);
