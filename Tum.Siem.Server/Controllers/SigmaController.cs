@@ -577,6 +577,7 @@ public sealed class SigmaController : ControllerBase
     [HttpDelete("rules/{ruleId}")]
     [ProducesResponseType(typeof(DeleteSigmaRuleResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status500InternalServerError)]
     public IActionResult DeleteRule(string ruleId)
     {
         if (string.IsNullOrWhiteSpace(ruleId))
@@ -589,7 +590,21 @@ public sealed class SigmaController : ControllerBase
             });
         }
 
-        bool removed = _ruleLoader.DeleteRule(ruleId);
+        bool removed;
+        try
+        {
+            removed = _ruleLoader.DeleteRule(ruleId);
+        }
+        catch (SigmaRuleStorageException ex)
+        {
+            return StatusCode(StatusCodes.Status500InternalServerError, new ProblemDetails
+            {
+                Title = "Sigma Rule Storage Error",
+                Detail = ex.Message,
+                Status = StatusCodes.Status500InternalServerError
+            });
+        }
+
         if (!removed)
         {
             return NotFound(new ProblemDetails

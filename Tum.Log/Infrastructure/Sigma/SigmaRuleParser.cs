@@ -671,7 +671,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 if (c is '\'' or '"')
                 {
-                    quote = c;
+                    // A quote only opens a quoted scalar at the start of a key or value; inside a plain scalar
+                    // (vendor's events) it is ordinary data.
+                    int before = i - 1;
+                    while (before >= 0 && char.IsWhiteSpace(inner[before]))
+                    {
+                        before--;
+                    }
+
+                    if (before < 0 || inner[before] is ',' or ':')
+                    {
+                        quote = c;
+                    }
                 }
                 else if (c is '{' or '}' or '[' or ']')
                 {

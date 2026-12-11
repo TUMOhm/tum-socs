@@ -515,28 +515,63 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, capturedRouting);
             var newAliasMap = BuildAliasMap(newCompiledList);
 
+            // A correlation rule replaces any detection rule of the same id, so each one is validated against the
+            // detections that survive every accepted replacement, never against one it is about to displace itself.
+            // Rejecting a correlation hands its id back to the detection, so re-check until the set is stable.
             var validCorrelations = new List<SigmaRule>();
+            var candidates = new List<SigmaRule>();
             foreach (var corrRule in pendingCorrelations)
             {
-                string? problem = ValidateCorrelationAgainstAliasMap(corrRule.Correlation!, newAliasMap);
-                if (problem != null)
+                string? structural = SigmaCorrelationParser.Validate(corrRule.Correlation!);
+                if (structural != null)
                 {
-                    _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(corrRule.Title), SanitizeForLog(corrRule.Id), SanitizeForLog(problem));
+                    _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(corrRule.Title), SanitizeForLog(corrRule.Id), SanitizeForLog(structural));
                     continue;
                 }
 
-                // A correlation rule with the same id replaces any detection rule of that id.
-                if (compiledById.ContainsKey(corrRule.Id))
+                candidates.Add(corrRule);
+            }
+
+            Dictionary<string, string> survivingAliasMap;
+            while (true)
+            {
+                var displacedIds = new HashSet<string>(candidates.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+                survivingAliasMap = BuildAliasMap(newCompiledList.Where(r => !displacedIds.Contains(r.Rule.Id)).ToList());
+                int rejectedAt = -1;
+                string? problem = null;
+                for (int i = 0; i < candidates.Count && problem == null; i++)
                 {
-                    newCompiledList.RemoveAll(r => string.Equals(r.Rule.Id, corrRule.Id, StringComparison.OrdinalIgnoreCase));
-                    compiledById.Remove(corrRule.Id);
-                    snapshotArray = newCompiledList.ToArray();
-                    newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, capturedRouting);
-                    newAliasMap = BuildAliasMap(newCompiledList);
+                    problem = ValidateCorrelationAgainstAliasMap(candidates[i].Correlation!, survivingAliasMap);
+                    rejectedAt = i;
                 }
 
-                validCorrelations.Add(corrRule);
+                if (problem == null)
+                {
+                    break;
+                }
+
+                var rejected = candidates[rejectedAt];
+                _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(rejected.Title), SanitizeForLog(rejected.Id), SanitizeForLog(problem));
+                candidates.RemoveAt(rejectedAt);
             }
+
+            validCorrelations.AddRange(candidates);
+            if (validCorrelations.Count > 0)
+            {
+                var displaced = new HashSet<string>(validCorrelations.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+                if (newCompiledList.RemoveAll(r => displaced.Contains(r.Rule.Id)) > 0)
+                {
+                    foreach (string id in displaced)
+                    {
+                        compiledById.Remove(id);
+                    }
+
+                    snapshotArray = newCompiledList.ToArray();
+                    newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, capturedRouting);
+                }
+            }
+
+            newAliasMap = survivingAliasMap;
 
             var newBaseRules = new Dictionary<string, SigmaRule>(newCompiledList.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var compiledRule in newCompiledList)
@@ -544,30 +579,40 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 newBaseRules[compiledRule.Rule.Id] = compiledRule.Rule;
             }
 
-            lock (_lock)
+            // A correlation replay holds the gate for its whole run: publishing a new catalog mid-replay would let the
+            // remaining history be matched by predicates the already-replayed part never saw, splitting its windows.
+            _replayGate.EnterWriteLock();
+            try
             {
-                var previousBaseRules = new Dictionary<string, SigmaRule>(_rules.Count, StringComparer.OrdinalIgnoreCase);
-                foreach (var oldCompiled in _rules)
+                lock (_lock)
                 {
-                    previousBaseRules[oldCompiled.Rule.Id] = oldCompiled.Rule;
-                }
+                    var previousBaseRules = new Dictionary<string, SigmaRule>(_rules.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var oldCompiled in _rules)
+                    {
+                        previousBaseRules[oldCompiled.Rule.Id] = oldCompiled.Rule;
+                    }
 
-                var currentRouting = _snapshot.Routing;
-                if (!ReferenceEquals(currentRouting, capturedRouting))
-                {
-                    newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, currentRouting);
-                }
+                    var currentRouting = _snapshot.Routing;
+                    if (!ReferenceEquals(currentRouting, capturedRouting))
+                    {
+                        newIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshotArray, r => r.Rule.LogSource, currentRouting);
+                    }
 
-                var previousAliasMap = _snapshot.AliasMap;
-                _rules.Clear();
-                _rules.AddRange(newCompiledList);
-                var corrSnapshot = _correlations.ReplaceAll(
-                    validCorrelations,
-                    previousBaseRules,
-                    previousAliasMap,
-                    newBaseRules,
-                    newAliasMap);
-                _snapshot = new EngineSnapshot(snapshotArray, newIndex, currentRouting, newAliasMap, corrSnapshot, _snapshot.RuntimeMode);
+                    var previousAliasMap = _snapshot.AliasMap;
+                    _rules.Clear();
+                    _rules.AddRange(newCompiledList);
+                    var corrSnapshot = _correlations.ReplaceAll(
+                        validCorrelations,
+                        previousBaseRules,
+                        previousAliasMap,
+                        newBaseRules,
+                        newAliasMap);
+                    _snapshot = new EngineSnapshot(snapshotArray, newIndex, currentRouting, newAliasMap, corrSnapshot, _snapshot.RuntimeMode);
+                }
+            }
+            finally
+            {
+                _replayGate.ExitWriteLock();
             }
         }
 

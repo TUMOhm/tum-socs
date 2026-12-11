@@ -19,6 +19,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -2875,6 +2876,380 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         var item = Assert.Single(report.Rules);
         Assert.Equal("ArchiveCapExceeded", item.SkipCode);
         Assert.Contains("decompressed size limit", item.SkipReason);
+    }
+
+    private static string ValidInlineLogsourceYaml(string logsource) => $"""
+        title: Inline logsource {logsource.GetHashCode():x}
+        id: inline-ls-{Math.Abs(logsource.GetHashCode()):x}
+        status: stable
+        description: Inline logsource regression rule.
+        author: Tester
+        license: DRL-1.1
+        references:
+          - https://example.invalid/inline
+        level: low
+        logsource: {logsource}
+        detection:
+          selection:
+            PayloadSanitized|contains: 'inline-marker'
+          condition: selection
+        """;
+
+    private sealed class CountingStream(Stream inner) : Stream
+    {
+        public long BytesServed { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = inner.Read(buffer, offset, count);
+            BytesServed += read;
+            return read;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void ReadBoundedText_AcceptsAnExactFit_AndStopsOneByteAfterTheBudget()
+    {
+        var exact = new CountingStream(new MemoryStream(new byte[100].Select(_ => (byte)'a').ToArray()));
+        Assert.Equal(100, SigmaRuleLoaderService.ReadBoundedText(exact, 100, out long read).Length);
+        Assert.Equal(100, read);
+
+        var over = new CountingStream(new MemoryStream(new byte[1_000_000].Select(_ => (byte)'a').ToArray()));
+        Assert.Throws<InvalidOperationException>(() => SigmaRuleLoaderService.ReadBoundedText(over, 100, out _));
+        Assert.True(over.BytesServed <= 101, $"read {over.BytesServed} bytes past a 100 byte budget");
+
+        var bom = new CountingStream(new MemoryStream([0xEF, 0xBB, 0xBF, (byte)'a', (byte)'b']));
+        Assert.Equal("ab", SigmaRuleLoaderService.ReadBoundedText(bom, 5, out _));
+    }
+
+    [Fact]
+    public void CompatibilityValidator_RejectsADetectionWithNoDeclaredCondition_ButKeepsAnExplicitOne()
+    {
+        string withCondition = DetectionYaml("cond-explicit", "cond-marker");
+        Assert.NotEqual(SigmaRuleCompatibilityStatus.Skipped, SigmaRuleCompatibilityValidator.ValidateYaml("c.yml", withCondition).Status);
+
+        string missing = withCondition.Replace("  condition: selection", string.Empty);
+        var missingRes = SigmaRuleCompatibilityValidator.ValidateYaml("m.yml", missing);
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, missingRes.Status);
+        Assert.Equal("UnsupportedFeature", missingRes.SkipCode);
+
+        var emptyRes = SigmaRuleCompatibilityValidator.ValidateYaml("e.yml", withCondition.Replace("condition: selection", "condition:"));
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, emptyRes.Status);
+        Assert.Equal("UnsupportedFeature", emptyRes.SkipCode);
+    }
+
+    [Fact]
+    public void RegexSafety_AcceptsFixedRepetitions_AndStillRejectsNestedVariableRepetition()
+    {
+        Assert.True(SigmaRuleCompatibilityValidator.ValidateRegexSafety("^(ab{2}){2}$").IsAccepted);
+        Assert.True(SigmaRuleCompatibilityValidator.ValidateRegexSafety("^(a{3}){3}$").IsAccepted);
+        Assert.False(SigmaRuleCompatibilityValidator.ValidateRegexSafety("^(a+)+$").IsAccepted);
+        Assert.False(SigmaRuleCompatibilityValidator.ValidateRegexSafety("^(a{1,2}){1,2}$").IsAccepted);
+        Assert.False(SigmaRuleCompatibilityValidator.ValidateRegexSafety("^(a{2,}){2}$").IsAccepted);
+        Assert.False(SigmaRuleCompatibilityValidator.ValidateRegexSafety("a{500}").IsAccepted);
+    }
+
+    [Fact]
+    public void InlineLogsource_TreatsAnApostropheInAPlainValueAsData_ButStillRejectsAnUnterminatedQuote()
+    {
+        var ok = SigmaRuleCompatibilityValidator.ValidateYaml(
+            "apos.yml", ValidInlineLogsourceYaml("{product: windows, definition: vendor's events}"));
+        Assert.NotEqual(SigmaRuleCompatibilityStatus.Skipped, ok.Status);
+        Assert.Equal("windows", ok.LogSourceProduct);
+
+        foreach (string bad in new[] { "{product: 'windows}", "{product: windows, service: \"sysmon}" })
+        {
+            var res = SigmaRuleCompatibilityValidator.ValidateYaml("bad.yml", ValidInlineLogsourceYaml(bad));
+            Assert.Equal("ParseError", res.SkipCode);
+        }
+    }
+
+    [Fact]
+    public void ReplaceRules_RejectsATemporalCorrelationThatWouldDisplaceItsOwnInput()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("disp-x", "disp-x-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("disp-a", "disp-a-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("disp-x", "temporal", "", "disp-x", "disp-a"))
+        ]);
+
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "disp-x" && r.Correlation != null);
+        Assert.Contains(engine.GetRules(), r => r.Id == "disp-x" && r.Correlation == null);
+        Assert.Contains(engine.Evaluate(Marker("disp-x-marker")), m => m.RuleId == "disp-x");
+    }
+
+    [Fact]
+    public void ReplaceRules_RejectsATemporalCorrelationWhoseInputAnotherAcceptedCorrelationDisplaces()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("disp2-a", "disp2-a-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("disp2-b", "disp2-b-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("disp2-t", "temporal", "", "disp2-a", "disp2-b")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("disp2-a", "event_count", "  condition:\n    gte: 2", "disp2-b"))
+        ]);
+
+        var live = engine.GetRules();
+        Assert.DoesNotContain(live, r => r.Id == "disp2-t");
+        Assert.Contains(live, r => r.Id == "disp2-a" && r.Correlation != null);
+        Assert.Contains(live, r => r.Id == "disp2-b" && r.Correlation == null);
+    }
+
+    [Fact]
+    public async Task ReplaceRules_WaitsForARunningCorrelationReplayBeforePublishingTheNewCatalog()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("swap-base", "swap-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("swap-corr", "event_count", "  condition:\n    gte: 2", "swap-base"))
+        ]);
+
+        Task? swap = null;
+        IEnumerable<TumLogEntry> History()
+        {
+            swap = Task.Run(() => engine.ReplaceRules(
+            [
+                SigmaRuleParser.ParseYaml(DetectionYaml("swap-base", "swap-marker-new")),
+                SigmaRuleParser.ParseYaml(CorrelationYaml("swap-corr", "event_count", "  condition:\n    gte: 2", "swap-base"))
+            ]));
+            Assert.False(swap.Wait(TimeSpan.FromMilliseconds(300)), "a catalog swap must wait for the replay");
+            yield return Marker("swap-marker");
+        }
+
+        Assert.Equal(1, engine.WarmUpCorrelations(History(), DateTimeOffset.UtcNow.AddMinutes(1)));
+        await swap!.WaitAsync(TimeSpan.FromSeconds(10));
+        _ = engine.Evaluate(Marker("swap-marker-new"));
+        Assert.Contains(engine.Evaluate(Marker("swap-marker-new")), m => m.RuleId == "swap-corr");
+    }
+
+    [Fact]
+    public void BothSameIdCorrelationsValid_TheCustomOneRunsAndTheExternalOneIsOnlyAFallback()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_both_corr");
+        string extDir = Path.Combine(_tempRoot, "ext_both_corr");
+        string storageDir = Path.Combine(_tempRoot, "storage_both_corr");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), DetectionYaml("both-base", "both-marker"));
+        File.WriteAllText(
+            Path.Combine(storageDir, "custom_rules", "shared.yml"),
+            CorrelationYaml("both-shared", "event_count", "  condition:\n    gte: 2", "both-base"));
+        File.WriteAllText(
+            Path.Combine(extDir, "shared.yml"),
+            CorrelationYaml("both-shared", "event_count", "  condition:\n    gte: 3", "both-base"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+        var item = Assert.Single(loader.ReloadExternalRules().Rules, r => r.RuleId == "both-shared");
+
+        Assert.Equal("IdCollision", item.SkipCode);
+        Assert.Equal("custom", Assert.Single(engine.GetRules(), r => r.Id == "both-shared").Source);
+        Assert.DoesNotContain(engine.Evaluate(Marker("both-marker")), m => m.RuleId == "both-shared");
+        Assert.Contains(engine.Evaluate(Marker("both-marker")), m => m.RuleId == "both-shared");
+    }
+
+    [Fact]
+    public void UploadedCorrelation_WinsOverARejectedCustomCorrelation_AndKeepsItsFile()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_upload_corr");
+        string storageDir = Path.Combine(_tempRoot, "storage_upload_corr");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), DetectionYaml("up-base", "up-marker"));
+        File.WriteAllText(
+            Path.Combine(storageDir, "custom_rules", "shared.yml"),
+            CorrelationYaml("up-shared", "temporal", "", "up-base", "up-absent"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(
+            CorrelationYaml("up-shared", "event_count", "  condition:\n    gte: 2", "up-base")));
+        var report = loader.ImportExternalRules([("shared.yml", upload)]);
+
+        var item = Assert.Single(report.Rules);
+        Assert.NotEqual("skipped", item.Status);
+        Assert.True(File.Exists(Path.Combine(storageDir, "external_rules", "up-shared.yml")));
+        var live = Assert.Single(engine.GetRules(), r => r.Id == "up-shared");
+        Assert.NotNull(live.Correlation);
+        Assert.Equal("external", live.Source);
+    }
+
+    [Fact]
+    public void UnreadableConfiguredFile_OnItsFirstScan_IsNotReportedAsKeptActive()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_first_scan");
+        string extDir = Path.Combine(_tempRoot, "ext_first_scan");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        string file = Path.Combine(extDir, "locked.yml");
+        File.WriteAllText(file, DetectionYaml("first-scan", "first-scan-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_first_scan"), builtInDir, extDir);
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            loader.LoadAllRules();
+            var item = Assert.Single(loader.ReloadExternalRules().Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.DoesNotContain("kept active", item.SkipReason, StringComparison.OrdinalIgnoreCase);
+        }
+
+        loader.ReloadExternalRules();
+        Assert.Contains(engine.GetRules(), r => r.Id == "first-scan");
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var item = Assert.Single(loader.ReloadExternalRules().Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.Contains("kept active", item.SkipReason, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains(engine.GetRules(), r => r.Id == "first-scan");
+        }
+    }
+
+    [Fact]
+    public void Reload_RoutingChangingOnEveryAttempt_ReportsTheSameLogsourceDimensionsAsASettledReload()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_dims_race");
+        string extDir = Path.Combine(_tempRoot, "ext_dims_race");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "k8s.yml"), DetectionYaml("dims-race", "dims-race", "kube_ext"));
+
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_dims_race"), builtInDir, extDir);
+        loader.LoadAllRules();
+
+        var aliased = SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            inner.GetLogsourceRoutingLimits());
+        int replaces = 0;
+        engine.BeforeEveryReplace = () => inner.UpdateLogsourceRouting(++replaces % 2 == 1 ? aliased : SigmaLogsourceRoutingConfig.Empty);
+        var raced = Assert.Single(loader.ReloadExternalRules().Rules);
+        engine.BeforeEveryReplace = null;
+
+        var settled = Assert.Single(loader.ReloadExternalRules().Rules);
+        Assert.Equal(settled.Bucket, raced.Bucket);
+        Assert.Equal(settled.LogSourceProduct, raced.LogSourceProduct);
+        Assert.Equal(settled.LogSourceService, raced.LogSourceService);
+        Assert.Equal(settled.LogSourceCategory, raced.LogSourceCategory);
+    }
+
+    [Fact]
+    public void Import_RoutingUpdatedBeforeTheSwap_ForwardsTheRebuildLogsourceDimensions()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_dims_import");
+        Directory.CreateDirectory(builtInDir);
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_dims_import"), builtInDir);
+        loader.LoadAllRules();
+
+        engine.BeforeNextReplace = () => inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            inner.GetLogsourceRoutingLimits()));
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("dims-import", "dims-import", "kube_ext")));
+        var item = Assert.Single(loader.ImportExternalRules([("k8s.yml", upload)]).Rules);
+
+        Assert.Equal("product=kubernetes|service=*|category=*", item.Bucket);
+        Assert.Equal("kubernetes", item.LogSourceProduct);
+    }
+
+    [Fact]
+    public void DeleteRule_WhenTheBackingFileCannotBeDeleted_KeepsTheRuleActiveAndReportsAStorageError()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.UserName == "root")
+        {
+            return; // root ignores directory permissions, so a refused delete cannot be provoked
+        }
+
+        string builtInDir = Path.Combine(_tempRoot, "builtin_del_fail");
+        string storageDir = Path.Combine(_tempRoot, "storage_del_fail");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        loader.RegisterFromYaml(DetectionYaml("del-fail", "del-fail-marker"));
+        string customDir = Path.Combine(storageDir, "custom_rules");
+        string persisted = Assert.Single(Directory.GetFiles(customDir, "*.yml"));
+
+        WithUndeletableFile(persisted, () => Assert.Throws<SigmaRuleStorageException>(() => loader.DeleteRule("del-fail")));
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "del-fail");
+        Assert.True(File.Exists(persisted));
+
+        Assert.True(loader.DeleteRule("del-fail"));
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "del-fail");
+        Assert.False(File.Exists(persisted));
+        Assert.False(loader.DeleteRule("del-fail"));
+    }
+
+    private static void WithUndeletableFile(string file, Action act)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                act();
+            }
+
+            return;
+        }
+
+        string dir = Path.GetDirectoryName(file)!;
+        var mode = File.GetUnixFileMode(dir);
+        File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            act();
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, mode);
+        }
+    }
+
+    [Fact]
+    public void DeleteRuleEndpoint_WhenStorageRefusesTheDelete_Returns500AndKeepsTheRule()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.UserName == "root")
+        {
+            return;
+        }
+
+        string builtInDir = Path.Combine(_tempRoot, "builtin_del_api");
+        string storageDir = Path.Combine(_tempRoot, "storage_del_api");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        loader.RegisterFromYaml(DetectionYaml("del-api", "del-api-marker"));
+        string persisted = Assert.Single(Directory.GetFiles(Path.Combine(storageDir, "custom_rules"), "*.yml"));
+        var controller = new SigmaController(engine, loader);
+
+        WithUndeletableFile(persisted, () =>
+        {
+            var result = Assert.IsType<ObjectResult>(controller.DeleteRule("del-api"));
+            Assert.Equal(500, result.StatusCode);
+        });
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "del-api");
+        Assert.IsType<OkObjectResult>(controller.DeleteRule("del-api"));
     }
 
     private sealed class MinimalRuleEngine : ISigmaRuleEngine

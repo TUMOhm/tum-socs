@@ -257,6 +257,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         {
                             Status = outcome.Status,
                             Bucket = outcome.Bucket,
+                            LogSourceProduct = outcome.LogSourceProduct,
+                            LogSourceService = outcome.LogSourceService,
+                            LogSourceCategory = outcome.LogSourceCategory,
                             Warnings = outcome.Warnings
                         };
                     }
@@ -526,9 +529,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 externalReportItems.Add(CreateSkippedReportItem(
                     label,
                     "FileUnreadable",
-                    fromConfiguredDir
-                        ? "Rule file could not be read; rules it previously provided were kept active."
-                        : "Rule file could not be read; no rule was loaded from it in this run."));
+                    "Rule file could not be read in this run."));
                 if (fromConfiguredDir && _configuredExternalRuleIdsByFile.TryGetValue(normalizedFullPath, out var lastGoodIds))
                 {
                     var kept = new List<string>();
@@ -557,6 +558,14 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     }
 
                     configuredIdsByFile[normalizedFullPath] = kept.ToArray();
+                    if (kept.Count > 0)
+                    {
+                        // Retention is only claimed once these rules are confirmed to be carried into the rebuilt catalog.
+                        externalReportItems[unreadableIndex] = externalReportItems[unreadableIndex] with
+                        {
+                            SkipReason = "Rule file could not be read; rules it previously provided were kept active."
+                        };
+                    }
                 }
 
                 continue;
@@ -652,20 +661,24 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
+        // The engine keeps the last of two same-ID correlations, so each held external candidate is submitted just
+        // before its custom holder: the custom correlation wins whenever the engine accepts it, and the external rule
+        // is only the fallback.
+        var competingById = competingExternal.ToDictionary(c => c.Key, c => c.Value.Rule, StringComparer.OrdinalIgnoreCase);
         var orderedFinalRules = new List<SigmaRule>(finalOrder.Count + competingExternal.Count);
         foreach (string id in finalOrder)
         {
-            orderedFinalRules.Add(finalRulesById[id]);
-        }
-
-        foreach (var competing in competingExternal)
-        {
-            if (savedStates.TryGetValue(competing.Key, out bool competingEnabled))
+            if (competingById.TryGetValue(id, out var fallbackRule))
             {
-                competing.Value.Rule.Enabled = competingEnabled;
+                if (savedStates.TryGetValue(id, out bool competingEnabled))
+                {
+                    fallbackRule.Enabled = competingEnabled;
+                }
+
+                orderedFinalRules.Add(fallbackRule);
             }
 
-            orderedFinalRules.Add(competing.Value.Rule);
+            orderedFinalRules.Add(finalRulesById[id]);
         }
 
         // 5. Atomic rebuild across default and all tenant engines (zero empty window for concurrent Evaluate callers)
@@ -678,7 +691,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             foreach (var (shadowedId, held) in competingExternal)
             {
                 var live = published.FirstOrDefault(r => string.Equals(r.Id, shadowedId, StringComparison.OrdinalIgnoreCase));
-                if (live?.Correlation != null)
+                if (live is { Source: "custom" })
                 {
                     continue;
                 }
@@ -726,7 +739,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     continue;
                 }
 
-                var (_, bucketKey, _, _, _) = SigmaLogsourceBucket.Classify(extRule.LogSource, routing);
+                var (_, bucketKey, normProduct, normService, normCategory) = SigmaLogsourceBucket.Classify(extRule.LogSource, routing);
                 var current = externalReportItems[reportIndex];
                 var refreshedWarnings = current.Warnings
                     .Where(w => w.Code is not ("EmptyLogsource" or "UnmappedLogsource"))
@@ -736,6 +749,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 var refreshed = current with
                 {
                     Bucket = bucketKey,
+                    LogSourceProduct = normProduct,
+                    LogSourceService = normService,
+                    LogSourceCategory = normCategory,
                     Warnings = refreshedWarnings,
                     Status = current.Status == "skipped" ? current.Status : (refreshedWarnings.Length > 0 ? "loaded-with-warnings" : "loaded")
                 };
@@ -1258,13 +1274,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         string trimmedId = ruleId.Trim();
         lock (_reloadLock)
         {
-            if (!_sigmaEngine.RemoveRule(trimmedId))
+            if (!_sigmaEngine.GetRules().Any(r => string.Equals(r.Id, trimmedId, StringComparison.OrdinalIgnoreCase)))
             {
                 return false;
             }
 
             lock (_fileLock)
             {
+                // Remove the backing file first: if the storage refuses the delete the live rule stays active and the
+                // caller learns about it, instead of a success that the next reload silently undoes.
                 try
                 {
                     string customFilePath = GetCustomRuleFilePath(trimmedId);
@@ -1278,7 +1296,23 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     {
                         File.Delete(externalFilePath);
                     }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogError(ex, "Failed to delete the persisted file of Sigma rule '{RuleId}'; the rule stays active.", SigmaLogText.Sanitize(trimmedId));
+                    throw new SigmaRuleStorageException($"The persisted definition of Sigma rule '{trimmedId}' could not be deleted; the rule was not removed.", ex);
+                }
+            }
 
+            if (!_sigmaEngine.RemoveRule(trimmedId))
+            {
+                return false;
+            }
+
+            lock (_fileLock)
+            {
+                try
+                {
                     string statesPath = GetRuleStatesFilePath();
                     if (File.Exists(statesPath))
                     {
@@ -1291,7 +1325,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Removed Sigma rule '{RuleId}' from engine, but failed to clean up disk artifact.", SigmaLogText.Sanitize(trimmedId));
+                    _logger.LogWarning(ex, "Removed Sigma rule '{RuleId}' and its file, but failed to clean up its persisted enabled state.", SigmaLogText.Sanitize(trimmedId));
                 }
             }
 
@@ -2432,7 +2466,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     private static string ReadBoundedText(Stream stream, long maxBytes)
         => ReadBoundedText(stream, maxBytes, out _);
 
-    private static string ReadBoundedText(Stream stream, long maxBytes, out long totalRead)
+    internal static string ReadBoundedText(Stream stream, long maxBytes, out long totalRead)
     {
         using var ms = new MemoryStream();
         var buffer = new byte[8192];

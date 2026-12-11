@@ -62,7 +62,7 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `UnmappedField` | References a detection field not mapped in `SigmaFieldMap`. |
 | `InvalidRegex` | Syntactically invalid regular expression under `\|re`. |
 | `UnsafeRegex` | Pattern exceeds length/quantifier caps, contains catastrophic nested quantifiers / adjacent unbounded wildcards, or times out / exceeds the ReDoS safety probe budget. |
-| `UnsupportedFeature` | Keyword-only (fieldless) selectors, aggregation pipe `\|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
+| `UnsupportedFeature` | A detection with no declared `condition`, keyword-only (fieldless) selectors, aggregation pipe `\|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
 | `CompilationFailed` | Rule fails isolated sandbox compilation in `SigmaRuleEngine`. |
 | `PathTraversal` / `ArchiveCapExceeded` / `FileSizeExceeded` | Archive or file violates security or size/count bounds. |
 | `DirectoryCapExceeded` | The configured folder holds more than `ExternalRulesMaxDirectoryFiles` rule files; one entry reports how many were not loaded. |
@@ -78,7 +78,7 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `MissingField` | Missing explicit `id` (assigned a deterministic content-hash ID `ext-<hash>`), `description`, `level`, or `status`. |
 | `MissingAttribution` | Missing `author` or `references` (DRL-1.1 attribution check; warns instead of crashing). |
 | `LicenseAttribution` | Missing `license` field or SigmaHQ-referenced external rule without `license: DRL-1.1`. |
-| `RegexBacktrackingFallback` | Valid regex that passes the ReDoS probe but uses constructs unsupported by `RegexOptions.NonBacktracking` (such as lookarounds) and runs under the engine's 100 ms `RegexTimeout` guard. |
+| `RegexBacktrackingFallback` | Valid regex that passes the ReDoS probe but uses constructs unsupported by `RegexOptions.NonBacktracking` (such as lookarounds) and runs under the engine's 100 ms `RegexTimeout` guard; every accepted pattern, with or without this warning, is matched by the backtracking engine under that timeout, so a clean result is a compatibility classification and not a linear-time guarantee. |
 | `UnsupportedFeatureWarning` | Stateless detection rule declares `timeframe:`, which is ignored outside Sigma v2 correlations. |
 
 ---

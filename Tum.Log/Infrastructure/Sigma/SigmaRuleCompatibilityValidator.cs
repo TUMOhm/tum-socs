@@ -403,7 +403,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
 
                 // Validate condition syntax (detect common SigmaHQ features not supported by the native expression engine)
-                if (string.IsNullOrWhiteSpace(rule.Condition))
+                // The model defaults an absent condition to 'selection', so only a declared, non-empty condition counts.
+                if (!metadata.HasCondition || string.IsNullOrWhiteSpace(rule.Condition))
                 {
                     return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", "Detection block is missing a valid 'condition' expression.", bucketKey, normProd, normSvc, normCat, warnings);
                 }
@@ -534,8 +535,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
             }
 
-            // Check NonBacktracking compilation (guaranteed O(N)). Patterns with lookarounds or backreferences that pass
-            // the probe above are accepted with a warning noting timeout-guarded backtracking fallback.
+            // Compatibility classification only: every accepted pattern is matched at runtime by the backtracking engine
+            // under SigmaModifiers.RegexTimeout. Patterns that a linear-time engine could not run (lookarounds,
+            // backreferences) additionally carry a warning; a clean result is not a linear-time guarantee.
             try
             {
                 _ = new Regex(pattern, RegexOptions.NonBacktracking | RegexOptions.CultureInvariant, ValidationProbeTimeout);
@@ -883,8 +885,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 return true;
                             }
 
-                            // {0,1} or {1,1} is not a repeating quantifier
-                            return !max.HasValue || max.Value > 1;
+                            // Only a quantifier that leaves a choice of repeat counts can backtrack: {0,1}, {1,1} and an exact
+                            // count such as {2} match one fixed shape, so they are not repeating.
+                            return !max.HasValue || (max.Value > 1 && max.Value != min);
                         }
                     }
                 }
