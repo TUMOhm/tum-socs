@@ -1308,7 +1308,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         }
                         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                         {
-                            // Confirmed missing: nothing to delete for this location.
+                            // .NET reports "not found" for an unreachable file too (stat fails with a permission error on
+                            // Unix), so absence is only accepted after the parent folder can be listed without the name.
+                            ConfirmFileAbsent(path);
                         }
                     }
                 }
@@ -2462,6 +2464,31 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         if (seconds % 3600 == 0) return $"{seconds / 3600}h";
         if (seconds % 60 == 0) return $"{seconds / 60}m";
         return $"{seconds}s";
+    }
+
+    private static void ConfirmFileAbsent(string path)
+    {
+        string? parent = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(parent))
+        {
+            return;
+        }
+
+        try
+        {
+            string name = Path.GetFileName(path);
+            foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
+            {
+                if (string.Equals(Path.GetFileName(entry), name, StringComparison.Ordinal))
+                {
+                    throw new IOException($"The rule file '{name}' exists but could not be accessed.");
+                }
+            }
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // The folder itself is confirmed missing, so there is no file.
+        }
     }
 
     /// <summary>
