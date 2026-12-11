@@ -52,6 +52,10 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
     {
         public string ChangeId { get; set; } = string.Empty;
         public string AuditEventName { get; set; } = string.Empty;
+        public string? Mode { get; set; }
+        public bool? ForceAuditLinear { get; set; }
+        public int? HybridLinearThreshold { get; set; }
+        public int? GlobalBucketWarningThreshold { get; set; }
         public Dictionary<string, string> LogsourceAliases { get; set; } = new();
         public List<string> GlobalBucketProducts { get; set; } = new();
         public DateTimeOffset UpdatedAtUtc { get; set; }
@@ -63,6 +67,10 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         public int? SchemaVersion { get; set; }
         public bool? HasCommittedConfig { get; set; }
         public long Revision { get; set; }
+        public string? Mode { get; set; }
+        public bool? ForceAuditLinear { get; set; }
+        public int? HybridLinearThreshold { get; set; }
+        public int? GlobalBucketWarningThreshold { get; set; }
         public Dictionary<string, string> LogsourceAliases { get; set; } = new();
         public List<string> GlobalBucketProducts { get; set; } = new();
         public DateTimeOffset? UpdatedAtUtc { get; set; }
@@ -79,6 +87,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
     private readonly TimeProvider _timeProvider;
     private readonly string _fallbackFilePath;
     private readonly SigmaLogsourceRoutingConfig _bootDefaults;
+    private readonly SigmaEngineRuntimeMode _bootRuntimeMode;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     private bool _restored;
@@ -106,6 +115,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _ledgerStorage = ledgerStorage;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _bootDefaults = _sigmaEngine.GetLogsourceRouting();
+        _bootRuntimeMode = _sigmaEngine.GetEvaluationSettings();
 
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
             ? opts.StorageDirectory
@@ -201,7 +211,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                 {
                     if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
                     {
-                        _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
+                        _sigmaEngine.UpdateEngineConfiguration(_bootDefaults, _bootRuntimeMode);
                         reverted = true;
                     }
                     _source = "defaults";
@@ -317,7 +327,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             {
                 if (_sigmaEngine.SupportsLogsourceRoutingUpdates)
                 {
-                    _sigmaEngine.UpdateLogsourceRouting(_bootDefaults);
+                    _sigmaEngine.UpdateEngineConfiguration(_bootDefaults, _bootRuntimeMode);
                     reverted = true;
                 }
                 _source = "defaults";
@@ -352,6 +362,25 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             return false;
         }
 
+        if (!TryResolveRuntimeMode(
+                _bootRuntimeMode,
+                persisted.Mode,
+                persisted.ForceAuditLinear,
+                persisted.HybridLinearThreshold,
+                persisted.GlobalBucketWarningThreshold,
+                out var validatedMode,
+                out string? modeError))
+        {
+            _logger.LogError(
+                "Persisted Sigma engine runtime mode failed validation ({Error}); keeping validated boot defaults.",
+                LogText.Sanitize(modeError));
+            _lastAppliedRawJson = json;
+            _lastAppliedUpdatedAtUtc = storeUpdatedAt;
+            _restored = true;
+            _pendingStartupRestore = false;
+            return false;
+        }
+
         if (!_sigmaEngine.SupportsLogsourceRoutingUpdates)
         {
             _logger.LogError("Active Sigma rule engine does not support runtime logsource routing updates; keeping boot routing.");
@@ -366,7 +395,8 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         if (!wasStartupRestorePending &&
             _hasCommittedConfig &&
             persisted.Revision == _lastAppliedRevision &&
-            RoutingEquals(_sigmaEngine.GetLogsourceRouting(), validated!))
+            RoutingEquals(_sigmaEngine.GetLogsourceRouting(), validated!) &&
+            _sigmaEngine.GetEvaluationSettings() == validatedMode)
         {
             _lastAppliedRawJson = json;
             _lastAppliedUpdatedAtUtc = storeUpdatedAt;
@@ -374,7 +404,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             return false;
         }
 
-        _sigmaEngine.UpdateLogsourceRouting(validated!);
+        _sigmaEngine.UpdateEngineConfiguration(validated!, validatedMode!);
         _source = "persisted";
         _hasCommittedConfig = true;
         _lastAppliedRevision = persisted.Revision;
@@ -383,21 +413,30 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         _lastAppliedRawJson = json;
         _lastAppliedUpdatedAtUtc = storeUpdatedAt;
         _restored = true;
-        _pendingStartupRestore = false;
 
-        if (wasStartupRestorePending && allowCorrelationReplay && _ledgerStorage != null)
+        // Publish recovery completion only after the correlation windows are rebuilt: IsStartupRestorePending is
+        // read without the gate, so clearing it before the replay would let callers observe "recovered" while the
+        // windows still hold boot-routing state (and the replay's reset would then drop anything evaluated meanwhile).
+        try
         {
-            try
+            if (wasStartupRestorePending && allowCorrelationReplay && _ledgerStorage != null)
             {
-                int replayed = _sigmaEngine.WarmUpCorrelations(_ledgerStorage.ReadSealedEntries(), _timeProvider.GetUtcNow());
-                _logger.LogInformation(
-                    "Recovered deferred startup Sigma logsource routing and rebuilt correlation windows from {ReplayedCount} sealed ledger entries.",
-                    replayed);
+                try
+                {
+                    int replayed = _sigmaEngine.WarmUpCorrelations(_ledgerStorage.ReadSealedEntries(), _timeProvider.GetUtcNow());
+                    _logger.LogInformation(
+                        "Recovered deferred startup Sigma logsource routing and rebuilt correlation windows from {ReplayedCount} sealed ledger entries.",
+                        replayed);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Restored Sigma logsource routing after startup outage, but correlation re-warmup encountered an error.");
+                }
             }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Restored Sigma logsource routing after startup outage, but correlation re-warmup encountered an error.");
-            }
+        }
+        finally
+        {
+            _pendingStartupRestore = false;
         }
 
         _logger.LogInformation(
@@ -431,10 +470,15 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         {
             SyncFromStoreLocked(throwOnStoreError: true, allowCorrelationReplay: true);
             var routing = _sigmaEngine.GetLogsourceRouting();
+            var runtimeMode = _sigmaEngine.GetEvaluationSettings();
             return new SigmaEngineConfigExportDto
             {
                 SchemaVersion = SupportedSchemaVersion,
                 ExportedAtUtc = _timeProvider.GetUtcNow(),
+                Mode = runtimeMode.Mode.ToString(),
+                ForceAuditLinear = runtimeMode.ForceAuditLinear,
+                HybridLinearThreshold = runtimeMode.HybridLinearThreshold,
+                GlobalBucketWarningThreshold = runtimeMode.GlobalBucketWarningThreshold,
                 LogsourceAliases = new Dictionary<string, string>(routing.Aliases, StringComparer.Ordinal),
                 GlobalBucketProducts = routing.GlobalBucketProducts.ToList()
             };
@@ -456,18 +500,37 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             throw new ArgumentException("Sigma engine configuration payload is required.", nameof(request));
         }
 
-        if (request.LogsourceAliases == null && request.GlobalBucketProducts == null)
+        if (request.AddAlias != null &&
+            (string.IsNullOrWhiteSpace(request.AddAlias.From) || string.IsNullOrWhiteSpace(request.AddAlias.To)))
         {
-            throw new ArgumentException("At least one of 'logsourceAliases' or 'globalBucketProducts' must be provided.", nameof(request));
+            throw new ArgumentException("addAlias requires non-empty 'from' and 'to' values.", nameof(request));
+        }
+
+        if (request.LogsourceAliases == null &&
+            request.AddAlias == null &&
+            request.GlobalBucketProducts == null &&
+            request.Mode == null &&
+            !request.ForceAuditLinear.HasValue &&
+            !request.HybridLinearThreshold.HasValue &&
+            !request.GlobalBucketWarningThreshold.HasValue)
+        {
+            throw new ArgumentException(
+                "At least one of 'mode', 'forceAuditLinear', 'hybridLinearThreshold', 'globalBucketWarningThreshold', 'logsourceAliases', 'addAlias', or 'globalBucketProducts' must be provided.",
+                nameof(request));
         }
 
         return ApplyConfigChangeAsync(
+            request.Mode,
+            request.ForceAuditLinear,
+            request.HybridLinearThreshold,
+            request.GlobalBucketWarningThreshold,
             request.LogsourceAliases,
             request.GlobalBucketProducts,
             actor,
             AuditEventUpdated,
             "updated",
-            cancellationToken);
+            cancellationToken,
+            request.AddAlias);
     }
 
     /// <inheritdoc />
@@ -496,6 +559,10 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         }
 
         return ApplyConfigChangeAsync(
+            request.Mode,
+            request.ForceAuditLinear,
+            request.HybridLinearThreshold,
+            request.GlobalBucketWarningThreshold,
             request.LogsourceAliases,
             request.GlobalBucketProducts,
             actor,
@@ -504,13 +571,69 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             cancellationToken);
     }
 
+    internal static bool TryResolveRuntimeMode(
+        SigmaEngineRuntimeMode baseline,
+        string? requestedMode,
+        bool? requestedForceAuditLinear,
+        int? requestedHybridThreshold,
+        int? requestedGlobalBucketWarningThreshold,
+        out SigmaEngineRuntimeMode? resolved,
+        out string? error)
+    {
+        SigmaEvaluationMode nextMode = baseline.Mode;
+        bool modeProvided = !string.IsNullOrWhiteSpace(requestedMode);
+        if (requestedMode != null)
+        {
+            if (!SigmaEngineRuntimeMode.TryParseMode(requestedMode, out nextMode))
+            {
+                resolved = null;
+                error = $"Invalid Sigma evaluation mode '{requestedMode}'. Supported modes: Hybrid, Indexed (LogsourceIndex), Linear, ForceAuditLinear.";
+                return false;
+            }
+        }
+
+        bool nextForceAudit;
+        if (requestedForceAuditLinear.HasValue)
+        {
+            nextForceAudit = requestedForceAuditLinear.Value;
+            if (!nextForceAudit && !modeProvided && nextMode == SigmaEvaluationMode.ForceAuditLinear)
+            {
+                nextMode = SigmaEvaluationMode.Hybrid;
+            }
+        }
+        else if (modeProvided)
+        {
+            nextForceAudit = nextMode == SigmaEvaluationMode.ForceAuditLinear;
+        }
+        else
+        {
+            nextForceAudit = baseline.ForceAuditLinear;
+        }
+
+        int nextHybridThreshold = requestedHybridThreshold ?? baseline.HybridLinearThreshold;
+        int nextWarningThreshold = requestedGlobalBucketWarningThreshold ?? baseline.GlobalBucketWarningThreshold;
+
+        return SigmaEngineRuntimeMode.TryCreate(
+            nextMode,
+            nextForceAudit,
+            nextHybridThreshold,
+            nextWarningThreshold,
+            out resolved,
+            out error);
+    }
+
     private async Task<SigmaEngineConfigUpdateResult> ApplyConfigChangeAsync(
+        string? requestedMode,
+        bool? requestedForceAuditLinear,
+        int? requestedHybridLinearThreshold,
+        int? requestedGlobalBucketWarningThreshold,
         Dictionary<string, string>? requestedAliases,
         List<string>? requestedGlobalProducts,
         string actor,
         string auditEventName,
         string actionVerb,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SigmaAliasPatchDto? addedAlias = null)
     {
         if (!_sigmaEngine.SupportsLogsourceRoutingUpdates)
         {
@@ -530,11 +653,30 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         {
             SyncFromStoreLocked(throwOnStoreError: true, allowCorrelationReplay: true);
             var previousRouting = _sigmaEngine.GetLogsourceRouting();
+            var previousMode = _sigmaEngine.GetEvaluationSettings();
             var limits = _sigmaEngine.GetLogsourceRoutingLimits();
 
             IEnumerable<KeyValuePair<string, string>> effectiveAliases = requestedAliases != null
                 ? requestedAliases
                 : previousRouting.Aliases;
+            if (addedAlias != null)
+            {
+                // Merged here, under the gate and after the store sync, so an alias another administrator saved
+                // since this caller last read the map is kept. Same key normalization as routing validation (and
+                // the dry-run preview), so a padded or differently cased key replaces its existing entry.
+                var merged = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var (from, to) in effectiveAliases)
+                {
+                    string key = (from ?? string.Empty).Trim().ToLowerInvariant();
+                    if (!merged.TryAdd(key, to))
+                    {
+                        throw new ArgumentException($"Duplicate alias key after lowercase normalization: '{key}'.");
+                    }
+                }
+
+                merged[addedAlias.From.Trim().ToLowerInvariant()] = addedAlias.To;
+                effectiveAliases = merged;
+            }
             IEnumerable<string> effectiveGlobalProducts = requestedGlobalProducts != null
                 ? requestedGlobalProducts
                 : previousRouting.GlobalBucketProducts;
@@ -549,6 +691,18 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                 throw new ArgumentException(validationError ?? "Invalid Sigma logsource routing configuration.");
             }
 
+            if (!TryResolveRuntimeMode(
+                    previousMode,
+                    requestedMode,
+                    requestedForceAuditLinear,
+                    requestedHybridLinearThreshold,
+                    requestedGlobalBucketWarningThreshold,
+                    out var nextMode,
+                    out string? modeError))
+            {
+                throw new ArgumentException(modeError ?? "Invalid Sigma evaluation mode configuration.");
+            }
+
             // Read exact current persisted state fail-closed BEFORE any upsert so rollback never loses a prior row.
             string? previousPersistedJson = ReadRawPersistedLocked();
             DateTimeOffset? previousUpdatedAt = _updatedAtUtc;
@@ -557,13 +711,17 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             long nextRevision = _lastAppliedRevision + 1;
 
             DateTimeOffset now = _timeProvider.GetUtcNow();
-            string auditSummary = BuildAuditSummary(safeActor, actionVerb, previousRouting, nextRouting!);
+            string auditSummary = BuildAuditSummary(safeActor, actionVerb, previousRouting, nextRouting!, previousMode, nextMode!);
 
             var committedRecord = new PersistedSigmaEngineConfig
             {
                 SchemaVersion = SupportedSchemaVersion,
                 HasCommittedConfig = true,
                 Revision = nextRevision,
+                Mode = nextMode!.Mode.ToString(),
+                ForceAuditLinear = nextMode.ForceAuditLinear,
+                HybridLinearThreshold = nextMode.HybridLinearThreshold,
+                GlobalBucketWarningThreshold = nextMode.GlobalBucketWarningThreshold,
                 LogsourceAliases = new Dictionary<string, string>(nextRouting!.Aliases, StringComparer.Ordinal),
                 GlobalBucketProducts = nextRouting.GlobalBucketProducts.ToList(),
                 UpdatedAtUtc = now,
@@ -581,6 +739,10 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                     SchemaVersion = SupportedSchemaVersion,
                     HasCommittedConfig = previousHadCommitted,
                     Revision = _lastAppliedRevision,
+                    Mode = previousHadCommitted ? previousMode.Mode.ToString() : null,
+                    ForceAuditLinear = previousHadCommitted ? previousMode.ForceAuditLinear : null,
+                    HybridLinearThreshold = previousHadCommitted ? previousMode.HybridLinearThreshold : null,
+                    GlobalBucketWarningThreshold = previousHadCommitted ? previousMode.GlobalBucketWarningThreshold : null,
                     LogsourceAliases = previousHadCommitted
                         ? new Dictionary<string, string>(previousRouting.Aliases, StringComparer.Ordinal)
                         : new Dictionary<string, string>(StringComparer.Ordinal),
@@ -593,6 +755,10 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
                     {
                         ChangeId = Guid.NewGuid().ToString("N"),
                         AuditEventName = auditEventName,
+                        Mode = nextMode.Mode.ToString(),
+                        ForceAuditLinear = nextMode.ForceAuditLinear,
+                        HybridLinearThreshold = nextMode.HybridLinearThreshold,
+                        GlobalBucketWarningThreshold = nextMode.GlobalBucketWarningThreshold,
                         LogsourceAliases = new Dictionary<string, string>(nextRouting.Aliases, StringComparer.Ordinal),
                         GlobalBucketProducts = nextRouting.GlobalBucketProducts.ToList(),
                         UpdatedAtUtc = now,
@@ -635,7 +801,7 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             // Phase 3: Commit the audited configuration (clears PendingEdit and advances Revision).
             PersistRawLocked(committedSerialized, safeActor, now);
 
-            _sigmaEngine.UpdateLogsourceRouting(nextRouting);
+            _sigmaEngine.UpdateEngineConfiguration(nextRouting, nextMode);
             _source = "persisted";
             _hasCommittedConfig = true;
             _lastAppliedRevision = nextRevision;
@@ -649,10 +815,12 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             _pendingStartupRestore = false;
 
             _logger.LogInformation(
-                "Sigma logsource routing config {Action} by {Actor} (revision={Revision}, aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
+                "Sigma engine config {Action} by {Actor} (revision={Revision}, mode={Mode}, threshold={Threshold}, aliases={AliasCount}, globalBucketProducts={GlobalCount}).",
                 actionVerb,
                 safeActor,
                 nextRevision,
+                nextMode.EffectiveMode,
+                nextMode.HybridLinearThreshold,
                 nextRouting.Aliases.Count,
                 nextRouting.GlobalBucketProducts.Count);
 
@@ -672,9 +840,16 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
     {
         var routing = _sigmaEngine.GetLogsourceRouting();
         var limits = _sigmaEngine.GetLogsourceRoutingLimits();
+        var runtimeMode = _sigmaEngine.GetEvaluationSettings();
+        var bucketStats = _sigmaEngine.GetBucketStats();
 
         return new SigmaEngineConfigResponse
         {
+            Mode = runtimeMode.Mode.ToString(),
+            ForceAuditLinear = runtimeMode.ForceAuditLinear,
+            EffectiveMode = runtimeMode.EffectiveMode.ToString(),
+            HybridLinearThreshold = runtimeMode.HybridLinearThreshold,
+            GlobalBucketWarningThreshold = runtimeMode.GlobalBucketWarningThreshold,
             LogsourceAliases = new Dictionary<string, string>(routing.Aliases, StringComparer.Ordinal),
             GlobalBucketProducts = routing.GlobalBucketProducts.ToList(),
             BuiltInGlobalBucketProducts = [SigmaLogsourceRoutingConfig.BuiltInGlobalProduct],
@@ -682,8 +857,11 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
             {
                 MaxLogsourceAliases = limits.MaxAliases,
                 MaxGlobalBucketProducts = limits.MaxGlobalBucketProducts,
-                MaxLogsourceValueLength = limits.MaxValueLength
+                MaxLogsourceValueLength = limits.MaxValueLength,
+                MaxHybridLinearThreshold = SigmaEngineOptions.MaxHybridLinearThreshold,
+                MaxGlobalBucketWarningThreshold = SigmaEngineOptions.MaxGlobalBucketWarningThreshold
             },
+            BucketStats = bucketStats,
             Source = _source,
             UpdatedAtUtc = _updatedAtUtc,
             UpdatedBy = _updatedBy
@@ -784,7 +962,9 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         string actor,
         string actionVerb,
         SigmaLogsourceRoutingConfig oldConfig,
-        SigmaLogsourceRoutingConfig newConfig)
+        SigmaLogsourceRoutingConfig newConfig,
+        SigmaEngineRuntimeMode oldMode,
+        SigmaEngineRuntimeMode newMode)
     {
         var addedAliases = new List<string>();
         var changedAliases = new List<string>();
@@ -815,7 +995,11 @@ public sealed class SigmaEngineConfigService : ISigmaEngineConfigService
         var addedGlobals = newConfig.GlobalBucketProducts.Where(g => !oldGlobals.Contains(g)).ToList();
         var removedGlobals = oldConfig.GlobalBucketProducts.Where(g => !newGlobals.Contains(g)).ToList();
 
-        return $"Actor '{actor}' {actionVerb} Sigma logsource routing: " +
+        string modePart = oldMode != newMode
+            ? $" mode={oldMode.EffectiveMode}->{newMode.EffectiveMode}, threshold={oldMode.HybridLinearThreshold}->{newMode.HybridLinearThreshold}, globalBucketWarn={oldMode.GlobalBucketWarningThreshold}->{newMode.GlobalBucketWarningThreshold};"
+            : string.Empty;
+
+        return $"Actor '{actor}' {actionVerb} Sigma logsource routing:{modePart} " +
                $"aliases {oldConfig.Aliases.Count}->{newConfig.Aliases.Count} " +
                $"(added={FormatSample(addedAliases)}, changed={FormatSample(changedAliases)}, removed={FormatSample(removedAliases)}); " +
                $"globalBucketProducts {oldConfig.GlobalBucketProducts.Count}->{newConfig.GlobalBucketProducts.Count} " +

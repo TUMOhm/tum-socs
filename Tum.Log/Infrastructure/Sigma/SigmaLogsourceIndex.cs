@@ -93,6 +93,56 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         public TCompiled[] GlobalBucket => _globalBucket;
 
+        public IndexedEntry[] ScopedRules => _scopedRules;
+
+        public IReadOnlyDictionary<string, TCompiled[]> ByProduct => _byProduct;
+        public IReadOnlyDictionary<string, TCompiled[]> ByService => _byService;
+        public IReadOnlyDictionary<string, TCompiled[]> ByCategory => _byCategory;
+
+        public SigmaBucketStats GetBucketStats(int enabledRuleCount, int globalBucketWarningThreshold)
+        {
+            int totalRules = _globalBucket.Length + _scopedRules.Length;
+            var productCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var kvp in _byProduct) productCounts[kvp.Key] = kvp.Value.Length;
+
+            var serviceCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var kvp in _byService) serviceCounts[kvp.Key] = kvp.Value.Length;
+
+            var categoryCounts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            foreach (var kvp in _byCategory) categoryCounts[kvp.Key] = kvp.Value.Length;
+
+            return new SigmaBucketStats
+            {
+                TotalRules = totalRules,
+                EnabledRules = enabledRuleCount,
+                GlobalBucketCount = _globalBucket.Length,
+                GlobalBucketWarningThreshold = globalBucketWarningThreshold,
+                GlobalBucketWarning = _globalBucket.Length >= globalBucketWarningThreshold,
+                ProductBuckets = new Dictionary<string, int>(productCounts, StringComparer.Ordinal),
+                ServiceBuckets = new Dictionary<string, int>(serviceCounts, StringComparer.Ordinal),
+                CategoryBuckets = new Dictionary<string, int>(categoryCounts, StringComparer.Ordinal)
+            };
+        }
+
+        public string? ResolveSingleTag(string? rawValue, out string? normalizedRaw, out bool aliasApplied)
+        {
+            normalizedRaw = NormalizeTag(rawValue);
+            if (normalizedRaw == null)
+            {
+                aliasApplied = false;
+                return null;
+            }
+
+            if (_aliases.Count > 0 && _aliases.TryGetValue(normalizedRaw, out string? canonical))
+            {
+                aliasApplied = true;
+                return canonical;
+            }
+
+            aliasApplied = false;
+            return normalizedRaw;
+        }
+
         public static SigmaLogsourceIndex<TCompiled> Build(
             IReadOnlyList<TCompiled> rules,
             Func<TCompiled, SigmaLogSource> logSourceSelector,

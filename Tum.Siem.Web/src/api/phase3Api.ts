@@ -67,6 +67,45 @@ export interface DecoderInventoryResponse {
   decoders: DecoderDescriptor[];
 }
 
+export interface DecoderPackLogSource {
+  product: string;
+  service: string;
+  category?: string | null;
+}
+
+export interface DecoderPackSummary {
+  id: string;
+  version: string;
+  vendor: string;
+  name: string;
+  description: string;
+  priority: number;
+  format: string;
+  primitive: string;
+  logSource: DecoderPackLogSource;
+  literalsCount: number;
+  source: string;
+  status: string;
+}
+
+export interface DecoderPackValidationError {
+  source: string;
+  packId?: string | null;
+  code: string;
+  message: string;
+}
+
+export interface DecoderPackInventoryResponse {
+  generation: number;
+  loadedAtUtc: string;
+  directoryStatus: string;
+  totalLoaded: number;
+  totalErrors: number;
+  maxPackFileBytes: number;
+  packs: DecoderPackSummary[];
+  errors: DecoderPackValidationError[];
+}
+
 export interface ParseRawLogRequest {
   rawLog: string;
   sourceHint?: string;
@@ -200,6 +239,11 @@ export const phase3Api = {
   async getDecoders(): Promise<DecoderInventoryResponse> {
     const res = await authorizedFetch(`${API_BASE}/decoders`, { headers: getAuthHeader() });
     return handleResponse<DecoderInventoryResponse>(res);
+  },
+
+  async getDecoderPacks(): Promise<DecoderPackInventoryResponse> {
+    const res = await authorizedFetch(`${API_BASE}/decoders/packs`, { headers: getAuthHeader() });
+    return handleResponse<DecoderPackInventoryResponse>(res);
   },
 
   async parseRawLog(request: ParseRawLogRequest): Promise<ParseRawLogResponse> {

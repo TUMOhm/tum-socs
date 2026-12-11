@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Core.Models.Sigma;
 
@@ -93,5 +94,39 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         /// </summary>
         void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
             => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime logsource routing updates.");
+
+        /// <summary>
+        /// Gets the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        SigmaEngineRuntimeMode GetEvaluationSettings() => SigmaEngineRuntimeMode.Default;
+
+        /// <summary>
+        /// Atomically replaces the active runtime evaluation mode and threshold settings.
+        /// </summary>
+        void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation does not support runtime evaluation mode updates.");
+
+        /// <summary>
+        /// Replaces the logsource routing and the runtime evaluation settings together. Engines with a single
+        /// published snapshot apply both in one step, so concurrent evaluations see either the previous pair or
+        /// the new pair, never a mix. The default applies the two updates one after the other.
+        /// </summary>
+        void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        {
+            UpdateLogsourceRouting(routing);
+            UpdateEvaluationSettings(settings);
+        }
+
+        /// <summary>
+        /// Rules, routing and runtime settings read from one consistent engine state for off-path diagnostics.
+        /// The rules are copies, so later enable/disable changes do not alter the snapshot.
+        /// </summary>
+        SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot()
+            => new(GetRules().Select(r => r.ShallowCopy()).ToList(), GetLogsourceRouting(), GetEvaluationSettings());
+
+        /// <summary>
+        /// Computes live rule distribution statistics across the Global Bucket and scoped logsource buckets.
+        /// </summary>
+        SigmaBucketStats GetBucketStats() => new();
     }
 }

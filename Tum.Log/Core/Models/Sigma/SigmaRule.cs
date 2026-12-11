@@ -110,6 +110,12 @@ namespace Tum.Trust.Security.Core.Models.Sigma
         public string Source { get; set; } = "standard";
 
         /// <summary>
+        /// Copies this rule's scalar state (such as <see cref="Enabled"/>) into a new instance; collections and the
+        /// logsource object are shared, so the copy is for read-only use.
+        /// </summary>
+        public SigmaRule ShallowCopy() => (SigmaRule)MemberwiseClone();
+
+        /// <summary>
         /// Extracts all MITRE ATT&amp;CK technique IDs tagged on this rule (e.g. 'T1059.001').
         /// </summary>
         public List<string> GetMitreTechniques()

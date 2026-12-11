@@ -28,6 +28,7 @@ import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { SigmaBacktestPanel } from './SigmaBacktestPanel';
+import { SigmaExplainPanel } from './SigmaExplainPanel';
 
 interface SigmaRulesViewProps {
   user?: UserProfile | null;
@@ -476,6 +477,13 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
   return (
     <div className="space-y-5">
       {canWriteRules && <SigmaBacktestPanel lang={lang} />}
+      {canWriteRules && (
+        <SigmaExplainPanel
+          lang={lang}
+          canReadLogs={hasPermission(user, PERMISSIONS.LOGS_READ)}
+          canApplyFix={user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)}
+        />
+      )}
       {summaryError && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
