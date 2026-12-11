@@ -1,0 +1,15 @@
+title: External Rule Attempting Built-In ID Collision
+id: c4d5e6f7-a8b9-0123-def0-234567890123
+status: test
+description: Deliberately collides with built-in ai_agent_credential_exfiltration.yml ID so built-in precedence is proven.
+author: TUM Test Suite
+license: DRL-1.1
+references:
+  - https://example.invalid/rules/collision
+level: low
+logsource:
+  product: tumlog
+detection:
+  selection:
+    PayloadSanitized|contains: 'should-never-replace-builtin'
+  condition: selection

@@ -1,0 +1,23 @@
+title: Test External Windows Sysmon Process Creation
+id: ext-fixture-win-proc-001
+status: test
+description: Hand-written test fixture detecting a synthetic Windows Sysmon process creation command.
+author: TUM Test Suite
+license: DRL-1.1
+references:
+  - https://example.invalid/rules/ext-fixture-win-proc-001
+level: high
+logsource:
+  product: windows
+  service: sysmon
+  category: process_creation
+tags:
+  - attack.execution
+  - attack.t1059
+detection:
+  selection:
+    Image|endswith: '\cmd.exe'
+    CommandLine|contains: 'ext-fixture-win-marker'
+  condition: selection
+falsepositives:
+  - Unit test fixture only

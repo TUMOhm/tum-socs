@@ -28,6 +28,7 @@ import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { SigmaBacktestPanel } from './SigmaBacktestPanel';
+import { SigmaExternalReportPanel } from './SigmaExternalReportPanel';
 import { SigmaExplainPanel } from './SigmaExplainPanel';
 
 interface SigmaRulesViewProps {
@@ -476,6 +477,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
   return (
     <div className="space-y-5">
+      {canWriteRules && <SigmaExternalReportPanel lang={lang} onReloaded={loadRulesSummary} />}
       {canWriteRules && <SigmaBacktestPanel lang={lang} />}
       {canWriteRules && (
         <SigmaExplainPanel
@@ -653,7 +655,11 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                       <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                         <span
                           className={`stamp uppercase ${
-                            sourceLabel === 'custom' ? 'stamp-warning' : ''
+                            sourceLabel === 'custom'
+                              ? 'stamp-warning'
+                              : sourceLabel === 'external'
+                              ? 'stamp-info'
+                              : ''
                           }`}
                         >
                           {sourceLabel}

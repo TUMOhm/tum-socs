@@ -105,7 +105,22 @@ namespace Tum.Trust.Security.Core.Models.Sigma
         public bool Enabled { get; set; } = true;
 
         /// <summary>
-        /// Gets or sets the rule origin source ('standard' for built-in rules, 'custom' for operator-created/uploaded rules).
+        /// Gets or sets the rule author attribution (preserved for DRL-1.1 provenance).
+        /// </summary>
+        public string? Author { get; set; }
+
+        /// <summary>
+        /// Gets or sets the declared rule license identifier (e.g. 'DRL-1.1').
+        /// </summary>
+        public string? License { get; set; }
+
+        /// <summary>
+        /// Gets or sets source or reference URLs for rule provenance and attribution.
+        /// </summary>
+        public List<string> References { get; set; } = new List<string>();
+
+        /// <summary>
+        /// Gets or sets the rule origin source ('standard' for built-in rules, 'custom' for operator-created/uploaded rules, 'external' for runtime external rules).
         /// </summary>
         public string Source { get; set; } = "standard";
 

@@ -1,0 +1,17 @@
+title: Test External Unsafe Regex ReDoS
+id: ext-fixture-redos-001
+status: test
+description: Hand-written fixture with catastrophic nested quantifiers rejected by the ReDoS guard.
+author: TUM Test Suite
+license: DRL-1.1
+references:
+  - https://example.invalid/rules/ext-fixture-redos-001
+level: high
+logsource:
+  product: linux
+  service: auditd
+  category: process_creation
+detection:
+  selection:
+    CommandLine|re: '^(a+)+$'
+  condition: selection

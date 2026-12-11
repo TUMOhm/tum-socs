@@ -217,7 +217,10 @@ export interface SigmaRuleItem {
   status: string;
   level: string;
   enabled?: boolean;
-  source?: 'standard' | 'custom' | string;
+  source?: 'standard' | 'custom' | 'external' | string;
+  author?: string | null;
+  license?: string | null;
+  references?: string[];
   logSourceCategory?: string | null;
   logSourceProduct?: string | null;
   logSourceService?: string | null;
@@ -264,6 +267,49 @@ export interface UploadSigmaRulesResult {
   activeRuleCount: number;
   imported: SigmaRuleImportedItem[];
   errors: SigmaRuleImportError[];
+}
+
+export interface SigmaKnownLogsourceContract {
+  products: string[];
+  services: string[];
+  categories: string[];
+}
+
+export interface SigmaRuleCompatibilityWarning {
+  code: string;
+  message: string;
+}
+
+export interface SigmaExternalRuleReportItem {
+  sourceFile: string;
+  ruleId: string;
+  title: string;
+  author?: string | null;
+  license?: string | null;
+  logSourceProduct?: string | null;
+  logSourceService?: string | null;
+  logSourceCategory?: string | null;
+  bucket: string;
+  status: 'loaded' | 'loaded-with-warnings' | 'skipped' | string;
+  skipCode?: string | null;
+  skipReason?: string | null;
+  warnings: SigmaRuleCompatibilityWarning[];
+}
+
+export interface SigmaExternalLoadReport {
+  hasRun: boolean;
+  trigger: 'startup' | 'reload' | 'import' | 'none' | string;
+  loadedAtUtc?: string | null;
+  externalDirectory?: string | null;
+  totalEvaluated: number;
+  loadedCount: number;
+  loadedWithWarningsCount: number;
+  skippedCount: number;
+  activeRuleCount: number;
+  totalRuleCount: number;
+  bucketCounts: Record<string, number>;
+  knownLogsource: SigmaKnownLogsourceContract;
+  rules: SigmaExternalRuleReportItem[];
 }
 
 export type ArchitectureTier = 1 | 2 | 3;

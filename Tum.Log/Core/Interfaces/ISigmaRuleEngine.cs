@@ -53,6 +53,31 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
         void RegisterRules(IEnumerable<SigmaRule> rules);
 
         /// <summary>
+        /// Atomically replaces the active rule set and rebuilds internal snapshots and logsource indices in a single swap,
+        /// so concurrent <see cref="Evaluate"/> callers observe either the previous complete snapshot or the new complete
+        /// snapshot, never an empty or partially populated rule set.
+        /// </summary>
+        /// <param name="rules">The complete replacement rule collection.</param>
+        void ReplaceRules(IEnumerable<SigmaRule> rules)
+        {
+            ClearRules();
+            RegisterRules(rules);
+        }
+
+        /// <summary>
+        /// Captures the complete catalog state, including in-progress correlation windows, for
+        /// <see cref="RestoreCatalogState"/>. Returns <c>null</c> when the engine cannot restore its state exactly.
+        /// </summary>
+        object? CaptureCatalogState() => null;
+
+        /// <summary>
+        /// Puts back a state returned by <see cref="CaptureCatalogState"/>, so a failed multi-step update leaves no
+        /// trace (rules, correlation windows) of the attempt.
+        /// </summary>
+        void RestoreCatalogState(object state)
+            => throw new NotSupportedException("This ISigmaRuleEngine implementation cannot restore a captured catalog state.");
+
+        /// <summary>
         /// Evaluates a log entry against all compiled Sigma rules in memory.
         /// </summary>
         /// <param name="entry">The log entry to evaluate.</param>

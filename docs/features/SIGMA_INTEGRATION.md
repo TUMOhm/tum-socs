@@ -30,6 +30,7 @@ Besides the `TumLogEntry` columns (`EventName`, `CommandLine`/`payload`, `Client
 | **Create / Upload Custom Rule** | `POST` endpoints on `SigmaController` | `rules:write` | Persists validated YAML into `{StorageDirectory}/custom_rules/{id}.yml` and reloads engine |
 | **Enable / Disable Rule** | Toggle endpoints on `SigmaController` | `rules:write` | Persists toggle state in `{StorageDirectory}/rule_states.json` across restarts |
 | **Delete Custom Rule** | `DELETE` endpoint on `SigmaController` | `rules:delete` | Removes rule from engine immediately; if deleting the `.yml` file fails, `DeleteRule` logs a warning and returns `true` (check warnings so leftover artifacts do not reload on restart). |
+| **External Rule Report / Reload / Import** | `GET /api/sigma/external/report`, `POST /api/sigma/external/reload`, `POST /api/sigma/external/import` | `rules:write` | Loads external `.yml`/`.yaml`/`.zip` rules at runtime with compatibility validation, ReDoS guard, logsource bucketing, deterministic built-in ID precedence, DRL-1.1 attribution warnings, and atomic engine rebuilds. See [SIGMA_EXTERNAL_LOADER.md](SIGMA_EXTERNAL_LOADER.md). |
 
 ---
 

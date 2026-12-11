@@ -12,6 +12,27 @@ using Tum.Trust.Security.Core.Models.Sigma;
 namespace Tum.Trust.Security.Infrastructure.Sigma
 {
     /// <summary>
+    /// Diagnostic metadata captured while parsing a Sigma YAML rule so compatibility validation can
+    /// report missing fields, unsupported YAML structures (e.g., keyword-only selections or timeframe),
+    /// and DRL-1.1 attribution accurately without relying on post-hoc heuristics.
+    /// </summary>
+    public sealed record SigmaYamlParseMetadata
+    {
+        public bool HasExplicitId { get; init; }
+        public bool HasTitle { get; init; }
+        public bool HasDescription { get; init; }
+        public bool HasStatus { get; init; }
+        public bool HasLevel { get; init; }
+        public bool HasLogSource { get; init; }
+        public bool HasAuthor { get; init; }
+        public bool HasLicense { get; init; }
+        public bool HasReferences { get; init; }
+        public bool HasTimeframe { get; init; }
+        public bool HasCondition { get; init; }
+        public IReadOnlyList<string> KeywordOnlySelectors { get; init; } = Array.Empty<string>();
+    }
+
+    /// <summary>
     /// Lightweight, zero-dependency, Native AOT-compatible parser for open SigmaHQ YAML rule definitions.
     /// </summary>
     public static class SigmaRuleParser
@@ -22,7 +43,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// </summary>
         /// <param name="yaml">YAML formatted Sigma rule.</param>
         /// <returns>Populated <see cref="SigmaRule"/> instance.</returns>
-        public static SigmaRule ParseYaml(string yaml)
+        public static SigmaRule ParseYaml(string yaml) => ParseYamlWithMetadata(yaml).Rule;
+
+        /// <summary>
+        /// Parses a Sigma rule from a YAML string together with structural parse diagnostics.
+        /// </summary>
+        public static (SigmaRule Rule, SigmaYamlParseMetadata Metadata) ParseYamlWithMetadata(string yaml)
         {
             if (string.IsNullOrWhiteSpace(yaml))
             {
@@ -39,6 +65,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string currentField = string.Empty;
             int? detectionSelectorIndent = null;
             var correlationLines = new List<(int Indent, string Text)>();
+            var keywordOnlySelectors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            bool hasExplicitId = false;
+            bool hasTitle = false;
+            bool hasDescription = false;
+            bool hasStatus = false;
+            bool hasLevel = false;
+            bool hasLogSource = false;
+            bool hasAuthor = false;
+            bool hasLicense = false;
+            bool hasReferences = false;
+            bool hasTimeframe = false;
+            bool hasCondition = false;
 
             while ((line = reader.ReadLine()) != null)
             {
@@ -51,8 +90,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 int indent = line.Length - line.TrimStart().Length;
 
-                // Root-level fields
-                if (indent == 0)
+                // Root-level fields (flush-left '-' list items belong to the active root list section)
+                if (indent == 0 && !(trimmed.StartsWith('-') && currentSection is "tags" or "falsepositives" or "references"))
                 {
                     currentSection = string.Empty;
                     currentSelector = string.Empty;
@@ -63,20 +102,46 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (colonIndex > 0)
                     {
                         string key = line.Substring(0, colonIndex).Trim();
-                        string val = line.Substring(colonIndex + 1).Trim().Trim('\'', '"');
+                        string rawVal = line.Substring(colonIndex + 1).Trim();
+                        string val = DecodeRootScalar(rawVal);
 
                         switch (key.ToLowerInvariant())
                         {
                             case "title":
                                 rule.Title = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasTitle = true;
                                 break;
                             case "name":
                                 rule.Name = val;
                                 break;
-                            case "correlation":
-                                if (val.Length > 0)
+                            case "author":
+                                rule.Author = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasAuthor = true;
+                                break;
+                            case "license":
+                                rule.License = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasLicense = true;
+                                break;
+                            case "references":
+                                currentSection = "references";
+                                if (TryParseFlowSequence(rawVal, out var inlineReferences))
                                 {
-                                    rule.Correlation = SigmaCorrelationParser.ParseYamlInline(val);
+                                    foreach (string reference in inlineReferences)
+                                    {
+                                        if (string.IsNullOrWhiteSpace(reference))
+                                        {
+                                            continue;
+                                        }
+
+                                        rule.References.Add(reference);
+                                        hasReferences = true;
+                                    }
+                                }
+                                break;
+                            case "correlation":
+                                if (rawVal.Length > 0)
+                                {
+                                    rule.Correlation = SigmaCorrelationParser.ParseYamlInline(rawVal);
                                     currentSection = string.Empty;
                                 }
                                 else
@@ -85,22 +150,42 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 }
                                 break;
                             case "id":
-                                rule.Id = val;
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    rule.Id = val;
+                                    hasExplicitId = true;
+                                }
                                 break;
                             case "description":
                                 rule.Description = val;
+                                if (!string.IsNullOrWhiteSpace(val)) hasDescription = true;
                                 break;
                             case "status":
-                                rule.Status = val;
+                                // A blank status is treated like an omitted one (the model default stays).
+                                if (!string.IsNullOrWhiteSpace(val))
+                                {
+                                    rule.Status = val;
+                                    hasStatus = true;
+                                }
                                 break;
                             case "level":
                                 rule.Level = ParseLevel(val);
+                                if (!string.IsNullOrWhiteSpace(val)) hasLevel = true;
                                 break;
                             case "tags":
                                 currentSection = "tags";
                                 break;
                             case "logsource":
-                                currentSection = "logsource";
+                                hasLogSource = true;
+                                if (rawVal.Length > 0)
+                                {
+                                    ParseInlineLogSource(rawVal, rule.LogSource);
+                                    currentSection = string.Empty;
+                                }
+                                else
+                                {
+                                    currentSection = "logsource";
+                                }
                                 break;
                             case "detection":
                                 currentSection = "detection";
@@ -120,11 +205,22 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
                 else if (currentSection == "tags" && trimmed.StartsWith('-'))
                 {
-                    rule.Tags.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item)) rule.Tags.Add(item);
+                }
+                else if (currentSection == "references" && trimmed.StartsWith('-'))
+                {
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item))
+                    {
+                        rule.References.Add(item);
+                        hasReferences = true;
+                    }
                 }
                 else if (currentSection == "falsepositives" && trimmed.StartsWith('-'))
                 {
-                    rule.FalsePositives.Add(trimmed.Substring(1).Trim().Trim('\'', '"'));
+                    string item = trimmed.Substring(1).Trim().Trim('\'', '"');
+                    if (!string.IsNullOrWhiteSpace(item)) rule.FalsePositives.Add(item);
                 }
                 else if (currentSection == "logsource")
                 {
@@ -154,6 +250,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         if (key.Equals("condition", StringComparison.OrdinalIgnoreCase))
                         {
                             rule.Condition = val;
+                            hasCondition = !string.IsNullOrWhiteSpace(val);
+                            currentSelector = string.Empty;
+                            currentField = string.Empty;
+                        }
+                        else if (key.Equals("timeframe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            hasTimeframe = true;
                             currentSelector = string.Empty;
                             currentField = string.Empty;
                         }
@@ -171,17 +274,22 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     {
                         if (trimmed.StartsWith('-'))
                         {
-                            // List item under currentField
+                            // List item under currentField (or keyword-only list directly under selector)
                             string listItem = trimmed.Substring(1).Trim().Trim('\'', '"');
                             if (!string.IsNullOrEmpty(currentField) && rule.Selections[currentSelector].TryGetValue(currentField, out var list))
                             {
                                 list.Add(listItem);
                             }
+                            else if (string.IsNullOrEmpty(currentField))
+                            {
+                                keywordOnlySelectors.Add(currentSelector);
+                            }
                         }
                         else if (colonIdx > 0)
                         {
                             string field = trimmed.Substring(0, colonIdx).Trim();
-                            string val = trimmed.Substring(colonIdx + 1).Trim().Trim('\'', '"');
+                            string rawFieldValue = trimmed.Substring(colonIdx + 1).Trim();
+                            string val = rawFieldValue.Trim('\'', '"');
 
                             currentField = field;
                             if (!rule.Selections[currentSelector].TryGetValue(field, out var fieldValues))
@@ -190,7 +298,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 rule.Selections[currentSelector][field] = fieldValues;
                             }
 
-                            if (!string.IsNullOrEmpty(val))
+                            // An unquoted flow list is the same as the block list (a quoted '[a, b]' stays a literal).
+                            if (TryParseFlowSequence(rawFieldValue, out var flowItems))
+                            {
+                                if (flowItems.Count == 0 && rawFieldValue.Trim('[', ']', ' ', '	').Length > 0)
+                                {
+                                    // Malformed list ([a, , b], nested, unbalanced quote): drop what an earlier repeat
+                                    // of this field gave too, so the field has no values and the rule is rejected.
+                                    fieldValues.Clear();
+                                }
+
+                                fieldValues.AddRange(flowItems);
+                            }
+                            else if (rawFieldValue.StartsWith('['))
+                            {
+                                // An unquoted '[' that is not a complete one-line flow list (e.g. the first line of a
+                                // list continued on the next line) is unsupported: no values, so the rule is skipped
+                                // instead of matching the literal first line.
+                                fieldValues.Clear();
+                            }
+                            else if (!string.IsNullOrEmpty(val))
                             {
                                 fieldValues.Add(val);
                             }
@@ -204,11 +331,29 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 rule.Correlation = SigmaCorrelationParser.ParseYamlBlock(correlationLines);
             }
 
-            return rule;
+            var metadata = new SigmaYamlParseMetadata
+            {
+                HasExplicitId = hasExplicitId,
+                HasTitle = hasTitle,
+                HasDescription = hasDescription,
+                HasStatus = hasStatus,
+                HasLevel = hasLevel,
+                HasLogSource = hasLogSource,
+                HasAuthor = hasAuthor,
+                HasLicense = hasLicense,
+                HasReferences = hasReferences,
+                HasTimeframe = hasTimeframe,
+                HasCondition = hasCondition,
+                KeywordOnlySelectors = keywordOnlySelectors.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray()
+            };
+
+            return (rule, metadata);
         }
 
         /// <summary>
         /// Splits a single or multi-document YAML string (separated by '---' or '...') into non-empty documents.
+        /// Lines are joined with LF and no terminator is added after a final line that had none, so a document
+        /// never needs more UTF-8 bytes than its source text (persisted documents stay within the source's size cap).
         /// </summary>
         public static IReadOnlyList<string> SplitYamlDocuments(string yaml)
         {
@@ -234,11 +379,16 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     }
                     continue;
                 }
-                current.AppendLine(line);
+                current.Append(line).Append('\n');
             }
 
             if (current.Length > 0)
             {
+                if (!yaml.EndsWith('\n') && !yaml.EndsWith('\r'))
+                {
+                    current.Length--; // the source's last line had no terminator
+                }
+
                 documents.Add(current.ToString());
             }
 
@@ -340,6 +490,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 rule.Correlation = SigmaCorrelationParser.ParseJson(correlationEl);
             if (TryGetStringIgnoreCase(obj, "description", out var desc))
                 rule.Description = desc;
+            if (TryGetStringIgnoreCase(obj, "author", out var author) && !string.IsNullOrWhiteSpace(author))
+                rule.Author = author;
+            if (TryGetStringIgnoreCase(obj, "license", out var license) && !string.IsNullOrWhiteSpace(license))
+                rule.License = license;
+            if (TryGetPropertyIgnoreCase(obj, "references", out var refsEl) && refsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var r in refsEl.EnumerateArray())
+                {
+                    if (r.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(r.GetString()))
+                        rule.References.Add(r.GetString()!);
+                }
+            }
             if (TryGetStringIgnoreCase(obj, "status", out var status) && !string.IsNullOrWhiteSpace(status))
                 rule.Status = status;
             if (TryGetStringIgnoreCase(obj, "level", out var level))
@@ -469,6 +631,158 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         /// <summary>
+        /// Decodes a root-level scalar. A fully quoted value is decoded as a pair (single quotes: '' is an apostrophe;
+        /// double quotes: \" and \\ are escapes), matching how the rule writer encodes author/title text that holds
+        /// both quote styles. Anything else keeps the legacy behaviour of trimming surrounding quotes.
+        /// </summary>
+        internal static string DecodeRootScalar(string raw)
+        {
+            if (raw.Length >= 2 && raw[0] == raw[^1] && raw[0] is '\'' or '"')
+            {
+                string inner = raw.Substring(1, raw.Length - 2);
+                if (raw[0] == '\'')
+                {
+                    return inner.Replace("''", "'");
+                }
+
+                var sb = new System.Text.StringBuilder(inner.Length);
+                for (int i = 0; i < inner.Length; i++)
+                {
+                    if (inner[i] == '\\' && i + 1 < inner.Length && inner[i + 1] is '"' or '\\')
+                    {
+                        i++;
+                    }
+
+                    sb.Append(inner[i]);
+                }
+
+                return sb.ToString();
+            }
+
+            return raw.Trim('\'', '"');
+        }
+
+        /// <summary>
+        /// Parses an unquoted YAML flow sequence ('[a, "b, c"]') into its decoded items. Returns false for anything that is
+        /// not one (including a quoted '[a, b]' literal).
+        /// Invariant: single linear pass; each item is either plain (trimmed) or one quoted scalar that is decoded exactly
+        /// (<c>''</c> and, in double quotes, <c>\"</c> and <c>\\</c>). A quoted empty string is kept; an absent item is not.
+        /// Anything the parser cannot represent faithfully (nested collections, brackets or braces in a plain item, text
+        /// after a closing quote, other escapes, an unterminated quote) yields an EMPTY item list, which the validator
+        /// reports as a rule without comparison values, so the engine never runs a different predicate than the YAML says.
+        /// </summary>
+        internal static bool TryParseFlowSequence(string raw, out List<string> items)
+        {
+            items = new List<string>();
+            string t = raw.Trim();
+            if (t.Length < 2 || t[0] != '[' || t[^1] != ']')
+            {
+                return false;
+            }
+
+            var current = new System.Text.StringBuilder();
+            bool quoted = false;      // inside a quoted scalar
+            bool wasQuoted = false;   // the item is a quoted scalar (open or closed)
+            bool closed = false;      // the quoted scalar has been closed
+            bool seen = false;        // a non-whitespace character was seen in this item
+            char quote = '\0';
+            int end = t.Length - 1;
+
+            for (int i = 1; i <= end; i++)
+            {
+                char c = i < end ? t[i] : ',';
+                if (quoted)
+                {
+                    if (i == end)
+                    {
+                        items.Clear();
+                        return true;
+                    }
+
+                    if (quote == '"' && c == '\\')
+                    {
+                        char n = i + 1 < end ? t[i + 1] : '\0';
+                        if (n is not ('"' or '\\'))
+                        {
+                            items.Clear();
+                            return true;
+                        }
+
+                        current.Append(n);
+                        i++;
+                    }
+                    else if (c == quote && quote == '\'' && i + 1 < end && t[i + 1] == '\'')
+                    {
+                        current.Append('\'');
+                        i++;
+                    }
+                    else if (c == quote)
+                    {
+                        quoted = false;
+                        closed = true;
+                    }
+                    else
+                    {
+                        current.Append(c);
+                    }
+
+                    continue;
+                }
+
+                if (c == ',')
+                {
+                    if (wasQuoted)
+                    {
+                        items.Add(current.ToString());
+                    }
+                    else if (current.Length > 0)
+                    {
+                        items.Add(current.ToString().TrimEnd());
+                    }
+                    else if (i < end)
+                    {
+                        // An empty entry between separators ([a, , b]) is malformed, not a value to leave out.
+                        // (The closing bracket stands in for one last separator, so a trailing comma stays valid.)
+                        items.Clear();
+                        return true;
+                    }
+
+                    current.Clear();
+                    wasQuoted = closed = seen = false;
+                    continue;
+                }
+
+                if (char.IsWhiteSpace(c))
+                {
+                    if (seen && !closed)
+                    {
+                        current.Append(c);
+                    }
+
+                    continue;
+                }
+
+                if (closed || c is '[' or ']' or '{' or '}')
+                {
+                    items.Clear();
+                    return true;
+                }
+
+                if (!seen && c is '\'' or '"')
+                {
+                    quoted = wasQuoted = seen = true;
+                    quote = c;
+                    continue;
+                }
+
+                seen = true;
+                current.Append(c);
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Removes a YAML end-of-line comment: a '#' preceded by whitespace and outside single or double quotes
         /// (so <c>- f6a7... # rule name</c> yields the id, while <c>'a #b'</c> and <c>C#</c> are kept).
         /// </summary>
@@ -506,6 +820,99 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             return line;
+        }
+
+        private static void ParseInlineLogSource(string inlineValue, SigmaLogSource logSource)
+        {
+            string trimmed = inlineValue.Trim();
+            if (!trimmed.StartsWith('{') || !trimmed.EndsWith('}'))
+            {
+                throw new ArgumentException("Inline logsource value must be a YAML flow mapping '{ ... }'.");
+            }
+
+            string inner = trimmed.Substring(1, trimmed.Length - 2).Trim();
+            if (inner.Length == 0)
+            {
+                return;
+            }
+
+            var entries = new List<string>();
+            char quote = '\0';
+            int start = 0;
+            for (int i = 0; i < inner.Length; i++)
+            {
+                char c = inner[i];
+                if (quote != '\0')
+                {
+                    if (quote == '"' && c == '\\' && i + 1 < inner.Length)
+                    {
+                        i++;
+                        continue;
+                    }
+
+                    if (c == quote)
+                    {
+                        quote = '\0';
+                    }
+
+                    continue;
+                }
+
+                if (c is '\'' or '"')
+                {
+                    // A quote only opens a quoted scalar at the start of a key or value; inside a plain scalar
+                    // (vendor's events) it is ordinary data.
+                    int before = i - 1;
+                    while (before >= 0 && char.IsWhiteSpace(inner[before]))
+                    {
+                        before--;
+                    }
+
+                    if (before < 0 || inner[before] is ',' or ':')
+                    {
+                        quote = c;
+                    }
+                }
+                else if (c is '{' or '}' or '[' or ']')
+                {
+                    throw new ArgumentException($"Unsupported nested structure in inline logsource '{trimmed}'.");
+                }
+                else if (c == ',')
+                {
+                    string part = inner.Substring(start, i - start).Trim();
+                    if (part.Length > 0)
+                    {
+                        entries.Add(part);
+                    }
+                    start = i + 1;
+                }
+            }
+
+            if (quote != '\0')
+            {
+                throw new ArgumentException($"Unterminated quote in inline logsource '{trimmed}'.");
+            }
+
+            string tail = inner.Substring(start).Trim();
+            if (tail.Length > 0)
+            {
+                entries.Add(tail);
+            }
+
+            foreach (string entry in entries)
+            {
+                int colon = entry.IndexOf(':');
+                if (colon <= 0)
+                {
+                    throw new ArgumentException($"Invalid inline logsource entry '{entry}'. Expected 'key: value'.");
+                }
+
+                string k = entry.Substring(0, colon).Trim().Trim('\'', '"').ToLowerInvariant();
+                string v = entry.Substring(colon + 1).Trim().Trim('\'', '"').Trim();
+                if (k == "category") logSource.Category = v;
+                else if (k == "product") logSource.Product = v;
+                else if (k == "service") logSource.Service = v;
+            }
         }
 
         private static bool IsQuoteOpeningBoundary(char previous) =>
