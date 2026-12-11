@@ -505,4 +505,85 @@ public sealed class WebAuditTests
             try { Directory.Delete(dir, true); } catch { }
         }
     }
+
+    private sealed class StalledWormStorage : ITamperProofLogStorage
+    {
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => new TaskCompletionSource<TamperProofReceipt>().Task; // selected, then never acknowledged: cancellation cannot reach it
+
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TumLogEntry>>(Array.Empty<TumLogEntry>());
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.Empty);
+    }
+
+    [Fact]
+    public async Task A_Stalled_Worm_Mirror_Does_Not_Hold_Back_The_Durable_Audit_Record()
+    {
+        string dir = CreateTempDir("web_audit_mirror_stall");
+        try
+        {
+            var svc = new WebAuditService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<WebAuditService>.Instance,
+                new StalledWormStorage(),
+                wormMirrorWaitLimit: TimeSpan.FromMilliseconds(200));
+
+            var pending = svc.RecordAsync(new WebAuditEventRecord
+            {
+                EventType = "WEB_API_MUTATION",
+                Username = "bob",
+                HttpMethod = "POST",
+                RequestPath = "/api/users",
+                StatusCode = 200,
+                ClientIp = "10.0.0.5",
+                Outcome = WebAuditOutcomes.Success,
+                ActionSummary = "POST /api/users -> HTTP 200"
+            });
+
+            Assert.Same(pending, await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(20))));
+            var record = await pending;
+            Assert.Equal("bob", record.Username);
+            Assert.Equal(1, svc.Query(new WebAuditQueryFilter { Limit = 10 }).TotalMatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    private sealed class CapturingAuditService : Tum.Siem.Application.Ports.Audit.IWebAuditService
+    {
+        public CancellationToken? Token { get; private set; }
+
+        public Task<WebAuditEventRecord> RecordAsync(WebAuditEventRecord entry, CancellationToken cancellationToken = default)
+        {
+            Token = cancellationToken;
+            return Task.FromResult(entry);
+        }
+
+        public WebAuditQueryResponse Query(WebAuditQueryFilter filter) => throw new NotSupportedException();
+        public byte[] Export(WebAuditQueryFilter filter, string format) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Middleware_Waits_For_Durability_Without_A_Timer_Or_The_Request_Abort_Token()
+    {
+        var audit = new CapturingAuditService();
+        var middleware = new WebAuditMiddleware(_ => Task.CompletedTask, NullLogger<WebAuditMiddleware>.Instance);
+        var context = new Microsoft.AspNetCore.Http.DefaultHttpContext();
+        context.Request.Path = "/api/users";
+        context.Request.Method = "POST";
+        using var aborted = new CancellationTokenSource();
+        context.RequestAborted = aborted.Token;
+        aborted.Cancel(); // the client left: the audit record must still be written
+
+        await middleware.InvokeAsync(context, audit);
+
+        Assert.NotNull(audit.Token);
+        Assert.False(audit.Token!.Value.CanBeCanceled);
+    }
 }

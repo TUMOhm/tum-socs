@@ -442,7 +442,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
         }
 
         public bool VerifyReportSha256()
-            => SegmentResults != null && SegmentResults.TrueForAll(static s => s != null)
+            => OmittedFindingCount >= 0 // the canonical payload leaves non-positive counts out, so a negative one must not verify
+               && SegmentResults != null && SegmentResults.TrueForAll(static s => s != null)
                && Findings != null && Findings.TrueForAll(static f => f != null)
                && !string.IsNullOrWhiteSpace(ReportSha256)
                && string.Equals(ReportSha256, ComputeReportSha256(), StringComparison.OrdinalIgnoreCase);

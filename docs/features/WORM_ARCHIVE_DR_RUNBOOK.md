@@ -117,7 +117,7 @@ dotnet Tum.Siem.Server.dll ledger dr-drill \
   --require-signature
 ```
 
-`--key-path` alone only supplies the key that signs the report and the trusted public key; it does not require the archive manifest to be signed, so an unsigned but otherwise valid manifest would still yield a passing, signed report that does not establish the archive's custody. `--require-signature` makes the drill fail with `MANIFEST_SIGNATURE_MISSING` unless the manifest carries a signature from the custody key given by `--key-path`. Without it (unsigned compatibility) an unsigned bundle can pass; use that form only for legacy bundles you accept as unsigned.
+`--key-path` alone only supplies the key that signs the report and the trusted public key; it does not require the archive manifest to be signed, so an unsigned but otherwise valid manifest would still yield a passing, signed report that does not establish the archive's custody. `--require-signature` makes the drill fail unless the manifest carries a signature from the custody key given by `--key-path`: `MANIFEST_SIGNATURE_MISSING` is reported only for an unsigned manifest, while a manifest signed by a different key (for example an older custody key after a rotation) fails with `MANIFEST_SIGNER_UNTRUSTED`; when you see that code, check which custody key signed the archive and supply that key. Without it (unsigned compatibility) an unsigned bundle can pass; use that form only for legacy bundles you accept as unsigned.
 
 - **HMAC-Keyed Ledgers (Hash v3):** Export the same base64 key used by the server in `Siem__Ledger__HmacKey` before running either command. Keys are never accepted as command-line arguments.
 - **Exit Codes:**

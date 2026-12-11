@@ -39,6 +39,7 @@ public sealed class WormArchiveService : IWormArchiveService
     private readonly TimeProvider _time;
     private readonly ILogger<WormArchiveService> _logger;
     private readonly TimeSpan _auditAppendTimeout;
+    private readonly bool _tenancyEnabled;
 
     public WormArchiveService(
         TumLogOptions logOptions,
@@ -49,8 +50,10 @@ public sealed class WormArchiveService : IWormArchiveService
         IKeyCustody? keyCustody = null,
         ITenantContext? tenantContext = null,
         TimeProvider? timeProvider = null,
-        TimeSpan? auditAppendTimeout = null)
+        TimeSpan? auditAppendTimeout = null,
+        bool tenancyEnabled = false)
     {
+        _tenancyEnabled = tenancyEnabled;
         _auditAppendTimeout = auditAppendTimeout is { } t && t > TimeSpan.Zero ? t : TimeSpan.FromSeconds(10);
         _logOptions = logOptions ?? throw new ArgumentNullException(nameof(logOptions));
         _archiveOptions = (archiveOptions ?? throw new ArgumentNullException(nameof(archiveOptions))).Value;
@@ -259,9 +262,10 @@ public sealed class WormArchiveService : IWormArchiveService
                 {
                     Directory.Delete(restoreDir, recursive: true);
                 }
-                catch (IOException ex)
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    _logger.LogWarning(ex, "Could not clean up temporary DR drill restored segments at '{RestoreDir}'.", restoreDir);
+                    // A cleanup failure never replaces a written report or the drill's own exception.
+                    _logger.LogWarning(ex, "Could not clean up temporary DR drill restored segments at '{RestoreDir}'; the restored files may need manual removal.", restoreDir);
                 }
             }
         }
@@ -296,6 +300,19 @@ public sealed class WormArchiveService : IWormArchiveService
         string ledgerDir = ResolveLedgerDirectory(tenantId);
         IWormArchiveTarget? target = _archiveOptions.IsConfigured ? CreateTargetForTenant(tenantId) : null;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
+
+        // Invariant: a copy inside (or containing) the live ledger is not a second copy. The archiver refuses such a
+        // layout when archiving; archive evidence for a guarded purge is held to the same two-way rule.
+        if (_archiveOptions.RequireArchiveBeforePurge && target is DirectoryWormArchiveTarget directoryTarget)
+        {
+            string archiveRoot = DirectoryWormArchiveTarget.ResolveFilesystemPath(directoryTarget.TargetLocation);
+            string liveRoot = DirectoryWormArchiveTarget.ResolveFilesystemPath(ledgerDir);
+            if (DirectoryWormArchiveTarget.IsSameOrInside(archiveRoot, liveRoot) ||
+                DirectoryWormArchiveTarget.IsSameOrInside(liveRoot, archiveRoot))
+            {
+                throw new InvalidOperationException("The archive directory must never overlap the live ledger directory; refusing to use it as purge evidence.");
+            }
+        }
 
         if (!dryRun)
         {
@@ -365,6 +382,14 @@ public sealed class WormArchiveService : IWormArchiveService
     internal IReadOnlyList<string> DiscoverTenantIds()
     {
         var tenants = new List<string> { TenantIds.Default };
+
+        // Invariant: with tenancy off only the default tenant is served, so leftover tenant directories are never
+        // swept (archived or auto-purged) on behalf of a tenant the host no longer exposes.
+        if (!_tenancyEnabled)
+        {
+            return tenants;
+        }
+
         string tenantsRoot = Path.Combine(Path.GetFullPath(_logOptions.StorageDirectory), "tenants");
         if (Directory.Exists(tenantsRoot))
         {
@@ -551,8 +576,11 @@ public sealed class WormArchiveService : IWormArchiveService
         string severity,
         string payload)
     {
+        // The deadline starts before storage is touched: resolving a cold tenant's ledger or opening its file can block
+        // synchronously, so the append is dispatched to the pool and only then awaited under the deadline.
         using var auditCts = new CancellationTokenSource(_auditAppendTimeout);
-        Task append = AppendWormAuditAsync(tenantId, actor, eventName, severity, payload, auditCts.Token);
+        CancellationToken auditToken = auditCts.Token;
+        Task append = Task.Run(() => AppendWormAuditAsync(tenantId, actor, eventName, severity, payload, auditToken), CancellationToken.None);
         try
         {
             await append.WaitAsync(_auditAppendTimeout + TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);

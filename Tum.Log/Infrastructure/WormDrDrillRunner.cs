@@ -52,6 +52,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <summary>
         /// Executes an isolated DR restore-and-verify drill and writes the signed-off JSON report atomically.
         /// </summary>
+        /// <param name="archiveBundleDirectory">The archive bundle (manifest plus segments) to restore from; it is only read.</param>
+        /// <param name="restoreDirectory">Isolated directory the segments are restored into; it must not overlap the bundle.</param>
+        /// <param name="reportOutputPath">Where the JSON report is written (a default name under the restore directory when omitted).</param>
         /// <param name="expectedTenantId">
         /// When given, the manifest must declare exactly this tenant (a blank manifest tenant means <c>default</c>). A valid
         /// signature only proves what a manifest says, not that the bundle belongs to the caller's tenant, so a bundle
@@ -59,6 +62,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// supply a path leave it unset.
         /// </param>
         /// <param name="expectedArchiveId">When given, the manifest must declare exactly this archive identifier.</param>
+        /// <param name="cancellationToken">Cancels the drill.</param>
         public async Task<WormDrDrillReport> RunDrillAsync(
             string archiveBundleDirectory,
             string restoreDirectory,
@@ -1166,12 +1170,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             outcome.LastSeqObserved = seq;
             outcome.LastRecordByteOffset = lineStartOffset;
 
-            bool recordTampered = false;
+            // A record counts as verified only when every check on it passed: entry hash, previous-hash link,
+            // rolling Merkle root and hash-version rule. Parsed counts and observed sequence bounds are kept apart.
+            bool recordFailed = false;
             if (!TamperProofLogChain.TryComputeEntryHash(entry, _hmacKey, out string computedHash) ||
                 !string.Equals(computedHash, entry.TamperProofHash, StringComparison.Ordinal))
             {
-                recordTampered = true;
                 outcome.ChainValid = false;
+                recordFailed = true;
                 outcome.TamperedRecords++;
                 outcome.FirstFailureByteOffset ??= lineStartOffset;
                 outcome.AddFinding(new WormDrDrillFinding
@@ -1189,6 +1195,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (!string.Equals(entry.PreviousEntryHash, outcome.LastHash, StringComparison.Ordinal))
             {
                 outcome.ChainValid = false;
+                recordFailed = true;
                 outcome.FirstFailureByteOffset ??= lineStartOffset;
                 outcome.AddFinding(new WormDrDrillFinding
                 {
@@ -1206,6 +1213,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (!string.Equals(entry.MerkleRoot, nextMerkle, StringComparison.Ordinal))
             {
                 outcome.ChainValid = false;
+                recordFailed = true;
                 outcome.FirstFailureByteOffset ??= lineStartOffset;
                 outcome.AddFinding(new WormDrDrillFinding
                 {
@@ -1226,6 +1234,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             else if (outcome.KeyedSeen)
             {
                 outcome.ChainValid = false;
+                recordFailed = true;
                 outcome.FirstFailureByteOffset ??= lineStartOffset;
                 outcome.AddFinding(new WormDrDrillFinding
                 {
@@ -1241,7 +1250,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             outcome.RollingMerkle = nextMerkle;
             outcome.LastHash = entry.TamperProofHash;
-            if (!recordTampered)
+            if (!recordFailed)
             {
                 outcome.VerifiedRecords++;
             }
@@ -1283,9 +1292,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return report;
         }
 
-        /// <summary>One archived segment's identity at the moment a bundle was verified, to notice later change cheaply.</summary>
-        internal readonly record struct ArchivedFileStamp(string FileName, long Length, long LastWriteUtcTicks);
-
         /// <summary>
         /// Read-only form of the drill for archive evidence: the same bundle checks, run against the archived bytes in
         /// place (nothing is restored or written), answering only yes or no. The manifest must resolve inside the bundle,
@@ -1295,11 +1301,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// bundle-level head, Merkle root and counts. A bundle the drill would fail never authorizes a purge, and the
         /// archived bytes the live copy is compared with are the ones this verified (hashed while they were read).
         /// </summary>
-        /// <param name="stamps">Receives, in manifest order, the length and write time of each declared segment as it was read.</param>
+        /// <param name="bundleDirectory">The bundle directory holding the manifest and the declared segments.</param>
+        /// <param name="manifest">The manifest read from that directory.</param>
+        /// <param name="cancellationToken">Cancels the verification.</param>
         internal async Task<bool> VerifyBundleReadOnlyAsync(
             string bundleDirectory,
             WormArchiveManifest manifest,
-            List<ArchivedFileStamp> stamps,
             CancellationToken cancellationToken)
         {
             if (!manifest.HasValidStructure() ||
@@ -1374,8 +1381,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         archivedFile, seg, expectedPrev, rollingMerkle, currentSeq, keyedSeen,
                         findingBudget: 0, failFast: true, hasher, cancellationToken).ConfigureAwait(false);
                     sha256 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
-                    var info = new FileInfo(archivedFile);
-                    stamps.Add(new ArchivedFileStamp(seg.FileName, info.Length, info.LastWriteTimeUtc.Ticks));
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

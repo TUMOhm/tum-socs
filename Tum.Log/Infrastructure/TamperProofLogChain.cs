@@ -1208,8 +1208,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             bool sealKeyedSeen = anchorKeyedSeen;
             string boundaryHash = _lastBlockHash;
             int startIndex = 0;
+            // Invariant: a checkpoint of a later segment is trusted only once the pending-unlink segment (the committed
+            // anchor's file) is itself intact; otherwise the whole file is replayed and checked against the anchor.
+            bool fastSeekPastPending = PendingUnlinkIsIntact(files, pendingUnlink);
             for (int i = files.Count - 1; i >= 0; i--)
             {
+                if (i > 0 && !fastSeekPastPending)
+                {
+                    continue;
+                }
+
                 if (TryLoadValidCheckpoint(files[i], out var checkpoint))
                 {
                     _lastBlockHash = checkpoint.LastBlockHash;
@@ -1289,6 +1297,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
         }
+
+        /// <summary>
+        /// True when there is no pending-unlink segment, or its own sealed checkpoint (valid for the file's current
+        /// bytes) records exactly the boundary the committed anchor recorded. Only then may a later segment's
+        /// checkpoint stand in for replaying it.
+        /// </summary>
+        private static bool PendingUnlinkIsIntact(IReadOnlyList<string> files, WormRetentionAnchor? pendingUnlink)
+            => pendingUnlink == null ||
+               (TryLoadValidCheckpoint(files[0], out var own) &&
+                WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, own.TotalEntryCount, own.LastBlockHash, own.CurrentMerkleRoot));
 
         /// <summary>
         /// True when the head state just recovered equals the boundary a committed retention anchor recorded for its
@@ -1390,9 +1408,17 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             int startIndex = 0;
             string boundaryHash = prevHash;
 
+            // Same invariant as startup: nothing after a pending-unlink segment is sealed from a later checkpoint unless
+            // that segment is intact.
+            bool fastSeekPastPending = PendingUnlinkIsIntact(files, pendingUnlink);
             for (int i = lastCompletedIndex; i >= 0; i--)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (i > 0 && !fastSeekPastPending)
+                {
+                    continue;
+                }
+
                 if (TryLoadValidCheckpoint(files[i], out var cp))
                 {
                     prevHash = cp.LastBlockHash;

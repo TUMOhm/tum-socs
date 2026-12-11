@@ -144,7 +144,14 @@ public static class LedgerCommand
                     }
                     break;
                 case "--tenant" when i + 1 < args.Length:
-                    tenantId = args[++i];
+                    // Normalized once, here: the archiver stamps this id into the manifest and the target compares against it,
+                    // so a padded id would make a retry reject the very bundle the previous run wrote.
+                    tenantId = args[++i].Trim();
+                    if (tenantId.Length == 0)
+                    {
+                        return await UsageErrorAsync("--tenant must not be empty.", stderr);
+                    }
+
                     break;
                 case "--include-archived":
                     includeArchived = true;

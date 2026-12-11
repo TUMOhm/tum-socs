@@ -33,14 +33,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             anchor = null;
             corrupt = false;
             string path = GetAnchorPath(ledgerDirectory);
-            if (!File.Exists(path))
-            {
-                return true;
-            }
 
+            // Invariant: only a genuinely absent anchor file means "never purged". File.Exists is false for a directory
+            // and on access errors too, so absence is decided by attempting the read: a directory, a permission failure
+            // or any other read error is a recovery error and blocks appends and purges.
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes;
+                try
+                {
+                    bytes = File.ReadAllBytes(path);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    return true;
+                }
+
                 var parsed = JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormRetentionAnchor);
                 if (parsed == null ||
                     !LedgerFileOrder.IsSafeSegmentFileName(parsed.LastPurgedFileName) ||
@@ -319,6 +327,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     if (!segOk)
                     {
                         result.Errors.Add(scanError ?? $"Failed to verify segment '{fileName}' before purge.");
+                        break;
+                    }
+
+                    // Invariant: a committed anchor is never replaced by a boundary that is not at least as far along.
+                    // The first surviving file is the one a committed anchor left behind when its unlink failed; replayed
+                    // from the prior boundary, it must end exactly where that anchor recorded, or it lost records.
+                    if (index == 0 && existingAnchor != null && WormRetentionAnchorStore.IsPendingUnlinkFile(existingAnchor, filePath) &&
+                        !WormRetentionAnchorStore.EndsAtCommittedAnchor(existingAnchor, nextSeq, nextPrev, nextMerkle))
+                    {
+                        result.Errors.Add($"Refusing to purge '{fileName}': it was left by an unfinished purge and does not end where the committed purge anchor says (it lost records, or was altered).");
                         break;
                     }
 

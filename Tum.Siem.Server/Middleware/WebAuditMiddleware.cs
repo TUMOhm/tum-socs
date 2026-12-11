@@ -82,12 +82,11 @@ public sealed class WebAuditMiddleware
             try
             {
                 WebAuditEventRecord entry = BuildAuditRecord(context, path, sw.Elapsed.TotalMilliseconds, exceptionType);
-                using var auditCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await auditService.RecordAsync(entry, auditCts.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Ignore client disconnect during audit flush
+                // Contract: the response waits until the record is durable in the audit file (the service's group commit
+                // does not observe a token for that wait, so a timer here would bound nothing); the optional WORM mirror
+                // is bounded inside the service. Deliberately not tied to the request's abort token, so a client that
+                // disconnects never costs an audit record.
+                await auditService.RecordAsync(entry, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
