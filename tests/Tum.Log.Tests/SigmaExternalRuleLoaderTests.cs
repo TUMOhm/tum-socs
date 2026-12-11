@@ -3466,14 +3466,16 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     [Fact]
     public void FlowSequence_ScannerIsLinear_AndKeepsApostrophesInsidePlainItems()
     {
+        // 200k apostrophes inside one plain item: a linear scan needs milliseconds, a scan that copies the item prefix
+        // at every quote needs tens of seconds. The bound is far above the former and far below the latter.
         string big = new string('a', 200_000);
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var values = FlowValues($"[{string.Concat(Enumerable.Repeat("it's ", 40_000))}, {big}]");
+        var values = FlowValues($"[{string.Concat(Enumerable.Repeat("it's ", 200_000))}, {big}]");
         watch.Stop();
 
         Assert.Equal(2, values.Count);
         Assert.StartsWith("it's it's", values[0], StringComparison.Ordinal);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"flow scan took {watch.Elapsed}");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), $"flow scan took {watch.Elapsed}");
     }
 
     [Theory]
