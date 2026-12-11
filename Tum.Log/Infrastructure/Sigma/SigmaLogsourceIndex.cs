@@ -34,6 +34,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public static readonly SigmaLogsourceIndex<TCompiled> Empty = new(
             Array.Empty<TCompiled>(),
             Array.Empty<IndexedEntry>(),
+            Array.Empty<RuleLogsourceMeta>(),
             EmptyAliases);
 
         internal readonly record struct IndexedEntry(
@@ -42,8 +43,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string? Service,
             string? Category);
 
+        private readonly struct RuleLogsourceMeta
+        {
+            public readonly bool IsGlobal;
+            public readonly string? Product;
+            public readonly string? Service;
+            public readonly string? Category;
+
+            public RuleLogsourceMeta(bool isGlobal, string? product, string? service, string? category)
+            {
+                IsGlobal = isGlobal;
+                Product = product;
+                Service = service;
+                Category = category;
+            }
+        }
+
         private readonly TCompiled[] _globalBucket;
         private readonly IndexedEntry[] _scopedRules;
+        private readonly RuleLogsourceMeta[] _ruleMeta;
         private readonly Dictionary<string, string> _aliases;
         private readonly Dictionary<string, TCompiled[]> _byProduct;
         private readonly Dictionary<string, TCompiled[]> _byCategory;
@@ -52,10 +70,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private SigmaLogsourceIndex(
             TCompiled[] globalBucket,
             IndexedEntry[] scopedRules,
+            RuleLogsourceMeta[] ruleMeta,
             Dictionary<string, string> aliases)
         {
             _globalBucket = globalBucket;
             _scopedRules = scopedRules;
+            _ruleMeta = ruleMeta;
             _aliases = aliases;
             _byProduct = new Dictionary<string, TCompiled[]>(StringComparer.Ordinal);
             _byCategory = new Dictionary<string, TCompiled[]>(StringComparer.Ordinal);
@@ -246,7 +266,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 return aliases.Count == 0
                     ? Empty
-                    : new SigmaLogsourceIndex<TCompiled>(Array.Empty<TCompiled>(), Array.Empty<IndexedEntry>(), aliases);
+                    : new SigmaLogsourceIndex<TCompiled>(
+                        Array.Empty<TCompiled>(),
+                        Array.Empty<IndexedEntry>(),
+                        Array.Empty<RuleLogsourceMeta>(),
+                        aliases);
             }
 
             var globalProducts = new HashSet<string>(StringComparer.Ordinal)
@@ -264,6 +288,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             var global = new List<TCompiled>();
             var scoped = new List<IndexedEntry>();
+            var ruleMeta = new RuleLogsourceMeta[rules.Count];
 
             for (int i = 0; i < rules.Count; i++)
             {
@@ -282,6 +307,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     string.Equals(normalizedProduct, SigmaLogsourceRoutingConfig.BuiltInGlobalProduct, StringComparison.Ordinal) ||
                     (product != null && globalProducts.Contains(product));
 
+                ruleMeta[i] = new RuleLogsourceMeta(isGlobal, product, service, category);
+
                 if (isGlobal)
                 {
                     global.Add(compiled);
@@ -292,7 +319,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 }
             }
 
-            return new SigmaLogsourceIndex<TCompiled>(global.ToArray(), scoped.ToArray(), aliases);
+            return new SigmaLogsourceIndex<TCompiled>(global.ToArray(), scoped.ToArray(), ruleMeta, aliases);
         }
 
         /// <summary>
@@ -309,6 +336,60 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             service = NormalizeTag(TumLogAttributes.Get(entry, TumLogAttributes.LogSourceService));
             category = NormalizeTag(TumLogAttributes.Get(entry, TumLogAttributes.LogSourceCategory));
             return product != null || service != null || category != null;
+        }
+
+        /// <summary>
+        /// Resolves already-normalized tags (from <see cref="TryGetEntryLogSource"/>) through this snapshot's
+        /// 1-hop alias map with zero heap allocations.
+        /// </summary>
+        public void ResolveNormalizedEntryTags(
+            string? normalizedProduct,
+            string? normalizedService,
+            string? normalizedCategory,
+            out string? resolvedProduct,
+            out string? resolvedService,
+            out string? resolvedCategory)
+        {
+            resolvedProduct = ResolveAlias(normalizedProduct, _aliases);
+            resolvedService = ResolveAlias(normalizedService, _aliases);
+            resolvedCategory = ResolveAlias(normalizedCategory, _aliases);
+        }
+
+        /// <summary>
+        /// O(1), zero-allocation logsource compatibility check for rule <paramref name="ruleIndex"/> against
+        /// alias-resolved entry tags. Semantically identical to membership in <see cref="GetCandidates"/>.
+        /// </summary>
+        public bool IsRuleCompatible(
+            int ruleIndex,
+            string? resolvedProduct,
+            string? resolvedService,
+            string? resolvedCategory)
+        {
+            ref readonly RuleLogsourceMeta meta = ref _ruleMeta[ruleIndex];
+            if (meta.IsGlobal)
+            {
+                return true;
+            }
+
+            if (meta.Product != null && resolvedProduct != null &&
+                !string.Equals(meta.Product, resolvedProduct, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (meta.Service != null && resolvedService != null &&
+                !string.Equals(meta.Service, resolvedService, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (meta.Category != null && resolvedCategory != null &&
+                !string.Equals(meta.Category, resolvedCategory, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return true;
         }
 
         /// <summary>
