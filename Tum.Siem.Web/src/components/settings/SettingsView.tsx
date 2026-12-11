@@ -58,6 +58,7 @@ import {
   PERMISSIONS,
 } from '../../utils/permissions';
 import { SigmaEnginePanel } from './SigmaEnginePanel';
+import { SigmaLogsourceHealthBanner } from '../rules/SigmaLogsourceHealthBanner';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
 import { PermissionGroupsPanel } from './PermissionGroupsPanel';
 import { OidcSsoSettingsTab } from './OidcSsoSettingsTab';
@@ -1925,7 +1926,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="space-y-5">
           {/* The engine config API is platform-Administrator only. */}
           {user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_READ) && (
-            <SigmaEnginePanel lang={lang} canManage={hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)} />
+            <>
+              <SigmaLogsourceHealthBanner
+                lang={lang}
+                canApplyFix={hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)}
+                canOpenExplain={hasPermission(user, PERMISSIONS.RULES_WRITE)}
+              />
+              <SigmaEnginePanel lang={lang} canManage={hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)} />
+            </>
           )}
 
           {settingsError && (

@@ -104,6 +104,21 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         };
     }
 
+    public SigmaLogsourceHealthResponse GetLogsourceHealth()
+    {
+        var unmapped = SigmaUnmappedLogsourceAnalyzer.Analyze(
+            _sigmaEngine.GetRules(),
+            _sigmaEngine.GetLogsourceRouting(),
+            _sigmaEngine.GetLogsourceRoutingLimits());
+        int quarantined = _lastExternalLoadReport?.SkippedCount ?? 0;
+        return new SigmaLogsourceHealthResponse
+        {
+            Unmapped = unmapped,
+            QuarantinedRuleCount = quarantined,
+            HasIssues = unmapped.TotalValues > 0 || quarantined > 0
+        };
+    }
+
     public SigmaExternalLoadReport ImportExternalRules(IReadOnlyList<(string FileName, Stream Content)> files)
     {
         long maxFileBytes = GetEffectiveExternalMaxFileBytes();

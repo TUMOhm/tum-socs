@@ -37,44 +37,6 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// </summary>
         public static long TotalTraceInvocations => Volatile.Read(ref _totalTraceInvocations);
 
-        // Curated high-confidence synonym allowlist (no fuzzy/Levenshtein guessing).
-        // A suggestion is only emitted when the canonical target actually exists in loaded Sigma rules
-        // and passes SigmaLogsourceRoutingConfig 1-hop validation.
-        private static readonly Dictionary<string, string> ProductSynonyms = new(StringComparer.Ordinal)
-        {
-            ["k8s"] = "kubernetes",
-            ["kube"] = "kubernetes",
-            ["win"] = "windows",
-            ["mswindows"] = "windows",
-            ["ms-windows"] = "windows",
-            ["win32"] = "windows",
-            ["httpd"] = "apache",
-            ["apache2"] = "apache",
-            ["openresty"] = "nginx"
-        };
-
-        private static readonly Dictionary<string, string> ServiceSynonyms = new(StringComparer.Ordinal)
-        {
-            ["kube_api"] = "kube-apiserver",
-            ["kubeapi"] = "kube-apiserver",
-            ["openssh"] = "sshd",
-            ["ssh"] = "sshd",
-            ["pwsh"] = "powershell",
-            ["microsoft-windows-sysmon"] = "sysmon",
-            ["microsoft-windows-security-auditing"] = "security",
-            ["microsoft-windows-powershell"] = "powershell"
-        };
-
-        private static readonly Dictionary<string, string> CategorySynonyms = new(StringComparer.Ordinal)
-        {
-            ["proc_creation"] = "process_creation",
-            ["process_create"] = "process_creation",
-            ["web"] = "webserver",
-            ["http"] = "webserver",
-            ["fw"] = "firewall",
-            ["net_connection"] = "network_connection"
-        };
-
         /// <summary>
         /// Executes Stages 2–4 of the Sigma sandbox trace off the hot path with bounded rule count and wall-clock budget.
         /// </summary>
@@ -205,7 +167,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 normProd,
                 resolvedProd,
                 index.ByProduct,
-                ProductSynonyms,
+                SigmaLogsourceSynonymAllowlist.Products,
                 routing,
                 effectiveLimits,
                 missedReasons,
@@ -217,7 +179,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 normSvc,
                 resolvedSvc,
                 index.ByService,
-                ServiceSynonyms,
+                SigmaLogsourceSynonymAllowlist.Services,
                 routing,
                 effectiveLimits,
                 missedReasons,
@@ -229,7 +191,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 normCat,
                 resolvedCat,
                 index.ByCategory,
-                CategorySynonyms,
+                SigmaLogsourceSynonymAllowlist.Categories,
                 routing,
                 effectiveLimits,
                 missedReasons,
@@ -626,7 +588,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             string? rawValue,
             string? resolvedValue,
             IReadOnlyDictionary<string, SigmaRule[]> knownBuckets,
-            Dictionary<string, string> curatedSynonyms,
+            IReadOnlyDictionary<string, string> curatedSynonyms,
             SigmaLogsourceRoutingConfig activeRouting,
             SigmaLogsourceRoutingLimits limits,
             List<string> missedReasons,

@@ -30,6 +30,7 @@ import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { SigmaBacktestPanel } from './SigmaBacktestPanel';
 import { SigmaExternalReportPanel } from './SigmaExternalReportPanel';
 import { SigmaExplainPanel } from './SigmaExplainPanel';
+import { SigmaLogsourceHealthBanner } from './SigmaLogsourceHealthBanner';
 
 interface SigmaRulesViewProps {
   user?: UserProfile | null;
@@ -477,6 +478,12 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
   return (
     <div className="space-y-5">
+      <SigmaLogsourceHealthBanner
+        lang={lang}
+        canApplyFix={user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)}
+        canOpenExplain={canWriteRules}
+        refreshKey={rulesSummary}
+      />
       {canWriteRules && <SigmaExternalReportPanel lang={lang} onReloaded={loadRulesSummary} />}
       {canWriteRules && <SigmaBacktestPanel lang={lang} />}
       {canWriteRules && (
