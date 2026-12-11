@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
@@ -81,11 +82,11 @@ public sealed class WebAuditMiddleware
             try
             {
                 WebAuditEventRecord entry = BuildAuditRecord(context, path, sw.Elapsed.TotalMilliseconds, exceptionType);
-                await auditService.RecordAsync(entry, context.RequestAborted).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                // Ignore client disconnect during audit flush
+                // Contract: the response waits until the record is durable in the audit file (the service's group commit
+                // does not observe a token for that wait, so a timer here would bound nothing); the optional WORM mirror
+                // is bounded inside the service. Deliberately not tied to the request's abort token, so a client that
+                // disconnects never costs an audit record.
+                await auditService.RecordAsync(entry, CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -308,7 +309,8 @@ public sealed class WebAuditMiddleware
         if (path.StartsWith("/api/posture", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/vulnerabilities", StringComparison.OrdinalIgnoreCase)) return "PostureAndCve";
         if (path.StartsWith("/api/audit", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase)) return "ComplianceAndAudit";
+            path.StartsWith("/api/compliance", StringComparison.OrdinalIgnoreCase) ||
+            Tum.Siem.Infrastructure.Audit.WebAuditService.IsWormRoute(path)) return "ComplianceAndAudit";
         if (path.StartsWith("/api/integrations", StringComparison.OrdinalIgnoreCase)) return "Integrations";
         if (path.StartsWith("/api/threat-hunting", StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith("/api/mitre", StringComparison.OrdinalIgnoreCase) ||

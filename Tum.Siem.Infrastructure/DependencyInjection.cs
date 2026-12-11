@@ -96,6 +96,21 @@ public static class DependencyInjection
         }
 
         bool useClickHouse = clickHouseValid && clickHouseOptions.IsConfigured;
+
+        // The serving host fails fast on invalid archive settings; offline diagnostics survives them, starts no archive
+        // worker, and reports the error beside the other checks.
+        var wormArchiveSection = configuration.GetSection(WormArchiveOptions.SectionName);
+        var wormArchiveOptions = wormArchiveSection.Get<WormArchiveOptions>() ?? new WormArchiveOptions();
+        string? wormArchiveConfigurationError = null;
+        try
+        {
+            wormArchiveOptions.Validate();
+        }
+        catch (ArgumentOutOfRangeException ex) when (offlineDiagnostics)
+        {
+            wormArchiveConfigurationError = ex.Message;
+        }
+
         var persistedWorm = new TumLogOptions { StorageDirectory = storageDirectory, WormRetentionDays = -1 };
         Tum.Trust.Security.Infrastructure.Logging.CompliancePolicyPersistence.ApplyIfPresent(persistedWorm);
         if (persistedWorm.WormRetentionDays >= 0)
@@ -768,6 +783,7 @@ public static class DependencyInjection
                 // Resolved inside the PostgreSQL check: a connection string the store cannot parse must fail that check only.
                 ControlPlaneStoreFactory = () => sp.GetService<IControlPlaneStore>(),
                 ClickHouseConfigurationError = clickHouseBindingError,
+                WormArchiveConfigurationError = wormArchiveConfigurationError,
                 ListenerConfigurationError = listenerBindingErrors.Count > 0 ? string.Join("; ", listenerBindingErrors) : null,
                 ListenerConfigurationOmission = listenerOmissions.Count > 0 ? string.Join("; ", listenerOmissions) : null,
                 DiagnosticsConfigurationError = diagnosticsBindingError,
@@ -872,6 +888,17 @@ public static class DependencyInjection
         services.TryAddSingleton<IStoragePolicyProvider, OssStoragePolicyProvider>();
         services.TryAddSingleton<ICompliancePackProvider, EmptyCompliancePackProvider>();
         services.TryAddSingleton<ICustomReportProvider, EmptyCustomReportProvider>();
+
+        // WORM cold archive, retention purge archive-guard, and isolated DR restore-and-verify drill.
+        // (Bound and validated near the top of this method so offline diagnostics can report an invalid setting.)
+        services.Configure<WormArchiveOptions>(wormArchiveSection);
+        bool wormTenancyEnabled = bool.TryParse(configuration["Siem:Tenancy:Enabled"], out bool wormTenancyFlag) && wormTenancyFlag;
+        services.AddSingleton(sp => ActivatorUtilities.CreateInstance<WormArchiveService>(sp, wormTenancyEnabled));
+        services.AddSingleton<IWormArchiveService>(sp => sp.GetRequiredService<WormArchiveService>());
+        if (wormArchiveOptions.Enabled && wormArchiveOptions.IsConfigured && wormArchiveConfigurationError == null)
+        {
+            services.AddHostedService<WormArchiveBackgroundService>();
+        }
 
         return services;
     }

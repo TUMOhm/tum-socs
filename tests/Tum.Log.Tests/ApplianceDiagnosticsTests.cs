@@ -1727,6 +1727,24 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task Local_Diagnostics_Report_An_Invalid_Worm_Archive_Setting_Instead_Of_Aborting()
+    {
+        var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
+            cfg => cfg.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = Path.Combine(_tempRoot, "invalid-worm-archive"),
+                ["Siem:RulesDirectory"] = "nonexistent_rules_dir_for_diag_test",
+                ["Siem:NtpCheckEnabled"] = "false",
+                ["Siem:WormArchive:ArchiveAfterDays"] = "-1"
+            }));
+
+        var check = report.Checks.Single(c => c.Id == "worm.archive.config");
+        Assert.Equal(DiagnosticStatus.Fail, check.Status);
+        Assert.Contains("ArchiveAfterDays", check.Message, StringComparison.Ordinal);
+        Assert.Contains(report.Checks, c => c.Id == "worm.ledger");
+    }
+
+    [Fact]
     public async Task Local_Diagnostics_Report_An_Unbindable_Diagnostics_Option_And_Still_Run_The_Checks()
     {
         var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(

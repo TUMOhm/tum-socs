@@ -269,6 +269,20 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
             });
         }
 
+        if (WormArchiveConfigurationError != null)
+        {
+            checks.Add(new DiagnosticCheckResult
+            {
+                Id = "worm.archive.config",
+                Name = "WORM Archive Configuration",
+                Category = "worm",
+                Status = DiagnosticStatus.Fail,
+                Message = $"WORM archive configuration invalid: {WormArchiveConfigurationError}. The serving host refuses to start with it, and the archive worker is not started.",
+                Remediation = "Correct the values under Siem:WormArchive (ArchiveAfterDays 0-36500, CheckIntervalMinutes 1-1440).",
+                DurationMs = 0
+            });
+        }
+
         totalSw.Stop();
 
         int passed = checks.Count(c => c.Status == DiagnosticStatus.Pass);
@@ -462,6 +476,9 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
 
     /// <summary>Why <c>Siem:Diagnostics</c> could not be bound; the checks run with default thresholds and this is reported as a failed check.</summary>
     internal string? DiagnosticsConfigurationError { get; init; }
+
+    /// <summary>Why <c>Siem:WormArchive</c> failed validation (offline CLI only); reported as a failed check instead of aborting the report.</summary>
+    internal string? WormArchiveConfigurationError { get; init; }
 
     /// <summary>Offline ledger scan. Replaceable so tests can stall it.</summary>
     internal Func<string, byte[]?, CancellationToken, Task<TamperProofLogChain.OfflineLedgerSnapshotResult>> OfflineSnapshotVerifier { get; init; }
