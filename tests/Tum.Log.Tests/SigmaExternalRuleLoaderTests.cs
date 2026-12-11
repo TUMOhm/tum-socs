@@ -3460,6 +3460,124 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         }
     }
 
+    private static List<string> FlowValues(string value)
+        => SigmaRuleParser.ParseYaml(FlowListYaml(value)).Selections["selection"]["PayloadSanitized|contains"];
+
+    [Fact]
+    public void FlowSequence_ScannerIsLinear_AndKeepsApostrophesInsidePlainItems()
+    {
+        string big = new string('a', 200_000);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var values = FlowValues($"[{string.Concat(Enumerable.Repeat("it's ", 40_000))}, {big}]");
+        watch.Stop();
+
+        Assert.Equal(2, values.Count);
+        Assert.StartsWith("it's it's", values[0], StringComparison.Ordinal);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"flow scan took {watch.Elapsed}");
+    }
+
+    [Theory]
+    [InlineData("[[alpha, beta], gamma]")]
+    [InlineData("[alpha, {k: v}]")]
+    [InlineData("[alpha, be]ta]")]
+    [InlineData("['alpha'x, beta]")]
+    [InlineData("['alpha, beta]")]
+    [InlineData("[\"a\\nb\"]")]
+    public void FlowSequence_UnrepresentableContent_YieldsNoValuesSoTheRuleIsSkipped(string flow)
+    {
+        Assert.Empty(FlowValues(flow));
+
+        var result = SigmaRuleCompatibilityValidator.ValidateYaml("nested.yml", FlowListYaml(flow));
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, result.Status);
+    }
+
+    [Fact]
+    public void FlowSequence_QuotedBracketsEscapesAndEmptyStrings_AreDecodedFaithfully()
+    {
+        Assert.Equal(["[a]", "b, c"], FlowValues("['[a]', \"b, c\"]"));
+        Assert.Equal(["say \"hello\" today", "back\\slash", "it's"], FlowValues("[\"say \\\"hello\\\" today\", \"back\\\\slash\", 'it''s']"));
+        Assert.Equal([""], FlowValues("['']"));
+        Assert.Equal(["", "x"], FlowValues("[\"\", x]"));
+        Assert.Empty(FlowValues("[]"));
+        Assert.Equal(["a", "b"], FlowValues("[a, , b,]"));
+
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules([SigmaRuleParser.ParseYaml(FlowListYaml("[\"say \\\"hello\\\" today\"]"))]);
+        Assert.NotEmpty(engine.Evaluate(Marker("x say \"hello\" today x")));
+        Assert.Empty(engine.Evaluate(Marker("x say \\\"hello\\\" today x")));
+    }
+
+    [Fact]
+    public void InlineReferences_BlankEntriesDoNotCountAsAttribution()
+    {
+        var rule = SigmaRuleParser.ParseYaml(FlowListYaml("alpha", "references: [' ', '']"));
+        Assert.Empty(rule.References);
+
+        var validated = SigmaRuleCompatibilityValidator.ValidateYaml(
+            "blank-refs.yml", FlowListYaml("alpha", "references: [' ']"));
+        Assert.Contains(validated.Warnings, w => w.Message.Contains("'references'"));
+    }
+
+    [Fact]
+    public void ReplaceRules_TemporalCorrelationIsJudgedAgainstTheSurvivingCatalog_NotTheFullOne()
+    {
+        // 'shared' names two detections, so it is ambiguous in the full catalog; the count correlation displaces one
+        // of them, leaving the name unique for the temporal correlation.
+        string Named(string yaml, string name) => yaml.Replace("status: stable", $"name: {name}\nstatus: stable");
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("shr-a", "shr-a-marker"), "shared")),
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("shr-x", "shr-x-marker"), "shared")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("shr-b", "shr-b-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("shr-x", "event_count", "  condition:\n    gte: 2", "shr-b")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("shr-t", "temporal", "", "shared", "shr-b"))
+        ]);
+
+        var live = engine.GetRules();
+        Assert.Contains(live, r => r.Id == "shr-t" && r.Correlation != null);
+        Assert.Contains(live, r => r.Id == "shr-x" && r.Correlation != null);
+    }
+
+    [Fact]
+    public void ReplaceRules_CountCorrelationWhoseOnlyInputIsTheDisplacedDetection_DoesNotDisplaceIt()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("self-x", "self-x-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("self-x", "event_count", "  condition:\n    gte: 2", "self-x"))
+        ]);
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "self-x" && r.Correlation == null);
+        Assert.NotEmpty(engine.Evaluate(Marker("self-x-marker")));
+    }
+
+    [Theory]
+    [InlineData("'\"Rule-A\"'")]
+    [InlineData("'\"Rule-A'")]
+    [InlineData("'Rule-A\"'")]
+    [InlineData("'Rule-A\\'")]
+    public void RuleIdWithLiteralBoundaryQuotes_KeepsItsIdentityAndDisabledStateAcrossReload(string yamlId)
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_idq_" + Guid.NewGuid().ToString("N"));
+        string storageDir = Path.Combine(_tempRoot, "storage_idq_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(builtInDir);
+        string expectedId = yamlId.Trim('\'');
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        loader.RegisterFromYaml(DetectionYaml("placeholder", "idq-marker").Replace("id: placeholder", $"id: {yamlId}"));
+        Assert.Contains(engine.GetRules(), r => r.Id == expectedId);
+        Assert.True(loader.SetRuleEnabled(expectedId, false));
+
+        var reloadEngine = new SigmaRuleEngine();
+        CreateLoader(reloadEngine, storageDir, builtInDir).LoadAllRules();
+        var reloaded = Assert.Single(reloadEngine.GetRules(), r => r.Id == expectedId);
+        Assert.False(reloaded.Enabled);
+    }
+
     private sealed class MinimalRuleEngine : ISigmaRuleEngine
     {
         private readonly List<SigmaRule> _rules = new();

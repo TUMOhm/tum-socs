@@ -516,21 +516,30 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var newAliasMap = BuildAliasMap(newCompiledList);
 
             // INVARIANT (correlation precedence): the outcome depends only on the submitted set, never on its order.
-            //  1. A correlation may displace a same-id detection only if it is usable on its own, i.e. valid against
-            //     the FULL detection catalog (nothing hidden). Unusable correlations are dropped first, so a rejected
-            //     override can never hide a detection or cause its dependents to be dropped.
-            //  2. Among the remaining winners, any whose inputs are displaced by another winner is dropped, all in the
-            //     same round (fail closed, no order dependence); repeat until stable. A dropped winner hands its id
-            //     back to the detection but dropped correlations are not re-admitted (simple, conservative).
+            //  1. A correlation that would displace a same-id detection must first be usable on its own, i.e. valid
+            //     against the FULL detection catalog (nothing hidden). Unusable overrides are dropped first, so a rejected
+            //     override can never hide a detection or cause its dependents to be dropped. Correlations that displace
+            //     nothing are not judged against the full catalog (a name made ambiguous only by a displaced detection
+            //     must not reject them); they are judged only against the surviving catalog in step 2.
+            //  2. Every remaining candidate is validated against the SURVIVING catalog (detections minus the ids the
+            //     candidates displace); a displacing count correlation must additionally keep at least one surviving
+            //     input. Candidates failing this are dropped, all in the same round (fail closed, no order
+            //     dependence); repeat until stable. A dropped winner hands its id back to the detection but dropped
+            //     correlations are not re-admitted (simple, conservative).
             var validCorrelations = new List<SigmaRule>();
             var candidates = new List<SigmaRule>();
             var fullAliasMap = BuildAliasMap(newCompiledList);
             foreach (var corrRule in pendingCorrelations)
             {
-                string? problem = SigmaCorrelationParser.Validate(corrRule.Correlation!)
-                    ?? ValidateCorrelationAgainstAliasMap(corrRule.Correlation!, fullAliasMap);
+                bool displaces = compiledById.ContainsKey(corrRule.Id);
+                string? problem = SigmaCorrelationParser.Validate(corrRule.Correlation!);
+                if (problem == null && displaces)
+                {
+                    problem = ValidateCorrelationAgainstAliasMap(corrRule.Correlation!, fullAliasMap);
+                }
+
                 if (problem == null &&
-                    compiledById.ContainsKey(corrRule.Id) &&
+                    displaces &&
                     SigmaCorrelationEngine.HasNoResolvableCountInputs(corrRule.Correlation!, fullAliasMap))
                 {
                     // A count correlation that can never receive a match must not replace a working detection.
@@ -555,6 +564,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 foreach (var candidate in candidates)
                 {
                     string? problem = ValidateCorrelationAgainstAliasMap(candidate.Correlation!, survivingAliasMap);
+                    if (problem == null &&
+                        compiledById.ContainsKey(candidate.Id) &&
+                        SigmaCorrelationEngine.HasNoResolvableCountInputs(candidate.Correlation!, survivingAliasMap))
+                    {
+                        problem = "correlation has no surviving detection input once the detection with its id is replaced";
+                    }
+
                     if (problem != null)
                     {
                         _logger.LogWarning("Rejected Sigma correlation rule '{Title}' ({Id}) during atomic rebuild: {Problem}.", SanitizeForLog(candidate.Title), SanitizeForLog(candidate.Id), SanitizeForLog(problem));

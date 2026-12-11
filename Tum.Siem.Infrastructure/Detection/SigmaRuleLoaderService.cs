@@ -2492,14 +2492,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     }
 
     /// <summary>
-    /// Encoder paired with <c>SigmaRuleParser.DecodeRootScalar</c> for root-level fields: text holding an
-    /// apostrophe is double-quoted with \" and \\ escaped; every other value uses the plain scalar form.
+    /// Encoder paired with <c>SigmaRuleParser.DecodeRootScalar</c> for root-level fields.
+    /// Invariant: the model value is DATA, never YAML syntax. Text holding an apostrophe, or starting or ending with a
+    /// double quote, is therefore always double-quoted with backslash and double quote escaped (so a literal boundary
+    /// quote survives a save and reload); every other value uses the plain scalar form.
     /// </summary>
     private static string FormatYamlRootScalar(string? value)
     {
         string singleLine = (value ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
-        if (singleLine.Contains('\'') &&
-            !(singleLine.StartsWith('\'') || singleLine.EndsWith('\'') || singleLine.StartsWith('"') || singleLine.EndsWith('"')))
+        if (singleLine.Contains('\'') || singleLine.StartsWith('"') || singleLine.EndsWith('"'))
         {
             return "\"" + singleLine.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
         }

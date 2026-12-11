@@ -128,6 +128,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 {
                                     foreach (string reference in inlineReferences)
                                     {
+                                        if (string.IsNullOrWhiteSpace(reference))
+                                        {
+                                            continue;
+                                        }
+
                                         rule.References.Add(reference);
                                         hasReferences = true;
                                     }
@@ -644,8 +649,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         }
 
         /// <summary>
-        /// Parses an unquoted YAML flow sequence ('[a, "b, c"]') into its items. Returns false for anything that is not
-        /// one (including a quoted '[a, b]' literal).
+        /// Parses an unquoted YAML flow sequence ('[a, "b, c"]') into its decoded items. Returns false for anything that is
+        /// not one (including a quoted '[a, b]' literal).
+        /// Invariant: single linear pass; each item is either plain (trimmed) or one quoted scalar that is decoded exactly
+        /// (<c>''</c> and, in double quotes, <c>\"</c> and <c>\\</c>). A quoted empty string is kept; an absent item is not.
+        /// Anything the parser cannot represent faithfully (nested collections, brackets or braces in a plain item, text
+        /// after a closing quote, other escapes, an unterminated quote) yields an EMPTY item list, which the validator
+        /// reports as a rule without comparison values, so the engine never runs a different predicate than the YAML says.
         /// </summary>
         internal static bool TryParseFlowSequence(string raw, out List<string> items)
         {
@@ -656,47 +666,96 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return false;
             }
 
-            string inner = t.Substring(1, t.Length - 2);
+            var current = new System.Text.StringBuilder();
+            bool quoted = false;      // inside a quoted scalar
+            bool wasQuoted = false;   // the item is a quoted scalar (open or closed)
+            bool closed = false;      // the quoted scalar has been closed
+            bool seen = false;        // a non-whitespace character was seen in this item
             char quote = '\0';
-            int start = 0;
-            for (int i = 0; i <= inner.Length; i++)
+            int end = t.Length - 1;
+
+            for (int i = 1; i <= end; i++)
             {
-                if (i < inner.Length)
+                char c = i < end ? t[i] : ',';
+                if (quoted)
                 {
-                    char c = inner[i];
-                    if (quote != '\0')
+                    if (i == end)
                     {
-                        if (quote == '"' && c == '\\' && i + 1 < inner.Length)
+                        items.Clear();
+                        return true;
+                    }
+
+                    if (quote == '"' && c == '\\')
+                    {
+                        char n = i + 1 < end ? t[i + 1] : '\0';
+                        if (n is not ('"' or '\\'))
                         {
-                            i++;
-                        }
-                        else if (c == quote)
-                        {
-                            quote = '\0';
+                            items.Clear();
+                            return true;
                         }
 
-                        continue;
+                        current.Append(n);
+                        i++;
+                    }
+                    else if (c == quote && quote == '\'' && i + 1 < end && t[i + 1] == '\'')
+                    {
+                        current.Append('\'');
+                        i++;
+                    }
+                    else if (c == quote)
+                    {
+                        quoted = false;
+                        closed = true;
+                    }
+                    else
+                    {
+                        current.Append(c);
                     }
 
-                    if (c is '\'' or '"' && inner.Substring(start, i - start).Trim().Length == 0)
-                    {
-                        quote = c;
-                        continue;
-                    }
-
-                    if (c != ',')
-                    {
-                        continue;
-                    }
+                    continue;
                 }
 
-                string item = inner.Substring(start, i - start).Trim().Trim('\'', '"');
-                if (item.Length > 0)
+                if (c == ',')
                 {
-                    items.Add(item);
+                    if (wasQuoted)
+                    {
+                        items.Add(current.ToString());
+                    }
+                    else if (current.Length > 0)
+                    {
+                        items.Add(current.ToString().TrimEnd());
+                    }
+
+                    current.Clear();
+                    wasQuoted = closed = seen = false;
+                    continue;
                 }
 
-                start = i + 1;
+                if (char.IsWhiteSpace(c))
+                {
+                    if (seen && !closed)
+                    {
+                        current.Append(c);
+                    }
+
+                    continue;
+                }
+
+                if (closed || c is '[' or ']' or '{' or '}')
+                {
+                    items.Clear();
+                    return true;
+                }
+
+                if (!seen && c is '\'' or '"')
+                {
+                    quoted = wasQuoted = seen = true;
+                    quote = c;
+                    continue;
+                }
+
+                seen = true;
+                current.Append(c);
             }
 
             return true;
