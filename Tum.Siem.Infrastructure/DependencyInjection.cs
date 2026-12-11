@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Tum.Log;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Infrastructure.Decoders;
+using Tum.Log.Infrastructure.Decoders.Packs;
 using Tum.Siem.Application.Ports.Audit;
 using Tum.Siem.Application.Ports.Dashboard;
 using Tum.Siem.Application.Ports.Detection;
@@ -216,6 +217,7 @@ public static class DependencyInjection
         services.Configure<SigmaEngineOptions>(sigmaEngineSection);
         var sigmaEngineOptions = sigmaEngineSection.Get<SigmaEngineOptions>() ?? new SigmaEngineOptions();
         var sigmaRoutingLimits = SigmaLogsourceRoutingLimits.FromOptions(sigmaEngineOptions);
+        _ = SigmaEngineRuntimeMode.FromOptions(sigmaEngineOptions);
         _ = SigmaLogsourceRoutingConfig.Create(
             sigmaEngineOptions.LogsourceAliases,
             sigmaEngineOptions.GlobalBucketProducts,
@@ -297,6 +299,11 @@ public static class DependencyInjection
         services.AddHostedService<SigmaEngineConfigSyncWorker>();
         services.AddSingleton<IPurpleRuleSynthesisService, PurpleRuleSynthesisService>();
         services.AddSingleton<ISigmaBacktestService, SigmaBacktestService>();
+        services.AddSingleton<ISigmaExplainService>(sp => new SigmaExplainService(
+            sp.GetRequiredService<ISigmaRuleEngine>(),
+            sp.GetRequiredService<ILogDecoderPipeline>(),
+            sp.GetRequiredService<ITamperProofLogStorage>(),
+            sp.GetRequiredService<ITumPiiSanitizer>()));
         services.AddSingleton<IDigitalReceiptService, DigitalReceiptService>();
         // ponytail: software key next to the ledger by default; point Siem:KeyCustody:KeyPath elsewhere or register an HSM IKeyCustody.
         services.AddSingleton<IKeyCustody>(_ => new SoftwareKeyCustody(configuration["Siem:KeyCustody:KeyPath"] ?? Path.Combine(storageDirectory, "keys", "ledger-signing.p8")));
@@ -502,7 +509,25 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<AiThreatAnalyzerService>>(),
                 TenantStore(sp, tenant),
                 sp.GetService<IAlertDispatcher>())));
-        services.AddSingleton<ILogDecoderPipeline>(_ => LogDecoderPipeline.CreateDefault());
+        var decoderPacksSection = configuration.GetSection(DecoderPacksOptions.SectionName);
+        services.Configure<DecoderPacksOptions>(decoderPacksSection);
+        var decoderPacksOptions = decoderPacksSection.Get<DecoderPacksOptions>() ?? new DecoderPacksOptions();
+        services.AddSingleton(_ =>
+        {
+            var store = new DecoderPackStore(decoderPacksOptions.Directory, AppContext.BaseDirectory);
+            store.Reload();
+            return store;
+        });
+        services.AddSingleton<IDecoderPackSnapshotProvider>(sp => sp.GetRequiredService<DecoderPackStore>());
+        services.AddSingleton<IDecoderPackService>(sp => new DecoderPackService(
+            sp.GetRequiredService<DecoderPackStore>(),
+            sp.GetService<ITumPiiSanitizer>()));
+        services.AddSingleton<ILogDecoderPipeline>(sp => LogDecoderPipeline.CreateDefault(
+            sp.GetRequiredService<IDecoderPackSnapshotProvider>()));
+        if (!string.IsNullOrWhiteSpace(decoderPacksOptions.Directory) && decoderPacksOptions.EnableHotReload)
+        {
+            services.AddHostedService<DecoderPackWatcherHostedService>();
+        }
         services.AddSingleton<IPostureAndCveService>(sp => new PostureAndCveService(
             sp.GetRequiredService<TumLogOptions>(),
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
