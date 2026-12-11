@@ -365,9 +365,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 ? manifest.FirstRecordSeq - 1
                 : 0;
             bool keyedSeen = false;
+            // Invariant: integrity and continuity are judged on different records. Integrity (the verified count and the
+            // verified sequence bounds the report publishes) counts only records that passed every check; continuity (gaps,
+            // sequence range) counts the records that are present and parse, so a record that fails a hash, link or
+            // Merkle check is a tamper finding and never also a missing one.
             long verifiedFirstSeq = 0;
             long verifiedLastSeq = 0;
             long totalVerifiedRecords = 0;
+            long observedFirstSeq = 0;
+            long observedLastSeq = 0;
+            long totalObservedRecords = 0;
             var restoredFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var seg in segments)
@@ -530,15 +537,26 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 segResult.VerifiedRecordCount = scan.VerifiedRecords;
                 segResult.ChainValid = scan.ChainValid;
                 totalVerifiedRecords += scan.VerifiedRecords;
+                totalObservedRecords += scan.ObservedRecords;
 
                 if (scan.VerifiedRecords > 0)
                 {
                     if (verifiedFirstSeq == 0)
                     {
-                        verifiedFirstSeq = scan.FirstSeqObserved;
+                        verifiedFirstSeq = scan.FirstSeqVerified;
                     }
 
-                    verifiedLastSeq = scan.LastSeqObserved;
+                    verifiedLastSeq = scan.LastSeqVerified;
+                }
+
+                if (scan.ObservedRecords > 0)
+                {
+                    if (observedFirstSeq == 0)
+                    {
+                        observedFirstSeq = scan.FirstSeqObserved;
+                    }
+
+                    observedLastSeq = scan.LastSeqObserved;
                 }
 
                 foreach (var scanFinding in scan.Findings)
@@ -554,10 +572,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     merkleChainValid = false;
                 }
 
-                if (scan.VerifiedRecords != seg.RecordCount)
+                if (scan.ObservedRecords != seg.RecordCount)
                 {
                     sequenceContinuous = false;
-                    long delta = SafeAbsDiff(seg.RecordCount, scan.VerifiedRecords);
+                    long delta = SafeAbsDiff(seg.RecordCount, scan.ObservedRecords);
                     report.GapCount = SafeAddGap(report.GapCount, delta);
                     AddFinding(report, new WormDrDrillFinding
                     {
@@ -565,12 +583,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         Severity = "Critical",
                         FileName = seg.FileName,
                         SequenceNumber = seg.FirstRecordSeq > 0 ? seg.FirstRecordSeq : null,
-                        Message = $"Segment '{seg.FileName}' expected {seg.RecordCount} record(s), verified {scan.VerifiedRecords} record(s)."
+                        Message = $"Segment '{seg.FileName}' expected {seg.RecordCount} record(s), found {scan.ObservedRecords} record(s)."
                     });
                 }
 
                 bool segSequenceMatched = true;
-                if (seg.RecordCount > 0 && scan.VerifiedRecords > 0 &&
+                if (seg.RecordCount > 0 && scan.ObservedRecords > 0 &&
                     (scan.FirstSeqObserved != seg.FirstRecordSeq || scan.LastSeqObserved != seg.LastRecordSeq))
                 {
                     segSequenceMatched = false;
@@ -648,24 +666,24 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             report.RecomputedChainHeadHash = expectedPrev;
             report.RecomputedMerkleRoot = rollingMerkle;
 
-            if (totalVerifiedRecords != manifest.TotalRecordCount)
+            if (totalObservedRecords != manifest.TotalRecordCount)
             {
                 sequenceContinuous = false;
                 if (report.GapCount == 0)
                 {
-                    report.GapCount = SafeAbsDiff(manifest.TotalRecordCount, totalVerifiedRecords);
+                    report.GapCount = SafeAbsDiff(manifest.TotalRecordCount, totalObservedRecords);
                 }
 
                 AddFinding(report, new WormDrDrillFinding
                 {
                     Code = "TOTAL_RECORD_COUNT_MISMATCH",
                     Severity = "Critical",
-                    Message = $"Total verified records ({totalVerifiedRecords}) does not match manifest total ({manifest.TotalRecordCount})."
+                    Message = $"Total records found ({totalObservedRecords}) does not match manifest total ({manifest.TotalRecordCount})."
                 });
             }
 
             if (manifest.TotalRecordCount > 0 &&
-                (verifiedFirstSeq != manifest.FirstRecordSeq || verifiedLastSeq != manifest.LastRecordSeq))
+                (observedFirstSeq != manifest.FirstRecordSeq || observedLastSeq != manifest.LastRecordSeq))
             {
                 sequenceContinuous = false;
                 AddFinding(report, new WormDrDrillFinding
@@ -673,7 +691,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     Code = "SEQUENCE_GAP",
                     Severity = "Critical",
                     SequenceNumber = manifest.FirstRecordSeq,
-                    Message = $"Verified sequence range [{verifiedFirstSeq}..{verifiedLastSeq}] does not match manifest [{manifest.FirstRecordSeq}..{manifest.LastRecordSeq}]."
+                    Message = $"Observed sequence range [{observedFirstSeq}..{observedLastSeq}] does not match manifest [{manifest.FirstRecordSeq}..{manifest.LastRecordSeq}]."
                 });
             }
 
@@ -967,8 +985,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public long CurrentSeq { get; set; }
             public bool KeyedSeen { get; set; }
             public long VerifiedRecords { get; set; }
+            public long ObservedRecords { get; set; }
             public long FirstSeqObserved { get; set; }
             public long LastSeqObserved { get; set; }
+            public long FirstSeqVerified { get; set; }
+            public long LastSeqVerified { get; set; }
             public long? FirstFailureByteOffset { get; set; }
             public long? LastRecordByteOffset { get; set; }
             public int TamperedRecords { get; set; }
@@ -1168,6 +1189,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             outcome.LastSeqObserved = seq;
+            outcome.ObservedRecords++;
             outcome.LastRecordByteOffset = lineStartOffset;
 
             // A record counts as verified only when every check on it passed: entry hash, previous-hash link,
@@ -1253,6 +1275,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             if (!recordFailed)
             {
                 outcome.VerifiedRecords++;
+                if (outcome.FirstSeqVerified == 0)
+                {
+                    outcome.FirstSeqVerified = seq;
+                }
+
+                outcome.LastSeqVerified = seq;
             }
         }
 

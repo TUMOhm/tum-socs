@@ -2270,8 +2270,8 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         var result = await purger.PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today);
 
         Assert.True(result.Succeeded, result.Message);
-        // anchor 1 (segment 1 present), deletion 1, anchor 2 (segment 2 present), deletion 2.
-        Assert.Equal([(true, true), (false, true), (false, true), (false, false)], segmentPresentAtFlush);
+        // earlier deletions, anchor 1 (segment 1 present), deletion 1, anchor 2 (segment 2 present), deletion 2.
+        Assert.Equal([(true, true), (true, true), (false, true), (false, true), (false, false)], segmentPresentAtFlush);
 
         string failingDir = SubDir("anchorflush_fail_ledger");
         var failingFiles = await SeedMultiDayLedgerAsync(failingDir, [today.AddDays(-120), today], entriesPerDay: 2);
@@ -3172,14 +3172,33 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
 
     private sealed class BlockingAuditLedger(ITamperProofLogStorage inner, string blockingEventName, System.Threading.ManualResetEventSlim release) : ITamperProofLogStorage
     {
+        /// <summary>Set when the worker is inside the stalled storage call.</summary>
+        public System.Threading.ManualResetEventSlim Entered { get; } = new();
+
+        /// <summary>Set when the worker has left the stalled call (its inner append, if any, is <see cref="InnerAppend"/>).</summary>
+        public System.Threading.ManualResetEventSlim Exited { get; } = new();
+
+        public Task InnerAppend { get; private set; } = Task.CompletedTask;
+
         public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, System.Threading.CancellationToken cancellationToken = default)
         {
-            if (entry.EventName == blockingEventName)
+            if (entry.EventName != blockingEventName)
             {
-                release.Wait(TimeSpan.FromSeconds(4)); // a synchronous stall inside the storage call itself
+                return inner.AppendEntryAsync(entry, cancellationToken);
             }
 
-            return inner.AppendEntryAsync(entry, cancellationToken);
+            try
+            {
+                Entered.Set();
+                release.Wait(TimeSpan.FromSeconds(4)); // a synchronous stall inside the storage call itself
+                var appended = inner.AppendEntryAsync(entry, cancellationToken);
+                InnerAppend = appended;
+                return appended;
+            }
+            finally
+            {
+                Exited.Set();
+            }
         }
 
         public Task<bool> VerifyChainIntegrityAsync(System.Threading.CancellationToken cancellationToken = default) => inner.VerifyChainIntegrityAsync(cancellationToken);
@@ -3453,18 +3472,35 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         var logOpts = new TumLogOptions { StorageDirectory = ledgerDir, WormRetentionDays = 90 };
         var opts = Microsoft.Extensions.Options.Options.Create(new Tum.Siem.Domain.Configuration.WormArchiveOptions());
         using var release = new System.Threading.ManualResetEventSlim();
-        var svc = new WormArchiveService(logOpts, opts, new BlockingAuditLedger(new TamperProofLogChain(logOpts), "WORM.RETENTION.PURGE.STARTED", release),
+        var ledger = new BlockingAuditLedger(new TamperProofLogChain(logOpts), "WORM.RETENTION.PURGE.STARTED", release);
+        var svc = new WormArchiveService(logOpts, opts, ledger,
             new Tum.Siem.Infrastructure.Extensibility.AllowAllRetentionFreezePolicy(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<WormArchiveService>.Instance,
             timeProvider: new FixedTimeProvider(new DateTimeOffset(today.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Utc))),
             auditAppendTimeout: TimeSpan.FromMilliseconds(300));
 
-        var started = svc.PurgeForTenantAsync("default", dryRun: false, actor: "admin");
+        try
+        {
+            var started = svc.PurgeForTenantAsync("default", dryRun: false, actor: "admin");
 
-        // The call returned its task at once and the deadline, not the stalled storage, decides the outcome.
-        await Assert.ThrowsAsync<TimeoutException>(() => started);
-        Assert.True(File.Exists(liveFiles[0]));
-        release.Set();
+            // The call returned its task at once and the deadline, not the stalled storage, decides the outcome.
+            await Assert.ThrowsAsync<TimeoutException>(() => started);
+
+            // The stall really happened inside the storage call, not before it.
+            Assert.True(ledger.Entered.Wait(TimeSpan.FromSeconds(20)), "the audit worker never entered the stalled storage call");
+            Assert.True(File.Exists(liveFiles[0]));
+        }
+        finally
+        {
+            // Release the worker and let it leave the call before the gate and the ledger directory go away.
+            release.Set();
+            if (ledger.Entered.IsSet)
+            {
+                Assert.True(ledger.Exited.Wait(TimeSpan.FromSeconds(20)), "the audit worker never left the stalled storage call");
+            }
+
+            try { await ledger.InnerAppend.WaitAsync(TimeSpan.FromSeconds(20)); } catch (Exception) { /* only completion matters here */ }
+        }
     }
 
     [Fact]
@@ -3512,6 +3548,256 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         var wrongId = await svcSource.Service.RunDrDrillAsync(new RunWormDrDrillRequest { ArchiveId = renamedId }, "admin");
         Assert.False(wrongId.Passed);
         Assert.Contains(wrongId.Findings, f => f.Code == "MANIFEST_IDENTITY_MISMATCH");
+    }
+
+    // ---- Review round 12 ----
+
+    [Fact]
+    public async Task Drill_Reports_The_Sequence_Bounds_Of_The_Records_It_Verified_Not_The_Ones_It_Saw()
+    {
+        var source = await ArchiveOneSegmentAsync("verifiedbounds");
+        source.Manifest.InitialPreviousEntryHash = new string('a', 64); // record 1 fails its link; 2 and 3 chain from it
+        await RewriteManifestAsync(source.BundleDir, source.Manifest);
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(source.BundleDir, Path.Combine(_root, "verifiedbounds_restore"));
+
+        Assert.False(report.Passed);
+        Assert.Contains(report.Findings, f => f.Code == "CHAIN_LINK_BROKEN");
+        Assert.Equal(2, report.VerifiedRecordCount);
+        Assert.Equal(2, report.VerifiedFirstRecordSeq); // record 1 was seen but not verified
+        Assert.Equal(3, report.VerifiedLastRecordSeq);
+        Assert.Equal(0, report.GapCount); // nothing is missing
+        Assert.True(report.SequenceContinuous);
+    }
+
+    [Fact]
+    public async Task Drill_Does_Not_Report_Records_That_Fail_The_Merkle_Check_As_Missing()
+    {
+        var source = await ArchiveOneSegmentAsync("merklenotgap");
+        source.Manifest.InitialMerkleRoot = new string('a', 64); // both records are present and parse; neither verifies
+        await RewriteManifestAsync(source.BundleDir, source.Manifest);
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(source.BundleDir, Path.Combine(_root, "merklenotgap_restore"));
+
+        Assert.False(report.Passed);
+        Assert.False(report.MerkleChainValid);
+        Assert.Contains(report.Findings, f => f.Code == "MERKLE_ROOT_MISMATCH");
+        Assert.Equal(0, report.VerifiedRecordCount);
+        Assert.Equal(0, report.GapCount);
+        Assert.True(report.SequenceContinuous);
+        Assert.DoesNotContain(report.Findings, f => f.Code is "SEQUENCE_GAP" or "RECORD_COUNT_MISMATCH" or "TOTAL_RECORD_COUNT_MISMATCH");
+    }
+
+    [Fact]
+    public async Task Drill_Still_Reports_A_Record_That_Is_Really_Missing_As_A_Gap()
+    {
+        var source = await ArchiveOneSegmentAsync("realgap");
+        string segment = Path.Combine(source.BundleDir, source.Manifest.Segments[0].FileName);
+        string[] lines = (await File.ReadAllLinesAsync(segment)).Where(l => !string.IsNullOrWhiteSpace(l)).ToArray();
+        await File.WriteAllLinesAsync(segment, lines[..^1]);
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(source.BundleDir, Path.Combine(_root, "realgap_restore"));
+
+        Assert.False(report.Passed);
+        Assert.False(report.SequenceContinuous);
+        Assert.True(report.GapCount > 0);
+    }
+
+    [Fact]
+    public async Task A_Dangling_Anchor_Link_Is_A_Recovery_Error_Not_A_Missing_Anchor()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        string ledgerDir = SubDir("anchordangling_ledger");
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today], entriesPerDay: 2);
+        string anchorPath = Path.Combine(ledgerDir, WormRetentionAnchor.AnchorFileName);
+        try
+        {
+            File.CreateSymbolicLink(anchorPath, Path.Combine(_root, "anchordangling_missing_target.json"));
+        }
+        catch (Exception) when (OperatingSystem.IsWindows())
+        {
+            // File symlinks need Developer Mode on Windows; Linux CI exercises this. On Linux File.ReadAllBytes on a
+            // dangling link throws FileNotFoundException and File.Exists is false, exactly the shape this guards.
+            return;
+        }
+
+        Assert.False(WormRetentionAnchorStore.TryLoadAnchor(ledgerDir, null, out var anchor, out bool corrupt));
+        Assert.True(corrupt);
+        Assert.Null(anchor);
+
+        var purge = await new WormRetentionPurger().PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today, dryRun: false);
+        Assert.False(purge.Succeeded);
+        Assert.Empty(purge.PurgedSegments);
+        Assert.True(File.Exists(files[0]));
+
+        // A restored ledger with no live segment must not restart from genesis behind an unreadable anchor.
+        string emptyDir = SubDir("anchordangling_empty");
+        File.CreateSymbolicLink(Path.Combine(emptyDir, WormRetentionAnchor.AnchorFileName), Path.Combine(_root, "anchordangling_missing_target2.json"));
+        var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = emptyDir });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => chain.AppendEntryAsync(AuditProbe()));
+    }
+
+    [Fact]
+    public void An_Anchor_Path_That_Is_A_Link_To_A_Removed_Directory_Is_A_Recovery_Error()
+    {
+        // Runs on Windows too (a junction needs no privilege): the link entry exists, its target does not.
+        string ledgerDir = SubDir("anchorjunction_ledger");
+        string target = SubDir("anchorjunction_target");
+        string anchorPath = Path.Combine(ledgerDir, WormRetentionAnchor.AnchorFileName);
+        if (!TryCreateDirectoryLink(anchorPath, target))
+        {
+            return;
+        }
+
+        Directory.Delete(target);
+
+        Assert.False(WormRetentionAnchorStore.TryLoadAnchor(ledgerDir, null, out var anchor, out bool corrupt));
+        Assert.True(corrupt);
+        Assert.Null(anchor);
+    }
+
+    [Fact]
+    public void An_Absent_Anchor_Is_Still_Not_A_Recovery_Error()
+    {
+        string ledgerDir = SubDir("anchorabsent_ledger");
+        Assert.True(WormRetentionAnchorStore.TryLoadAnchor(ledgerDir, null, out var anchor, out bool corrupt));
+        Assert.False(corrupt);
+        Assert.Null(anchor);
+        Assert.True(WormRetentionAnchorStore.TryLoadAnchor(Path.Combine(_root, "anchorabsent_no_dir"), null, out anchor, out corrupt));
+        Assert.False(corrupt);
+    }
+
+    [Fact]
+    public async Task Archive_Sweep_On_A_Ledger_With_No_Live_Segments_Still_Rejects_A_Corrupt_Anchor()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        string ledgerDir = SubDir("emptyanchor_ledger");
+        string archiveDir = SubDir("emptyanchor_archive");
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-120)], entriesPerDay: 2);
+        var archiver = new WormColdArchiver(ledgerDir, new DirectoryWormArchiveTarget(archiveDir));
+
+        // Control: a genuinely empty ledger with no anchor is a clean no-op.
+        string bareDir = SubDir("emptyanchor_bare");
+        Assert.True((await new WormColdArchiver(bareDir, new DirectoryWormArchiveTarget(archiveDir)).ArchiveEligibleSegmentsAsync(30, utcToday: today)).Succeeded);
+
+        // Retention removes every live segment and leaves a valid anchor: still a clean no-op.
+        var purge = await new WormRetentionPurger().PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today, dryRun: false);
+        Assert.Equal(2, purge.PurgedSegments.Count);
+        Assert.Empty(Directory.GetFiles(ledgerDir, "tumlog_*.jsonl"));
+        Assert.True((await archiver.ArchiveEligibleSegmentsAsync(30, utcToday: today)).Succeeded);
+
+        // The anchor is then damaged: that is a refusal, not "nothing to archive".
+        await File.WriteAllTextAsync(Path.Combine(ledgerDir, WormRetentionAnchor.AnchorFileName), "{ not an anchor");
+        var damaged = await archiver.ArchiveEligibleSegmentsAsync(30, utcToday: today);
+        Assert.False(damaged.Succeeded);
+        Assert.Contains("anchor", damaged.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.NotEmpty(files);
+    }
+
+    [Fact]
+    public async Task A_Retry_Commits_An_Earlier_Failed_Deletion_Before_It_Moves_The_Anchor_Further()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        string ledgerDir = SubDir("retryflush_ledger");
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-120), today], entriesPerDay: 2);
+
+        // First call: earlier deletions flushed, the anchor flushed, the segment unlinked, then the flush that commits
+        // the unlink fails.
+        int calls = 0;
+        var failing = new WormRetentionPurger(flushDirectory: _ =>
+        {
+            if (++calls == 3)
+            {
+                throw new IOException("flush failed after the unlink");
+            }
+        });
+        var first = await failing.PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today);
+        Assert.False(first.Succeeded);
+        Assert.False(File.Exists(files[0]));
+        Assert.True(File.Exists(files[1]));
+
+        // Retry: the first flush must happen while the anchor still names the earlier segment, i.e. before the next anchor.
+        var anchorAtFlush = new List<string>();
+        var retry = new WormRetentionPurger(flushDirectory: dir =>
+        {
+            var bytes = File.ReadAllBytes(WormRetentionAnchorStore.GetAnchorPath(dir));
+            anchorAtFlush.Add(JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormRetentionAnchor)!.LastPurgedFileName);
+        });
+        var second = await retry.PurgeExpiredSegmentsAsync(ledgerDir, 90, utcToday: today);
+
+        Assert.True(second.Succeeded, second.Message);
+        Assert.False(File.Exists(files[1]));
+        Assert.Equal(Path.GetFileName(files[0]), anchorAtFlush[0]);
+        Assert.Equal(Path.GetFileName(files[1]), anchorAtFlush[^1]);
+    }
+
+    private static async Task CorruptSameLengthAsync(string ledgerFile)
+    {
+        string text = await File.ReadAllTextAsync(ledgerFile);
+        Assert.Contains("authentic-record-0000", text);
+        await File.WriteAllTextAsync(ledgerFile, text.Replace("authentic-record-0000", "authentic-record-0009"), new UTF8Encoding(false));
+    }
+
+    [Fact]
+    public async Task A_Failed_Unlink_Segment_Altered_To_The_Same_Length_Is_Not_Vouched_For_By_Any_Checkpoint()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        var ledger = await LedgerWithFailedUnlinkAsync("pendingsamelen", shorten: false);
+
+        // Every segment is sealed while the failed-unlink file is still intact.
+        await new TamperProofLogChain(ledger.Options).SealCompletedDayCheckpointsAsync(today);
+        Assert.True(File.Exists(ledger.Files[0] + ".checkpoint.json"));
+        Assert.True(File.Exists(ledger.Files[2] + ".checkpoint.json"));
+        Assert.NotNull(await new TamperProofLogChain(ledger.Options).AppendEntryAsync(AuditProbe())); // control
+
+        // A record's payload changes without changing the file's length, so its own checkpoint still matches the length
+        // and a successor's checkpoint still matches the successor.
+        await CorruptSameLengthAsync(ledger.Files[0]);
+
+        var restarted = new TamperProofLogChain(ledger.Options);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restarted.AppendEntryAsync(AuditProbe()));
+
+        File.Delete(ledger.Files[2] + ".checkpoint.json");
+        Assert.Equal(0, await restarted.SealCompletedDayCheckpointsAsync(today));
+        Assert.False(File.Exists(ledger.Files[2] + ".checkpoint.json"));
+    }
+
+    [Fact]
+    public async Task A_Failed_Unlink_Segment_Whose_Replay_Fails_Blocks_Appends_Even_When_It_Ends_At_The_Anchor()
+    {
+        var ledger = await LedgerWithFailedUnlinkAsync("pendingreplayfail", shorten: false); // no checkpoints: replayed from the prior boundary
+        await CorruptSameLengthAsync(ledger.Files[0]); // stored hash, Merkle root and count are unchanged, so it still "ends" at the anchor
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => new TamperProofLogChain(ledger.Options).AppendEntryAsync(AuditProbe()));
+        Assert.False(await new TamperProofLogChain(ledger.Options).VerifyChainIntegrityAsync());
+    }
+
+    [Fact]
+    public async Task Archive_Sweep_Verifies_A_Bundle_Once_While_Deletion_Authorization_Verifies_It_Every_Time()
+    {
+        var today = new DateOnly(2026, 12, 10);
+        string ledgerDir = SubDir("sweepcost_ledger");
+        string archiveDir = SubDir("sweepcost_archive");
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today.AddDays(-120), today.AddDays(-110), today], entriesPerDay: 2);
+        var target = new DirectoryWormArchiveTarget(archiveDir);
+        var archiver = new WormColdArchiver(ledgerDir, target);
+
+        var first = await archiver.ArchiveEligibleSegmentsAsync(30, utcToday: today);
+        Assert.Equal(3, first.ArchivedSegmentCount);
+        Assert.Equal(0, target.BundleVerificationCount); // nothing was archived yet, so nothing to verify
+
+        var second = await archiver.ArchiveEligibleSegmentsAsync(30, utcToday: today);
+        Assert.Equal(3, second.SkippedAlreadyArchivedCount);
+        Assert.Equal(1, target.BundleVerificationCount); // one bundle, scanned once for three skips
+
+        // Deletion authorization never reuses a verdict.
+        var inventory = await target.LoadInventoryAsync();
+        foreach (var seg in first.Manifest!.Segments)
+        {
+            Assert.True(await inventory.IsSegmentArchivedAsync(seg.FileName, seg.SizeBytes, seg.Sha256, default));
+        }
+
+        Assert.Equal(4, target.BundleVerificationCount);
     }
 
     private static void CopyDirectory(string source, string destination)

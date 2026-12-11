@@ -1203,14 +1203,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return;
             }
 
+            // Invariant: the pending-unlink segment (the committed anchor's file) is trusted only through its bytes. It is
+            // replayed record by record from the prior boundary, every hash re-derived, and must end where the anchor
+            // says; a checkpoint (its own or a successor's) vouches for stored values only, so it never stands in for
+            // that replay. A failed replay blocks appends; an intact one leaves them available.
+            bool pendingReplayIntact = true;
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, CancellationToken.None))
+            {
+                pendingReplayIntact = false;
+                BlockAppendsForDamagedPendingSegment();
+            }
+
             // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
             bool sealable = !_startupCorruptionDetected;
             bool sealKeyedSeen = anchorKeyedSeen;
             string boundaryHash = _lastBlockHash;
             int startIndex = 0;
-            // Invariant: a checkpoint of a later segment is trusted only once the pending-unlink segment (the committed
-            // anchor's file) is itself intact; otherwise the whole file is replayed and checked against the anchor.
-            bool fastSeekPastPending = PendingUnlinkIsIntact(files, pendingUnlink);
+            bool fastSeekPastPending = pendingReplayIntact;
             for (int i = files.Count - 1; i >= 0; i--)
             {
                 if (i > 0 && !fastSeekPastPending)
@@ -1299,14 +1308,53 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         /// <summary>
-        /// True when there is no pending-unlink segment, or its own sealed checkpoint (valid for the file's current
-        /// bytes) records exactly the boundary the committed anchor recorded. Only then may a later segment's
-        /// checkpoint stand in for replaying it.
+        /// Replays the pending-unlink segment from the boundary before the committed anchor and returns true only when
+        /// every record parses, re-derives its own hash, links to the previous one and carries the rolling Merkle root,
+        /// and the replay ends exactly where the anchor says. Reads the file's bytes: no checkpoint is consulted.
         /// </summary>
-        private static bool PendingUnlinkIsIntact(IReadOnlyList<string> files, WormRetentionAnchor? pendingUnlink)
-            => pendingUnlink == null ||
-               (TryLoadValidCheckpoint(files[0], out var own) &&
-                WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, own.TotalEntryCount, own.LastBlockHash, own.CurrentMerkleRoot));
+        private bool PendingUnlinkReplaysIntact(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken)
+        {
+            string prev = anchor.PriorPreviousEntryHash;
+            string merkle = anchor.PriorRollingMerkleRoot;
+            long count = anchor.PriorPurgedEntryCount;
+            bool keyedSeen = anchor.PriorKeyedSeen;
+
+            using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
+            using var reader = new StreamReader(fs, Encoding.UTF8);
+            string? line;
+            int scanned = 0;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if ((++scanned & 0x7F) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                var entry = TryParse(line);
+                if (entry == null || !ContinuesSealableChain(entry, prev, merkle, ref keyedSeen))
+                {
+                    return false;
+                }
+
+                prev = entry.TamperProofHash;
+                merkle = entry.MerkleRoot;
+                count++;
+            }
+
+            return WormRetentionAnchorStore.EndsAtCommittedAnchor(anchor, count, prev, merkle);
+        }
+
+        private void BlockAppendsForDamagedPendingSegment()
+        {
+            _startupCorruptionDetected = true;
+            _appendBlockedReason =
+                "The ledger segment left behind by an unfinished retention purge does not replay intact up to the committed purge anchor (it lost records, or was altered); refusing to append.";
+        }
 
         /// <summary>
         /// True when the head state just recovered equals the boundary a committed retention anchor recorded for its
@@ -1320,9 +1368,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return true;
             }
 
-            _startupCorruptionDetected = true;
-            _appendBlockedReason =
-                "The ledger segment left behind by an unfinished retention purge does not end where the committed purge anchor says (it lost records, or was altered); refusing to append.";
+            BlockAppendsForDamagedPendingSegment();
             return false;
         }
 
@@ -1409,16 +1455,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string boundaryHash = prevHash;
 
             // Same invariant as startup: nothing after a pending-unlink segment is sealed from a later checkpoint unless
-            // that segment is intact.
-            bool fastSeekPastPending = PendingUnlinkIsIntact(files, pendingUnlink);
+            // that segment's bytes replay intact up to the committed anchor.
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, cancellationToken))
+            {
+                return 0; // a damaged pending segment seals nothing, its own checkpoint included
+            }
+
             for (int i = lastCompletedIndex; i >= 0; i--)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (i > 0 && !fastSeekPastPending)
-                {
-                    continue;
-                }
-
                 if (TryLoadValidCheckpoint(files[i], out var cp))
                 {
                     prevHash = cp.LastBlockHash;

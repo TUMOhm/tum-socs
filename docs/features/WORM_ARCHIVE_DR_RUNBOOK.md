@@ -198,5 +198,5 @@ A DR drill passes (`"passed": true`, CLI exit code `0`) **only** when all of the
 
 ### Independent Report Integrity Verification
 
-- **Digest Check:** Recompute `WormDrDrillReport.ComputeReportSha256()` (length-prefixed canonical payload excluding `reportSha256` and signature fields) and confirm equality with `reportSha256`.
-- **Signature Check (when signed):** Verify `reportSignatureBase64` over `ComputeCanonicalPayload()` using `ECDSA-P256-SHA256` and the trusted custody public key (`publicKeySpkiBase64`).
+- **Digest Check:** Run `WormDrDrillReport.VerifyReportSha256()` first; do not stop at recomputing the digest by hand. It recomputes `ComputeReportSha256()` (length-prefixed canonical payload excluding `reportSha256` and signature fields) and confirms equality with `reportSha256`, and it also rejects a structurally invalid report, such as a negative `omittedFindingCount`, which the canonical payload does not carry (so the digest and the signature alone would still match).
+- **Signature Check (when signed, only after the digest check passed):** Verify `reportSignatureBase64` over `ComputeCanonicalPayload()` using `ECDSA-P256-SHA256` and the trusted custody public key (`publicKeySpkiBase64`).

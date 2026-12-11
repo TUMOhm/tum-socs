@@ -508,8 +508,16 @@ public sealed class WebAuditTests
 
     private sealed class StalledWormStorage : ITamperProofLogStorage
     {
+        private readonly TaskCompletionSource _appendStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes when the mirror reached the storage: a skipped append never signals.</summary>
+        public Task AppendStarted => _appendStarted.Task;
+
         public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
-            => new TaskCompletionSource<TamperProofReceipt>().Task; // selected, then never acknowledged: cancellation cannot reach it
+        {
+            _appendStarted.TrySetResult();
+            return new TaskCompletionSource<TamperProofReceipt>().Task; // selected, then never acknowledged: cancellation cannot reach it
+        }
 
         public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
 
@@ -526,10 +534,11 @@ public sealed class WebAuditTests
         string dir = CreateTempDir("web_audit_mirror_stall");
         try
         {
+            var stalled = new StalledWormStorage();
             var svc = new WebAuditService(
                 Options.Create(new SiemServerOptions { StorageDirectory = dir }),
                 NullLogger<WebAuditService>.Instance,
-                new StalledWormStorage(),
+                stalled,
                 wormMirrorWaitLimit: TimeSpan.FromMilliseconds(200));
 
             var pending = svc.RecordAsync(new WebAuditEventRecord
@@ -546,6 +555,9 @@ public sealed class WebAuditTests
 
             Assert.Same(pending, await Task.WhenAny(pending, Task.Delay(TimeSpan.FromSeconds(20))));
             var record = await pending;
+
+            // The append was attempted (and stayed unacknowledged), so the return was a bounded wait, not a skipped mirror.
+            Assert.True(stalled.AppendStarted.IsCompletedSuccessfully);
             Assert.Equal("bob", record.Username);
             Assert.Equal(1, svc.Query(new WebAuditQueryFilter { Limit = 10 }).TotalMatched);
         }
@@ -557,12 +569,22 @@ public sealed class WebAuditTests
 
     private sealed class CapturingAuditService : Tum.Siem.Application.Ports.Audit.IWebAuditService
     {
+        private readonly TaskCompletionSource<WebAuditEventRecord> _recorded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         public CancellationToken? Token { get; private set; }
+
+        /// <summary>Completes when the middleware has called <see cref="RecordAsync"/>.</summary>
+        public Task Started => _started.Task;
+
+        /// <summary>Lets the test finish the (until then pending) audit write.</summary>
+        public void CompleteRecording(WebAuditEventRecord entry) => _recorded.TrySetResult(entry);
 
         public Task<WebAuditEventRecord> RecordAsync(WebAuditEventRecord entry, CancellationToken cancellationToken = default)
         {
             Token = cancellationToken;
-            return Task.FromResult(entry);
+            _started.TrySetResult();
+            return _recorded.Task;
         }
 
         public WebAuditQueryResponse Query(WebAuditQueryFilter filter) => throw new NotSupportedException();
@@ -581,9 +603,15 @@ public sealed class WebAuditTests
         context.RequestAborted = aborted.Token;
         aborted.Cancel(); // the client left: the audit record must still be written
 
-        await middleware.InvokeAsync(context, audit);
+        var invoking = middleware.InvokeAsync(context, audit);
 
+        // The write is pending: a middleware that discarded its task would already be done.
+        await audit.Started.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.False(invoking.IsCompleted);
         Assert.NotNull(audit.Token);
         Assert.False(audit.Token!.Value.CanBeCanceled);
+
+        audit.CompleteRecording(new WebAuditEventRecord());
+        await invoking.WaitAsync(TimeSpan.FromSeconds(20));
     }
 }

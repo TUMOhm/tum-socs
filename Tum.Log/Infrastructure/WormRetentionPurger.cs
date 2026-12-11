@@ -34,9 +34,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             corrupt = false;
             string path = GetAnchorPath(ledgerDirectory);
 
-            // Invariant: only a genuinely absent anchor file means "never purged". File.Exists is false for a directory
-            // and on access errors too, so absence is decided by attempting the read: a directory, a permission failure
-            // or any other read error is a recovery error and blocks appends and purges.
+            // Invariant: only a path with no directory entry at all means "never purged". File.Exists is false for a
+            // directory, on access errors and for a link whose target is missing, so absence is decided by attempting
+            // the read and, when the read reports "not found", by asking whether anything is there: a directory, a
+            // permission failure, any other read error, or a dangling link is a recovery error and blocks appends and
+            // purges.
             try
             {
                 byte[] bytes;
@@ -46,6 +48,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 {
+                    // A symbolic link (or reparse point) whose target is gone reads as "not found" too, but its entry
+                    // exists: the anchor was put there, so it is unreadable, not absent.
+                    if (HasDirectoryEntry(path))
+                    {
+                        corrupt = true;
+                        return false;
+                    }
+
                     return true;
                 }
 
@@ -65,6 +75,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 corrupt = true;
                 return false;
+            }
+        }
+
+        private static bool HasDirectoryEntry(string path)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                return info.Exists || info.LinkTarget != null || Directory.Exists(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return true; // cannot tell: fail closed
             }
         }
 
@@ -242,6 +265,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
             bool canDeleteContiguousPrefix = true;
 
+            // Invariant: an anchor moves the boundary only past deletions that are already durable. A previous call may
+            // have unlinked a segment and then failed to flush (or to remove its sidecar), so before the first anchor of
+            // this call the directory is flushed once; every later iteration flushes its own deletions before the next.
+            bool priorDeletionsCommitted = false;
+
             for (int index = 0; index < files.Count; index++)
             {
                 string filePath = files[index];
@@ -368,6 +396,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                             IntegrityAlgorithm = _hmacKey is { Length: > 0 } ? "hmac-sha256" : "sha256"
                         };
                         anchor.AnchorIntegrityHash = anchor.ComputeIntegrityHash(_hmacKey);
+
+                        if (!priorDeletionsCommitted)
+                        {
+                            _flushDirectory(fullDir);
+                            priorDeletionsCommitted = true;
+                        }
 
                         // Persist trusted boundary BEFORE unlinking the segment file.
                         await WormRetentionAnchorStore.WriteAnchorAtomicallyAsync(fullDir, anchor, cancellationToken).ConfigureAwait(false);

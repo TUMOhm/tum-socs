@@ -450,6 +450,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// fresh verification of the whole bundle (trust policy included) followed by an exact re-hash of the copy relied
         /// on, because file length and write time cannot prove that the bytes which were verified are still the bytes
         /// on disk. This costs one bundle scan per purged segment and is chosen over a cache that could be fooled.
+        /// Boundary of the guarantee: the deleted segment's own archived copy was hashed byte for byte just before the
+        /// unlink, so its data is held; what a mutable directory cannot promise is that a sibling stays intact after
+        /// that check. Closing that needs immutable storage (object lock on the offsite copy), not a faster recheck,
+        /// and a later drill reports the damaged bundle.
         /// </summary>
         internal sealed class DirectoryArchiveInventory
         {
@@ -461,6 +465,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             private readonly Action<string> _flushDirectory;
             private readonly Action _commitRootAncestors;
+            private readonly Action? _onBundleVerified;
+            private readonly Dictionary<string, bool> _sweepBundleVerdicts = new(StringComparer.Ordinal);
 
             public DirectoryArchiveInventory(
                 string rootDirectory,
@@ -469,8 +475,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 WormDrDrillRunner verifier,
                 Func<WormArchiveManifest, bool> manifestTrusted,
                 Action<string> flushDirectory,
-                Action commitRootAncestors)
+                Action commitRootAncestors,
+                Action? onBundleVerified = null)
             {
+                _onBundleVerified = onBundleVerified;
                 _flushDirectory = flushDirectory;
                 _commitRootAncestors = commitRootAncestors;
                 _rootDirectory = rootDirectory;
@@ -480,10 +488,33 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _manifestTrusted = manifestTrusted;
             }
 
-            public async Task<bool> IsSegmentArchivedAsync(
+            /// <summary>
+            /// Deletion authorization: every call verifies the whole bundle afresh and re-hashes the copy relied on.
+            /// </summary>
+            public Task<bool> IsSegmentArchivedAsync(
                 string fileName,
                 long sizeBytes,
                 string sha256,
+                CancellationToken cancellationToken)
+                => IsSegmentArchivedCoreAsync(fileName, sizeBytes, sha256, reuseSweepVerdicts: false, cancellationToken);
+
+            /// <summary>
+            /// Archive-sweep duplicate detection: a bundle is verified at most once per inventory (one sweep), because a
+            /// skip only avoids writing a second copy and deletes nothing. A bundle that degrades mid-sweep is found by
+            /// the next sweep, and deletion never relies on this verdict (see <see cref="IsSegmentArchivedAsync"/>).
+            /// </summary>
+            public Task<bool> IsSegmentAlreadyArchivedForSweepAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                CancellationToken cancellationToken)
+                => IsSegmentArchivedCoreAsync(fileName, sizeBytes, sha256, reuseSweepVerdicts: true, cancellationToken);
+
+            private async Task<bool> IsSegmentArchivedCoreAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                bool reuseSweepVerdicts,
                 CancellationToken cancellationToken)
             {
                 if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
@@ -501,7 +532,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 foreach (var candidate in candidates)
                 {
-                    if (!await IsBundleRecoverableAsync(candidate.ArchiveId, cancellationToken).ConfigureAwait(false))
+                    if (!await IsBundleRecoverableAsync(candidate.ArchiveId, reuseSweepVerdicts, cancellationToken).ConfigureAwait(false))
                     {
                         continue;
                     }
@@ -549,7 +580,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                            StringComparison.OrdinalIgnoreCase);
             }
 
-            private async Task<bool> IsBundleRecoverableAsync(string archiveId, CancellationToken cancellationToken)
+            private async Task<bool> IsBundleRecoverableAsync(string archiveId, bool reuseSweepVerdicts, CancellationToken cancellationToken)
+            {
+                if (reuseSweepVerdicts && _sweepBundleVerdicts.TryGetValue(archiveId, out bool known))
+                {
+                    return known;
+                }
+
+                bool recoverable = await VerifyBundleNowAsync(archiveId, cancellationToken).ConfigureAwait(false);
+                if (reuseSweepVerdicts)
+                {
+                    _sweepBundleVerdicts[archiveId] = recoverable;
+                }
+
+                return recoverable;
+            }
+
+            private async Task<bool> VerifyBundleNowAsync(string archiveId, CancellationToken cancellationToken)
             {
                 if (!_bundles.TryGetValue(archiveId, out var indexed))
                 {
@@ -583,6 +630,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         return false;
                     }
 
+                    _onBundleVerified?.Invoke();
                     return await _verifier.VerifyBundleReadOnlyAsync(bundleDir, onDisk, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -591,6 +639,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
         }
+
+        private long _bundleVerifications;
+
+        /// <summary>How many whole-bundle verifications this target has run (a cost counter for tests and diagnostics).</summary>
+        internal long BundleVerificationCount => Interlocked.Read(ref _bundleVerifications);
 
         internal async Task<DirectoryArchiveInventory> LoadInventoryAsync(CancellationToken cancellationToken = default)
         {
@@ -628,7 +681,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 bundles[manifest.ArchiveId] = manifest;
             }
 
-            return new DirectoryArchiveInventory(_rootDirectory, index, bundles, _evidenceVerifier, ManifestSatisfiesTrustPolicy, _flushDirectory, () => CommitRootAncestors(null));
+            return new DirectoryArchiveInventory(_rootDirectory, index, bundles, _evidenceVerifier, ManifestSatisfiesTrustPolicy, _flushDirectory, () => CommitRootAncestors(null),
+                () => Interlocked.Increment(ref _bundleVerifications));
         }
 
         /// <summary>
@@ -845,6 +899,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             var files = LedgerFileOrder.Sort(Directory.GetFiles(_ledgerDirectory, LedgerFileReader.FilePattern));
+
+            // Invariant: the anchor is validated before any "nothing to do" outcome, so a ledger whose live segments were
+            // all purged still reports a corrupt anchor instead of a clean no-op.
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_ledgerDirectory, _hmacKey, out var retentionAnchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                return Fail("Refusing to archive: retention purge anchor is corrupt or failed integrity verification.");
+            }
+
             if (files.Count == 0)
             {
                 return new WormArchiveRunResult
@@ -852,11 +914,6 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     Succeeded = true,
                     Message = "No ledger segments found to archive."
                 };
-            }
-
-            if (!WormRetentionAnchorStore.TryLoadAnchor(_ledgerDirectory, _hmacKey, out var retentionAnchor, out bool anchorCorrupt) || anchorCorrupt)
-            {
-                return Fail("Refusing to archive: retention purge anchor is corrupt or failed integrity verification.");
             }
 
             if (!WormRetentionAnchorStore.ResolveStartBoundary(
@@ -1015,7 +1072,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (!includeAlreadyArchived)
                 {
                     bool alreadyArchived = archiveInventory != null
-                        ? await archiveInventory.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false)
+                        ? await archiveInventory.IsSegmentAlreadyArchivedForSweepAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false)
                         : await _target.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false);
 
                     if (alreadyArchived)
