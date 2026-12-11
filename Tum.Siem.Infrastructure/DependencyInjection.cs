@@ -472,17 +472,47 @@ public static class DependencyInjection
                 sp.GetService<ITenantContext>(),
                 manifest.Get);
         });
-        services.AddSingleton<IIncidentManagementService>(sp => Tenanted<IIncidentManagementService>(sp,
-            new IncidentManagementService(
+        // SLA breach alerts go to the incident tenant's own enabled channels, never a shared channel list.
+        Func<Tum.Trust.Security.Core.Models.Alerts.AlertNotification, CancellationToken, Task<bool>> SlaNotifier(IServiceProvider sp, string tenant)
+            => IncidentSlaChannelNotifier.Create(
+                tenant,
+                sp.GetRequiredService<IAlertChannelManagerService>(),
+                sp.GetRequiredService<IExternalNotificationService>());
+        services.AddSingleton<IIncidentManagementService>(sp =>
+        {
+            var defaultIncidents = new IncidentManagementService(
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
                 sp.GetRequiredService<ILogger<IncidentManagementService>>(),
                 sp.GetService<TimeProvider>(),
-                sp.GetService<IControlPlaneStore>()),
-            tenant => new IncidentManagementService(
-                Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
-                sp.GetRequiredService<ILogger<IncidentManagementService>>(),
-                sp.GetService<TimeProvider>(),
-                TenantStore(sp, tenant))));
+                sp.GetService<IControlPlaneStore>(),
+                SlaNotifier(sp, Tum.Siem.Domain.Entities.Identity.TenantIds.Default),
+                sp.GetService<ITamperProofLogStorage>());
+
+            return Tenanted<IIncidentManagementService>(sp,
+                defaultIncidents,
+                tenant =>
+                {
+                    // The directory is how the SLA monitor finds this tenant again after a restart.
+                    Directory.CreateDirectory(TenantDir(tenant));
+                    return new IncidentManagementService(
+                        Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
+                        sp.GetRequiredService<ILogger<IncidentManagementService>>(),
+                        sp.GetService<TimeProvider>(),
+                        TenantStore(sp, tenant),
+                        SlaNotifier(sp, tenant),
+                        sp.GetService<ITamperProofLogStorage>());
+                });
+        });
+        services.AddHostedService(sp => new IncidentSlaMonitor(
+            () =>
+            {
+                var incidents = sp.GetRequiredService<IIncidentManagementService>();
+                IReadOnlyList<string> tenants = tenancyEnabled
+                    ? IncidentSlaMonitor.PersistedTenantIds(storageDirectory)
+                    : [Tum.Siem.Domain.Entities.Identity.TenantIds.Default];
+                return tenants.Select(t => (t, incidents));
+            },
+            sp.GetRequiredService<ILogger<IncidentSlaMonitor>>()));
         // AI provider configuration and analysis history per tenant (a tenant brings its own model/endpoint).
         services.AddSingleton<IAiThreatAnalyzerService>(sp => Tenanted<IAiThreatAnalyzerService>(sp,
             new AiThreatAnalyzerService(

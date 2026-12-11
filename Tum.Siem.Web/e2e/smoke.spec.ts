@@ -90,6 +90,33 @@ test.describe('TUM-OpenSIEM Web UI Smoke Suite', () => {
     await expect(page.getByText(/Detection Rules|รายการกฎตรวจจับ/).first()).toBeVisible();
     await expect(page.getByText('Web SQL Injection UNION SELECT Technique').first()).toBeVisible();
 
+    // 4. Incident case workflow smoke: seed via API, verify SLA badge + lifecycle controls, then clean up
+    const incRes = await page.request.post('/api/incidents', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      data: {
+        title: 'E2E Smoke Workflow Incident',
+        severity: 'High',
+        assignedTier: 'L1',
+      },
+    });
+    expect(incRes.ok()).toBeTruthy();
+    const createdInc = (await incRes.json()) as { incidentId: string };
+    try {
+      await nav.locator('a[href="/incidents"]').click();
+      await expect(page).toHaveURL(/\/incidents$/);
+      const incBtn = page.getByRole('button', { name: /E2E Smoke Workflow Incident/ });
+      await expect(incBtn).toBeVisible();
+      await incBtn.click();
+      await expect(page.getByRole('button', { name: /Start Investigation|เริ่มสืบสวน/ })).toBeVisible();
+    } finally {
+      await page.request.delete(`/api/incidents/${encodeURIComponent(createdInc.incidentId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    }
+
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
   });

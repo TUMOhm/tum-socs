@@ -74,7 +74,10 @@ public sealed class ExternalNotificationServiceTests : IDisposable
                 headers[h.Key] = string.Join(",", h.Value);
             }
 
-            Requests.Add((request.RequestUri, headers, body));
+            lock (Requests)
+            {
+                Requests.Add((request.RequestUri, headers, body));
+            }
             return _handler(request, body, call);
         }
     }
@@ -270,6 +273,82 @@ public sealed class ExternalNotificationServiceTests : IDisposable
         var wormEntries = await worm.GetRecentEntriesAsync(count: 10);
         Assert.Equal(3, wormEntries.Count);
         Assert.All(wormEntries, e => Assert.Equal("NOTIFICATION_DELIVERY", e.StandardAction));
+    }
+
+    [Fact]
+    public async Task DispatchAsync_AnUnresponsiveChannelDoesNotKeepLaterChannelsFromTheAlert()
+    {
+        var handler = new HangingHttpHandler(host => host == "slow.example.com");
+        var opts = new ExternalNotificationOptions { InitialBackoffMs = 0, MaxRetries = 5, TimeoutSeconds = 60 };
+        var mgr = CreateChannelManager(handler, opts);
+        mgr.CreateChannel(new CreateAlertChannelRequest { Name = "Slow", Type = "webhook", EndpointUrl = "https://slow.example.com/hook" });
+        mgr.CreateChannel(new CreateAlertChannelRequest { Name = "Healthy", Type = "webhook", EndpointUrl = "https://healthy.example.com/hook" });
+
+        var svc = new ExternalNotificationService(
+            mgr,
+            httpClientFactory: null,
+            directHttpClient: new HttpClient(handler),
+            smtpClient: new StubSmtpClient(),
+            wormStorage: null,
+            options: Options.Create(opts));
+
+        // The caller's deadline ends long before the slow channel would give up.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        int delivered = await svc.DispatchAsync("default", new AlertNotification
+        {
+            AlertId = "alt-slow",
+            Title = "Breach",
+            RiskScore = 90,
+            SeverityBand = RiskSeverityBand.Critical
+        }, deadline.Token);
+
+        Assert.Equal(1, delivered);
+        Assert.Contains(handler.Hosts, h => h == "healthy.example.com");
+        Assert.Contains(svc.GetRecentDeliveries("default"), d => d.Succeeded);
+
+        // With no destination accepting the alert, the cancellation still reaches the caller.
+        var allHang = new HangingHttpHandler(_ => true);
+        var slowSvc = new ExternalNotificationService(mgr, null, new HttpClient(allHang), new StubSmtpClient(), null, Options.Create(opts));
+        using var shortDeadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slowSvc.DispatchAsync("default", new AlertNotification
+        {
+            AlertId = "alt-slow-only",
+            Title = "Breach",
+            RiskScore = 90,
+            SeverityBand = RiskSeverityBand.Critical
+        }, shortDeadline.Token));
+    }
+
+    private sealed class HangingHttpHandler(Func<string, bool> hangs) : HttpMessageHandler
+    {
+        private readonly List<string> _hosts = new();
+
+        public IReadOnlyList<string> Hosts
+        {
+            get
+            {
+                lock (_hosts)
+                {
+                    return _hosts.ToList();
+                }
+            }
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string host = request.RequestUri!.Host;
+            lock (_hosts)
+            {
+                _hosts.Add(host);
+            }
+
+            if (hangs(host))
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
     }
 
     [Fact]
