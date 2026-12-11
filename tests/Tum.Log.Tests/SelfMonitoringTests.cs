@@ -97,7 +97,11 @@ public sealed class SelfMonitoringTests
         public IReadOnlyList<SecurityIncidentDto> ForTenant(string tenantId)
             => _byTenant.TryGetValue(tenantId, out var list) ? list.ToList() : Array.Empty<SecurityIncidentDto>();
 
-        public IncidentListResponse ListIncidents(string? statusFilter = null)
+        public IncidentListResponse ListIncidents(
+            string? statusFilter = null,
+            string? assigneeFilter = null,
+            string? tierFilter = null,
+            string? slaFilter = null)
         {
             if (FailList) throw new InvalidOperationException("store unavailable");
             string tenant = TenantScope.Current ?? TenantIds.Default;
@@ -137,7 +141,11 @@ public sealed class SelfMonitoringTests
             return dto;
         }
 
-        public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor)
+        public SecurityIncidentDto? GetIncident(string incidentId)
+            => ForTenant(TenantScope.Current ?? TenantIds.Default).FirstOrDefault(i => i.IncidentId == incidentId);
+
+        /// <summary>Applies the same lifecycle matrix and reason-code rule as the real incident service.</summary>
+        public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor, bool selfAssignOnly = false)
         {
             if (FailUpdate) throw new InvalidOperationException("store unavailable");
             string tenant = TenantScope.Current ?? TenantIds.Default;
@@ -155,6 +163,19 @@ public sealed class SelfMonitoringTests
                 }
 
                 var current = list[idx];
+                if (request.Status != null && !string.Equals(request.Status, current.Status, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!IncidentWorkflowRules.CanTransition(current.Status, request.Status))
+                    {
+                        throw new InvalidOperationException($"Invalid lifecycle transition from '{current.Status}' to '{request.Status}'.");
+                    }
+
+                    if (IncidentWorkflowRules.IsClosingStatus(request.Status) && string.IsNullOrWhiteSpace(request.ResolutionReasonCode))
+                    {
+                        throw new ArgumentException("Closing an incident requires a resolutionReasonCode.");
+                    }
+                }
+
                 var notes = current.Notes.ToList();
                 if (!string.IsNullOrWhiteSpace(request.AppendNote))
                 {
@@ -164,6 +185,7 @@ public sealed class SelfMonitoringTests
                 var updated = current with
                 {
                     Status = request.Status ?? current.Status,
+                    ResolutionReasonCode = request.ResolutionReasonCode ?? current.ResolutionReasonCode,
                     Severity = request.Severity ?? current.Severity,
                     Notes = notes,
                     UpdatedAtUtc = DateTimeOffset.UtcNow
@@ -172,6 +194,22 @@ public sealed class SelfMonitoringTests
                 return updated;
             }
         }
+
+        public SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor, bool selfAssignOnly = false)
+            => throw new NotSupportedException();
+
+        public SecurityIncidentDto? TransitionIncident(string incidentId, TransitionIncidentRequest request, string actor)
+            => throw new NotSupportedException();
+
+        public SecurityIncidentDto? AddNote(string incidentId, AddIncidentNoteRequest request, string actor)
+            => throw new NotSupportedException();
+
+        public IncidentSlaConfigDto GetSlaConfig() => new();
+
+        public IncidentSlaConfigDto UpdateSlaConfig(UpdateIncidentSlaConfigRequest request, string actor)
+            => throw new NotSupportedException();
+
+        public Task<int> EvaluateSlaBreachesAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
 
         public bool DeleteIncident(string incidentId) => false;
     }
@@ -1268,5 +1306,238 @@ public sealed class SelfMonitoringTests
         })!;
         mklink.WaitForExit();
         Assert.Equal(0, mklink.ExitCode);
+    }
+
+    // =========================================================================
+    // 10. Auto-resolution through the enforced incident case workflow
+    // =========================================================================
+
+    private static SelfMonitoringService MonitorOver(IIncidentManagementService incidents, FakeClock clock, FakeDiskProbe disk)
+    {
+        var opts = new SelfMonitoringOptions();
+        return new SelfMonitoringService(Options.Create(opts), new FakeUdpProbe(), new FakeQueueProbe(), disk, new FakeAgentFleet(),
+            new LogSourceActivityTracker(Options.Create(opts), clock), incidents, new TenantCapturingAlertDispatcher(), clock);
+    }
+
+    [Fact]
+    public async Task AutoResolve_Walks_Real_Case_Workflow_With_Configured_Reason_Code()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"selfmon_wf_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var clock = new FakeClock(T0);
+            var incidents = new IncidentManagementService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<IncidentManagementService>.Instance,
+                clock);
+            var disk = new FakeDiskProbe { Worm = Worm(92) };
+            var monitor = MonitorOver(incidents, clock, disk);
+
+            await monitor.EvaluateAsync();
+            var opened = Assert.Single(incidents.ListIncidents().Items);
+            Assert.Equal("open", opened.Status);
+            Assert.Equal(SelfMonitoringTaxonomy.Category, opened.Category);
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+            disk.Worm = Worm(40);
+            await monitor.EvaluateAsync();
+
+            var closed = Assert.Single(incidents.ListIncidents().Items);
+            Assert.Equal("resolved", closed.Status);
+            Assert.Equal("remediated", closed.ResolutionReasonCode);
+            Assert.Equal(SelfMonitoringTaxonomy.Category, closed.Category);
+            Assert.Equal(["open->investigating", "investigating->resolved"],
+                closed.TransitionHistory.Select(t => $"{t.FromStatus}->{t.ToStatus}").ToArray());
+            Assert.Contains(closed.Notes, n => n.Content.StartsWith("Auto-resolved by self-monitoring", StringComparison.Ordinal));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    /// <summary>Runs <see cref="BeforeRecovery"/> once, when the monitor first reaches for the case it is recovering.</summary>
+    private sealed class InterleavingIncidents(IncidentManagementService inner) : IIncidentManagementService
+    {
+        public Action? BeforeRecovery { get; set; }
+
+        private void Interleave()
+        {
+            var hook = BeforeRecovery;
+            BeforeRecovery = null;
+            hook?.Invoke();
+        }
+
+        public IncidentListResponse ListIncidents(string? statusFilter = null, string? assigneeFilter = null, string? tierFilter = null, string? slaFilter = null)
+            => inner.ListIncidents(statusFilter, assigneeFilter, tierFilter, slaFilter);
+
+        public SecurityIncidentDto? GetIncident(string incidentId)
+        {
+            var snapshot = inner.GetIncident(incidentId);
+            Interleave();
+            return snapshot;
+        }
+
+        public SecurityIncidentDto CreateIncident(CreateIncidentRequest request, string createdBy) => inner.CreateIncident(request, createdBy);
+        public SecurityIncidentDto? UpdateIncident(string incidentId, UpdateIncidentRequest request, string actor, bool selfAssignOnly = false)
+            => inner.UpdateIncident(incidentId, request, actor, selfAssignOnly);
+        public SecurityIncidentDto? AssignIncident(string incidentId, AssignIncidentRequest request, string actor, bool selfAssignOnly = false)
+            => inner.AssignIncident(incidentId, request, actor, selfAssignOnly);
+        public SecurityIncidentDto? TransitionIncident(string incidentId, TransitionIncidentRequest request, string actor)
+            => inner.TransitionIncident(incidentId, request, actor);
+        public SecurityIncidentDto? AddNote(string incidentId, AddIncidentNoteRequest request, string actor) => inner.AddNote(incidentId, request, actor);
+
+        public bool ResolveAutomatically(string incidentId, string? resolutionReasonCode, string note, string actor)
+        {
+            Interleave();
+            return inner.ResolveAutomatically(incidentId, resolutionReasonCode, note, actor);
+        }
+
+        public IncidentSlaConfigDto GetSlaConfig() => inner.GetSlaConfig();
+        public IncidentSlaConfigDto UpdateSlaConfig(UpdateIncidentSlaConfigRequest request, string actor) => inner.UpdateSlaConfig(request, actor);
+        public Task<int> EvaluateSlaBreachesAsync(CancellationToken cancellationToken = default) => inner.EvaluateSlaBreachesAsync(cancellationToken);
+        public bool DeleteIncident(string incidentId) => inner.DeleteIncident(incidentId);
+    }
+
+    [Fact]
+    public async Task AutoResolve_DoesNotReopen_A_Case_An_Analyst_Closes_During_The_Recovery()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"selfmon_wf_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var clock = new FakeClock(T0);
+            var inner = new IncidentManagementService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<IncidentManagementService>.Instance,
+                clock);
+            var incidents = new InterleavingIncidents(inner);
+            var disk = new FakeDiskProbe { Worm = Worm(92) };
+            var monitor = MonitorOver(incidents, clock, disk);
+
+            await monitor.EvaluateAsync();
+            string id = Assert.Single(inner.ListIncidents().Items).IncidentId;
+
+            // The analyst closes the case while the monitor is recovering it.
+            incidents.BeforeRecovery = () =>
+            {
+                inner.UpdateIncident(id, new UpdateIncidentRequest { Status = "investigating" }, "analyst1");
+                inner.UpdateIncident(id, new UpdateIncidentRequest { Status = "false_positive", ResolutionReasonCode = "duplicate_case" }, "analyst1");
+            };
+            clock.Advance(TimeSpan.FromMinutes(1));
+            disk.Worm = Worm(40);
+            await monitor.EvaluateAsync();
+
+            var after = inner.GetIncident(id)!;
+            Assert.Equal("false_positive", after.Status);
+            Assert.Equal("duplicate_case", after.ResolutionReasonCode);
+            Assert.Equal("analyst1", after.ResolvedBy);
+            Assert.DoesNotContain(after.TransitionHistory, t => t.Actor != "analyst1");
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task AutoResolve_Closes_A_Recovered_Case_Whose_Timeline_Is_Full()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"selfmon_wf_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var clock = new FakeClock(T0);
+            var incidents = new IncidentManagementService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<IncidentManagementService>.Instance,
+                clock);
+            var disk = new FakeDiskProbe { Worm = Worm(92) };
+            var monitor = MonitorOver(incidents, clock, disk);
+
+            await monitor.EvaluateAsync();
+            string id = Assert.Single(incidents.ListIncidents().Items).IncidentId;
+            for (int i = 0; i < IncidentWorkflowRules.MaxNotesPerIncident; i++)
+            {
+                incidents.AddNote(id, new AddIncidentNoteRequest { Content = $"note {i}" }, "analyst1");
+            }
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+            disk.Worm = Worm(40);
+            await monitor.EvaluateAsync();
+
+            var closed = incidents.GetIncident(id)!;
+            Assert.Equal("resolved", closed.Status);
+            Assert.Equal(IncidentWorkflowRules.MaxNotesPerIncident, closed.Notes.Count);
+            var resolvedStep = Assert.Single(closed.TransitionHistory, t => t.ToStatus == "resolved");
+            Assert.StartsWith("Auto-resolved by self-monitoring", resolvedStep.Note, StringComparison.Ordinal);
+            Assert.Throws<InvalidOperationException>(() =>
+                incidents.AddNote(id, new AddIncidentNoteRequest { Content = "one too many" }, "analyst1"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task AutoResolve_Uses_First_Configured_Code_And_Leaves_Analyst_Closed_Case_Alone()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"selfmon_wf_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var clock = new FakeClock(T0);
+            var incidents = new IncidentManagementService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<IncidentManagementService>.Instance,
+                clock);
+            var current = incidents.GetSlaConfig();
+            incidents.UpdateSlaConfig(new UpdateIncidentSlaConfigRequest
+            {
+                AtRiskThresholdPercent = current.AtRiskThresholdPercent,
+                Targets = new Dictionary<string, IncidentSlaTargetDto>(current.Targets),
+                ResolutionReasonCodes = ["condition_cleared", "duplicate_case"]
+            }, "admin");
+            var disk = new FakeDiskProbe { Worm = Worm(92) };
+            var monitor = MonitorOver(incidents, clock, disk);
+
+            // Case 1: picked up by an analyst (investigating) before the condition clears -> closed with the first configured code.
+            await monitor.EvaluateAsync();
+            var first = Assert.Single(incidents.ListIncidents().Items);
+            incidents.UpdateIncident(first.IncidentId, new UpdateIncidentRequest { Status = "investigating" }, "analyst1");
+            clock.Advance(TimeSpan.FromMinutes(1));
+            disk.Worm = Worm(40);
+            await monitor.EvaluateAsync();
+            var firstClosed = incidents.GetIncident(first.IncidentId)!;
+            Assert.Equal("resolved", firstClosed.Status);
+            Assert.Equal("condition_cleared", firstClosed.ResolutionReasonCode);
+
+            // Case 2: an analyst closes it first -> the monitor treats it as resolved and does not reopen or rewrite it.
+            clock.Advance(TimeSpan.FromHours(1));
+            disk.Worm = Worm(93);
+            await monitor.EvaluateAsync();
+            var second = Assert.Single(incidents.ListIncidents().Items, i => i.IncidentId != first.IncidentId);
+            incidents.UpdateIncident(second.IncidentId, new UpdateIncidentRequest { Status = "investigating" }, "analyst1");
+            incidents.UpdateIncident(second.IncidentId, new UpdateIncidentRequest { Status = "false_positive", ResolutionReasonCode = "duplicate_case" }, "analyst1");
+            clock.Advance(TimeSpan.FromMinutes(1));
+            disk.Worm = Worm(40);
+            await monitor.EvaluateAsync();
+            var secondAfter = incidents.GetIncident(second.IncidentId)!;
+            Assert.Equal("false_positive", secondAfter.Status);
+            Assert.Equal("duplicate_case", secondAfter.ResolutionReasonCode);
+            Assert.DoesNotContain(secondAfter.Notes, n => n.Content.StartsWith("Auto-resolved", StringComparison.Ordinal));
+
+            // A third breach opens a fresh case rather than reattaching to the analyst-closed one.
+            clock.Advance(TimeSpan.FromHours(1));
+            disk.Worm = Worm(94);
+            await monitor.EvaluateAsync();
+            Assert.Equal(3, incidents.ListIncidents().Items.Count);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

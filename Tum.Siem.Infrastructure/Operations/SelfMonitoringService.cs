@@ -35,6 +35,7 @@ namespace Tum.Siem.Infrastructure.Operations;
 public sealed class SelfMonitoringService : ISelfMonitoringService
 {
     private const string SelfMonitorActor = "self-monitor";
+    private const string AutoResolutionReasonCode = "remediated";
     private const string SelfMonitorAppName = "TUM-OpenSIEM-SelfMonitor";
 
     private sealed class ConditionState
@@ -971,21 +972,23 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
         }
     }
 
-    /// <summary>False when the store rejected the update. A case that no longer exists counts as resolved.</summary>
+    /// <summary>
+    /// False when the store rejected the update. A case that no longer exists, or that an analyst already closed,
+    /// counts as resolved. The case follows the enforced lifecycle (a new case is moved to investigating first) and
+    /// closes with a configured resolution reason code; a pass that stops part-way resumes from the stored status.
+    /// </summary>
     private bool ResolveIncidentSafe(string tenantId, string incidentId, DateTimeOffset now, string resolutionDetail)
     {
         try
         {
             using (TenantScope.Use(tenantId))
             {
-                _incidents.UpdateIncident(incidentId, new UpdateIncidentRequest
-                {
-                    Status = "resolved",
-                    AppendNote = $"Auto-resolved by self-monitoring at {now:O}: {resolutionDetail}"
-                }, SelfMonitorActor);
+                return _incidents.ResolveAutomatically(
+                    incidentId,
+                    SelectAutoResolutionReasonCode(),
+                    $"Auto-resolved by self-monitoring at {now:O}: {resolutionDetail}",
+                    SelfMonitorActor);
             }
-
-            return true;
         }
         catch (Exception ex)
         {
@@ -993,6 +996,14 @@ public sealed class SelfMonitoringService : ISelfMonitoringService
                 LogText.Sanitize(incidentId), LogText.Sanitize(tenantId));
             return false;
         }
+    }
+
+    /// <summary>The tenant's own reason code for a condition that cleared: <c>remediated</c> when configured, else the first one.</summary>
+    private string? SelectAutoResolutionReasonCode()
+    {
+        var codes = _incidents.GetSlaConfig().ResolutionReasonCodes;
+        return codes.FirstOrDefault(c => string.Equals(c, AutoResolutionReasonCode, StringComparison.OrdinalIgnoreCase))
+               ?? codes.FirstOrDefault();
     }
 
     private async Task DispatchAlertSafeAsync(
