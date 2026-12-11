@@ -11,6 +11,7 @@ using Microsoft.Extensions.Options;
 using Tum.Log;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Infrastructure.Decoders;
+using Tum.Log.Infrastructure.Decoders.Packs;
 using Tum.Siem.Application.Ports.Audit;
 using Tum.Siem.Application.Ports.Dashboard;
 using Tum.Siem.Application.Ports.Detection;
@@ -472,7 +473,25 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<AiThreatAnalyzerService>>(),
                 TenantStore(sp, tenant),
                 sp.GetService<IAlertDispatcher>())));
-        services.AddSingleton<ILogDecoderPipeline>(_ => LogDecoderPipeline.CreateDefault());
+        var decoderPacksSection = configuration.GetSection(DecoderPacksOptions.SectionName);
+        services.Configure<DecoderPacksOptions>(decoderPacksSection);
+        var decoderPacksOptions = decoderPacksSection.Get<DecoderPacksOptions>() ?? new DecoderPacksOptions();
+        services.AddSingleton(_ =>
+        {
+            var store = new DecoderPackStore(decoderPacksOptions.Directory, AppContext.BaseDirectory);
+            store.Reload();
+            return store;
+        });
+        services.AddSingleton<IDecoderPackSnapshotProvider>(sp => sp.GetRequiredService<DecoderPackStore>());
+        services.AddSingleton<IDecoderPackService>(sp => new DecoderPackService(
+            sp.GetRequiredService<DecoderPackStore>(),
+            sp.GetService<ITumPiiSanitizer>()));
+        services.AddSingleton<ILogDecoderPipeline>(sp => LogDecoderPipeline.CreateDefault(
+            sp.GetRequiredService<IDecoderPackSnapshotProvider>()));
+        if (!string.IsNullOrWhiteSpace(decoderPacksOptions.Directory) && decoderPacksOptions.EnableHotReload)
+        {
+            services.AddHostedService<DecoderPackWatcherHostedService>();
+        }
         services.AddSingleton<IPostureAndCveService>(sp => new PostureAndCveService(
             sp.GetRequiredService<TumLogOptions>(),
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),

@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Log.Core.Interfaces;
+using Tum.Log.Core.Models.Decoders;
 using Tum.Log.Infrastructure.Decoders;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Infrastructure.Logging;
@@ -15,7 +17,7 @@ using Tum.Siem.Domain.Authorization;
 namespace Tum.Siem.Server.Controllers;
 
 /// <summary>
-/// Live raw log decoding, PII-sanitized preview, and multi-format ingestion endpoints.
+/// Live raw log decoding, declarative decoder pack management, PII-sanitized preview, and multi-format ingestion endpoints.
 /// </summary>
 [Authorize]
 [ApiController]
@@ -28,18 +30,26 @@ public sealed class DecodersController : ControllerBase
     /// </summary>
     public const int MaxBatchSize = 100;
 
+    /// <summary>
+    /// Maximum HTTP request body size accepted by the pack validate/test endpoint (128 KB).
+    /// </summary>
+    public const long MaxPackValidateRequestBytes = 128 * 1024;
+
     private readonly IEventIngestionPipeline _ingestionPipeline;
     private readonly ITumPiiSanitizer _piiSanitizer;
     private readonly ILogDecoderPipeline _decoderPipeline;
+    private readonly IDecoderPackService? _decoderPackService;
 
     public DecodersController(
         IEventIngestionPipeline ingestionPipeline,
         ITumPiiSanitizer? piiSanitizer = null,
-        ILogDecoderPipeline? decoderPipeline = null)
+        ILogDecoderPipeline? decoderPipeline = null,
+        IDecoderPackService? decoderPackService = null)
     {
         _ingestionPipeline = ingestionPipeline ?? throw new ArgumentNullException(nameof(ingestionPipeline));
         _piiSanitizer = piiSanitizer ?? new TumPiiSanitizer();
         _decoderPipeline = decoderPipeline ?? LogDecoderPipeline.CreateDefault();
+        _decoderPackService = decoderPackService;
     }
 
     /// <summary>
@@ -58,6 +68,108 @@ public sealed class DecodersController : ControllerBase
             MaxBatchSize = MaxBatchSize,
             Decoders = decoders
         });
+    }
+
+    /// <summary>
+    /// Lists all loaded declarative YAML/JSON decoder packs and any validation errors from the active atomic snapshot.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.DecodersRead)]
+    [HttpGet("packs")]
+    [ProducesResponseType(typeof(DecoderPackInventoryResult), StatusCodes.Status200OK)]
+    public IActionResult GetPacks()
+    {
+        if (_decoderPackService is null)
+        {
+            return Ok(new DecoderPackInventoryResult
+            {
+                Generation = 0,
+                LoadedAtUtc = DateTimeOffset.UtcNow,
+                DirectoryStatus = "disabled",
+                TotalLoaded = 0,
+                TotalErrors = 0,
+                MaxPackFileBytes = DecoderPackLimits.MaxPackFileBytes
+            });
+        }
+
+        return Ok(_decoderPackService.GetInventory());
+    }
+
+    /// <summary>
+    /// Validates a declarative YAML/JSON decoder pack in isolation and optionally tests it against a sample log line
+    /// (with PII redaction preview and without mutating live pipeline state or writing to WORM storage).
+    /// Guarded by the administrator <see cref="SiemPermissions.SettingsManage"/> policy and strict payload size caps.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.SettingsManage)]
+    [HttpPost("packs/validate")]
+    [RequestSizeLimit(MaxPackValidateRequestBytes)]
+    [ProducesResponseType(typeof(ValidateDecoderPackResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public IActionResult ValidatePack([FromBody] ValidateDecoderPackRequest? request)
+    {
+        if (request is null || string.IsNullOrWhiteSpace(request.PackText))
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Payload",
+                Detail = "The 'packText' field is required and cannot be empty.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        int packBytes = Encoding.UTF8.GetByteCount(request.PackText);
+        if (packBytes > DecoderPackLimits.MaxPackFileBytes)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Payload Too Large",
+                Detail = $"Pack definition ({packBytes} bytes) exceeds maximum permitted size of {DecoderPackLimits.MaxPackFileBytes} bytes.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        if (!string.IsNullOrEmpty(request.SampleLine) && request.SampleLine.Length > LogDecoderPipeline.MaxRawLogLength)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Payload Too Large",
+                Detail = $"Sample line exceeds maximum permitted length of {LogDecoderPipeline.MaxRawLogLength} characters.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        if (_decoderPackService is null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Service Unavailable",
+                Detail = "Declarative decoder pack service is not configured.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+
+        var result = _decoderPackService.ValidateAndTest(request.PackText, request.SampleLine, request.SourceHint);
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Triggers an immediate atomic reload of declarative decoder packs from the configured directory.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.SettingsManage)]
+    [HttpPost("packs/reload")]
+    [ProducesResponseType(typeof(DecoderPackInventoryResult), StatusCodes.Status200OK)]
+    public IActionResult ReloadPacks()
+    {
+        if (_decoderPackService is null)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Service Unavailable",
+                Detail = "Declarative decoder pack service is not configured.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
+
+        return Ok(_decoderPackService.Reload());
     }
 
     /// <summary>
@@ -295,6 +407,16 @@ public sealed class DecodersController : ControllerBase
             Results = items
         });
     }
+}
+
+/// <summary>
+/// Request payload for validating a declarative YAML/JSON decoder pack and optionally testing it on a sample log line.
+/// </summary>
+public sealed record ValidateDecoderPackRequest
+{
+    public string PackText { get; init; } = string.Empty;
+    public string? SampleLine { get; init; }
+    public string? SourceHint { get; init; }
 }
 
 /// <summary>
