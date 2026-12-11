@@ -213,7 +213,9 @@ public sealed class WebAuditService : IWebAuditService
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default);
-                await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250)).ConfigureAwait(false);
+                // Explicitly not the caller's token: the record is already durable and mirrored, a client that disconnects
+                // must not abandon the mirror's outcome; the time limit alone bounds this wait.
+                await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
             }
             catch (TimeoutException ex)
             {
