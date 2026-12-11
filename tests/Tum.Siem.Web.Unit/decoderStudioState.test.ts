@@ -13,6 +13,7 @@ import {
   autoMapTokens,
   buildDraftFromCandidate,
   clearToken,
+  decoderStudioViewKey,
   emptyDraft,
   exportFileName,
   findTokenForTarget,
@@ -21,6 +22,7 @@ import {
   normalizeSample,
   parseLiteralLines,
   parseTargetId,
+  regexCaptureTokens,
   suggestMatchLiteral,
   suggestTarget,
   targetId,
@@ -152,8 +154,57 @@ test('suggestMatchLiteral follows the primitive and respects the 128 character c
   assert.equal(suggestMatchLiteral({ ...kvCandidate, primitive: 'cef_leef', tokens: [] }, 'CEF:0|a|b'), 'CEF:');
   assert.equal(suggestMatchLiteral({ ...kvCandidate, primitive: 'cef_leef', tokens: [] }, 'x LEEF:2.0|a'), 'LEEF:');
   assert.equal(suggestMatchLiteral({ ...kvCandidate, primitive: 'json', tokens: [{ key: 'event.src', value: 'x' }] }, '{}'), '"event"');
-  assert.equal(suggestMatchLiteral({ ...kvCandidate, primitive: 'delimited', tokens: [] }, '2026-01-01,a,b'), '2026-01-01');
-  assert.equal(suggestMatchLiteral({ ...kvCandidate, tokens: [] }, 'x'.repeat(300)).length, 128);
+  const longKey = 'k'.repeat(300);
+  assert.equal(suggestMatchLiteral({ ...kvCandidate, tokens: [{ key: longKey, value: '1' }] }, `${longKey}=1`).length, 128);
+});
+
+test('suggestMatchLiteral never copies a raw sample value into the literal', () => {
+  const delimited = { ...kvCandidate, primitive: 'delimited', tokens: [] };
+  assert.equal(suggestMatchLiteral(delimited, 'jane.doe@example.com,10.0.0.1,x'), '');
+  assert.equal(suggestMatchLiteral({ ...kvCandidate, primitive: 'regex', tokens: [] }, 'jane.doe logged in'), '');
+  assert.equal(suggestMatchLiteral({ ...kvCandidate, tokens: [] }, 'jane.doe logged in'), '');
+  const draft = buildDraftFromCandidate(delimited, 'jane.doe@example.com,10.0.0.1,x');
+  assert.deepEqual(draft.match.literals, []);
+});
+
+test('buildDraftFromCandidate with keepParser preserves the loaded parser and its mappings', () => {
+  const loaded = emptyDraft();
+  loaded.id = 'paloalto-panos-system';
+  loaded.parse = { primitive: 'delimited', delimiter: ',', headers: ['receive_time', 'src', 'dst'], expectColumn: 'type' };
+  loaded.mappings.normalized.client_ip = ['src'];
+  const csv: DecoderStudioCandidate = {
+    primitive: 'delimited',
+    label: 'csv',
+    detected: true,
+    parse: { primitive: 'delimited', delimiter: ',', headers: ['col_1', 'col_2', 'col_3'] },
+    tokens: [{ key: 'col_1', value: 'a' }],
+  };
+  const kept = buildDraftFromCandidate(csv, 'a,b,c', loaded, { keepParser: true });
+  assert.deepEqual(kept.parse, loaded.parse);
+  assert.deepEqual(kept.mappings.normalized, { client_ip: ['src'] });
+
+  const replaced = buildDraftFromCandidate(csv, 'a,b,c', loaded);
+  assert.deepEqual(replaced.parse.headers, ['col_1', 'col_2', 'col_3']);
+  assert.deepEqual(replaced.mappings.normalized, {}, 'mappings that the replacement parser cannot produce are dropped');
+});
+
+test('regexCaptureTokens exposes named groups as mappable tokens', () => {
+  assert.deepEqual(regexCaptureTokens(String.raw`^(?<src>\S+) (?<user>\w+) (?<src>x) (\d+)`), [
+    { key: 'src', value: '' },
+    { key: 'user', value: '' },
+  ]);
+  assert.deepEqual(regexCaptureTokens(''), []);
+  assert.deepEqual(regexCaptureTokens(undefined), []);
+  assert.deepEqual(regexCaptureTokens('(?:no)(named)'), []);
+  const draft = assignToken(emptyDraft(), regexCaptureTokens('(?<src>x)')[0], { kind: 'normalized', key: 'client_ip' });
+  assert.deepEqual(draft.mappings.normalized.client_ip, ['src']);
+});
+
+test('decoderStudioViewKey changes when the session epoch or the signed-in account changes', () => {
+  assert.equal(decoderStudioViewKey(1, { username: 'a' }), decoderStudioViewKey(1, { username: 'a' }));
+  assert.notEqual(decoderStudioViewKey(1, { username: 'a' }), decoderStudioViewKey(2, { username: 'a' }));
+  assert.notEqual(decoderStudioViewKey(1, { username: 'a' }), decoderStudioViewKey(1, { username: 'b' }));
+  assert.equal(decoderStudioViewKey(0, null), '0:');
 });
 
 test('validateDraftLocally flags missing and malformed fields and accepts a complete draft', () => {

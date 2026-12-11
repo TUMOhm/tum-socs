@@ -308,6 +308,15 @@ public sealed class DecoderStudioController : ControllerBase
                 Status = StatusCodes.Status409Conflict
             });
         }
+        catch (DecoderStudioRecoveryRequiredException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Recovery Required",
+                Detail = "A decoder pack change could not be audited and its rollback failed. Studio changes are blocked until an operator restores the pack directory and restarts the service.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
         catch (IOException)
         {
             // The message can name host paths; clients only learn that the audited change was not applied.

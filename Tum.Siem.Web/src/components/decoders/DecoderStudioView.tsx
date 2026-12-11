@@ -31,6 +31,7 @@ import {
   mappingsForToken,
   normalizeSample,
   parseLiteralLines,
+  regexCaptureTokens,
   targetId,
   toAttributeName,
   validateDraftLocally,
@@ -92,6 +93,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const [candidateIndex, setCandidateIndex] = useState(-1);
   const [draft, setDraft] = useState<DecoderStudioDraft>(() => emptyDraft());
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [parserLoaded, setParserLoaded] = useState(false);
   const [selectedToken, setSelectedToken] = useState<DecoderStudioToken | null>(null);
   const [attributeName, setAttributeName] = useState('');
 
@@ -111,7 +113,12 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const previewSeq = useRef(0);
 
   const candidate = analysis && candidateIndex >= 0 ? (analysis.candidates[candidateIndex] ?? null) : null;
-  const tokens = useMemo(() => candidate?.tokens ?? [], [candidate]);
+  const isRegexDraft = draft.parse.primitive === 'regex';
+  const regexPattern = draft.parse.pattern;
+  const tokens = useMemo(
+    () => (isRegexDraft ? regexCaptureTokens(regexPattern) : (candidate?.tokens ?? [])),
+    [isRegexDraft, regexPattern, candidate],
+  );
   const sampleCheck = normalizeSample(sample);
   const issues = useMemo(() => validateDraftLocally(draft), [draft]);
   const existing = inventory?.packs.find((p) => p.id.toLowerCase() === draft.id.trim().toLowerCase()) ?? null;
@@ -189,10 +196,14 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       const result = await decoderStudioApi.analyze(check.sample);
       setAnalysis(result);
       setSelectedToken(null);
-      const index = result.recommendedIndex;
+      // A loaded pack keeps its own parser: show the tokens of the matching primitive instead of the recommendation.
+      const sameKind = parserLoaded ? result.candidates.findIndex((c) => c.primitive === draft.parse.primitive) : -1;
+      const index = sameKind >= 0 ? sameKind : result.recommendedIndex;
       setCandidateIndex(index);
       if (index >= 0) {
-        setDraft((current) => buildDraftFromCandidate(result.candidates[index], check.sample, current));
+        setDraft((current) =>
+          buildDraftFromCandidate(result.candidates[index], check.sample, current, { keepParser: parserLoaded }),
+        );
       }
     });
   };
@@ -201,6 +212,8 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
     if (!analysis) return;
     setCandidateIndex(index);
     setSelectedToken(null);
+    // An explicit candidate choice is the separate "replace the parser" action.
+    setParserLoaded(false);
     setDraft((current) => buildDraftFromCandidate(analysis.candidates[index], normalizeSample(sample).sample, current));
   };
 
@@ -218,6 +231,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
 
   const startNewDraft = () => {
     setDraft(emptyDraft());
+    setParserLoaded(false);
     setEditingId(null);
     setAnalysis(null);
     setCandidateIndex(-1);
@@ -232,6 +246,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       if (!detail.draft) return;
       const loaded: DecoderStudioDraft = { ...detail.draft, id: cloneAsNew ? `${detail.draft.id}-copy`.slice(0, 64) : detail.draft.id };
       setDraft(loaded);
+      setParserLoaded(true);
       setEditingId(cloneAsNew ? null : id);
       setAnalysis(null);
       setCandidateIndex(-1);
@@ -448,7 +463,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
           )}
 
           {/* Step 3: map tokens */}
-          {candidate && candidate.tokens.length > 0 && (
+          {tokens.length > 0 && (candidate || isRegexDraft) && (
             <section className={panelClass} aria-label={t.decoderStudioStepMap}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepMap}</h2>

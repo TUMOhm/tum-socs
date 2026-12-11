@@ -27,6 +27,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private readonly string _userDirectory;
         private readonly string _baseDirectory;
         private readonly object _reloadLock = new();
+        private int _mutationDepth;
+        private bool _reloadDeferred;
+        private volatile bool _reloadsBlocked;
         private volatile DecoderPackSnapshot _current = DecoderPackSnapshot.Empty;
         private volatile IReadOnlyList<CompiledDecoderPack> _builtInPacks = Array.Empty<CompiledDecoderPack>();
 
@@ -53,10 +56,92 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// <summary>
         /// Gets the resolved canonical user-pack directory path if configured and safe, otherwise <c>null</c>.
         /// </summary>
+        /// <remarks>
+        /// Returns <c>null</c> when the user directory equals, contains, or lies inside the built-in directory, so a
+        /// built-in pack file can never be treated as (or deleted through) a user override.
+        /// </remarks>
         public string? ResolvedUserDirectory =>
-            TryResolveSafeDirectory(_userDirectory, _baseDirectory, out string? resolved, out _)
+            TryResolveSafeDirectory(_userDirectory, _baseDirectory, out string? resolved, out _) &&
+            resolved is not null && !OverlapsBuiltInDirectory(resolved)
                 ? resolved
                 : null;
+
+        /// <summary>
+        /// <c>true</c> after <see cref="BlockReloads"/> was called; every reload is then refused and the active snapshot is kept.
+        /// </summary>
+        public bool ReloadsBlocked => _reloadsBlocked;
+
+        /// <summary>
+        /// Refuses all further reloads (fail closed) because an unaudited on-disk change could not be rolled back.
+        /// The active snapshot stays as it was; operator action or a restart is required.
+        /// </summary>
+        public void BlockReloads()
+        {
+            lock (_reloadLock)
+            {
+                _reloadsBlocked = true;
+            }
+        }
+
+        /// <summary>
+        /// Opens a mutation scope. While any scope is open, <see cref="Reload"/> calls from other callers are deferred
+        /// so an unaudited file change is never published. Disposing the last scope runs one deferred reload, if any.
+        /// </summary>
+        public IDisposable BeginMutation()
+        {
+            lock (_reloadLock)
+            {
+                _mutationDepth++;
+            }
+
+            return new MutationScope(this);
+        }
+
+        /// <summary>
+        /// Reloads on behalf of the owner of the open mutation scope (not deferred).
+        /// </summary>
+        public DecoderPackSnapshot ReloadForMutation() => ReloadCore(honorSuspension: false);
+
+        private sealed class MutationScope(DecoderPackStore store) : IDisposable
+        {
+            private int _disposed;
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref _disposed, 1) == 0)
+                {
+                    store.EndMutation();
+                }
+            }
+        }
+
+        private void EndMutation()
+        {
+            bool runDeferred;
+            lock (_reloadLock)
+            {
+                _mutationDepth--;
+                runDeferred = _mutationDepth == 0 && _reloadDeferred;
+            }
+
+            if (runDeferred)
+            {
+                ReloadCore(honorSuspension: true);
+            }
+        }
+
+        private bool OverlapsBuiltInDirectory(string resolvedUserDir)
+        {
+            if (!TryResolveSafeDirectory(_configuredDirectory, _baseDirectory, out string? builtIn, out _) || builtIn is null)
+            {
+                return false;
+            }
+
+            StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string a = Path.TrimEndingDirectorySeparator(resolvedUserDir) + Path.DirectorySeparatorChar;
+            string b = Path.TrimEndingDirectorySeparator(builtIn) + Path.DirectorySeparatorChar;
+            return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
 
         /// <inheritdoc />
         public DecoderPackSnapshot CurrentSnapshot => _current;
@@ -102,10 +187,24 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// A valid user pack whose id equals a built-in pack replaces that built-in pack in the snapshot; the built-in
         /// file itself is never modified.
         /// </summary>
-        public DecoderPackSnapshot Reload()
+        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension)
         {
             lock (_reloadLock)
             {
+                if (_reloadsBlocked)
+                {
+                    return _current;
+                }
+
+                if (honorSuspension && _mutationDepth > 0)
+                {
+                    _reloadDeferred = true;
+                    return _current;
+                }
+
+                _reloadDeferred = false;
                 long nextGen = _current.Generation + 1;
                 DateTimeOffset now = DateTimeOffset.UtcNow;
 
@@ -171,6 +270,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     errors.Add(userDirError with { Source = "<user-directory>" });
                 }
 
+                return;
+            }
+
+            if (OverlapsBuiltInDirectory(resolvedUserDir))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    "<user-directory>",
+                    null,
+                    "DIRECTORY_OVERLAP",
+                    "The user pack directory must not equal, contain, or lie inside the built-in decoder packs directory; it was ignored."));
                 return;
             }
 

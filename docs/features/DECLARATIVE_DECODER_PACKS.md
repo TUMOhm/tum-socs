@@ -238,6 +238,7 @@ The Decoder Studio is an administrator-only authoring surface for decoder packs 
 - A structured draft (`DecoderStudioDraft`) is converted to canonical YAML by `DecoderPackYamlWriter`, which single-quotes every scalar so operator text cannot inject YAML structure. The writer output is re-parsed and must re-serialize identically, or the save is rejected. JSON imports are stored as the same canonical YAML.
 - Pack ids are the stored file names: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, no `..`, no trailing dot, no Windows reserved device names. Routes never use the id as a path; the store looks it up in the loaded snapshot.
 - At most 128 local packs (overrides included). Each save is one file, written through a temporary file and an atomic move; symbolic links are refused.
+- A user directory that equals, contains, or lies inside the built-in directory (compared after resolving to absolute paths) disables studio writes and is reported as `DIRECTORY_OVERLAP`. A new pack never overwrites an existing file that holds a different pack id, and a replacement is refused (`409`) when the stored file no longer holds the requested id.
 
 ### 8.2 REST Endpoints (`DecoderStudioController`)
 
@@ -260,7 +261,7 @@ Conflicts return `409`, unknown ids `404`, validation failures `400` with the ma
 
 ### 8.3 Audit and Fail-Closed Behavior
 
-Every mutation appends a WORM entry (event name above, the acting user, pack id, version, primitive, logsource, and a SHA-256 prefix of the stored file). The file change is written first and the audit entry second; if the audit append fails, or no ledger is configured, the previous file state is restored, the snapshot is not reloaded, and the request returns `503`. A request cancelled before the ledger accepts the entry is rolled back the same way. After a successful audit the store reloads atomically, so the pack is live on ingestion immediately.
+Every mutation appends a WORM entry (event name above, the acting user, pack id, version, primitive, logsource, and a SHA-256 prefix of the stored file). The file change is written first and the audit entry second; if the audit append fails, or no ledger is configured, the previous file state is restored, the snapshot is not reloaded, and the request returns `503`. A request cancelled before the ledger accepts the entry is rolled back the same way. While a mutation is waiting for the ledger, any other reload (the reload endpoint or the file watcher) is deferred until the mutation finishes, so an unaudited file is never published. If the rollback itself fails, the store blocks all further reloads (the active snapshot stays as it was), further studio mutations are refused with `503` and a recovery-required message, and an operator must restore the user pack directory and restart the service. After a successful audit the store reloads atomically, so the pack is live on ingestion immediately.
 
 ### 8.4 Sample Handling
 
@@ -275,6 +276,10 @@ The preview decodes the sample with the draft pack, builds the same `TumLogEntry
 `DecoderStudioView` (route `/decoder-studio`, navigation entry shown only with `settings:manage`) walks through paste, detect, click-to-map (12 core normalized targets, 5 more, custom attributes, and the logsource product/service/category taken from a token value), pack details, live preview, then save, export, import, clone and override. Mapping helpers are covered by `decoderStudioState.test.ts`. The view itself is covered by type checks and lint but **has not been exercised by an automated browser test**.
 
 ### 8.7 Known Limits
+
+- Match literals are never pre-filled from sample values: only structural markers (`CEF:`/`LEEF:`, the first key name of a `kv` or `json` sample) are suggested, so delimited and regex packs start without a literal and the administrator supplies a stable one.
+- For `regex` packs the mapping step offers the named groups found in the pattern text (`(?<name>...)`); no sample value is involved.
+- Analyzing a sample while editing a loaded pack keeps that pack's parser and mappings; choosing a detected format explicitly replaces the parser and drops mappings the new parser cannot produce.
 
 - Sample analysis tries a fixed set of option combinations; it does not infer `regex` patterns, `expect_column` values, or composite timestamps.
 - `delimited` candidates get generated `col_N` headers; rename columns in the pack text if you need named columns.

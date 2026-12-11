@@ -94,6 +94,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
     private readonly ILogger<DecoderStudioService> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private volatile bool _recoveryRequired;
 
     public DecoderStudioService(
         DecoderPackStore store,
@@ -387,6 +388,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            EnsureNotQuarantined();
             DecoderPackSnapshot snapshot = _store.CurrentSnapshot;
             CompiledDecoderPack? existingUser = snapshot.Packs.FirstOrDefault(p =>
                 p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
@@ -430,22 +432,38 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
             string destination = ResolveDestination(userDirectory, packId, existingUser);
             byte[]? previousBytes = File.Exists(destination) ? File.ReadAllBytes(destination) : null;
+            if (existingUser is null && previousBytes is not null)
+            {
+                throw new DecoderStudioConflictException(
+                    $"The file name for pack id '{LogText.Sanitize(packId)}' is already used by a different stored pack.");
+            }
+
+            if (existingUser is not null &&
+                (previousBytes is null ||
+                 !CompiledDecoderPack.TryCompile(Encoding.UTF8.GetString(previousBytes), "<studio>", out CompiledDecoderPack? onDisk, out _) ||
+                 onDisk is null ||
+                 !string.Equals(onDisk.Id, packId, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new DecoderStudioConflictException(
+                    $"The stored file for pack id '{LogText.Sanitize(packId)}' changed on disk; reload the inventory and retry.");
+            }
             byte[] newBytes = new UTF8Encoding(false).GetBytes(packText);
 
             string summary = BuildAuditSummary(auditEvent, packId, compiled, newBytes, builtInExists);
 
-            WriteAtomically(userDirectory, destination, newBytes);
+            using IDisposable mutation = _store.BeginMutation();
+            WriteAtomically(userDirectory, destination, newBytes, overwrite: existingUser is not null);
             try
             {
                 await AppendAuditAsync(auditEvent, safeActor, summary, cancellationToken).ConfigureAwait(false);
             }
             catch
             {
-                RestoreFile(userDirectory, destination, previousBytes);
+                RollbackOrQuarantine(userDirectory, destination, previousBytes);
                 throw;
             }
 
-            DecoderPackSnapshot reloaded = _store.Reload();
+            DecoderPackSnapshot reloaded = _store.ReloadForMutation();
             CompiledDecoderPack? loaded = reloaded.Packs.FirstOrDefault(p =>
                 p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
                 string.Equals(p.Id, packId, StringComparison.OrdinalIgnoreCase));
@@ -489,6 +507,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            EnsureNotQuarantined();
             DecoderPackSnapshot snapshot = _store.CurrentSnapshot;
             CompiledDecoderPack? existingUser = snapshot.Packs.FirstOrDefault(p =>
                 p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
@@ -516,6 +535,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
                 $"(primitive={existingUser.PrimitiveName}, sha256={Sha256Prefix(previousBytes)}" +
                 (restoresBuiltIn ? ", built-in pack restored)" : ")");
 
+            using IDisposable mutation = _store.BeginMutation();
             File.Delete(path);
             try
             {
@@ -523,11 +543,11 @@ public sealed class DecoderStudioService : IDecoderStudioService
             }
             catch
             {
-                RestoreFile(userDirectory, path, previousBytes);
+                RollbackOrQuarantine(userDirectory, path, previousBytes);
                 throw;
             }
 
-            _store.Reload();
+            _store.ReloadForMutation();
             _logger.LogInformation("Decoder Studio deleted pack '{PackId}' by {Actor}.", LogText.Sanitize(existingUser.Id), LogText.Sanitize(safeActor));
 
             return new DecoderStudioMutationResult
@@ -762,7 +782,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         return candidate;
     }
 
-    private static void WriteAtomically(string userDirectory, string destination, byte[] bytes)
+    private static void WriteAtomically(string userDirectory, string destination, byte[] bytes, bool overwrite = true)
     {
         DirectoryInfo root = Directory.CreateDirectory(userDirectory);
         if ((root.Attributes & FileAttributes.ReparsePoint) != 0 || root.LinkTarget is not null)
@@ -783,7 +803,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         try
         {
             File.WriteAllBytes(temp, bytes);
-            File.Move(temp, destination, overwrite: true);
+            File.Move(temp, destination, overwrite);
         }
         finally
         {
@@ -794,7 +814,33 @@ public sealed class DecoderStudioService : IDecoderStudioService
         }
     }
 
-    private void RestoreFile(string userDirectory, string destination, byte[]? previousBytes)
+    private void EnsureNotQuarantined()
+    {
+        if (_recoveryRequired || _store.ReloadsBlocked)
+        {
+            throw new DecoderStudioRecoveryRequiredException(
+                "A previous decoder studio change could not be rolled back; studio changes are blocked until an operator restores the pack directory and restarts the service.");
+        }
+    }
+
+    /// <summary>
+    /// Restores the pre-change file after a failed audit append. When the restore itself fails, the unaudited on-disk
+    /// state must never become active: all reloads are blocked (fail closed) and the caller gets a recovery-required error.
+    /// </summary>
+    private void RollbackOrQuarantine(string userDirectory, string destination, byte[]? previousBytes)
+    {
+        if (RestoreFile(userDirectory, destination, previousBytes))
+        {
+            return;
+        }
+
+        _recoveryRequired = true;
+        _store.BlockReloads();
+        throw new DecoderStudioRecoveryRequiredException(
+            "The audit append failed and the pack file could not be rolled back; decoder studio changes and reloads are blocked until an operator restores the pack directory and restarts the service.");
+    }
+
+    private bool RestoreFile(string userDirectory, string destination, byte[]? previousBytes)
     {
         try
         {
@@ -809,10 +855,13 @@ public sealed class DecoderStudioService : IDecoderStudioService
             {
                 WriteAtomically(userDirectory, destination, previousBytes);
             }
+
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogError(ex, "Decoder Studio could not roll back a pack file after a failed audit append.");
+            return false;
         }
     }
 

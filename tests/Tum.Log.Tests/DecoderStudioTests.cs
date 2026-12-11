@@ -672,6 +672,133 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     // =========================================================================
+    // Review hardening: reload coordination, rollback quarantine, directory overlap, file/id collisions
+    // =========================================================================
+
+    [Fact]
+    public void Analyze_TsvWithLeadingEmptyColumn_PreservesColumnPositions()
+    {
+        DecoderSampleAnalysis analysis = DecoderSampleAnalyzer.Analyze("\ta\tb\tc");
+
+        DecoderSampleCandidate tsv = Assert.Single(analysis.Candidates, c => c.Primitive == "delimited" && c.Parse.Delimiter == "\t");
+        Assert.Equal(4, tsv.Parse.Headers!.Count);
+        Assert.Contains(tsv.Fields, f => f.Key == "col_2" && f.Value == "a");
+    }
+
+    [Fact]
+    public async Task Reload_DuringPendingAudit_DoesNotPublishUnauditedPackWhenAuditFails()
+    {
+        StudioFixture fx = new(_tempDir, failAudit: true);
+        fx.Ledger.OnAppend = () => fx.Store.Reload();
+
+        await Assert.ThrowsAsync<IOException>(() => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+
+        Assert.DoesNotContain(fx.Store.CurrentSnapshot.Packs, p => p.Id == "studio-test-kv");
+        Assert.False(File.Exists(Path.Combine(fx.UserDir, "studio-test-kv.yml")));
+    }
+
+    [Fact]
+    public async Task Reload_DuringPendingAudit_IsDeferredAndAppliedAfterSuccessfulCommit()
+    {
+        StudioFixture fx = new(_tempDir);
+        long during = -1;
+        fx.Ledger.OnAppend = () => during = fx.Store.Reload().Generation;
+        long before = fx.Store.CurrentSnapshot.Generation;
+
+        DecoderStudioMutationResult result = await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(before, during);
+        Assert.Contains(fx.Store.CurrentSnapshot.Packs, p => p.Id == "studio-test-kv");
+    }
+
+    [Fact]
+    public async Task FailedRollback_BlocksReloadsAndFurtherMutationsWithRecoveryRequired()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+        string path = Path.Combine(fx.UserDir, "studio-test-kv.yml");
+        long generation = fx.Store.CurrentSnapshot.Generation;
+
+        // Make the rollback impossible: the pack file is replaced by a directory while the audit append is pending.
+        fx.Ledger.FailAppends = true;
+        fx.Ledger.OnAppend = () =>
+        {
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+        };
+        DecoderStudioDraft changed = KvDraft();
+        changed.Version = "9.9.9";
+
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+            () => fx.Service.ReplaceAsync("studio-test-kv", new DecoderStudioSaveRequest { Draft = changed }, "alice"));
+
+        Assert.True(fx.Store.ReloadsBlocked);
+        Assert.Equal(generation, fx.Store.Reload().Generation);
+        Assert.Equal("1.0.0", fx.Store.CurrentSnapshot.Packs.Single(p => p.Id == "studio-test-kv").Version);
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+            () => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("other-pack") }, "alice"));
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(() => fx.Service.DeleteAsync("studio-test-kv", "alice"));
+    }
+
+    [Theory]
+    [InlineData("builtin", "builtin")]
+    [InlineData("builtin", "builtin/../builtin")]
+    [InlineData("builtin", "builtin/nested")]
+    [InlineData("builtin/nested", "builtin")]
+    public async Task OverlappingBuiltInAndUserDirectories_DisableStudioWrites(string builtIn, string user)
+    {
+        string builtInDir = Path.Combine(_tempDir, builtIn);
+        string userDir = Path.GetFullPath(Path.Combine(_tempDir, user));
+        Directory.CreateDirectory(builtInDir);
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
+        store.Reload();
+        var service = new DecoderStudioService(
+            store,
+            new DecoderPackService(store),
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }),
+            new RecordingAuditLedger());
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+        await Assert.ThrowsAsync<IOException>(() => service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+        Assert.Empty(Directory.GetFiles(builtInDir, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Create_DoesNotOverwriteFileThatBelongsToADifferentPackId()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("bar") }, "alice");
+        string misnamed = Path.Combine(fx.UserDir, "foo.yml");
+        File.Move(Path.Combine(fx.UserDir, "bar.yml"), misnamed);
+        fx.Store.Reload();
+        byte[] original = File.ReadAllBytes(misnamed);
+        Assert.Contains(fx.Store.CurrentSnapshot.Packs, p => p.Id == "bar");
+
+        await Assert.ThrowsAsync<DecoderStudioConflictException>(
+            () => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("foo") }, "alice"));
+
+        Assert.Equal(original, File.ReadAllBytes(misnamed));
+        Assert.Contains(fx.Store.CurrentSnapshot.Packs, p => p.Id == "bar");
+    }
+
+    [Fact]
+    public async Task Replace_RejectsWhenStoredFileNoLongerBelongsToTheRequestedId()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("bar") }, "alice");
+        string path = Path.Combine(fx.UserDir, "bar.yml");
+        string foreign = File.ReadAllText(path).Replace("bar", "baz", StringComparison.Ordinal);
+        File.WriteAllText(path, foreign);
+
+        await Assert.ThrowsAsync<DecoderStudioConflictException>(
+            () => fx.Service.ReplaceAsync("bar", new DecoderStudioSaveRequest { Draft = KvDraft("bar") }, "alice"));
+
+        Assert.Equal(foreign, File.ReadAllText(path));
+    }
+
+    // =========================================================================
     // Import
     // =========================================================================
 

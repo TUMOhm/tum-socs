@@ -176,7 +176,11 @@ function cloneDraft(draft: DecoderStudioDraft): DecoderStudioDraft {
   };
 }
 
-/** Suggests one literal the router can pre-match on, based on how the primitive lays the sample out. */
+/**
+ * Suggests one literal the router can pre-match on. Only structural markers (format tags and key names) are ever
+ * suggested: a raw sample value could be personal data and must never be pre-filled into a saved pack, so formats
+ * without a known marker return an empty string and the administrator supplies a stable literal.
+ */
 export function suggestMatchLiteral(candidate: DecoderStudioCandidate, sample: string): string {
   const line = sample.trim();
   let literal = '';
@@ -186,7 +190,7 @@ export function suggestMatchLiteral(candidate: DecoderStudioCandidate, sample: s
       break;
     case 'kv': {
       const firstKey = candidate.tokens[0]?.key;
-      literal = firstKey && line.includes(`${firstKey}=`) ? `${firstKey}=` : (line.split(/\s+/)[0] ?? '');
+      literal = firstKey && line.includes(`${firstKey}=`) ? `${firstKey}=` : '';
       break;
     }
     case 'json': {
@@ -195,9 +199,14 @@ export function suggestMatchLiteral(candidate: DecoderStudioCandidate, sample: s
       break;
     }
     default:
-      literal = line.split(/[\s,;|]+/)[0] ?? '';
+      literal = '';
   }
   return literal.slice(0, MAX_LITERAL_LENGTH);
+}
+
+export interface BuildDraftOptions {
+  /** Keep the draft's own parser (a loaded pack): analysis then only supplies tokens, never replaces the parse. */
+  keepParser?: boolean;
 }
 
 /** Starts a draft from the chosen primitive candidate, keeping any metadata the user already typed. */
@@ -205,16 +214,46 @@ export function buildDraftFromCandidate(
   candidate: DecoderStudioCandidate,
   sample: string,
   existing?: DecoderStudioDraft | null,
+  options: BuildDraftOptions = {},
 ): DecoderStudioDraft {
   const base = existing ? cloneDraft(existing) : emptyDraft();
+  if (existing && options.keepParser) return base;
   base.parse = { ...candidate.parse, headers: [...candidate.parse.headers] };
   const literal = suggestMatchLiteral(candidate, sample);
   if (base.match.literals.length === 0 && literal) base.match.literals = [literal];
-  // A different primitive names its keys differently, so earlier mappings no longer point at real tokens.
-  if (existing && existing.parse.primitive !== candidate.primitive) {
-    base.mappings = { normalized: {}, attributes: {}, keepUnmapped: existing.mappings.keepUnmapped };
+  if (existing) {
+    if (existing.parse.primitive !== candidate.primitive) {
+      // A different primitive names its keys differently, so earlier mappings no longer point at real tokens.
+      base.mappings = { normalized: {}, attributes: {}, keepUnmapped: existing.mappings.keepUnmapped };
+    } else if (base.parse.headers.length > 0) {
+      // Same primitive with new column headers: drop mapping sources the new parser no longer produces.
+      const produced = new Set(base.parse.headers);
+      for (const table of [base.mappings.normalized, base.mappings.attributes]) {
+        for (const [key, sources] of Object.entries(table)) {
+          const remaining = sources.filter((src) => produced.has(src));
+          if (remaining.length > 0) table[key] = remaining;
+          else delete table[key];
+        }
+      }
+    }
   }
   return base;
+}
+
+/** Named capture groups of a .NET regex pattern, exposed as mappable tokens (no sample value is involved). */
+export function regexCaptureTokens(pattern: string | null | undefined): DecoderStudioToken[] {
+  if (!pattern) return [];
+  const names = new Set<string>();
+  for (const match of pattern.matchAll(/\(\?<([A-Za-z_][A-Za-z0-9_]*)>/g)) {
+    names.add(match[1]);
+    if (names.size >= MAX_MAPPED_FIELDS) break;
+  }
+  return [...names].map((key) => ({ key, value: '' }));
+}
+
+/** Remount key for the Studio view so another account never sees the previous account's sample, analysis or draft. */
+export function decoderStudioViewKey(sessionEpoch: number, user: { username?: string | null } | null | undefined): string {
+  return `${sessionEpoch}:${user?.username ?? ''}`;
 }
 
 /** Every target a token key currently feeds. */

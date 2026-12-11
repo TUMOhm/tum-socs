@@ -71,7 +71,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     nameof(sample));
             }
 
-            string line = sample.Trim('\r', '\n').Trim();
+            string line = sample.Trim('\r', '\n');
             var candidates = new List<DecoderSampleCandidate>();
 
             candidates.Add(TryProbe(line, "cef_leef", "CEF / LEEF (auto)", new DecoderPackParseDefinition { Primitive = "cef_leef", Variant = "auto" }, minFields: 1));

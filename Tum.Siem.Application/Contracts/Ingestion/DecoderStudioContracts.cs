@@ -19,6 +19,17 @@ public sealed class DecoderStudioConflictException : InvalidOperationException
     }
 }
 
+/// <summary>
+/// Raised when a failed audit append could not be rolled back (or a previous rollback failed). Decoder Studio
+/// mutations and reloads stay blocked until the operator restores the pack directory and restarts the service.
+/// </summary>
+public sealed class DecoderStudioRecoveryRequiredException : global::System.IO.IOException
+{
+    public DecoderStudioRecoveryRequiredException(string message) : base(message)
+    {
+    }
+}
+
 /// <summary>Structured <c>logsource</c> block of a studio draft.</summary>
 public sealed class DecoderStudioLogSourceDraft
 {
