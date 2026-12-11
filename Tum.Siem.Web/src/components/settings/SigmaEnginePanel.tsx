@@ -216,6 +216,7 @@ export const SigmaEnginePanel: React.FC<SigmaEnginePanelProps> = ({ lang, canMan
               >
                 <span className="block text-xs font-semibold text-[var(--ink-primary)]">
                   {t[PRESET_TEXT[id][0]]}
+                  {id === 'balanced' && <span className="stamp ml-2">{t.sigmaEngineRecommended}</span>}
                   {activePreset === id && <span className="stamp stamp-verified ml-2">{t.sigmaEngineActive}</span>}
                 </span>
                 <span className="block text-xs text-[var(--ink-muted)] mt-1">{t[PRESET_TEXT[id][1]]}</span>

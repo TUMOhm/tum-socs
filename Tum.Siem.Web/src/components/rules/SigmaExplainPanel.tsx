@@ -24,6 +24,7 @@ import {
   resolvePlatformFixCapability,
   type RuleTraceOutcome,
 } from './sigmaEngineState';
+import { SIGMA_EXPLAIN_ANCHOR_ID } from './SigmaLogsourceHealthBanner';
 
 interface SigmaExplainPanelProps {
   lang: Language;
@@ -141,7 +142,7 @@ export const SigmaExplainPanel: React.FC<SigmaExplainPanelProps> = ({ lang, canR
   const routing = result?.logsourceStage;
 
   return (
-    <section className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label={t.sigmaExplainTitle}>
+    <section id={SIGMA_EXPLAIN_ANCHOR_ID} className="dispatch-surface p-4 sm:p-5 space-y-3" aria-label={t.sigmaExplainTitle}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{t.sigmaExplainTitle}</h3>
         <a className="underline text-xs" href={SIGMA_EXPLAIN_DOCS_URL} target="_blank" rel="noreferrer">

@@ -71,3 +71,18 @@ public sealed record SigmaExternalLoadReport
     public SigmaKnownLogsourceContractDto KnownLogsource { get; init; } = new();
     public IReadOnlyList<SigmaExternalRuleReportItemDto> Rules { get; init; } = Array.Empty<SigmaExternalRuleReportItemDto>();
 }
+
+/// <summary>
+/// Read-only logsource health of the loaded Sigma rules: values no decoder or alias covers, allowlisted alias
+/// suggestions, and the rules the last load rejected as incompatible. Informational: reading it changes nothing.
+/// </summary>
+public sealed record SigmaLogsourceHealthResponse
+{
+    public Tum.Trust.Security.Core.Models.Sigma.SigmaUnmappedLogsourceReport Unmapped { get; init; } = new();
+
+    /// <summary>Rules the most recent startup scan, reload or import rejected (quarantined as incompatible).</summary>
+    public int QuarantinedRuleCount { get; init; }
+
+    /// <summary>True when an unmapped value or a quarantined rule exists; the UI shows its alert banner then.</summary>
+    public bool HasIssues { get; init; }
+}

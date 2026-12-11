@@ -297,7 +297,42 @@ export interface SigmaEngineDryRunResponse {
   persisted: boolean;
 }
 
+export type SigmaLogsourceDimension = 'product' | 'service' | 'category';
+
+export interface SigmaUnmappedLogsourceValue {
+  dimension: SigmaLogsourceDimension;
+  value: string;
+  ruleCount: number;
+}
+
+export interface SigmaUnmappedLogsourceSuggestion {
+  dimension: SigmaLogsourceDimension;
+  from: string;
+  to: string;
+  ruleCount: number;
+}
+
+export interface SigmaLogsourceHealth {
+  unmapped: {
+    totalValues: number;
+    totalRules: number;
+    truncated: boolean;
+    maxItems: number;
+    items: SigmaUnmappedLogsourceValue[];
+    suggestions: SigmaUnmappedLogsourceSuggestion[];
+  };
+  quarantinedRuleCount: number;
+  hasIssues: boolean;
+}
+
 export const sigmaEngineApi = {
+  async getLogsourceHealth(): Promise<SigmaLogsourceHealth> {
+    const res = await authorizedFetch(`${API_BASE}/sigma/external/logsource-health`, {
+      headers: getAuthHeader(),
+    });
+    return handleResponse<SigmaLogsourceHealth>(res);
+  },
+
   async getConfig(): Promise<SigmaEngineConfig> {
     const res = await authorizedFetch(`${API_BASE}/sigma/engine/config`, {
       headers: getAuthHeader(),

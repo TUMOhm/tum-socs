@@ -128,7 +128,7 @@ public sealed class SeaDecoderPacksReviewTests
 
         Assert.False(CompiledDecoderPack.TryCompile(yaml.Replace("expect_column: kind", "expect_column: nope"), "bad1.yml", out _, out var e1));
         Assert.Contains(e1, e => e.Code == "INVALID_PRIMITIVE_OPTION");
-        Assert.False(CompiledDecoderPack.TryCompile(yaml.Replace("  expect_value: alpha\n", string.Empty), "bad2.yml", out _, out var e2));
+        Assert.False(CompiledDecoderPack.TryCompile(yaml.Replace("  expect_value: alpha\n", string.Empty).Replace("  expect_value: alpha\r\n", string.Empty), "bad2.yml", out _, out var e2));
         Assert.Contains(e2, e => e.Code == "INVALID_PRIMITIVE_OPTION");
     }
 

@@ -4,11 +4,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   aliasRowsToMap,
   applyAliasSuggestion,
   applyEnginePreset,
   classifyRuleTraceOutcome,
+  countNewlyRoutedRules,
+  DEFAULT_HYBRID_LINEAR_THRESHOLD,
+  ENGINE_PRESETS,
   createEngineDraftFromConfig,
   duplicateAliasKeys,
   flattenConditionTree,
@@ -17,6 +21,7 @@ import {
   parseProductList,
   resolveEnginePreset,
   resolvePlatformFixCapability,
+  shouldShowLogsourceHealthBanner,
   summarizeBucketStats,
   updateAdvancedEngineDraft,
 } from '../../Tum.Siem.Web/src/components/rules/sigmaEngineState.ts';
@@ -24,7 +29,7 @@ import {
 const draft = createEngineDraftFromConfig({
   mode: 'Hybrid',
   forceAuditLinear: false,
-  hybridLinearThreshold: 32,
+  hybridLinearThreshold: 100,
   globalBucketWarningThreshold: 25,
   logsourceAliases: { k8s: 'kubernetes' },
   globalBucketProducts: [],
@@ -45,7 +50,7 @@ test('editing an advanced setting switches the preset to custom until a preset i
 });
 
 test('non-default thresholds are custom, and forced audit linear is the accuracy preset', () => {
-  assert.equal(resolveEnginePreset({ ...draft, hybridLinearThreshold: 33 }), 'custom');
+  assert.equal(resolveEnginePreset({ ...draft, hybridLinearThreshold: 101 }), 'custom');
   assert.equal(resolveEnginePreset({ ...draft, globalBucketWarningThreshold: 24 }), 'custom');
   assert.equal(resolveEnginePreset({ ...draft, forceAuditLinear: true }), 'accuracy');
 });
@@ -177,4 +182,100 @@ test('alias fixes are offered only when the server grants platform engine config
   assert.equal(probes, 2);
   assert.equal(await resolvePlatformFixCapability(false, probe('ok')), false);
   assert.equal(probes, 2);
+});
+
+// ---- guided setup: defaults, preset transitions, banner visibility, impact ----
+
+test('the balanced preset threshold equals the server default', () => {
+  const source = readFileSync(
+    new URL('../../Tum.Log/Core/Models/Sigma/SigmaEngineOptions.cs', import.meta.url),
+    'utf8'
+  );
+  const match = /DefaultHybridLinearThreshold\s*=\s*(\d+);/.exec(source);
+  assert.ok(match, 'server default not found');
+  assert.equal(DEFAULT_HYBRID_LINEAR_THRESHOLD, Number(match[1]));
+  assert.equal(DEFAULT_HYBRID_LINEAR_THRESHOLD, 100);
+  for (const preset of ENGINE_PRESETS) assert.equal(preset.hybridLinearThreshold, 100);
+});
+
+test('a preset is highlighted only when every value it defines matches', () => {
+  const live = (patch: object) => ({ ...draft, ...patch });
+  assert.equal(resolveEnginePreset(live({})), 'balanced');
+  assert.equal(resolveEnginePreset(live({ mode: 'Indexed' })), 'throughput');
+  assert.equal(resolveEnginePreset(live({ mode: 'ForceAuditLinear', forceAuditLinear: true })), 'accuracy');
+  // Plain Linear is not one of the three cards, so it must not light one up.
+  assert.equal(resolveEnginePreset(live({ mode: 'Linear' })), 'custom');
+  // Any value that differs from the card, even only the threshold, is custom.
+  for (const mode of ['Hybrid', 'Indexed', 'ForceAuditLinear'] as const) {
+    assert.equal(resolveEnginePreset(live({ mode, forceAuditLinear: mode === 'ForceAuditLinear', hybridLinearThreshold: 99 })), 'custom');
+    assert.equal(resolveEnginePreset(live({ mode, forceAuditLinear: mode === 'ForceAuditLinear', hybridLinearThreshold: 101 })), 'custom');
+    assert.equal(resolveEnginePreset(live({ mode, forceAuditLinear: mode === 'ForceAuditLinear', globalBucketWarningThreshold: 26 })), 'custom');
+  }
+});
+
+test('every advanced edit switches any preset to custom, and choosing a preset leaves custom', () => {
+  for (const id of ['balanced', 'accuracy', 'throughput'] as const) {
+    const base = applyEnginePreset(draft, id);
+    assert.equal(resolveEnginePreset(base), id);
+    for (const patch of [
+      { hybridLinearThreshold: base.hybridLinearThreshold },
+      { globalBucketWarningThreshold: base.globalBucketWarningThreshold },
+      { logsourceAliases: { ...base.logsourceAliases } },
+      { globalBucketProducts: [...base.globalBucketProducts] },
+    ]) {
+      // Even an edit that leaves the values unchanged counts as an advanced edit.
+      const edited = updateAdvancedEngineDraft(base, patch);
+      assert.equal(resolveEnginePreset(edited), 'custom');
+      assert.equal(edited.advancedEdited, true);
+      for (const next of ['balanced', 'accuracy', 'throughput'] as const) {
+        const reselected = applyEnginePreset(edited, next);
+        assert.equal(resolveEnginePreset(reselected), next);
+        assert.equal(reselected.advancedEdited, false);
+      }
+    }
+  }
+});
+
+test('a draft built from the live config never highlights a preset when its values differ', () => {
+  const fromConfig = (patch: object) =>
+    createEngineDraftFromConfig({
+      mode: 'Hybrid',
+      forceAuditLinear: false,
+      hybridLinearThreshold: 100,
+      globalBucketWarningThreshold: 25,
+      logsourceAliases: {},
+      globalBucketProducts: [],
+      ...patch,
+    } as never);
+  assert.equal(resolveEnginePreset(fromConfig({})), 'balanced');
+  assert.equal(resolveEnginePreset(fromConfig({ hybridLinearThreshold: 32 })), 'custom');
+  assert.equal(resolveEnginePreset(fromConfig({ mode: 'Indexed', hybridLinearThreshold: 0 })), 'custom');
+});
+
+test('the health banner shows for unmapped values or quarantined rules, and only then', () => {
+  const health = (unmappedValues: number, quarantined: number) =>
+    ({
+      unmapped: { totalValues: unmappedValues, totalRules: unmappedValues, truncated: false, maxItems: 50, items: [], suggestions: [] },
+      quarantinedRuleCount: quarantined,
+      hasIssues: unmappedValues + quarantined > 0,
+    }) as never;
+  assert.equal(shouldShowLogsourceHealthBanner(null), false);
+  assert.equal(shouldShowLogsourceHealthBanner(undefined), false);
+  assert.equal(shouldShowLogsourceHealthBanner(health(0, 0)), false);
+  assert.equal(shouldShowLogsourceHealthBanner(health(1, 0)), true);
+  assert.equal(shouldShowLogsourceHealthBanner(health(0, 1)), true);
+  assert.equal(shouldShowLogsourceHealthBanner(health(3, 2)), true);
+  // A payload without the nested counts (older server) hides the banner instead of throwing.
+  assert.equal(shouldShowLogsourceHealthBanner({} as never), false);
+});
+
+test('suggestion impact is the growth of the target bucket in the dry run, never negative', () => {
+  const stats = (productBuckets: Record<string, number>) =>
+    ({ productBuckets, serviceBuckets: { sshd: 2 }, categoryBuckets: {} }) as never;
+  const preview = { before: stats({ kubernetes: 1, k8s: 2 }), after: stats({ kubernetes: 3 }) };
+  assert.equal(countNewlyRoutedRules(preview, { dimension: 'product', to: 'kubernetes' }), 2);
+  assert.equal(countNewlyRoutedRules(preview, { dimension: 'product', to: 'windows' }), 0);
+  assert.equal(countNewlyRoutedRules(preview, { dimension: 'service', to: 'sshd' }), 0);
+  assert.equal(countNewlyRoutedRules({ before: stats({ a: 5 }), after: stats({ a: 2 }) }, { dimension: 'product', to: 'a' }), 0);
+  assert.equal(countNewlyRoutedRules(preview, { dimension: 'tag' as never, to: 'x' }), 0);
 });
