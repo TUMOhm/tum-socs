@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Siem.Application.Contracts.Detection;
+using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Server.Controllers;
 
@@ -47,6 +48,7 @@ internal static class ServerAotJson
 [JsonSerializable(typeof(RegisterAiSuggestedRuleRequest))]
 [JsonSerializable(typeof(SigmaEngineConfigExportDto))]
 [JsonSerializable(typeof(TelemetryExportResponse))]
+[JsonSerializable(typeof(DiagnosticsReport))]
 [JsonSerializable(typeof(string))]   // ProblemDetails extension values (traceId)
 internal sealed partial class SiemServerJsonContext : JsonSerializerContext
 {
