@@ -214,11 +214,11 @@ export interface DecoderStudioSavePayload {
 const jsonHeaders = (): Record<string, string> => ({ 'Content-Type': 'application/json', ...getAuthHeader() });
 
 export const decoderStudioApi = {
-  async analyze(sample: string): Promise<DecoderStudioAnalyzeResponse> {
+  async analyze(sample: string, parse?: DecoderStudioParseDraft): Promise<DecoderStudioAnalyzeResponse> {
     const res = await authorizedFetch(`${API_BASE}/analyze`, {
       method: 'POST',
       headers: jsonHeaders(),
-      body: JSON.stringify({ sample }),
+      body: JSON.stringify(parse ? { sample, parse } : { sample }),
     });
     return handleResponse<DecoderStudioAnalyzeResponse>(res);
   },

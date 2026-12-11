@@ -766,6 +766,118 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     [Fact]
+    public void UserDirectoryAtVolumeRoot_OverlapsBuiltInDirectoryAndIsDisabled()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        Directory.CreateDirectory(builtInDir);
+        string root = Path.GetPathRoot(Path.GetFullPath(builtInDir))!;
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, root);
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [Fact]
+    public void Analyze_WithRetainedDelimitedParser_UsesTheLoadedHeaderNames()
+    {
+        StudioFixture fx = new(_tempDir);
+        var retained = new DecoderStudioParseDraft
+        {
+            Primitive = "delimited",
+            Delimiter = ",",
+            Headers = ["receive_time", "src", "dst", "port", "action"]
+        };
+
+        DecoderStudioAnalyzeResponse generated = fx.Service.Analyze(new DecoderStudioAnalyzeRequest { Sample = CsvSample });
+        DecoderStudioAnalyzeResponse response = fx.Service.Analyze(new DecoderStudioAnalyzeRequest { Sample = CsvSample, Parse = retained });
+
+        Assert.Contains(generated.Candidates[generated.RecommendedIndex].Tokens, t => t.Key == "col_3");
+        DecoderStudioCandidate only = Assert.Single(response.Candidates);
+        Assert.Equal(0, response.RecommendedIndex);
+        Assert.Equal(retained.Headers, only.Parse.Headers);
+        Assert.Contains(only.Tokens, t => t.Key == "dst" && t.Value == "10.0.0.9");
+        Assert.DoesNotContain(only.Tokens, t => t.Key.StartsWith("col_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Export_DuringPendingAudit_WaitsAndServesRolledBackBytes()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+
+        Task<string>? export = null;
+        bool completedWhilePending = false;
+        fx.Ledger.FailAppends = true;
+        fx.Ledger.OnAppend = () =>
+        {
+            export = Task.Run(() => fx.Service.ExportYaml("studio-test-kv", false));
+            completedWhilePending = export.Wait(TimeSpan.FromMilliseconds(500));
+        };
+        DecoderStudioDraft changed = KvDraft();
+        changed.Version = "9.9.9";
+
+        await Assert.ThrowsAsync<IOException>(
+            () => fx.Service.ReplaceAsync("studio-test-kv", new DecoderStudioSaveRequest { Draft = changed }, "alice"));
+
+        Assert.False(completedWhilePending);
+        string yaml = await export!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains("1.0.0", yaml);
+        Assert.DoesNotContain("9.9.9", yaml);
+    }
+
+    [Fact]
+    public async Task Get_AfterFailedRollback_IsRefusedAsRecoveryRequired()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+        string path = Path.Combine(fx.UserDir, "studio-test-kv.yml");
+        fx.Ledger.FailAppends = true;
+        fx.Ledger.OnAppend = () =>
+        {
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+        };
+        DecoderStudioDraft changed = KvDraft();
+        changed.Version = "9.9.9";
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+            () => fx.Service.ReplaceAsync("studio-test-kv", new DecoderStudioSaveRequest { Draft = changed }, "alice"));
+
+        Assert.Throws<DecoderStudioRecoveryRequiredException>(() => fx.Service.Get("studio-test-kv", false));
+        Assert.Throws<DecoderStudioRecoveryRequiredException>(() => fx.Service.ExportYaml("studio-test-kv", false));
+    }
+
+    [Fact]
+    public async Task Delete_RefusesWhenOnDiskFileBelongsToADifferentPackId()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("other-pack") }, "alice");
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+        string path = Path.Combine(fx.UserDir, "studio-test-kv.yml");
+        byte[] foreign = File.ReadAllBytes(Path.Combine(fx.UserDir, "other-pack.yml"));
+        File.WriteAllBytes(path, foreign);
+        int auditsBefore = fx.Ledger.Entries.Count;
+
+        await Assert.ThrowsAsync<DecoderStudioConflictException>(() => fx.Service.DeleteAsync("studio-test-kv", "alice"));
+
+        Assert.True(File.Exists(path));
+        Assert.Equal(foreign, File.ReadAllBytes(path));
+        Assert.Equal(auditsBefore, fx.Ledger.Entries.Count);
+    }
+
+    [Fact]
+    public void IsConfirmedAbsent_OnlyAcceptsExplicitNotFound()
+    {
+        Directory.CreateDirectory(_tempDir);
+        string present = Path.Combine(_tempDir, "present.yml");
+        File.WriteAllText(present, "x");
+
+        Assert.True(DecoderStudioService.IsConfirmedAbsent(Path.Combine(_tempDir, "absent.yml")));
+        Assert.True(DecoderStudioService.IsConfirmedAbsent(Path.Combine(_tempDir, "no-such-dir", "absent.yml")));
+        Assert.False(DecoderStudioService.IsConfirmedAbsent(present));
+    }
+
+    [Fact]
     public async Task Create_DoesNotOverwriteFileThatBelongsToADifferentPackId()
     {
         StudioFixture fx = new(_tempDir);

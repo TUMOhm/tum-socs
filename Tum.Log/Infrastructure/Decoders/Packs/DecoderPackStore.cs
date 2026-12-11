@@ -138,9 +138,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string a = Path.TrimEndingDirectorySeparator(resolvedUserDir) + Path.DirectorySeparatorChar;
-            string b = Path.TrimEndingDirectorySeparator(builtIn) + Path.DirectorySeparatorChar;
+            string a = WithSingleTrailingSeparator(resolvedUserDir);
+            string b = WithSingleTrailingSeparator(builtIn);
             return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
+
+        private static string WithSingleTrailingSeparator(string path)
+        {
+            // A volume root ("/" or "C:\\") keeps its separator when trimmed, so append only when absent.
+            string trimmed = Path.TrimEndingDirectorySeparator(path);
+            return Path.EndsInDirectorySeparator(trimmed) ? trimmed : trimmed + Path.DirectorySeparatorChar;
         }
 
         /// <inheritdoc />

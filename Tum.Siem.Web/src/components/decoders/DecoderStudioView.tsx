@@ -193,12 +193,11 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       return;
     }
     void guard(async () => {
-      const result = await decoderStudioApi.analyze(check.sample);
+      // A loaded pack keeps its own parser: analyze with exactly that parser so the tokens carry the keys its mappings use.
+      const result = await decoderStudioApi.analyze(check.sample, parserLoaded ? draft.parse : undefined);
       setAnalysis(result);
       setSelectedToken(null);
-      // A loaded pack keeps its own parser: show the tokens of the matching primitive instead of the recommendation.
-      const sameKind = parserLoaded ? result.candidates.findIndex((c) => c.primitive === draft.parse.primitive) : -1;
-      const index = sameKind >= 0 ? sameKind : result.recommendedIndex;
+      const index = parserLoaded ? (result.candidates.length > 0 ? 0 : -1) : result.recommendedIndex;
       setCandidateIndex(index);
       if (index >= 0) {
         setDraft((current) =>

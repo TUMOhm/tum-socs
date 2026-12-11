@@ -59,19 +59,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// </summary>
         public static DecoderSampleAnalysis Analyze(string sample)
         {
-            if (string.IsNullOrWhiteSpace(sample))
-            {
-                throw new ArgumentException("A sample log line is required.", nameof(sample));
-            }
-
-            if (sample.Length > LogDecoderPipeline.MaxRawLogLength)
-            {
-                throw new ArgumentException(
-                    $"Sample exceeds maximum permitted length of {LogDecoderPipeline.MaxRawLogLength} characters.",
-                    nameof(sample));
-            }
-
-            string line = sample.Trim('\r', '\n');
+            string line = RequireLine(sample);
             var candidates = new List<DecoderSampleCandidate>();
 
             candidates.Add(TryProbe(line, "cef_leef", "CEF / LEEF (auto)", new DecoderPackParseDefinition { Primitive = "cef_leef", Variant = "auto" }, minFields: 1));
@@ -133,6 +121,39 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 recommended >= 0 ? candidates[recommended].Primitive : null,
                 recommended,
                 candidates);
+        }
+
+        /// <summary>
+        /// Analyzes <paramref name="sample"/> with one fixed, already-configured parser (a loaded pack keeps its own parse),
+        /// so the extracted tokens carry exactly the keys that pack's mappings resolve against. The single candidate is
+        /// recommended when it extracts at least one field.
+        /// </summary>
+        public static DecoderSampleAnalysis AnalyzeWithParser(string sample, DecoderPackParseDefinition parse)
+        {
+            ArgumentNullException.ThrowIfNull(parse);
+            string line = RequireLine(sample);
+            DecoderSampleCandidate candidate = TryProbe(line, parse.Primitive ?? string.Empty, "retained parser", parse, minFields: 1);
+            return new DecoderSampleAnalysis(
+                candidate.Detected ? candidate.Primitive : null,
+                candidate.Detected ? 0 : -1,
+                [candidate]);
+        }
+
+        private static string RequireLine(string sample)
+        {
+            if (string.IsNullOrWhiteSpace(sample))
+            {
+                throw new ArgumentException("A sample log line is required.", nameof(sample));
+            }
+
+            if (sample.Length > LogDecoderPipeline.MaxRawLogLength)
+            {
+                throw new ArgumentException(
+                    $"Sample exceeds maximum permitted length of {LogDecoderPipeline.MaxRawLogLength} characters.",
+                    nameof(sample));
+            }
+
+            return sample.Trim('\r', '\n');
         }
 
         private static int PickRecommended(List<DecoderSampleCandidate> candidates)

@@ -119,6 +119,12 @@ public sealed record DecoderStudioCandidate
 public sealed record DecoderStudioAnalyzeRequest
 {
     public string Sample { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Optional parser of a loaded pack. When set, the sample is analyzed with exactly this parser (one candidate) so the
+    /// returned tokens use the keys the pack's mappings resolve against.
+    /// </summary>
+    public DecoderStudioParseDraft? Parse { get; init; }
 }
 
 /// <summary>Detected structure of a sample line.</summary>

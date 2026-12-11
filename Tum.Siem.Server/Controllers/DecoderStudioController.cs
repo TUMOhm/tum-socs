@@ -153,6 +153,15 @@ public sealed class DecoderStudioController : ControllerBase
         {
             return NotFoundProblem(ex.Message);
         }
+        catch (DecoderStudioRecoveryRequiredException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Recovery Required",
+                Detail = "A decoder pack change could not be audited and its rollback failed. Studio changes are blocked until an operator restores the pack directory and restarts the service.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
     }
 
     /// <summary>Exports a pack as a YAML file.</summary>
@@ -179,6 +188,15 @@ public sealed class DecoderStudioController : ControllerBase
         catch (KeyNotFoundException ex)
         {
             return NotFoundProblem(ex.Message);
+        }
+        catch (DecoderStudioRecoveryRequiredException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Recovery Required",
+                Detail = "A decoder pack change could not be audited and its rollback failed. Studio changes are blocked until an operator restores the pack directory and restarts the service.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
         }
     }
 

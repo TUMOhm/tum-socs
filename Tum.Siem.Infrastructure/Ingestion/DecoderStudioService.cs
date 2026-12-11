@@ -124,7 +124,9 @@ public sealed class DecoderStudioService : IDecoderStudioService
         ArgumentNullException.ThrowIfNull(request);
         string sample = RequireSingleLineSample(request.Sample);
 
-        DecoderSampleAnalysis analysis = DecoderSampleAnalyzer.Analyze(sample);
+        DecoderSampleAnalysis analysis = request.Parse is { } retained
+            ? DecoderSampleAnalyzer.AnalyzeWithParser(sample, ToParseDefinition(retained))
+            : DecoderSampleAnalyzer.Analyze(sample);
         var candidates = analysis.Candidates
             .Select(c => new DecoderStudioCandidate
             {
@@ -290,7 +292,30 @@ public sealed class DecoderStudioService : IDecoderStudioService
             throw new KeyNotFoundException($"No {(builtInOriginal ? "built-in " : string.Empty)}decoder pack with id '{LogText.Sanitize(trimmed)}' is loaded.");
         }
 
-        if (!_store.TryReadPackSourceText(pack, out string? text) || text is null)
+        string? text;
+        bool read;
+        if (builtInOriginal)
+        {
+            read = _store.TryReadPackSourceText(pack, out text);
+        }
+        else
+        {
+            // User pack files are replaced before the audit append completes. Waiting for the mutation gate means a read
+            // only ever sees committed bytes: the new file after success, the restored file after rollback, and a refusal
+            // when the rollback failed and the on-disk state is unaudited.
+            _gate.Wait();
+            try
+            {
+                EnsureNotQuarantined();
+                read = _store.TryReadPackSourceText(pack, out text);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        if (!read || text is null)
         {
             throw new KeyNotFoundException($"The source file of decoder pack '{LogText.Sanitize(trimmed)}' could not be read.");
         }
@@ -530,6 +555,14 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
             bool restoresBuiltIn = _store.BuiltInPacks.Any(p => string.Equals(p.Id, existingUser.Id, StringComparison.OrdinalIgnoreCase));
             byte[] previousBytes = File.ReadAllBytes(path);
+            if (!CompiledDecoderPack.TryCompile(Encoding.UTF8.GetString(previousBytes), "<studio>", out CompiledDecoderPack? onDisk, out _) ||
+                onDisk is null ||
+                !string.Equals(onDisk.Id, existingUser.Id, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DecoderStudioConflictException(
+                    $"The stored file for pack id '{LogText.Sanitize(trimmed)}' changed on disk; reload the inventory and retry.");
+            }
+
             string summary =
                 $"Decoder Studio deleted user pack '{existingUser.Id}' v{existingUser.Version} " +
                 $"(primitive={existingUser.PrimitiveName}, sha256={Sha256Prefix(previousBytes)}" +
@@ -846,9 +879,10 @@ public sealed class DecoderStudioService : IDecoderStudioService
         {
             if (previousBytes is null)
             {
-                if (File.Exists(destination))
+                File.Delete(destination);
+                if (!IsConfirmedAbsent(destination))
                 {
-                    File.Delete(destination);
+                    return false;
                 }
             }
             else
@@ -862,6 +896,23 @@ public sealed class DecoderStudioService : IDecoderStudioService
         {
             _logger.LogError(ex, "Decoder Studio could not roll back a pack file after a failed audit append.");
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Confirms a file is gone. <see cref="File.Exists(string)"/> reports <c>false</c> on access errors, so only an explicit
+    /// not-found result counts as absent; any other failure propagates and is treated as an unconfirmed rollback.
+    /// </summary>
+    internal static bool IsConfirmedAbsent(string path)
+    {
+        try
+        {
+            _ = File.GetAttributes(path);
+            return false;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
         }
     }
 
@@ -915,22 +966,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         def.Match.Condition = string.IsNullOrWhiteSpace(match.Condition) ? "any" : match.Condition;
         def.Match.IgnoreCase = match.IgnoreCase;
 
-        DecoderStudioParseDraft parse = draft.Parse ?? new DecoderStudioParseDraft();
-        def.Parse.Primitive = parse.Primitive ?? string.Empty;
-        def.Parse.Delimiter = parse.Delimiter;
-        def.Parse.KvSeparator = parse.KvSeparator;
-        def.Parse.Quote = parse.Quote;
-        def.Parse.Prefix = parse.Prefix;
-        def.Parse.Headers = new List<string>(parse.Headers ?? new List<string>());
-        def.Parse.TrimFields = parse.TrimFields ?? true;
-        def.Parse.MinColumns = parse.MinColumns;
-        def.Parse.StrictColumns = parse.StrictColumns ?? false;
-        def.Parse.ExpectColumn = parse.ExpectColumn;
-        def.Parse.ExpectValue = parse.ExpectValue;
-        def.Parse.Variant = parse.Variant;
-        def.Parse.Pattern = parse.Pattern;
-        def.Parse.IgnoreCase = parse.IgnoreCase ?? false;
-        def.Parse.TimeoutMs = parse.TimeoutMs;
+        def.Parse = ToParseDefinition(draft.Parse ?? new DecoderStudioParseDraft());
 
         DecoderStudioMappingsDraft mappings = draft.Mappings ?? new DecoderStudioMappingsDraft();
         def.Mappings.KeepUnmapped = mappings.KeepUnmapped;
@@ -952,6 +988,26 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
         return def;
     }
+
+    internal static DecoderPackParseDefinition ToParseDefinition(DecoderStudioParseDraft parse) => new()
+    {
+        Primitive = parse.Primitive ?? string.Empty,
+        Delimiter = parse.Delimiter,
+        KvSeparator = parse.KvSeparator,
+        Quote = parse.Quote,
+        Prefix = parse.Prefix,
+        Headers = new List<string>(parse.Headers ?? new List<string>()),
+        TrimFields = parse.TrimFields ?? true,
+        MinColumns = parse.MinColumns,
+        StrictColumns = parse.StrictColumns ?? false,
+        ExpectColumn = parse.ExpectColumn,
+        ExpectValue = parse.ExpectValue,
+        Variant = parse.Variant,
+        Pattern = parse.Pattern,
+        IgnoreCase = parse.IgnoreCase ?? false,
+        TimeoutMs = parse.TimeoutMs
+    };
+
 
     internal static DecoderStudioDraft ToDraft(DecoderPackDefinition def) => new()
     {
