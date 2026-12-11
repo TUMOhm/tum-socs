@@ -217,6 +217,7 @@ public static class DependencyInjection
         services.Configure<SigmaEngineOptions>(sigmaEngineSection);
         var sigmaEngineOptions = sigmaEngineSection.Get<SigmaEngineOptions>() ?? new SigmaEngineOptions();
         var sigmaRoutingLimits = SigmaLogsourceRoutingLimits.FromOptions(sigmaEngineOptions);
+        _ = SigmaEngineRuntimeMode.FromOptions(sigmaEngineOptions);
         _ = SigmaLogsourceRoutingConfig.Create(
             sigmaEngineOptions.LogsourceAliases,
             sigmaEngineOptions.GlobalBucketProducts,
@@ -298,6 +299,11 @@ public static class DependencyInjection
         services.AddHostedService<SigmaEngineConfigSyncWorker>();
         services.AddSingleton<IPurpleRuleSynthesisService, PurpleRuleSynthesisService>();
         services.AddSingleton<ISigmaBacktestService, SigmaBacktestService>();
+        services.AddSingleton<ISigmaExplainService>(sp => new SigmaExplainService(
+            sp.GetRequiredService<ISigmaRuleEngine>(),
+            sp.GetRequiredService<ILogDecoderPipeline>(),
+            sp.GetRequiredService<ITamperProofLogStorage>(),
+            sp.GetRequiredService<ITumPiiSanitizer>()));
         services.AddSingleton<IDigitalReceiptService, DigitalReceiptService>();
         // ponytail: software key next to the ledger by default; point Siem:KeyCustody:KeyPath elsewhere or register an HSM IKeyCustody.
         services.AddSingleton<IKeyCustody>(_ => new SoftwareKeyCustody(configuration["Siem:KeyCustody:KeyPath"] ?? Path.Combine(storageDirectory, "keys", "ledger-signing.p8")));
