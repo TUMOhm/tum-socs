@@ -26,6 +26,20 @@ public sealed class DecoderPacksOptions
     public string Directory { get; set; } = DefaultDirectory;
 
     /// <summary>
+    /// Subdirectory of the node storage directory (<c>Siem:StorageDirectory</c>) that holds operator-authored packs and
+    /// built-in overrides saved from the Decoder Studio when <see cref="UserDirectory"/> is not set.
+    /// </summary>
+    public const string DefaultUserDirectoryName = "decoder-packs-user";
+
+    /// <summary>
+    /// Local directory for packs authored in the Decoder Studio. Empty (default) uses
+    /// <see cref="DefaultUserDirectoryName"/> under the node storage directory. A user pack with the same id as a
+    /// built-in pack overrides it; built-in pack files are never modified. Single node only: this directory is never
+    /// distributed to other nodes or tenants.
+    /// </summary>
+    public string UserDirectory { get; set; } = string.Empty;
+
+    /// <summary>
     /// When <c>true</c>, watches <see cref="Directory"/> for file changes and performs atomic snapshot reloads.
     /// </summary>
     public bool EnableHotReload { get; set; } = true;

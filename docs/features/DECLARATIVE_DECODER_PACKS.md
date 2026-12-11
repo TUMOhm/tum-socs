@@ -1,7 +1,7 @@
 # Declarative YAML / JSON Decoder Packs (`IMPLEMENTED`)
 
-- **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · **Code References:** [`DecoderPackModels.cs`](../../Tum.Log/Core/Models/Decoders/DecoderPackModels.cs), [`DecoderPackParser.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackParser.cs), [`DecoderPackPrimitives.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackPrimitives.cs), [`CompiledDecoderPack.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/CompiledDecoderPack.cs), [`AhoCorasickRouter.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/AhoCorasickRouter.cs), [`DecoderPackStore.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackStore.cs), [`LogDecoderPipeline.cs`](../../Tum.Log/Infrastructure/Decoders/LogDecoderPipeline.cs), [`DecodersController.cs`](../../Tum.Siem.Server/Controllers/DecodersController.cs)
-- **Verification Evidence:** [`DeclarativeDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/DeclarativeDecoderPacksTests.cs), [`SeaDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/SeaDecoderPacksTests.cs)
+- **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · **Code References:** [`DecoderPackModels.cs`](../../Tum.Log/Core/Models/Decoders/DecoderPackModels.cs), [`DecoderPackParser.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackParser.cs), [`DecoderPackPrimitives.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackPrimitives.cs), [`CompiledDecoderPack.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/CompiledDecoderPack.cs), [`AhoCorasickRouter.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/AhoCorasickRouter.cs), [`DecoderPackStore.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackStore.cs), [`LogDecoderPipeline.cs`](../../Tum.Log/Infrastructure/Decoders/LogDecoderPipeline.cs), [`DecodersController.cs`](../../Tum.Siem.Server/Controllers/DecodersController.cs), [`DecoderStudioController.cs`](../../Tum.Siem.Server/Controllers/DecoderStudioController.cs), [`DecoderStudioService.cs`](../../Tum.Siem.Infrastructure/Ingestion/DecoderStudioService.cs), [`DecoderSampleAnalyzer.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderSampleAnalyzer.cs), [`DecoderPackYamlWriter.cs`](../../Tum.Log/Infrastructure/Decoders/Packs/DecoderPackYamlWriter.cs), [`DecoderStudioView.tsx`](../../Tum.Siem.Web/src/components/decoders/DecoderStudioView.tsx)
+- **Verification Evidence:** [`DeclarativeDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/DeclarativeDecoderPacksTests.cs), [`SeaDecoderPacksTests.cs`](../../tests/Tum.Log.Tests/SeaDecoderPacksTests.cs), [`DecoderStudioTests.cs`](../../tests/Tum.Log.Tests/DecoderStudioTests.cs), [`DecoderStudioApiTests.cs`](../../tests/Tum.Log.Tests/DecoderStudioApiTests.cs), [`decoderStudioState.test.ts`](../../tests/Tum.Siem.Web.Unit/decoderStudioState.test.ts)
 
 ---
 
@@ -136,7 +136,7 @@ Configure pack directory loading under `Siem:DecoderPacks` in `appsettings.json`
 | `POST /api/decoders/packs/validate` | `settings:manage` | Validates inline YAML/JSON `packText` (max 64 KB) in isolation and optionally tests a `sampleLine` (max 32 KB) with PII-sanitized preview output. Never mutates live pipeline state or writes to WORM. |
 | `POST /api/decoders/packs/reload` | `settings:manage` | Triggers an immediate atomic snapshot reload from the configured directory. |
 
-The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only inventory of loaded packs, snapshot status, and validation errors.
+The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only inventory of loaded packs, snapshot status, and validation errors. Packs are authored in the [Decoder Studio](#8-decoder-studio-single-node).
 
 ---
 
@@ -221,3 +221,62 @@ A target or attribute is filled only when the source line carries it. Unmapped k
 4. **No Code Execution:**
    - Packs are strictly declarative data parsed by a zero-reflection YAML/JSON parser (`DecoderPackParser`) with an explicit allowlist of 5 built-in C# primitives.
    - No dynamic C# compilation, scripting engine, expression evaluator, reflection type instantiation, or external process invocation exists anywhere in the pack loader or runtime.
+
+---
+
+## 8. Decoder Studio (Single Node)
+
+The Decoder Studio is an administrator-only authoring surface for decoder packs on **one node**. An administrator pastes one sample log line, the studio detects its structure, the administrator clicks tokens to map them to normalized fields, and the studio previews the normalized event together with the Sigma rules the pack would feed. Saved packs are local to the node.
+
+**Out of scope by design:** fleet push, drift control, approval workflows, and per-tenant or multi-node distribution. Packs live in a local directory on the node that saved them and are never copied elsewhere.
+
+### 8.1 Storage and Override Semantics
+
+- Studio packs are stored as YAML files in `Siem:DecoderPacks:UserDirectory`. When unset, the directory is `decoder-packs-user` inside `Siem:StorageDirectory`.
+- `DecoderPackStore` loads the built-in directory first and then the user directory with the same reader, parser, size caps, and symlink and traversal guards as built-in packs. A user pack whose `id` equals a built-in pack **replaces** that pack in the active snapshot (an override). The built-in files are never written or deleted, and `BuiltInPacks` keeps the original for cloning and for restoring after the override is deleted.
+- Studio saves go through the same `DecoderPackParser` and `CompiledDecoderPack.TryCompile` path as file-loaded packs. Regexes are compiled with `RegexOptions.NonBacktracking` and a bounded timeout, or the pack is rejected (`UNSAFE_REGEX` and related codes). There is no second parser or validator.
+- A structured draft (`DecoderStudioDraft`) is converted to canonical YAML by `DecoderPackYamlWriter`, which single-quotes every scalar so operator text cannot inject YAML structure. The writer output is re-parsed and must re-serialize identically, or the save is rejected. JSON imports are stored as the same canonical YAML.
+- Pack ids are the stored file names: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, no `..`, no trailing dot, no Windows reserved device names. Routes never use the id as a path; the store looks it up in the loaded snapshot.
+- At most 128 local packs (overrides included). Each save is one file, written through a temporary file and an atomic move; symbolic links are refused.
+
+### 8.2 REST Endpoints (`DecoderStudioController`)
+
+Every endpoint requires `settings:manage` and the platform tenant (packs are shared by all tenants on the node), and request bodies are capped at 512 KB. Pack text is capped at 64 KB and a sample at 32,768 characters on a single line.
+
+| Method & Route | Description | Audit event |
+| :--- | :--- | :--- |
+| `POST /api/decoders/studio/analyze` | Tries each primitive on the sample (`kv` with several delimiters, `cef_leef`, `json`, `delimited` with generated `col_N` headers; `regex` is offered as manual authoring) and returns the extracted tokens (PII-sanitized, 200 characters per value) and a recommendation. | none (read-only) |
+| `POST /api/decoders/studio/preview` | Validates a draft (YAML/JSON text or structured draft) with the sample and returns the shared PII-sanitized decode result, the canonical logsource, a count-only Sigma bucket summary, and missing-field hints. | none (read-only) |
+| `GET /api/decoders/studio/packs` | Built-in packs and local packs with `origin` (`builtin`, `user`, `override`), plus local pack load errors. | none |
+| `GET /api/decoders/studio/packs/{id}` | Structured draft and YAML of a pack. `?origin=builtin` returns the original text of an overridden built-in pack. | none |
+| `GET /api/decoders/studio/packs/{id}/export` | The pack as a YAML file. | none |
+| `POST /api/decoders/studio/packs` | Creates a local pack. An id that belongs to a built-in pack needs `overrideBuiltIn: true`. | `DECODER.STUDIO.PACK_CREATED` or `DECODER.STUDIO.PACK_OVERRIDDEN` |
+| `PUT /api/decoders/studio/packs/{id}` | Replaces an existing local pack (the body id must match). | `DECODER.STUDIO.PACK_UPDATED` |
+| `POST /api/decoders/studio/packs/{id}/override` | Copies a built-in pack verbatim into the local store as an override. | `DECODER.STUDIO.PACK_OVERRIDDEN` |
+| `POST /api/decoders/studio/import` | Imports YAML/JSON pack text; an existing local id needs `replaceExisting: true`. | `DECODER.STUDIO.PACK_IMPORTED` |
+| `DELETE /api/decoders/studio/packs/{id}` | Deletes a local pack. Deleting an override restores the built-in pack; built-in packs cannot be deleted (`409`). | `DECODER.STUDIO.PACK_DELETED` |
+
+Conflicts return `409`, unknown ids `404`, validation failures `400` with the machine-readable validation errors, and a storage or audit failure `503`.
+
+### 8.3 Audit and Fail-Closed Behavior
+
+Every mutation appends a WORM entry (event name above, the acting user, pack id, version, primitive, logsource, and a SHA-256 prefix of the stored file). The file change is written first and the audit entry second; if the audit append fails, or no ledger is configured, the previous file state is restored, the snapshot is not reloaded, and the request returns `503`. A request cancelled before the ledger accepts the entry is rolled back the same way. After a successful audit the store reloads atomically, so the pack is live on ingestion immediately.
+
+### 8.4 Sample Handling
+
+The sample exists only in the request and in browser memory. It is never written to disk, the WORM ledger, the web audit record (which stores only the route), or an application log, and previews do not persist anything. `DecoderStudioTests.Sample_NeverReachesDiskLedgerOrLogs` and `DecoderStudioApiTests` assert this with a unique marker.
+
+### 8.5 Preview, Bucket Summary and Missing-Field Hints
+
+The preview decodes the sample with the draft pack, builds the same `TumLogEntry` the pipeline would build, and asks `SigmaExplainTracer.SummarizeBucketFieldRequirements` which Sigma logsource bucket the event lands in. That method uses the same logsource index, alias resolution, present-field mask and required-field mask as the Test & Explain trace, but never evaluates rule conditions and returns **counts only** (no rule ids or content). Global-bucket rules are counted but excluded from field requirements, because they apply to every event. A hint is raised for each bitmask-tracked event field that enabled scoped rules require and the draft does not produce, with the pack mapping target that can supply it (for example `user_id` or `attributes.Image`). Only the 18 bitmask-tracked fields are checked; a rule that needs another field is not reported.
+
+### 8.6 Web Console
+
+`DecoderStudioView` (route `/decoder-studio`, navigation entry shown only with `settings:manage`) walks through paste, detect, click-to-map (12 core normalized targets, 5 more, custom attributes, and the logsource product/service/category taken from a token value), pack details, live preview, then save, export, import, clone and override. Mapping helpers are covered by `decoderStudioState.test.ts`. The view itself is covered by type checks and lint but **has not been exercised by an automated browser test**.
+
+### 8.7 Known Limits
+
+- Sample analysis tries a fixed set of option combinations; it does not infer `regex` patterns, `expect_column` values, or composite timestamps.
+- `delimited` candidates get generated `col_N` headers; rename columns in the pack text if you need named columns.
+- Hints cover the 18 bitmask-tracked fields only, and the bucket summary reflects the rules loaded on the node at preview time.
+- Local packs are not shared with other nodes. After restoring a node from backup, restore `decoder-packs-user` with it.

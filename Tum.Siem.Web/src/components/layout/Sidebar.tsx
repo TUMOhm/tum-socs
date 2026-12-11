@@ -22,6 +22,7 @@ import {
   Boxes,
   CloudCog,
   Settings,
+  PencilRuler,
   Layers,
   X,
 } from 'lucide-react';
@@ -41,6 +42,7 @@ export type ActiveTab =
   | 'incidents'
   | 'rules'
   | 'decoders'
+  | 'decoderStudio'
   | 'posture'
   | 'agents'
   | 'fim'
@@ -131,6 +133,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       items: [
         { id: 'rules', label: t.navRules, icon: FileCode },
         { id: 'decoders', label: t.navDecoders, icon: Workflow },
+        { id: 'decoderStudio', label: t.navDecoderStudio, icon: PencilRuler },
         { id: 'posture', label: t.navPosture, icon: ShieldCheck },
         { id: 'agents', label: t.navAgents, icon: Server },
         { id: 'fim', label: t.navFim, icon: FileCheck2 },

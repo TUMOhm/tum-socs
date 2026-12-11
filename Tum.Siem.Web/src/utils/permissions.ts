@@ -669,6 +669,7 @@ export const TAB_ORDER: readonly ActiveTab[] = [
   'incidents',
   'rules',
   'decoders',
+  'decoderStudio',
   'posture',
   'agents',
   'fim',
@@ -734,6 +735,8 @@ export function getRequiredPermissionForTab(tab: ActiveTab): PermissionCode | re
       return PERMISSIONS.RULES_READ;
     case 'decoders':
       return PERMISSIONS.DECODERS_READ;
+    case 'decoderStudio':
+      return PERMISSIONS.SETTINGS_MANAGE;
     case 'posture':
       return PERMISSIONS.POSTURE_READ;
     case 'agents':

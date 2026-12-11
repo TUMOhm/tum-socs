@@ -553,7 +553,10 @@ public static class DependencyInjection
         var decoderPacksOptions = decoderPacksSection.Get<DecoderPacksOptions>() ?? new DecoderPacksOptions();
         services.AddSingleton(_ =>
         {
-            var store = new DecoderPackStore(decoderPacksOptions.Directory, AppContext.BaseDirectory);
+            string userPackDirectory = string.IsNullOrWhiteSpace(decoderPacksOptions.UserDirectory)
+                ? Path.Combine(storageDirectory, DecoderPacksOptions.DefaultUserDirectoryName)
+                : decoderPacksOptions.UserDirectory;
+            var store = new DecoderPackStore(decoderPacksOptions.Directory, AppContext.BaseDirectory, userPackDirectory);
             store.Reload();
             return store;
         });
@@ -561,6 +564,13 @@ public static class DependencyInjection
         services.AddSingleton<IDecoderPackService>(sp => new DecoderPackService(
             sp.GetRequiredService<DecoderPackStore>(),
             sp.GetService<ITumPiiSanitizer>()));
+        services.AddSingleton<IDecoderStudioService>(sp => new DecoderStudioService(
+            sp.GetRequiredService<DecoderPackStore>(),
+            sp.GetRequiredService<IDecoderPackService>(),
+            sp.GetRequiredService<ISigmaRuleEngine>(),
+            sp.GetService<ITamperProofLogStorage>(),
+            sp.GetService<ITumPiiSanitizer>(),
+            sp.GetService<ILogger<DecoderStudioService>>()));
         services.AddSingleton<ILogDecoderPipeline>(sp => LogDecoderPipeline.CreateDefault(
             sp.GetRequiredService<IDecoderPackSnapshotProvider>()));
         if (!string.IsNullOrWhiteSpace(decoderPacksOptions.Directory) && decoderPacksOptions.EnableHotReload)
