@@ -107,6 +107,46 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         Everywhere(e => { e.ReplaceRules(list); return true; });
     }
 
+    private sealed record TenantCatalogState(Dictionary<ISigmaRuleEngine, object?> States, IReadOnlyList<SigmaRule> Rules);
+
+    public object? CaptureCatalogState()
+    {
+        lock (_catalogLock)
+        {
+            var states = new Dictionary<ISigmaRuleEngine, object?>(ReferenceEqualityComparer.Instance) { [_default] = _default.CaptureCatalogState() };
+            foreach (var engine in _engines.Values)
+            {
+                states[engine] = engine.CaptureCatalogState();
+            }
+
+            return new TenantCatalogState(states, _default.GetRules().ToList());
+        }
+    }
+
+    public void RestoreCatalogState(object state)
+    {
+        if (state is not TenantCatalogState captured)
+        {
+            throw new ArgumentException("State was not captured by this engine.", nameof(state));
+        }
+
+        lock (_catalogLock)
+        {
+            // An engine without an exact state (or created after the capture) gets the captured rule set instead.
+            foreach (var engine in new[] { _default }.Concat(_engines.Values))
+            {
+                if (captured.States.TryGetValue(engine, out var engineState) && engineState != null)
+                {
+                    engine.RestoreCatalogState(engineState);
+                }
+                else
+                {
+                    engine.ReplaceRules(captured.Rules);
+                }
+            }
+        }
+    }
+
     public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
 
     public bool SupportsLogsourceRoutingUpdates => _default.SupportsLogsourceRoutingUpdates;

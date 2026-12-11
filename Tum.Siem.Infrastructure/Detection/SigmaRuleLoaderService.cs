@@ -205,6 +205,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 // import, and must not need any directory scan to do so. The pre-import catalog and rule ownership
                 // are captured here and re-published directly if the compensating rebuild cannot run.
                 var priorCatalog = _sigmaEngine.GetRules().ToList();
+                var priorState = _sigmaEngine.CaptureCatalogState();
                 var priorConfiguredIds = _configuredExternalRuleIds;
                 var priorConfiguredIdsByFile = _configuredExternalRuleIdsByFile;
 
@@ -221,6 +222,20 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
                 catch
                 {
+                    // Put the engine back first, in-progress correlation windows included: a publication that was
+                    // followed by a failed retry must not leave the windows of changed correlations discarded.
+                    if (priorState != null)
+                    {
+                        try
+                        {
+                            _sigmaEngine.RestoreCatalogState(priorState);
+                        }
+                        catch (Exception restoreEx)
+                        {
+                            _logger.LogError(restoreEx, "Failed to restore the pre-import Sigma engine state after a failed external import.");
+                        }
+                    }
+
                     RollbackExternalRuleWrites(writtenBackups);
                     try
                     {
@@ -231,7 +246,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     catch (Exception rebuildEx)
                     {
                         _logger.LogError(rebuildEx, "Failed to rebuild the Sigma catalog after rolling back a failed external import; restoring the pre-import catalog.");
-                        _sigmaEngine.ReplaceRules(priorCatalog);
+                        if (priorState != null)
+                        {
+                            _sigmaEngine.RestoreCatalogState(priorState);
+                        }
+                        else
+                        {
+                            _sigmaEngine.ReplaceRules(priorCatalog);
+                        }
+
                         _configuredExternalRuleIds = priorConfiguredIds;
                         _configuredExternalRuleIdsByFile = priorConfiguredIdsByFile;
                     }
@@ -1309,7 +1332,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                         {
                             // .NET reports "not found" for an unreachable file too (stat fails with a permission error on
-                            // Unix), so absence is only accepted after the parent folder can be listed without the name.
+                            // Unix), so absence is only accepted after an exact-path probe reports it missing rather than inaccessible.
                             ConfirmFileAbsent(path);
                         }
                     }
@@ -2372,7 +2395,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             sb.Append("  ").Append(selection.Key).AppendLine(":");
             foreach (var field in selection.Value)
             {
-                if (field.Value.Count == 1)
+                if (field.Value.Any(IsLossyAsPlainScalar))
+                {
+                    // An empty or space-padded comparison value would be trimmed (or dropped) by the scalar reader, so
+                    // the whole field is written as a quoted flow list, which the reader decodes exactly.
+                    sb.Append("    ").Append(field.Key).Append(": [")
+                        .Append(string.Join(", ", field.Value.Select(v => "'" + v.Replace("\r", " ").Replace("\n", " ").Replace("'", "''") + "'")))
+                        .AppendLine("]");
+                }
+                else if (field.Value.Count == 1)
                 {
                     sb.Append("    ").Append(field.Key).Append(": ").AppendLine(FormatYamlScalar(field.Value[0]));
                 }
@@ -2468,27 +2499,18 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
     private static void ConfirmFileAbsent(string path)
     {
-        string? parent = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(parent))
-        {
-            return;
-        }
-
+        // An exact-path probe, so a folder that can be searched but not listed still confirms a missing file. A folder
+        // that cannot be searched fails the probe with an access error (not "not found"), which keeps the rule live.
         try
         {
-            string name = Path.GetFileName(path);
-            foreach (string entry in Directory.EnumerateFileSystemEntries(parent))
-            {
-                if (string.Equals(Path.GetFileName(entry), name, StringComparison.Ordinal))
-                {
-                    throw new IOException($"The rule file '{name}' exists but could not be accessed.");
-                }
-            }
+            File.GetAttributes(path);
         }
-        catch (DirectoryNotFoundException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            // The folder itself is confirmed missing, so there is no file.
+            return; // the file or its folder is confirmed missing
         }
+
+        throw new IOException($"The rule file '{Path.GetFileName(path)}' exists but could not be accessed.");
     }
 
     /// <summary>
@@ -2507,6 +2529,9 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
         return FormatYamlScalar(value);
     }
+
+    private static bool IsLossyAsPlainScalar(string value)
+        => value.Length == 0 || !string.Equals(value, value.Trim(), StringComparison.Ordinal);
 
     private static string FormatYamlScalar(string? value)
     {

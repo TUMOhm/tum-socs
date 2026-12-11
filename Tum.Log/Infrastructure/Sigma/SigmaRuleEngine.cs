@@ -559,16 +559,22 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             while (true)
             {
                 var displacedIds = new HashSet<string>(candidates.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
-                survivingAliasMap = BuildAliasMap(newCompiledList.Where(r => !displacedIds.Contains(r.Rule.Id)).ToList());
+                // Displaced ids stay reserved: a surviving detection's name must not take over a reference to a removed id.
+                survivingAliasMap = BuildAliasMapFromRules(
+                    newCompiledList.Where(r => !displacedIds.Contains(r.Rule.Id)).Select(r => r.Rule),
+                    displacedIds);
                 var rejectedNow = new List<SigmaRule>();
                 foreach (var candidate in candidates)
                 {
                     string? problem = ValidateCorrelationAgainstAliasMap(candidate.Correlation!, survivingAliasMap);
                     if (problem == null &&
-                        compiledById.ContainsKey(candidate.Id) &&
-                        SigmaCorrelationEngine.HasNoResolvableCountInputs(candidate.Correlation!, survivingAliasMap))
+                        SigmaCorrelationEngine.HasNoResolvableCountInputs(candidate.Correlation!, survivingAliasMap) &&
+                        (compiledById.ContainsKey(candidate.Id) ||
+                         !SigmaCorrelationEngine.HasNoResolvableCountInputs(candidate.Correlation!, fullAliasMap)))
                     {
-                        problem = "correlation has no surviving detection input once the detection with its id is replaced";
+                        // A displacing count correlation needs a surviving input; any other count correlation must not
+                        // be left without one by the displacement (one with no inputs at all stays pending for later ones).
+                        problem = "correlation has no surviving detection input once the detection it references is replaced";
                     }
 
                     if (problem != null)
@@ -639,6 +645,56 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         newBaseRules,
                         newAliasMap);
                     _snapshot = new EngineSnapshot(snapshotArray, newIndex, currentRouting, newAliasMap, corrSnapshot, _snapshot.RuntimeMode);
+                }
+            }
+            finally
+            {
+                _replayGate.ExitWriteLock();
+            }
+        }
+
+        private sealed record CatalogState(
+            CompiledSigmaRule[] Rules,
+            EngineSnapshot Snapshot,
+            Dictionary<string, SigmaCorrelationEngine.CorrelationState> States);
+
+        /// <inheritdoc />
+        public object? CaptureCatalogState()
+        {
+            lock (_lock)
+            {
+                return new CatalogState(_rules.ToArray(), _snapshot, _correlations.CaptureStates());
+            }
+        }
+
+        /// <inheritdoc />
+        public void RestoreCatalogState(object state)
+        {
+            if (state is not CatalogState captured)
+            {
+                throw new ArgumentException("State was not captured by this engine.", nameof(state));
+            }
+
+            _replayGate.EnterWriteLock();
+            try
+            {
+                lock (_lock)
+                {
+                    // Routing and runtime settings are edited independently of the catalog; keep their current values.
+                    var current = _snapshot;
+                    var index = ReferenceEquals(current.Routing, captured.Snapshot.Routing)
+                        ? captured.Snapshot.LogsourceIndex
+                        : SigmaLogsourceIndex<CompiledSigmaRule>.Build(captured.Snapshot.Rules, r => r.Rule.LogSource, current.Routing);
+                    _rules.Clear();
+                    _rules.AddRange(captured.Rules);
+                    _correlations.RestoreStates(captured.States);
+                    _snapshot = new EngineSnapshot(
+                        captured.Snapshot.Rules,
+                        index,
+                        current.Routing,
+                        captured.Snapshot.AliasMap,
+                        captured.Snapshot.Correlations,
+                        current.RuntimeMode);
                 }
             }
             finally
@@ -914,7 +970,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private static Dictionary<string, string> BuildAliasMap(IReadOnlyList<CompiledSigmaRule> rules)
             => BuildAliasMapFromRules(rules.Select(r => r.Rule));
 
-        private static Dictionary<string, string> BuildAliasMapFromRules(IEnumerable<SigmaRule> rules)
+        private static Dictionary<string, string> BuildAliasMapFromRules(IEnumerable<SigmaRule> rules, ISet<string>? reservedIds = null)
         {
             var ruleList = rules as IReadOnlyList<SigmaRule> ?? rules.ToList();
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -928,7 +984,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             foreach (var rule in ruleList)
             {
                 string? name = rule.Name;
-                if (string.IsNullOrWhiteSpace(name) || ids.Contains(name) || ambiguousNames.Contains(name))
+                if (string.IsNullOrWhiteSpace(name) || ids.Contains(name) || ambiguousNames.Contains(name) ||
+                    (reservedIds != null && reservedIds.Contains(name)))
                 {
                     continue; // empty, shadowed by an id, or already known to be ambiguous
                 }

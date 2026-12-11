@@ -2345,6 +2345,8 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
         public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => inner.Evaluate(entry);
         public void ClearRules() => inner.ClearRules();
+        public object? CaptureCatalogState() => inner.CaptureCatalogState();
+        public void RestoreCatalogState(object state) => inner.RestoreCatalogState(state);
 
         public Action? BeforeNextReplace { get; set; }
 
@@ -3460,6 +3462,181 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         }
     }
 
+    private static string Named(string yaml, string name) => yaml.Replace("status: stable", $"name: {name}\nstatus: stable");
+
+    private const string CountGte2 = "  condition:\n    gte: 2";
+
+    [Fact]
+    public void OverrideLeavingACountCorrelationWithoutInputs_DropsThatCorrelation()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("ov-x", "ov-x-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("ov-other", "ov-other-marker")),
+            // Replaces detection ov-x with a correlation fed by ov-other.
+            SigmaRuleParser.ParseYaml(CorrelationYaml("ov-x", "event_count", CountGte2, "ov-other")),
+            // Fed only by the detection the override removes: it can never receive a hit.
+            SigmaRuleParser.ParseYaml(CorrelationYaml("ov-orphan", "event_count", CountGte2, "ov-x")),
+            // Keeps a resolvable alternative.
+            SigmaRuleParser.ParseYaml(CorrelationYaml("ov-kept", "event_count", CountGte2, "ov-x", "ov-other"))
+        ]);
+
+        var ids = engine.GetRules().Select(r => r.Id).ToList();
+        Assert.DoesNotContain("ov-orphan", ids);
+        Assert.Contains("ov-kept", ids);
+        Assert.Contains(engine.GetRules(), r => r.Id == "ov-x" && r.Correlation != null);
+    }
+
+    [Fact]
+    public void CountCorrelationWithNoInputsAtAll_StaysPending()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("pend-base", "pend-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("pend-corr", "event_count", CountGte2, "not-there-yet"))
+        ]);
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "pend-corr");
+    }
+
+    [Fact]
+    public void OverrideCannotBeFedByADetectionNamedLikeTheRemovedId()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("nm-x", "nm-x-marker")),
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("nm-a", "nm-a-marker"), "nm-x")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("nm-x", "event_count", CountGte2, "nm-x"))
+        ]);
+
+        // The reference meant the detection nm-x; the override would remove it, and the name must not stand in for it.
+        Assert.Contains(engine.GetRules(), r => r.Id == "nm-x" && r.Correlation == null);
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "nm-x" && r.Correlation != null);
+
+        // A distinct surviving input keeps the override.
+        var withInput = new SigmaRuleEngine();
+        withInput.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("nm2-x", "nm2-x-marker")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("nm2-d", "nm2-d-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("nm2-x", "event_count", CountGte2, "nm2-x", "nm2-d"))
+        ]);
+        Assert.Contains(withInput.GetRules(), r => r.Id == "nm2-x" && r.Correlation != null);
+    }
+
+    [Fact]
+    public void SharedNameBecomesUsableOnceOneHolderIsRemoved_WhenItIsNotAReservedId()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("sn-a", "sn-a-marker"), "sn-shared")),
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("sn-b", "sn-b-marker"), "sn-shared")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("sn-target", "sn-t-marker")),
+            // Displaces sn-b, which leaves sn-a as the only holder of the name.
+            SigmaRuleParser.ParseYaml(CorrelationYaml("sn-b", "event_count", CountGte2, "sn-target")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("sn-by-name", "event_count", CountGte2, "sn-shared"))
+        ]);
+
+        Assert.Contains(engine.GetRules(), r => r.Id == "sn-by-name");
+    }
+
+    [Fact]
+    public void RestoreCatalogState_PutsBackRulesAndInProgressCorrelationWindows()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("rs-base", "rs-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("rs-corr", "event_count", CountGte2, "rs-base"))
+        ]);
+        Assert.DoesNotContain(engine.Evaluate(Marker("rs-marker")), m => m.IsCorrelation);
+
+        object? state = engine.CaptureCatalogState();
+        Assert.NotNull(state);
+
+        // A changed base predicate publishes fresh windows.
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("rs-base", "rs-changed")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("rs-corr", "event_count", CountGte2, "rs-base"))
+        ]);
+        Assert.Empty(engine.Evaluate(Marker("rs-marker")));
+
+        engine.RestoreCatalogState(state!);
+
+        Assert.Contains(engine.Evaluate(Marker("rs-marker")), m => m.RuleId == "rs-corr");
+        Assert.Throws<ArgumentException>(() => engine.RestoreCatalogState(new object()));
+    }
+
+    [Fact]
+    public void FailedImport_KeepsThePendingCorrelationHitOfARuleItsPublicationReset()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_import_windows");
+        string storageDir = Path.Combine(_tempRoot, "storage_import_windows");
+        Directory.CreateDirectory(builtInDir);
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), Named(DetectionYaml("iw-base", "iw-marker"), "iw-name"));
+        File.WriteAllText(Path.Combine(builtInDir, "corr.yml"), CorrelationYaml("iw-corr", "event_count", CountGte2, "iw-name"));
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+        Assert.Contains(inner.GetRules(), r => r.Id == "iw-corr");
+        Assert.DoesNotContain(engine.Evaluate(Marker("iw-marker")), m => m.IsCorrelation);
+
+        // The upload makes the correlation's name ambiguous (so its resolved input changes and its window is reset),
+        // routing then changes and the retry fails.
+        int replaces = 0;
+        engine.BeforeEveryReplace = () =>
+        {
+            replaces++;
+            if (replaces == 1)
+            {
+                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+                    new Dictionary<string, string> { ["iw_alias"] = "kubernetes" },
+                    Array.Empty<string>(),
+                    inner.GetLogsourceRoutingLimits()));
+            }
+            else if (replaces == 2)
+            {
+                throw new IOException("simulated failure");
+            }
+        };
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(Named(DetectionYaml("iw-ext", "iw-ext-marker"), "iw-name")));
+        Assert.Throws<IOException>(() => loader.ImportExternalRules([("iw.yml", upload)]));
+        engine.BeforeEveryReplace = null;
+
+        Assert.DoesNotContain(inner.GetRules(), r => r.Id == "iw-ext");
+        Assert.Contains(engine.Evaluate(Marker("iw-marker")), m => m.RuleId == "iw-corr");
+    }
+
+    [Fact]
+    public void SavedCustomRule_KeepsEmptyAndSpacePaddedComparisonValues()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_lossless");
+        string storageDir = Path.Combine(_tempRoot, "storage_lossless");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        loader.RegisterFromYaml(FlowListYaml("[' padded ', 'it''s']"));
+        loader.LoadAllRules();
+        Assert.Equal([" padded ", "it's"], Assert.Single(engine.GetRules(), r => r.Id == "flow-list-rule").Selections["selection"]["PayloadSanitized|contains"]);
+
+        loader.RegisterFromYaml(FlowListYaml("['']"));
+        loader.LoadAllRules();
+        Assert.Equal([""], Assert.Single(engine.GetRules(), r => r.Id == "flow-list-rule").Selections["selection"]["PayloadSanitized|contains"]);
+
+        loader.RegisterFromYaml(FlowListYaml("plain"));
+        loader.LoadAllRules();
+        Assert.Equal(["plain"], Assert.Single(engine.GetRules(), r => r.Id == "flow-list-rule").Selections["selection"]["PayloadSanitized|contains"]);
+    }
+
     private static List<string> FlowValues(string value)
         => SigmaRuleParser.ParseYaml(FlowListYaml(value)).Selections["selection"]["PayloadSanitized|contains"];
 
@@ -3501,7 +3678,10 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.Equal([""], FlowValues("['']"));
         Assert.Equal(["", "x"], FlowValues("[\"\", x]"));
         Assert.Empty(FlowValues("[]"));
-        Assert.Equal(["a", "b"], FlowValues("[a, , b,]"));
+        Assert.Equal(["a", "b"], FlowValues("[a, b,]"));
+        Assert.Empty(FlowValues("[a, , b]"));
+        Assert.Empty(FlowValues("[, a]"));
+        Assert.Empty(FlowValues("[a, , b,]"));
 
         var engine = new SigmaRuleEngine();
         engine.ReplaceRules([SigmaRuleParser.ParseYaml(FlowListYaml("[\"say \\\"hello\\\" today\"]"))]);

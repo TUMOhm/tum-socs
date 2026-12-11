@@ -725,6 +725,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     {
                         items.Add(current.ToString().TrimEnd());
                     }
+                    else if (i < end)
+                    {
+                        // An empty entry between separators ([a, , b]) is malformed, not a value to leave out.
+                        // (The closing bracket stands in for one last separator, so a trailing comma stays valid.)
+                        items.Clear();
+                        return true;
+                    }
 
                     current.Clear();
                     wasQuoted = closed = seen = false;

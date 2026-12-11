@@ -13,6 +13,8 @@ TUM-OpenSIEM does **not** bundle upstream SigmaHQ rule packs inside the reposito
 
 Every reload, and every import that has at least one candidate rule to persist, rebuilds the engine through `ISigmaRuleEngine.ReplaceRules` (and `TenantSigmaRuleEngine.ReplaceRules` across all active tenants). Detection compilation happens off-lock and publishes a single immutable `EngineSnapshot` (rules array, `SigmaLogsourceIndex`, and correlation alias map) via one atomic reference swap, so concurrent `Evaluate()` calls never observe an empty or half-built rule set. An empty import request, or one whose files all fail prevalidation, only updates the import report and does not call `ReplaceRules`, so an import report alone does not prove that the catalog was replaced.
 
+A failed import restores the previous engine state, including in-progress correlation windows, before the rule files are rolled back. A correlation that replaces a detection id must keep a resolvable input: a detection name never stands in for the id that was replaced, and a count correlation whose only inputs were replaced is dropped (reported as skipped). Empty entries between flow-list separators (`[a, , b]`) are rejected, and comparison values that are empty or space-padded are saved as quoted flow lists so they survive a restart.
+
 ---
 
 ## 2. Configuration & Resource Caps (`SiemServerOptions`)

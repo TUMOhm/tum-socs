@@ -98,6 +98,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             get { lock (_lock) return _states.Values.Select(s => s.Rule).ToList(); }
         }
 
+        /// <summary>Copies the registered correlation states (with their live windows) so they can be put back later.</summary>
+        public Dictionary<string, CorrelationState> CaptureStates()
+        {
+            lock (_lock) return new Dictionary<string, CorrelationState>(_states, StringComparer.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Puts back states captured by <see cref="CaptureStates"/>, windows included.</summary>
+        public void RestoreStates(IReadOnlyDictionary<string, CorrelationState> states)
+        {
+            lock (_lock)
+            {
+                _states.Clear();
+                foreach (var kvp in states)
+                {
+                    _states[kvp.Key] = kvp.Value;
+                }
+            }
+        }
+
         /// <summary>Adds or replaces a correlation rule (replacing resets its windows) and returns the new snapshot.</summary>
         public CorrelationSnapshot Register(SigmaRule rule, IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
