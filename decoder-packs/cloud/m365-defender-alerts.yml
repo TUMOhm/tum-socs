@@ -23,6 +23,12 @@ match:
     - "microsoftDefenderForIdentity"
     - "microsoftDefenderForCloudApps"
     - "MicrosoftDefenderATP"
+    - "microsoft365Defender"
+  exclude_literals:
+    - "\"AuditLogs\""
+    - "\"SignInLogs\""
+    - "\"NonInteractiveUserSignInLogs\""
+    - "\"ServicePrincipalSignInLogs\""
   condition: any
   ignore_case: true
 

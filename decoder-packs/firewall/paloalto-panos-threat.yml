@@ -24,6 +24,8 @@ match:
 
 parse:
   primitive: delimited
+  expect_column: log_type
+  expect_value: THREAT
   delimiter: ","
   min_columns: 35
   headers:

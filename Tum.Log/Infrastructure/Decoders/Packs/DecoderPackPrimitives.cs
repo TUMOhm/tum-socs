@@ -326,6 +326,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private readonly bool _trimFields;
         private readonly int _minColumns;
         private readonly bool _strictColumns;
+        private readonly string? _expectColumn;
+        private readonly string? _expectValue;
 
         public DelimitedPackPrimitive(
             char delimiter,
@@ -333,8 +335,12 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             string[] headers,
             bool trimFields,
             int minColumns,
-            bool strictColumns)
+            bool strictColumns,
+            string? expectColumn = null,
+            string? expectValue = null)
         {
+            _expectColumn = expectColumn;
+            _expectValue = expectValue;
             _delimiter = delimiter;
             _quote = quote;
             _headers = headers;
@@ -399,6 +405,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             if (_strictColumns && colIndex != _headers.Length)
+            {
+                fields.Clear();
+                return false;
+            }
+
+            // The literal pre-filter is only a hint: the parsed record type must really be the one this pack decodes.
+            if (_expectColumn is not null &&
+                (!fields.TryGetValue(_expectColumn, out string? actual) ||
+                 !string.Equals(actual, _expectValue, StringComparison.OrdinalIgnoreCase)))
             {
                 fields.Clear();
                 return false;

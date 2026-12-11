@@ -23,6 +23,8 @@ match:
 
 parse:
   primitive: delimited
+  expect_column: log_type
+  expect_value: TRAFFIC
   delimiter: ","
   min_columns: 31
   headers:

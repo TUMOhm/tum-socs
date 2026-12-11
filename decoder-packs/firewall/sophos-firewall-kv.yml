@@ -25,7 +25,7 @@ parse:
   primitive: kv
 
 mappings:
-  timestamp: timestamp
+  timestamp: [timestamp, date+time+timezone]
   hostname: device_name
   client_ip: src_ip
   destination_ip: dst_ip

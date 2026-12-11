@@ -34,13 +34,13 @@ using Xunit;
 namespace Tum.Log.Tests;
 
 /// <summary>
-/// Verification suite for the 21 built-in Thai/SEA enterprise declarative YAML decoder packs
+/// Verification suite for the 22 built-in Thai/SEA enterprise declarative YAML decoder packs
 /// (Wave 1: FortiGate, Palo Alto PAN-OS, Sophos Firewall, MikroTik RouterOS, Microsoft 365 / Entra ID;
 /// Wave 2: Cisco ASA/FTD, Check Point, Huawei USG, CrowdStrike Falcon, SentinelOne, Sangfor NGAF).
 /// </summary>
 public sealed class SeaDecoderPacksTests
 {
-    public const int ExpectedBuiltInPackCount = 21;
+    public const int ExpectedBuiltInPackCount = 22;
 
     private static readonly (string PackId, string FixtureFile, string Product, string Service, string Category)[] PackExpectations =
     [
@@ -57,12 +57,13 @@ public sealed class SeaDecoderPacksTests
         ("m365-entra-auditlogs", "m365-entra-auditlogs.jsonl", "azure", "auditlogs", "audit"),
         ("m365-defender-alerts", "m365-defender-alerts.jsonl", "m365", "threat_detection", "antimalware"),
 
-        // Wave 2 (10 packs across 6 vendor families)
+        // Wave 2 (11 packs across 6 vendor families)
         ("cisco-asa-connection", "cisco-asa-connection.samples.txt", "cisco", "asa", "firewall"),
         ("cisco-asa-deny", "cisco-asa-deny.samples.txt", "cisco", "asa", "firewall"),
         ("cisco-asa-auth", "cisco-asa-auth.samples.txt", "cisco", "asa", "authentication"),
         ("checkpoint-cef", "checkpoint-cef.samples.txt", "checkpoint", "firewall", "firewall"),
         ("checkpoint-syslog-kv", "checkpoint-syslog-kv.samples.txt", "checkpoint", "firewall", "firewall"),
+        ("checkpoint-syslog-native", "checkpoint-syslog-native.samples.txt", "checkpoint", "firewall", "firewall"),
         ("huawei-usg-syslog", "huawei-usg-syslog.samples.txt", "huawei", "usg", "firewall"),
         ("crowdstrike-falcon-json", "crowdstrike-falcon-json.jsonl", "crowdstrike", "falcon", "edr"),
         ("sentinelone-cef", "sentinelone-cef.samples.txt", "sentinelone", "mgmt", "edr"),
@@ -100,7 +101,7 @@ public sealed class SeaDecoderPacksTests
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void BuiltInPacksDirectory_LoadsAll21Packs_WithZeroValidationErrors()
+    public void BuiltInPacksDirectory_LoadsAll22Packs_WithZeroValidationErrors()
     {
         DecoderPackStore store = CreateBuiltInStore();
         DecoderPackSnapshot snap = store.CurrentSnapshot;
@@ -121,7 +122,7 @@ public sealed class SeaDecoderPacksTests
     }
 
     [Fact]
-    public void Router_WithAll21PacksLoaded_PicksExactPackAndExactLogSourceForEveryGoldenSample()
+    public void Router_WithAll22PacksLoaded_PicksExactPackAndExactLogSourceForEveryGoldenSample()
     {
         LogDecoderPipeline pipeline = CreateBuiltInPipeline(out _);
 
@@ -701,6 +702,7 @@ public sealed class SeaDecoderPacksTests
             ["cisco-asa-auth"] = "%ASA-6-113004: AAA user truncated",
             ["checkpoint-cef"] = "CEF:0|Check Point|VPN-1|only-four-fields",
             ["checkpoint-syslog-kv"] = "CheckPoint: product=\"VPN-1 & FireWall-1\" src=\"unterminated",
+            ["checkpoint-syslog-native"] = "[product:\"VPN-1 & FireWall-1\"; src:\"unterminated",
             ["huawei-usg-syslog"] = "%%01POLICY/6/POLICYPERMIT(l): policy=\"unterminated",
             ["crowdstrike-falcon-json"] = "{\"metadata\":{\"eventType\":\"DetectionSummaryEvent\"},\"event\":{",
             ["sentinelone-cef"] = "CEF:0|SentinelOne|Mgmt|truncated",

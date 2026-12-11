@@ -249,6 +249,14 @@ namespace Tum.Log.Infrastructure.Decoders
             DecoderPackSnapshot? packSnapshot)
         {
             string innerPayload = syslogResult.Message;
+            if (string.IsNullOrWhiteSpace(innerPayload) &&
+                syslogResult.ExtractedFields.TryGetValue("structured_data", out string? structuredData))
+            {
+                // Some exporters (Check Point Log Exporter) put the whole record in the RFC 5424 structured-data
+                // element and leave MSG empty; cascade on that element so the vendor pack can still decode it.
+                innerPayload = structuredData;
+            }
+
             if (string.IsNullOrWhiteSpace(innerPayload))
             {
                 return null;

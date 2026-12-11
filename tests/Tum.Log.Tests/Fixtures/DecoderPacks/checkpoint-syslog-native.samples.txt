@@ -1,0 +1,2 @@
+# Synthetic Check Point Log Exporter native syslog samples (documentation address ranges only).
+<134>1 2026-04-15T10:30:00Z cp-gw-bkk-01 CheckPoint 13115 - [action:"Drop"; flags:"411908"; ifdir:"inbound"; ifname:"eth0"; loguid:"{0x1,0x2,0x3,0x4}"; origin:"192.0.2.250"; originsicname:"CN=cp-gw-bkk-01,O=mgmt.example.com"; sequencenum:"7"; time:"1776249000"; version:"5"; dst:"198.51.100.10"; inzone:"External"; outzone:"DMZ"; product:"VPN-1 & FireWall-1"; proto:"6"; rule_name:"Block_Inbound_RDP"; s_port:"55123"; service:"3389"; src:"203.0.113.88"]

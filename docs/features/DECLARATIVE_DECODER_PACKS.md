@@ -57,7 +57,7 @@ Pack files are read strictly. A pack is a single YAML document (an optional lead
 | :--- | :--- | :--- |
 | `kv` | `delimiter` (default whitespace), `kv_separator` (default `=`), `quote` (default `"`), `prefix` (optional) | Span-based `key=value` scanner supporting single/double quoting and `\"`/`\\` escapes. Fails closed on unterminated quotes. |
 | `cef_leef` | `variant`: `auto` (default), `cef`, `leef` | Reuses existing `CefLogDecoder` and `LeefLogDecoder` parsers, then overlays pack mappings and canonical `logsource`. |
-| `delimited` | `headers` (required, `1..64` unique column names), `delimiter` (default `,`; use `"\t"` for TSV), `quote` (default `"`), `trim_fields` (default `true`), `min_columns` (default `min(2, headers.Count)`), `strict_columns` (default `false`) | Span-based RFC 4180 CSV/TSV parser supporting quoted fields and `""` escapes. Fails closed on unclosed quotes or malformed quoting. |
+| `delimited` | `headers` (required, `1..64` unique column names), `delimiter` (default `,`; use `"\t"` for TSV), `quote` (default `"`), `trim_fields` (default `true`), `min_columns` (default `min(2, headers.Count)`), `strict_columns` (default `false`), `expect_column` + `expect_value` (optional; the parsed column must equal the value, case-insensitive) | Span-based RFC 4180 CSV/TSV parser supporting quoted fields and `""` escapes. Fails closed on unclosed quotes or malformed quoting. |
 | `json` | *(none)* | Reuses `GenericJsonDecoder`'s bounded `JsonDocument` flattening (`MaxDepth=6`) with explicit priority extraction of mapped dotted paths (e.g. `network.source.ip`, `actor.role.name`). |
 | `regex` | `pattern` (required, max 1024 chars, >= 1 named group), `ignore_case` (default `false`), `timeout_ms` (`10..250`, default `100`) | Compiled strictly with `RegexOptions.NonBacktracking` + match timeout. Rejects backreferences, lookarounds, atomic groups, and other constructs unsupported by the linear-time engine. |
 
@@ -142,7 +142,7 @@ The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only
 
 ## 6. Built-In Vendor Packs
 
-21 packs ship in [`decoder-packs/`](../../decoder-packs/) and load by default. They are copied next to the server binaries at build and publish time and into the container image.
+22 packs ship in [`decoder-packs/`](../../decoder-packs/) and load by default. They are copied next to the server binaries at build and publish time and into the container image.
 
 - **Override:** set `Siem:DecoderPacks:Directory` to your own directory. It replaces the built-in set, so copy over any built-in packs you still want.
 - **Disable:** set it to an empty string.
@@ -166,6 +166,7 @@ The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only
 | `cisco-asa-deny` | `regex` | `cisco` / `asa` / `firewall` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `action` | `cisco_message_id`, `cisco_severity`, `rule_name`, `in_interface`, `out_interface` |
 | `cisco-asa-auth` | `regex` | `cisco` / `asa` / `authentication` | `hostname`, `client_ip`, `destination_ip`, `source_port`, `protocol`, `user_id`, `action` | `cisco_message_id`, `cisco_severity`, `vpn_group`, `in_interface`, `duration`, `bytes_sent`, `BytesReceived`, `reason` |
 | `checkpoint-syslog-kv` | `kv` | `checkpoint` / `firewall` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `product`, `in_interface`, `in_zone`, `out_zone`, `log_uid` |
+| `checkpoint-syslog-native` | `kv` | `checkpoint` / `firewall` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `product`, `in_interface`, `in_zone`, `out_zone`, `log_uid` |
 | `checkpoint-cef` | `cef_leef` | `checkpoint` / `firewall` / `firewall` | `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_uid`, `in_zone`, `out_zone`, `cef_product`, `cef_signature_id` |
 | `huawei-usg-syslog` | `kv` | `huawei` / `usg` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `vsys`, `src_zone`, `dst_zone`, `attack_name`, `syslog_id` |
 | `crowdstrike-falcon-json` | `json` | `crowdstrike` / `falcon` / `edr` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `detect_id`, `sensor_id`, `rule_name`, `mitre_tactic`, `mitre_technique`, `command_line`, `file_path`, `sha256`, `process_id`, `parent_process_id`, `event_type` |
@@ -179,17 +180,19 @@ A target or attribute is filled only when the source line carries it. Unmapped k
 
 - **FortiGate:** `protocol` is the `service` name (for example `HTTPS`) when present, otherwise the `proto` number.
 - **Palo Alto PAN-OS:** column positions follow the default syslog CSV layout; custom log formats are not handled. `system` records carry no IP or user columns.
-- **Sophos:** keyed on `device_name` and `log_component`.
-- **MikroTik:** firewall lines state no verdict, so `action` is not set; the log prefix is in `rule_name`.
+- **Sophos:** keyed on `device_name` and `log_component`. The event time is `timestamp` when present, otherwise `date`, `time` and `timezone` joined; a `timezone` that is not UTC/GMT/Z or a numeric offset (for example a zone abbreviation) leaves the time unset, so ingestion time is used.
+- **MikroTik:** firewall lines state no verdict, so `action` is not set; the log prefix is in `rule_name`. The firewall pack reads the syslog header time; the header has no year or zone, so it is taken as UTC in the current year.
 - **Entra ID:** diagnostic export records with a `category` of `SignInLogs`, `NonInteractiveUserSignInLogs`, `ServicePrincipalSignInLogs` or `AuditLogs`; Microsoft Graph API objects without it are not matched. The sign-in `action` is the result code (`0` is success); Conditional Access status is in `conditional_access`.
 - **Cisco ASA/FTD:** only message ids 302013-302016, 106001, 106006, 106007, 106015, 106023, 106100, 113004, 113005, 113019, 605004 and 605005. Teardown messages state no direction, so source and destination keep the order logged.
-- **Check Point, SentinelOne:** CEF and key-value or JSON forms only; LEEF is not covered.
+- **Check Point, SentinelOne:** CEF, key-value (`key=value`, the Generic export) and for Check Point the native Log Exporter syslog layout (`[key:"value"; ...]`, pack `checkpoint-syslog-native`) or JSON forms only; LEEF is not covered.
 - **Huawei USG, Sangfor NGAF:** formats vary between firmware releases; the packs cover the key-value layouts shown in the samples.
 
 ### Engine Behaviour the Packs Rely On
 
 - `kv` skips a leading syslog `<PRI>` of one to three digits.
 - Epoch timestamps may be in seconds, milliseconds or nanoseconds.
+- A `timestamp` mapping source written `date+time` or `date+time+timezone` joins those fields; the timezone must be UTC/GMT/Z or a numeric offset (`+07`, `+0700`, `+07:00`), otherwise that source is skipped.
+- `delimited` accepts `expect_column` with `expect_value`: the parsed column must equal the value (case-insensitive) or the pack does not match, so a literal in a free-text column cannot pull a record of another type into the pack. The PAN-OS packs check `log_type`.
 - A numeric segment in a `json` source path selects an array element, for the first 64 elements (`evidence.0.hostName`).
 - The shared severity and action normalizers also recognise `emergency`, `malicious`, `suspicious`, `accept`, `permitted`, `reject`, `reset-*`, `prevent` and `kill` forms, so built-in C# decoders classify these words the same way.
 
