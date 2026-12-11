@@ -23,6 +23,7 @@ using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Logging;
 using Tum.Siem.Server.Controllers;
 using Tum.Siem.Server.Extensions;
+using Tum.Siem.Server.Middleware;
 using Xunit;
 using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Domain.Configuration;
@@ -213,6 +214,23 @@ public sealed class WebAuditTests
         {
             CleanupDir(dir);
         }
+    }
+
+    [Theory]
+    [InlineData("/api/sigma/explain", 200, "Ran Sigma sandbox Test & Explain trace", "sigma:explain")]
+    [InlineData("/api/sigma/explain/", 200, "Ran Sigma sandbox Test & Explain trace", "sigma:explain")]
+    [InlineData("/api/sigma/explain", 400, "Sigma sandbox Test & Explain request failed (HTTP 400)", "sigma:explain")]
+    [InlineData("/api/sigma/explain/", 404, "Sigma sandbox Test & Explain request failed (HTTP 404)", "sigma:explain")]
+    [InlineData("/api/sigma/engine/config/dry-run", 200, "Dry-run previewed Sigma engine configuration impact", "sigma:engine-config:dry-run")]
+    [InlineData("/api/sigma/engine/config/dry-run/", 200, "Dry-run previewed Sigma engine configuration impact", "sigma:engine-config:dry-run")]
+    [InlineData("/api/sigma/engine/config/dry-run", 400, "Sigma engine configuration dry-run failed (HTTP 400)", "sigma:engine-config:dry-run")]
+    [InlineData("/api/sigma/engine/config", 200, "Updated Sigma engine logsource routing configuration", "sigma:engine-config")]
+    [InlineData("/api/sigma/rules/x", 200, "Modified Sigma detection rules", "sigma:rules")]
+    public void Sigma_Diagnostic_Routes_Are_Described_By_Route_And_Outcome(string path, int status, string description, string target)
+    {
+        var (actual, resource) = WebAuditMiddleware.DescribeAction("POST", path, null, status);
+        Assert.Equal(description, actual);
+        Assert.Equal(target, resource);
     }
 
     [Fact]

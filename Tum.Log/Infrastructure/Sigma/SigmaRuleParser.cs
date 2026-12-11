@@ -494,8 +494,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                     if (c == quote) quote = '\0';
                 }
-                else if (c is '\'' or '"')
+                else if ((c is '\'' or '"') && (i == 0 || IsQuoteOpeningBoundary(line[i - 1])))
                 {
+                    // A quote opens a quoted scalar only at the start of a token; the apostrophe in don't is data.
                     quote = c;
                 }
                 else if (c == '#' && i > 0 && char.IsWhiteSpace(line[i - 1]))
@@ -506,6 +507,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             return line;
         }
+
+        private static bool IsQuoteOpeningBoundary(char previous) =>
+            char.IsWhiteSpace(previous) || previous is '[' or '{' or ',' or ':' or '-';
 
         private static SigmaRuleLevel ParseLevel(string level)
         {

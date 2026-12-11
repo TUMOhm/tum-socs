@@ -54,8 +54,10 @@ import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
   hasAnyPermission,
+  hasPermission,
   PERMISSIONS,
 } from '../../utils/permissions';
+import { SigmaEnginePanel } from './SigmaEnginePanel';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
 import { PermissionGroupsPanel } from './PermissionGroupsPanel';
 import { OidcSsoSettingsTab } from './OidcSsoSettingsTab';
@@ -1921,6 +1923,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {/* ==================================================================== */}
       {activeTab === 'system' && canManageSettings && (
         <div className="space-y-5">
+          {/* The engine config API is platform-Administrator only. */}
+          {user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_READ) && (
+            <SigmaEnginePanel lang={lang} canManage={hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)} />
+          )}
+
           {settingsError && (
             <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2 break-words">
               <AlertCircle className="w-4 h-4 shrink-0" />

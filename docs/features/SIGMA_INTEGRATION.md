@@ -79,3 +79,20 @@ Example `PUT /api/sigma/engine/config` payload:
   ]
 }
 ```
+
+A `PUT` may also send `addAlias` (`{ "from": ..., "to": ... }`, the dry-run shape): the server merges that one alias into the map it holds under its write lock (or into `logsourceAliases` when both are sent), so adding an alias never drops one another administrator saved after the caller last read the config. Each such addition is audited like any other update.
+
+The same `PUT`/import payloads also accept `mode` (`Hybrid`, `Indexed`, `Linear`, `ForceAuditLinear`), `forceAuditLinear`, `hybridLinearThreshold` and `globalBucketWarningThreshold`; they are validated, persisted, audited and restored like the alias map. `GET` additionally returns `effectiveMode` and live `bucketStats`.
+
+## 4. Sandbox Test & Explain Trace & Dry-Run Impact Preview
+
+Both endpoints are off the ingestion path: ingestion never calls the tracer, and neither the pasted log nor the trace or preview result is persisted. Like other `/api/sigma` mutations, each `POST` is still request-audited: the web audit trail mirrors actor, route and status metadata (not the request body) into the WORM ledger.
+
+| Action | Route | Permission Policy | Notes |
+| :--- | :--- | :--- | :--- |
+| **Explain** | `POST /api/sigma/explain` | `rules:write` (stored event lookup also needs `logs:read`) | Body: exactly one of `rawLog` (max 32 KiB) or `eventId`, optional `ruleId`, `maxRules` (cap 200, default 100), `timeoutMs` (max 5000). Returns the decoder, logsource/alias, required-field and condition stages; `truncated` is set when the rule cap or timeout stops the trace. |
+| **Dry-run** | `POST /api/sigma/engine/config/dry-run` | `Administrator` + `settings:read` | Same fields as `PUT` plus `addAlias` and an optional `rawLog`/`eventId`. Returns before/after bucket counts and, for an event, the rules that would newly match. Evaluates every candidate rule under the time budget; if that budget is exceeded the event impact is omitted. Persists nothing. |
+
+Alias suggestions are emitted only on a logsource miss and only when the target already exists in the loaded rules: an exact match after removing `-`, `_`, `.` and spaces (when unambiguous), or an entry of a small built-in synonym list (for example `k8s` to `kubernetes`). There is no fuzzy matching. Applying a suggestion is an ordinary audited `PUT /api/sigma/engine/config` carrying only that `addAlias`.
+
+The Settings (system tab) and Detection Rules pages expose this as three presets (Balanced = Hybrid, Maximum Accuracy = ForceAuditLinear, High Throughput = Indexed), a collapsed Advanced editor, a bucket health banner and the Test & Explain panel. The trace re-implements condition evaluation for diagnostics; a test checks it against the engine for every shipped rule.
