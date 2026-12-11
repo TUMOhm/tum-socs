@@ -26,6 +26,7 @@ namespace Tum.Siem.Server.Controllers;
 [Produces("application/json")]
 public sealed class SigmaController : ControllerBase
 {
+    public const long MaxExplainPayloadBytes = 64 * 1024;
     private static readonly JsonSerializerOptions AiRequestJson = new(JsonSerializerDefaults.Web);
 
     private readonly ISigmaRuleEngine _sigmaEngine;
@@ -502,6 +503,71 @@ public sealed class SigmaController : ControllerBase
             MatchedCount = matchDtos.Count,
             Matches = matchDtos
         });
+    }
+
+    /// <summary>
+    /// Runs a strictly off-hot-path, bounded 4-stage "Test &amp; Explain" sandbox trace
+    /// (Decoder -&gt; Logsource/Alias -&gt; Required-Field Bitmask -&gt; Condition AST)
+    /// against one pasted raw log line OR one recent stored event ID without persisting.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [HttpPost("explain")]
+    [RequestSizeLimit(MaxExplainPayloadBytes)]
+    [ProducesResponseType(typeof(SigmaExplainResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Explain(
+        [FromBody] SigmaExplainRequest? request,
+        [FromServices] ISigmaExplainService explainService,
+        CancellationToken cancellationToken)
+    {
+        if (request == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Trace Payload",
+                Detail = "A JSON trace payload containing either 'rawLog' or 'eventId' is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        bool allowStoredEventLookup = User?.HasClaim(SiemPermissions.ClaimType, SiemPermissions.LogsRead) ?? false;
+
+        try
+        {
+            var result = await explainService
+                .ExplainAsync(request, allowStoredEventLookup, cancellationToken)
+                .ConfigureAwait(false);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+            {
+                Title = "Stored Event Access Denied",
+                Detail = ex.Message,
+                Status = StatusCodes.Status403Forbidden
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Title = "Recent Event Not Found",
+                Detail = ex.Message,
+                Status = StatusCodes.Status404NotFound
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Trace Request",
+                Detail = ex.Message,
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
     }
 
     /// <summary>

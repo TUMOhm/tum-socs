@@ -29,6 +29,7 @@ import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { SigmaBacktestPanel } from './SigmaBacktestPanel';
 import { SigmaExternalReportPanel } from './SigmaExternalReportPanel';
+import { SigmaExplainPanel } from './SigmaExplainPanel';
 
 interface SigmaRulesViewProps {
   user?: UserProfile | null;
@@ -478,6 +479,13 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
     <div className="space-y-5">
       {canWriteRules && <SigmaExternalReportPanel lang={lang} onReloaded={loadRulesSummary} />}
       {canWriteRules && <SigmaBacktestPanel lang={lang} />}
+      {canWriteRules && (
+        <SigmaExplainPanel
+          lang={lang}
+          canReadLogs={hasPermission(user, PERMISSIONS.LOGS_READ)}
+          canApplyFix={user?.role === 'Administrator' && hasPermission(user, PERMISSIONS.SETTINGS_MANAGE)}
+        />
+      )}
       {summaryError && (
         <div className="px-4 py-3 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs font-tabular flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />

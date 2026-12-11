@@ -41,20 +41,23 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 SigmaLogsourceIndex<CompiledSigmaRule>.Empty,
                 SigmaLogsourceRoutingConfig.Empty,
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                SigmaCorrelationEngine.CorrelationSnapshot.Empty);
+                SigmaCorrelationEngine.CorrelationSnapshot.Empty,
+                SigmaEngineRuntimeMode.Default);
 
             public EngineSnapshot(
                 CompiledSigmaRule[] rules,
                 SigmaLogsourceIndex<CompiledSigmaRule> logsourceIndex,
                 SigmaLogsourceRoutingConfig routing,
                 Dictionary<string, string> aliasMap,
-                SigmaCorrelationEngine.CorrelationSnapshot correlations)
+                SigmaCorrelationEngine.CorrelationSnapshot correlations,
+                SigmaEngineRuntimeMode runtimeMode)
             {
                 Rules = rules;
                 LogsourceIndex = logsourceIndex;
                 Routing = routing;
                 AliasMap = aliasMap;
                 Correlations = correlations;
+                RuntimeMode = runtimeMode;
             }
 
             public CompiledSigmaRule[] Rules { get; }
@@ -62,6 +65,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             public SigmaLogsourceRoutingConfig Routing { get; }
             public Dictionary<string, string> AliasMap { get; }
             public SigmaCorrelationEngine.CorrelationSnapshot Correlations { get; }
+            public SigmaEngineRuntimeMode RuntimeMode { get; }
         }
 
         private readonly List<CompiledSigmaRule> _rules = new();
@@ -163,7 +167,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     correlation.Enabled = enabled;
                     var corrSnapshot = _correlations.RefreshSuppression(aliasMap);
-                    _snapshot = new EngineSnapshot(_snapshot.Rules, _snapshot.LogsourceIndex, _snapshot.Routing, aliasMap, corrSnapshot);
+                    _snapshot = new EngineSnapshot(_snapshot.Rules, _snapshot.LogsourceIndex, _snapshot.Routing, aliasMap, corrSnapshot, _snapshot.RuntimeMode);
                     _logger.LogInformation("Set Sigma correlation rule '{RuleId}' enabled={Enabled}", SanitizeForLog(trimmedId), enabled);
                     return true;
                 }
@@ -208,6 +212,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             _logger = logger ?? NullLogger<SigmaRuleEngine>.Instance;
             _routingLimits = SigmaLogsourceRoutingLimits.FromOptions(_options);
             _correlations.IsBaseRuleEnabled = IsBaseRuleEnabledUnderLock;
+            var initialRuntimeMode = SigmaEngineRuntimeMode.FromOptions(_options);
             var initialRouting = SigmaLogsourceRoutingConfig.Create(
                 _options.LogsourceAliases,
                 _options.GlobalBucketProducts,
@@ -221,7 +226,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 initialIndex,
                 initialRouting,
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                SigmaCorrelationEngine.CorrelationSnapshot.Empty);
+                SigmaCorrelationEngine.CorrelationSnapshot.Empty,
+                initialRuntimeMode);
         }
 
         /// <summary>Active engine options.</summary>
@@ -237,6 +243,86 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => _routingLimits;
 
         /// <inheritdoc />
+        public SigmaEngineRuntimeMode GetEvaluationSettings() => _snapshot.RuntimeMode;
+
+        /// <inheritdoc />
+        public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+        {
+            ArgumentNullException.ThrowIfNull(settings);
+            var validated = SigmaEngineRuntimeMode.Create(
+                settings.Mode,
+                settings.ForceAuditLinear,
+                settings.HybridLinearThreshold,
+                settings.GlobalBucketWarningThreshold);
+
+            lock (_lock)
+            {
+                _options.Mode = validated.Mode;
+                _options.ForceAuditLinear = validated.ForceAuditLinear;
+                _options.HybridLinearThreshold = validated.HybridLinearThreshold;
+                _options.GlobalBucketWarningThreshold = validated.GlobalBucketWarningThreshold;
+                var current = _snapshot;
+                _snapshot = new EngineSnapshot(current.Rules, current.LogsourceIndex, current.Routing, current.AliasMap, current.Correlations, validated);
+            }
+        }
+
+        /// <inheritdoc />
+        public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        {
+            ArgumentNullException.ThrowIfNull(routing);
+            ArgumentNullException.ThrowIfNull(settings);
+            var validatedRouting = SigmaLogsourceRoutingConfig.Create(
+                routing.Aliases,
+                routing.GlobalBucketProducts,
+                _routingLimits);
+            var validatedMode = SigmaEngineRuntimeMode.Create(
+                settings.Mode,
+                settings.ForceAuditLinear,
+                settings.HybridLinearThreshold,
+                settings.GlobalBucketWarningThreshold);
+
+            lock (_lock)
+            {
+                _options.Mode = validatedMode.Mode;
+                _options.ForceAuditLinear = validatedMode.ForceAuditLinear;
+                _options.HybridLinearThreshold = validatedMode.HybridLinearThreshold;
+                _options.GlobalBucketWarningThreshold = validatedMode.GlobalBucketWarningThreshold;
+                var rulesArray = _rules.ToArray();
+                var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, validatedRouting);
+                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validatedRouting, _snapshot.AliasMap, _snapshot.Correlations, validatedMode);
+            }
+        }
+
+        /// <inheritdoc />
+        public SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot()
+        {
+            lock (_lock)
+            {
+                var snapshot = _snapshot;
+                var rules = _rules.Select(r => r.Rule.ShallowCopy())
+                    .Concat(_correlations.Rules.Select(r => r.ShallowCopy()))
+                    .ToList();
+                return new SigmaEngineDiagnosticSnapshot(rules.AsReadOnly(), snapshot.Routing, snapshot.RuntimeMode);
+            }
+        }
+
+        /// <inheritdoc />
+        public SigmaBucketStats GetBucketStats()
+        {
+            var snapshot = _snapshot;
+            int enabledCount = 0;
+            for (int i = 0; i < snapshot.Rules.Length; i++)
+            {
+                if (snapshot.Rules[i].Rule.Enabled)
+                {
+                    enabledCount++;
+                }
+            }
+
+            return snapshot.LogsourceIndex.GetBucketStats(enabledCount, snapshot.RuntimeMode.GlobalBucketWarningThreshold);
+        }
+
+        /// <inheritdoc />
         public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
         {
             ArgumentNullException.ThrowIfNull(config);
@@ -249,7 +335,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 var rulesArray = _snapshot.Rules;
                 var rebuiltIndex = SigmaLogsourceIndex<CompiledSigmaRule>.Build(rulesArray, r => r.Rule.LogSource, validated);
-                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validated, _snapshot.AliasMap, _snapshot.Correlations);
+                _snapshot = new EngineSnapshot(rulesArray, rebuiltIndex, validated, _snapshot.AliasMap, _snapshot.Correlations, _snapshot.RuntimeMode);
             }
         }
 
@@ -481,7 +567,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     previousAliasMap,
                     newBaseRules,
                     newAliasMap);
-                _snapshot = new EngineSnapshot(snapshotArray, newIndex, currentRouting, newAliasMap, corrSnapshot);
+                _snapshot = new EngineSnapshot(snapshotArray, newIndex, currentRouting, newAliasMap, corrSnapshot, _snapshot.RuntimeMode);
             }
         }
 
@@ -549,7 +635,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         current.LogsourceIndex,
                         current.Routing,
                         current.AliasMap,
-                        _correlations.ResetWindows(current.AliasMap));
+                        _correlations.ResetWindows(current.AliasMap),
+                        current.RuntimeMode);
                 }
 
                 foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
@@ -570,10 +657,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry)
         {
-            var effectiveMode = _options.ForceAuditLinear
-                ? SigmaEvaluationMode.ForceAuditLinear
-                : _options.Mode;
-            return EvaluateWithMode(entry, effectiveMode);
+            return EvaluateWithMode(entry, null);
         }
 
         /// <summary>
@@ -588,7 +672,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         public IReadOnlyList<SigmaMatchResult> EvaluateIndexed(TumLogEntry entry)
             => EvaluateWithMode(entry, SigmaEvaluationMode.Indexed);
 
-        private IReadOnlyList<SigmaMatchResult> EvaluateWithMode(TumLogEntry entry, SigmaEvaluationMode mode)
+        private IReadOnlyList<SigmaMatchResult> EvaluateWithMode(TumLogEntry entry, SigmaEvaluationMode? mode)
         {
             if (entry == null) return Array.Empty<SigmaMatchResult>();
 
@@ -603,10 +687,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
-        private IReadOnlyList<SigmaMatchResult> EvaluateUnderGate(TumLogEntry entry, SigmaEvaluationMode mode)
+        private IReadOnlyList<SigmaMatchResult> EvaluateUnderGate(TumLogEntry entry, SigmaEvaluationMode? mode)
         {
-
+            // The snapshot is read under the gate so a correlation replay's freshly published windows are what we see.
             var snapshot = _snapshot;
+            mode ??= snapshot.RuntimeMode.EffectiveMode;
             var allRules = snapshot.Rules;
             IReadOnlyList<CompiledSigmaRule> candidates;
 
@@ -614,7 +699,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 candidates = allRules;
             }
-            else if (mode == SigmaEvaluationMode.Hybrid && allRules.Length <= _options.HybridLinearThreshold)
+            else if (mode == SigmaEvaluationMode.Hybrid && allRules.Length <= snapshot.RuntimeMode.HybridLinearThreshold)
             {
                 candidates = allRules;
             }
@@ -717,7 +802,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     emptyIndex,
                     routing,
                     new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                    corrSnapshot);
+                    corrSnapshot,
+                    _snapshot.RuntimeMode);
             }
         }
 
@@ -741,7 +827,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             var routing = _snapshot.Routing;
             var index = SigmaLogsourceIndex<CompiledSigmaRule>.Build(snapshot, r => r.Rule.LogSource, routing);
-            _snapshot = new EngineSnapshot(snapshot, index, routing, aliasMap, corrSnapshot);
+            _snapshot = new EngineSnapshot(snapshot, index, routing, aliasMap, corrSnapshot, _snapshot.RuntimeMode);
         }
 
         /// <summary>
@@ -1156,66 +1242,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         };
 
         private static ulong GetFieldBitMask(string fieldName)
-        {
-            if (!SigmaFieldMap.TryResolve(fieldName, out string mapped))
-            {
-                return 0UL;
-            }
-
-            int bit = mapped switch
-            {
-                nameof(TumLogEntry.EventName) => 0,
-                nameof(TumLogEntry.PayloadSanitized) => 1,
-                nameof(TumLogEntry.ClientIp) => 2,
-                nameof(TumLogEntry.RequestPath) => 3,
-                nameof(TumLogEntry.HttpMethod) => 4,
-                nameof(TumLogEntry.StatusCode) => 5,
-                nameof(TumLogEntry.UserId) => 6,
-                nameof(TumLogEntry.Severity) => 7,
-                nameof(TumLogEntry.StandardAction) => 8,
-                nameof(TumLogEntry.ApplicationName) => 9,
-                nameof(TumLogEntry.Environment) => 10,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.ParentImage => 11,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.Image => 12,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationIp => 13,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.DestinationPort => 14,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.BytesReceived => 15,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.Hostname => 16,
-                SigmaFieldMap.AttributePrefix + TumLogAttributes.ProcessId => 17,
-                _ => -1
-            };
-
-            return bit >= 0 ? (1UL << bit) : 0UL;
-        }
+            => SigmaFieldBitmask.GetFieldBitMask(fieldName);
 
         private static ulong ComputePresentFieldsMask(TumLogEntry entry)
-        {
-            ulong mask = 0UL;
-            if (entry.EventName != null) mask |= 1UL << 0;
-            if (entry.PayloadSanitized != null) mask |= 1UL << 1;
-            if (entry.ClientIp != null) mask |= 1UL << 2;
-            if (entry.RequestPath != null) mask |= 1UL << 3;
-            if (entry.HttpMethod != null) mask |= 1UL << 4;
-            if (entry.StatusCode.HasValue) mask |= 1UL << 5;
-            if (entry.UserId != null) mask |= 1UL << 6;
-            if (entry.Severity != null) mask |= 1UL << 7;
-            if (entry.StandardAction != null) mask |= 1UL << 8;
-            if (entry.ApplicationName != null) mask |= 1UL << 9;
-            if (entry.Environment != null) mask |= 1UL << 10;
-
-            if (entry.Attributes is { Count: > 0 })
-            {
-                if (TumLogAttributes.Get(entry, TumLogAttributes.ParentImage) != null) mask |= 1UL << 11;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.Image) != null) mask |= 1UL << 12;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationIp) != null) mask |= 1UL << 13;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.DestinationPort) != null) mask |= 1UL << 14;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.BytesReceived) != null) mask |= 1UL << 15;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.Hostname) != null) mask |= 1UL << 16;
-                if (TumLogAttributes.Get(entry, TumLogAttributes.ProcessId) != null) mask |= 1UL << 17;
-            }
-
-            return mask;
-        }
+            => SigmaFieldBitmask.ComputePresentFieldsMask(entry);
 
         private static Expression? ResolvePropertyExpression(ParameterExpression entryParam, string fieldName)
         {

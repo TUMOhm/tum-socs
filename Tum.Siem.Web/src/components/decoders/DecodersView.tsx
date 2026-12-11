@@ -13,15 +13,17 @@ import {
   ShieldAlert,
   Layers,
   Terminal,
+  Package,
 } from 'lucide-react';
 import {
   phase3Api,
   type DecoderInventoryResponse,
+  type DecoderPackInventoryResponse,
   type ParseRawLogResponse,
   type IngestRawLogsResponse,
 } from '../../api/phase3Api';
 import type { UserProfile } from '../../types/auth';
-import { tr, type Language } from '../../i18n/translations';
+import { fmt, tr, type Language } from '../../i18n/translations';
 import { getQueryParam, setQueryParam } from '../../utils/router';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
@@ -31,7 +33,7 @@ interface DecodersViewProps {
   onIngested?: () => void;
 }
 
-type DecoderPanel = 'parse' | 'ingest' | 'catalog';
+type DecoderPanel = 'parse' | 'ingest' | 'catalog' | 'packs';
 
 const SAMPLE_LOGS: { id: string; labelTh: string; labelEn: string; sourceHint: string; line: string }[] = [
   {
@@ -66,7 +68,7 @@ const SAMPLE_LOGS: { id: string; labelTh: string; labelEn: string; sourceHint: s
 
 function getInitialPanel(): DecoderPanel {
   const param = getQueryParam('panel');
-  if (param === 'ingest' || param === 'catalog') return param;
+  if (param === 'ingest' || param === 'catalog' || param === 'packs') return param;
   return 'parse';
 }
 
@@ -78,6 +80,7 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
   });
   const effectivePanel: DecoderPanel = panel === 'ingest' && !canIngestLogs ? 'parse' : panel;
   const [inventory, setInventory] = useState<DecoderInventoryResponse | null>(null);
+  const [packInventory, setPackInventory] = useState<DecoderPackInventoryResponse | null>(null);
   const [loadingInventory, setLoadingInventory] = useState<boolean>(true);
   const [inventoryError, setInventoryError] = useState<string | null>(null);
 
@@ -101,8 +104,12 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
     setLoadingInventory(true);
     setInventoryError(null);
     try {
-      const data = await phase3Api.getDecoders();
+      const [data, packs] = await Promise.all([
+        phase3Api.getDecoders(),
+        phase3Api.getDecoderPacks().catch(() => null),
+      ]);
       setInventory(data);
+      setPackInventory(packs);
     } catch (err) {
       setInventoryError(err instanceof Error ? err.message : 'Failed to load decoders');
     } finally {
@@ -239,6 +246,12 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
                 id: 'catalog' as DecoderPanel,
                 label: tr(lang).decodersDecoderCatalog,
                 icon: Layers,
+                allowed: true,
+              },
+              {
+                id: 'packs' as DecoderPanel,
+                label: `${tr(lang).decodersPacksTab}${packInventory ? ` (${packInventory.totalLoaded})` : ''}`,
+                icon: Package,
                 allowed: true,
               },
             ].filter((item) => item.allowed)
@@ -649,6 +662,135 @@ export const DecodersView: React.FC<DecodersViewProps> = ({ lang, user = null, o
               {tr(lang).decodersAllDecodersEnforce100msRegexTimeout}
             </span>
           </div>
+        </div>
+      )}
+
+      {/* PANEL 4: Declarative Decoder Packs (Read-Only List & Validation Status) */}
+      {effectivePanel === 'packs' && (
+        <div className="space-y-4">
+          <div className="dispatch-surface border border-[var(--border-hairline)] rounded-[3px] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {tr(lang).decodersPacksTitle}
+                </h2>
+                {packInventory && (
+                  <span
+                    className={`stamp ${
+                      packInventory.directoryStatus === 'loaded'
+                        ? 'stamp-verified'
+                        : packInventory.directoryStatus === 'error'
+                          ? 'stamp-critical'
+                          : 'stamp-warning'
+                    }`}
+                  >
+                    {packInventory.directoryStatus === 'loaded'
+                      ? tr(lang).decodersPacksStatusLoaded
+                      : packInventory.directoryStatus === 'missing'
+                        ? tr(lang).decodersPacksStatusMissing
+                        : packInventory.directoryStatus === 'error'
+                          ? tr(lang).decodersPacksStatusError
+                          : tr(lang).decodersPacksStatusDisabled}
+                  </span>
+                )}
+              </div>
+              <span className="text-xs font-tabular text-[var(--ink-muted)]">
+                {packInventory
+                  ? fmt(tr(lang).decodersPacksSnapshotMeta, {
+                      generation: packInventory.generation,
+                      loaded: packInventory.totalLoaded,
+                      errors: packInventory.totalErrors,
+                    })
+                  : 'GET /api/decoders/packs'}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[var(--bg-well)] border-b border-[var(--border-hairline)] text-[var(--ink-muted)]">
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColPriority}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColId}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColVersion}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColVendor}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColPrimitive}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColLogSource}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColSource}</th>
+                    <th className="py-2.5 px-4 font-medium">{tr(lang).decodersPacksColStatus}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-hairline)]">
+                  {(packInventory?.packs ?? []).map((pack) => (
+                    <tr key={pack.id}>
+                      <td className="py-2.5 px-4 font-tabular text-[var(--ink-muted)]">{pack.priority}</td>
+                      <td className="py-2.5 px-4 font-tabular font-semibold text-[var(--ink-primary)] whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[var(--state-verified)]" />
+                          {pack.id}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 font-tabular text-[var(--ink-secondary)]">{pack.version}</td>
+                      <td className="py-2.5 px-4 text-[var(--ink-secondary)]">{pack.vendor}</td>
+                      <td className="py-2.5 px-4">
+                        <span className="stamp stamp-info">{pack.primitive}</span>
+                      </td>
+                      <td className="py-2.5 px-4 font-tabular text-[var(--ink-secondary)]">
+                        {[pack.logSource.product, pack.logSource.service, pack.logSource.category]
+                          .filter(Boolean)
+                          .join(' / ')}
+                      </td>
+                      <td className="py-2.5 px-4 font-tabular text-[var(--ink-muted)]">{pack.source}</td>
+                      <td className="py-2.5 px-4">
+                        <span className="stamp stamp-verified">{tr(lang).decodersPacksStatusLoaded}</span>
+                      </td>
+                    </tr>
+                  ))}
+                  {!loadingInventory && (packInventory?.packs.length ?? 0) === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-[var(--ink-muted)]">
+                        {tr(lang).decodersPacksEmpty}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {packInventory && packInventory.errors.length > 0 && (
+            <div className="dispatch-surface border border-[var(--state-critical-border)] rounded-[3px] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-[var(--state-critical)]" />
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
+                  {tr(lang).decodersPacksValidationErrorsTitle} ({packInventory.errors.length})
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[var(--bg-well)] border-b border-[var(--border-hairline)] text-[var(--ink-muted)]">
+                      <th className="py-2 px-4 font-medium">{tr(lang).decodersPacksColSource}</th>
+                      <th className="py-2 px-4 font-medium">{tr(lang).decodersPacksColId}</th>
+                      <th className="py-2 px-4 font-medium">{tr(lang).decodersPacksColErrorCode}</th>
+                      <th className="py-2 px-4 font-medium">{tr(lang).decodersPacksColErrorMessage}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-hairline)]">
+                    {packInventory.errors.map((err, idx) => (
+                      <tr key={`${err.source}-${err.code}-${idx}`}>
+                        <td className="py-2 px-4 font-tabular text-[var(--ink-secondary)] whitespace-nowrap">{err.source}</td>
+                        <td className="py-2 px-4 font-tabular text-[var(--ink-muted)]">{err.packId ?? '—'}</td>
+                        <td className="py-2 px-4">
+                          <span className="stamp stamp-critical">{err.code}</span>
+                        </td>
+                        <td className="py-2 px-4 text-[var(--ink-primary)]">{err.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
