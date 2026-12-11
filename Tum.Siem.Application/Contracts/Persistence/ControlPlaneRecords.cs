@@ -119,13 +119,31 @@ public sealed record ControlPlaneIncidentRecord
     public string Title { get; init; } = string.Empty;
     public string Severity { get; init; } = "Medium";
     public string Status { get; init; } = "open";
+    public string? Category { get; init; }
     public string Description { get; init; } = string.Empty;
     public string? AssignedTo { get; init; }
+    public string? AssignedTier { get; init; }
     public string CreatedBy { get; init; } = "system";
     public string? SourceIp { get; init; }
+    public string? ResolutionReasonCode { get; init; }
+    public DateTimeOffset? AcknowledgedAtUtc { get; init; }
+    public DateTimeOffset? ResolvedAtUtc { get; init; }
+    public string? ResolvedBy { get; init; }
+    public bool SlaBreachEscalated { get; init; }
+    public DateTimeOffset? SlaBreachEscalatedAtUtc { get; init; }
+    public DateTimeOffset? SlaBreachNotifiedAtUtc { get; init; }
     public IReadOnlyList<string> RelatedLogIds { get; init; } = Array.Empty<string>();
     public IReadOnlyList<string> MitreTechniques { get; init; } = Array.Empty<string>();
     public IReadOnlyList<IncidentNoteDto> Notes { get; init; } = Array.Empty<IncidentNoteDto>();
+    public IReadOnlyList<IncidentAssignmentAuditDto> AssignmentHistory { get; init; } = Array.Empty<IncidentAssignmentAuditDto>();
+    public IReadOnlyList<IncidentTransitionAuditDto> TransitionHistory { get; init; } = Array.Empty<IncidentTransitionAuditDto>();
     public DateTimeOffset CreatedAtUtc { get; init; }
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
+
+/// <summary>SLA breach steps already recorded in the shared store when a writer claimed the breach.</summary>
+/// <summary>
+/// The pending SLA breach steps of a claimed incident. <paramref name="ClaimedAtUtc"/> identifies this claim (null for
+/// single-writer stores) so only its holder can release it.
+/// </summary>
+public sealed record IncidentSlaBreachClaim(bool Escalated, bool Notified, DateTimeOffset? ClaimedAtUtc = null);

@@ -26,7 +26,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     /// </summary>
     public class TamperProofLogChain : ITamperProofLogStorage, ILedgerEntryCountProvider
     {
-        private const string GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000";
+        public const string GenesisHash = "0000000000000000000000000000000000000000000000000000000000000000";
 
         /// <summary>
         /// Hash format applied to new entries. Older entries keep verifying under the format recorded in
@@ -509,6 +509,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken,
             Action? underLock = null)
         {
+            // A retention purge must not remove files under the scan cursor and look like tampering.
+            using var shared = await LedgerPurgeGate.For(_options.StorageDirectory).EnterVerifyAsync(cancellationToken).ConfigureAwait(false);
             var cursor = new LedgerScanCursor(!_startupCorruptionDetected);
             long lastPassBytes = long.MaxValue;
             for (int pass = 0;
@@ -520,10 +522,16 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 try
                 {
                     frontier = DurableFrontierLocked();
+                    InitializeCursorAnchorLocked(cursor, frontier);
                 }
                 finally
                 {
                     _lock.Release();
+                }
+
+                if (!cursor.Intact && stopOnFirstBreak)
+                {
+                    break;
                 }
 
                 lastPassBytes = await ScanLedgerAsync(cursor, frontier, final: false, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
@@ -532,9 +540,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                var finalFrontier = DurableFrontierLocked();
+                InitializeCursorAnchorLocked(cursor, finalFrontier);
+
                 if (cursor.Intact || !stopOnFirstBreak)
                 {
-                    await ScanLedgerAsync(cursor, DurableFrontierLocked(), final: true, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
+                    await ScanLedgerAsync(cursor, finalFrontier, final: true, onEntry, stopOnFirstBreak, cancellationToken).ConfigureAwait(false);
                 }
 
                 underLock?.Invoke();
@@ -559,12 +570,72 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private sealed class LedgerScanCursor(bool intact)
         {
             public bool Intact = intact;
+            public bool AnchorInitialized;
             public readonly List<string> Files = new();   // files reached so far, in chain order
             public readonly List<long> Consumed = new();   // bytes already read from each of Files
             public string ExpectedPrev = GenesisHash;
             public string RollingMerkle = GenesisHash;
             public long EntryCount;
+            public long VerifiedCount;   // records that passed every check; EntryCount also counts the one that broke
             public bool KeyedSeen;
+
+            /// <summary>
+            /// Set when the first file is the one a committed retention anchor names but whose unlink never completed: the
+            /// scan replays it from the prior boundary and it must end exactly where the anchor committed.
+            /// </summary>
+            public WormRetentionAnchor? PendingUnlinkAnchor;
+
+            /// <summary>A copy of the chain state (not the file progress), so a file can be re-scanned from the same point.</summary>
+            public LedgerScanCursor ChainStateCopy() => new(Intact)
+            {
+                ExpectedPrev = ExpectedPrev,
+                RollingMerkle = RollingMerkle,
+                EntryCount = EntryCount,
+                VerifiedCount = VerifiedCount,
+                KeyedSeen = KeyedSeen
+            };
+        }
+
+        private void InitializeCursorAnchorLocked(LedgerScanCursor cursor, IReadOnlyList<(string Path, long Length)> frontier)
+        {
+            if (cursor.AnchorInitialized)
+            {
+                return;
+            }
+
+            cursor.AnchorInitialized = true;
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                cursor.Intact = false;
+                return;
+            }
+
+            if (anchor == null)
+            {
+                return;
+            }
+
+            var filePaths = frontier.Select(static f => f.Path).ToList();
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    anchor,
+                    filePaths,
+                    out string startPrev,
+                    out string startMerkle,
+                    out long startCount,
+                    out bool startKeyed))
+            {
+                cursor.Intact = false;
+                return;
+            }
+
+            cursor.ExpectedPrev = startPrev;
+            cursor.RollingMerkle = startMerkle;
+            cursor.EntryCount = startCount;
+            cursor.KeyedSeen = startKeyed;
+            if (filePaths.Count > 0 && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, filePaths[0]))
+            {
+                cursor.PendingUnlinkAnchor = anchor;
+            }
         }
 
         /// <summary>
@@ -646,6 +717,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     cursor.Consumed[i] = to;
                 }
 
+                // A purge commits its anchor before unlinking: a segment left behind by a failed unlink is replayed from
+                // the prior boundary, so a file that has since lost whole trailing records would otherwise be accepted.
+                if (i == 0 && cursor.PendingUnlinkAnchor is { } pending && cursor.Consumed[0] == fileEnd)
+                {
+                    cursor.PendingUnlinkAnchor = null;
+                    if (cursor.Intact &&
+                        !WormRetentionAnchorStore.EndsAtCommittedAnchor(pending, cursor.EntryCount, cursor.ExpectedPrev, cursor.RollingMerkle))
+                    {
+                        cursor.Intact = false;
+                    }
+                }
+
                 if (to < fileEnd)
                 {
                     break;
@@ -677,7 +760,312 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return from;
         }
 
+        /// <summary>Outcome of a read-only, non-initializing offline ledger snapshot verification.</summary>
+        public enum OfflineLedgerSnapshotStatus
+        {
+            VerifiedIntact = 0,
+            VerifiedSnapshotWithLiveWriter = 1,
+            TamperDetected = 2,
+            DirectoryMissing = 3,
+            /// <summary>The newest file shrank mid-scan (a failed write being rolled back, or truncation): no verdict.</summary>
+            SnapshotUnstable = 4
+        }
+
+        /// <summary>Result returned by <c>VerifyDirectorySnapshotAsync</c>.</summary>
+        public readonly record struct OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus Status, long EntriesVerified);
+
+        /// <summary>
+        /// Verifies ledger files in <paramref name="storageDirectory"/> against a consistent point-in-time
+        /// byte-length snapshot without creating directories, writing checkpoints, or comparing against a
+        /// separate startup head/count. Safe to invoke from offline CLI diagnostics even if a live server
+        /// appends concurrently.
+        /// </summary>
+        public static Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey = null,
+            CancellationToken cancellationToken = default)
+            => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
+
+        // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
+        // read, afterTailCheck once an unterminated tail has been found not to grow yet, and afterPendingTailCheck once that
+        // tail has been judged, afterTailScan once a stable tail has been read, and afterRollbackObserved once a cut-back
+        // has been seen and before its verdict is settled, so tests can change the files mid-scan.
+        internal static async Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey,
+            Action? afterFrontier,
+            CancellationToken cancellationToken,
+            Action? beforeTailRead = null,
+            Action? afterTailCheck = null,
+            Action? afterPendingTailCheck = null,
+            Action? afterTailScan = null,
+            Action? afterRollbackObserved = null)
+        {
+            if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
+            {
+                throw new ArgumentException($"LedgerHmacKey must be at least {MinHmacKeyBytes} bytes.", nameof(hmacKey));
+            }
+
+            if (string.IsNullOrWhiteSpace(storageDirectory) || !Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.DirectoryMissing, 0);
+            }
+
+            var files = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            var frontier = new List<(string Path, long Length)>(files.Count);
+            foreach (string file in files)
+            {
+                frontier.Add((file, new FileInfo(file).Length));
+            }
+
+            afterFrontier?.Invoke();
+
+            var cursor = new LedgerScanCursor(intact: true);
+            bool liveWriterObserved = false;
+
+            // An unterminated record at the newest file's captured end that had not grown when checked: possibly an append
+            // still being written. It is judged only after the complete lines, once it is known whether the file grew.
+            (string Path, long Start, long End)? pendingTail = null;
+
+            // The chain state before the newest file, so a rollback seen only at the pending-tail check is judged like one
+            // seen during the scan.
+            LedgerScanCursor? newestBefore = null;
+
+            // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
+            // captured length may have included it.
+            bool NewestFileShrank()
+            {
+                if (frontier.Count == 0)
+                {
+                    return false;
+                }
+
+                var newest = new FileInfo(frontier[^1].Path);
+                return newest.Exists && newest.Length < frontier[^1].Length;
+            }
+
+            async Task<bool> ScanFileAsync(LedgerScanCursor scan, string path, long scanEnd, long scanStart = 0)
+            {
+                var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.Asynchronous | FileOptions.SequentialScan);
+                fs.Seek(scanStart, SeekOrigin.Begin);
+                var limited = new LengthLimitedStream(fs, scanEnd - scanStart);
+                // As in the live verifier: only a file's first bytes can be a BOM. Resumed mid-file, "EF BB BF" must reach
+                // the parser and fail it instead of being skipped as a preamble.
+                using var reader = scanStart == 0
+                    ? new StreamReader(limited, Encoding.UTF8)
+                    : new StreamReader(limited, ResumedUtf8, detectEncodingFromByteOrderMarks: false);
+                string? line;
+                while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) != null)
+                {
+                    if (string.IsNullOrWhiteSpace(line))
+                    {
+                        continue;
+                    }
+
+                    CheckLine(scan, hmacKey, line, onEntry: null);
+                    if (!scan.Intact)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            // The newest file was cut back mid-scan. The cut can explain a failure only in the bytes it removed: re-scan the
+            // complete lines that are still there, which the writer never rewrites. A break among them is tampering.
+            async Task<OfflineLedgerSnapshotResult> RolledBackVerdictAsync(LedgerScanCursor before, string path, long capturedLength)
+            {
+                afterRollbackObserved?.Invoke();
+                long retainedEnd;
+                try
+                {
+                    retainedEnd = LastLineEnd(path, 0, Math.Min(capturedLength, new FileInfo(path).Length));
+                }
+                catch (Exception ex) when (ex is EndOfStreamException or FileNotFoundException)
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+                }
+
+                return retainedEnd > 0 && !await ScanFileAsync(before, path, retainedEnd).ConfigureAwait(false)
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, before.VerifiedCount)
+                    : new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.SnapshotUnstable, before.VerifiedCount);
+            }
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                (string path, long length) = frontier[i];
+                if (length == 0)
+                {
+                    continue;
+                }
+
+                bool newest = i == frontier.Count - 1;
+                long scanEnd = length;
+                if (newest)
+                {
+                    if (NewestFileShrank())
+                    {
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
+                    }
+
+                    beforeTailRead?.Invoke();
+                    long lastNewline;
+                    try
+                    {
+                        lastNewline = LastLineEnd(path, 0, length);
+                    }
+                    catch (EndOfStreamException) when (NewestFileShrank())
+                    {
+                        // Cut back between the length check and the tail read: the same rollback, caught one step later.
+                        return await RolledBackVerdictAsync(cursor, path, length).ConfigureAwait(false);
+                    }
+
+                    if (lastNewline < length)
+                    {
+                        if (!File.Exists(path))
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                        }
+
+                        long currentLen = new FileInfo(path).Length;
+                        if (currentLen > length)
+                        {
+                            // A live writer was mid-append at the snapshot boundary; verify up to the last complete line.
+                            liveWriterObserved = true;
+                        }
+                        else
+                        {
+                            // Not grown yet is not proof the record is finished: the writer may still complete it.
+                            pendingTail = (path, lastNewline, length);
+                        }
+
+                        scanEnd = lastNewline;
+                        afterTailCheck?.Invoke();
+                    }
+                }
+
+                var before = newest ? cursor.ChainStateCopy() : null;
+                newestBefore = before ?? newestBefore;
+                if (scanEnd <= 0)
+                {
+                    continue;
+                }
+
+                if (await ScanFileAsync(cursor, path, scanEnd).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                return before == null || !NewestFileShrank()
+                    ? new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount)
+                    : await RolledBackVerdictAsync(before, path, scanEnd).ConfigureAwait(false);
+            }
+
+            if (pendingTail is { } tail && File.Exists(tail.Path))
+            {
+                long tailLength = new FileInfo(tail.Path).Length;
+                if (tailLength < tail.End)
+                {
+                    // Cut back: the verdict is decided now, before a later append could grow the file past the old end and
+                    // read as a live writer.
+                    return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                }
+
+                if (tailLength > tail.End)
+                {
+                    // The writer finished (or extended) the record: only the complete prefix was verified.
+                    liveWriterObserved = true;
+                }
+                else if (tailLength == tail.End)
+                {
+                    // A stable tail is the file's real end and must verify like any record. It is read with a separate
+                    // cursor and counted only if the file is still at the captured end afterwards: an append that started
+                    // meanwhile may have joined this record to the next one on disk.
+                    var tailCursor = cursor.ChainStateCopy();
+                    bool tailVerified = await ScanFileAsync(tailCursor, tail.Path, tail.End, tail.Start).ConfigureAwait(false);
+                    afterTailScan?.Invoke();
+                    long afterLength = new FileInfo(tail.Path).Length;
+                    if (afterLength < tail.End)
+                    {
+                        return await RolledBackVerdictAsync(newestBefore!, tail.Path, tail.End).ConfigureAwait(false);
+                    }
+
+                    if (afterLength == tail.End)
+                    {
+                        if (!tailVerified)
+                        {
+                            return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                        }
+
+                        cursor.ExpectedPrev = tailCursor.ExpectedPrev;
+                        cursor.RollingMerkle = tailCursor.RollingMerkle;
+                        cursor.EntryCount = tailCursor.EntryCount;
+                        cursor.VerifiedCount = tailCursor.VerifiedCount;
+                        cursor.KeyedSeen = tailCursor.KeyedSeen;
+                    }
+                    else
+                    {
+                        // Grew while it was being read: report only the complete prefix.
+                        liveWriterObserved = true;
+                    }
+                }
+
+                afterPendingTailCheck?.Invoke();
+            }
+
+            // Re-check the directory after scanning to catch deletions/truncations (tamper) or live appends.
+            if (!Directory.Exists(storageDirectory))
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+            }
+
+            var postFiles = LedgerFileOrder.Sort(Directory.GetFiles(storageDirectory, "tumlog_*.jsonl"));
+            if (postFiles.Count < frontier.Count)
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+            }
+
+            for (int i = 0; i < frontier.Count; i++)
+            {
+                if (!string.Equals(postFiles[i], frontier[i].Path, StringComparison.Ordinal))
+                {
+                    return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
+                }
+
+                long postLength = new FileInfo(postFiles[i]).Length;
+                if (postLength < frontier[i].Length)
+                {
+                    return new OfflineLedgerSnapshotResult(
+                        i == frontier.Count - 1
+                            ? OfflineLedgerSnapshotStatus.SnapshotUnstable
+                            : OfflineLedgerSnapshotStatus.TamperDetected,
+                        cursor.VerifiedCount);
+                }
+
+                if (postLength > frontier[i].Length)
+                {
+                    liveWriterObserved = true;
+                }
+            }
+
+            if (postFiles.Count > frontier.Count)
+            {
+                liveWriterObserved = true;
+            }
+
+            return new OfflineLedgerSnapshotResult(
+                liveWriterObserved
+                    ? OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter
+                    : OfflineLedgerSnapshotStatus.VerifiedIntact,
+                cursor.VerifiedCount);
+        }
+
         private void CheckLine(LedgerScanCursor cursor, string line, Action<TumLogEntry>? onEntry)
+            => CheckLine(cursor, _hmacKey, line, onEntry);
+
+        private static void CheckLine(LedgerScanCursor cursor, byte[]? hmacKey, string line, Action<TumLogEntry>? onEntry)
         {
             var entry = TryParse(line);
             if (entry == null)
@@ -690,7 +1078,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             cursor.EntryCount++;
 
             cursor.RollingMerkle = ComputeMerkleNode(cursor.RollingMerkle, entry.TamperProofHash);
-            if (!IsLinkedEntry(entry, cursor.ExpectedPrev, cursor.RollingMerkle))
+            if (!IsLinkedEntry(entry, hmacKey, cursor.ExpectedPrev, cursor.RollingMerkle))
             {
                 cursor.Intact = false;
             }
@@ -707,6 +1095,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             cursor.ExpectedPrev = entry.TamperProofHash;
+            if (cursor.Intact)
+            {
+                cursor.VerifiedCount++;
+            }
         }
 
         /// <summary>Opens a ledger file for reading, positioned at <paramref name="offset"/>. Overridable so tests can pause a verify mid-scan.</summary>
@@ -769,21 +1161,92 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private void LoadPersistedLedgerFromDisk()
         {
             var files = GetLedgerFilesInOrder().ToList();
+            bool anchorKeyedSeen = false;
+            WormRetentionAnchor? pendingUnlink = null;
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                _startupCorruptionDetected = true;
+            }
+            else if (anchor != null)
+            {
+                if (WormRetentionAnchorStore.ResolveStartBoundary(
+                        anchor,
+                        files,
+                        out string startPrev,
+                        out string startMerkle,
+                        out long startCount,
+                        out anchorKeyedSeen))
+                {
+                    _lastBlockHash = startPrev;
+                    _currentMerkleRoot = startMerkle;
+                    _totalEntryCount = startCount;
+                    if (files.Count > 0 && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, files[0]))
+                    {
+                        pendingUnlink = anchor;
+                    }
+                }
+                else
+                {
+                    _startupCorruptionDetected = true;
+                }
+            }
+
+            if (_startupCorruptionDetected)
+            {
+                // The head would otherwise stay at genesis (or a guess): a new entry could not link to the purged history.
+                _appendBlockedReason =
+                    "The retention purge anchor cannot be verified or does not match the surviving ledger segments (wrong or missing LedgerHmacKey, or tampering); refusing to append.";
+            }
+
             if (files.Count == 0)
             {
                 return;
             }
 
+            // Invariant: the pending-unlink segment (the committed anchor's file) is trusted only through its bytes. It is
+            // replayed record by record from the prior boundary, every hash re-derived, and must end where the anchor
+            // says; a checkpoint (its own or a successor's) vouches for stored values only, so it never stands in for
+            // that replay. A failed replay blocks appends; an intact one leaves them available.
+            bool pendingReplayIntact = true;
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, CancellationToken.None, out bool pendingUnreadable))
+            {
+                pendingReplayIntact = false;
+                BlockAppendsForDamagedPendingSegment();
+                if (pendingUnreadable)
+                {
+                    // Fail closed without throwing: the fallback scan below would reopen the same unreadable file and
+                    // abort startup. Appends stay blocked and the head is not guessed; verification stays available.
+                    return;
+                }
+            }
+
+            // Sticky: once one entry fails to re-derive, nothing from there on is sealed.
+            bool sealable = !_startupCorruptionDetected;
+            bool sealKeyedSeen = anchorKeyedSeen;
+            string boundaryHash = _lastBlockHash;
             int startIndex = 0;
+            bool fastSeekPastPending = pendingReplayIntact;
             for (int i = files.Count - 1; i >= 0; i--)
             {
+                if (i > 0 && !fastSeekPastPending)
+                {
+                    continue;
+                }
+
                 if (TryLoadValidCheckpoint(files[i], out var checkpoint))
                 {
                     _lastBlockHash = checkpoint.LastBlockHash;
                     _currentMerkleRoot = checkpoint.CurrentMerkleRoot;
                     _totalEntryCount = checkpoint.TotalEntryCount;
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, checkpoint, boundaryHash);
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
+                    if (i == 0 && pendingUnlink != null)
+                    {
+                        // The failed-unlink file is sealed: its checkpoint must record the boundary the anchor committed.
+                        BlockAppendsUnlessEndsAtAnchor(pendingUnlink);
+                        pendingUnlink = null;
+                    }
 
                     // Warm recent entries backwards from the checkpointed file and earlier files if needed.
                     if (startIndex >= files.Count - 1)
@@ -815,6 +1278,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         var entry = TryParse(line);
                         if (entry != null)
                         {
+                            sealable = sealable && ContinuesSealableChain(entry, _lastBlockHash, _currentMerkleRoot, ref sealKeyedSeen);
                             _lastBlockHash = entry.TamperProofHash;
                             _currentMerkleRoot = entry.MerkleRoot;
                             _totalEntryCount++;
@@ -828,11 +1292,122 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
                 }
 
+                if (i == 0 && pendingUnlink != null)
+                {
+                    // Replayed from the prior boundary, this file must end where the committed anchor says; one that lost
+                    // its last whole records would otherwise become the head a later append links to.
+                    if (!BlockAppendsUnlessEndsAtAnchor(pendingUnlink))
+                    {
+                        sealable = false;
+                    }
+
+                    pendingUnlink = null;
+                }
+
                 // Seal completed prior-day files so future restarts fast-seek past them in O(1).
-                if (!fileCorrupted && i < files.Count - 1)
+                sealable &= !fileCorrupted;
+                if (sealable && i < files.Count - 1)
                 {
                     TryWriteCheckpoint(file, fileLength, _lastBlockHash, _currentMerkleRoot, _totalEntryCount);
                 }
+            }
+        }
+
+        /// <summary>
+        /// Replays the pending-unlink segment from the boundary before the committed anchor and returns true only when
+        /// every record parses, re-derives its own hash, links to the previous one and carries the rolling Merkle root,
+        /// and the replay ends exactly where the anchor says. Reads the file's bytes: no checkpoint is consulted.
+        /// </summary>
+        private bool PendingUnlinkReplaysIntact(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken, out bool unreadable)
+        {
+            unreadable = false;
+            try
+            {
+                return ReplayPendingUnlinkSegment(file, anchor, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable segment is never a clean replay: report it as not intact (and unreadable) instead of faulting.
+                unreadable = true;
+                return false;
+            }
+        }
+
+        private bool ReplayPendingUnlinkSegment(string file, WormRetentionAnchor anchor, CancellationToken cancellationToken)
+        {
+            string prev = anchor.PriorPreviousEntryHash;
+            string merkle = anchor.PriorRollingMerkleRoot;
+            long count = anchor.PriorPurgedEntryCount;
+            bool keyedSeen = anchor.PriorKeyedSeen;
+
+            using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
+            using var reader = new StreamReader(fs, Encoding.UTF8);
+            string? line;
+            int scanned = 0;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if ((++scanned & 0x7F) == 0)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                }
+
+                if (string.IsNullOrWhiteSpace(line))
+                {
+                    continue;
+                }
+
+                var entry = TryParse(line);
+                if (entry == null || !ContinuesSealableChain(entry, prev, merkle, ref keyedSeen))
+                {
+                    return false;
+                }
+
+                prev = entry.TamperProofHash;
+                merkle = entry.MerkleRoot;
+                count++;
+            }
+
+            return WormRetentionAnchorStore.EndsAtCommittedAnchor(anchor, count, prev, merkle);
+        }
+
+        private void BlockAppendsForDamagedPendingSegment()
+        {
+            _startupCorruptionDetected = true;
+            _appendBlockedReason =
+                "The ledger segment left behind by an unfinished retention purge does not replay intact up to the committed purge anchor (it lost records, or was altered); refusing to append.";
+        }
+
+        /// <summary>
+        /// True when the head state just recovered equals the boundary a committed retention anchor recorded for its
+        /// pending-unlink file; otherwise appends stay blocked, because a receipt linked to a shortened file would be
+        /// durable proof of a chain verification rejects.
+        /// </summary>
+        private bool BlockAppendsUnlessEndsAtAnchor(WormRetentionAnchor pendingUnlink)
+        {
+            if (WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, _totalEntryCount, _lastBlockHash, _currentMerkleRoot))
+            {
+                return true;
+            }
+
+            BlockAppendsForDamagedPendingSegment();
+            return false;
+        }
+
+        /// <summary>
+        /// Writes <c>.checkpoint.json</c> files for any completed historical ledger files (strictly older than
+        /// <paramref name="utcToday"/>, or all files prior to the active file when <paramref name="utcToday"/> is null)
+        /// that do not already have a valid matching checkpoint. Synchronizes against concurrent appends via <see cref="_lock"/>.
+        /// </summary>
+        public async Task<int> SealCompletedDayCheckpointsAsync(DateOnly? utcToday = null, CancellationToken cancellationToken = default)
+        {
+            await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return SealCompletedDayCheckpointsCore(utcToday, cancellationToken);
+            }
+            finally
+            {
+                _lock.Release();
             }
         }
 
@@ -842,74 +1417,173 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// </summary>
         public int SealCompletedDayCheckpoints()
         {
-            lock (_lock)
+            _lock.Wait();
+            try
             {
-                var files = GetLedgerFilesInOrder().ToList();
-                if (files.Count <= 1)
-                {
-                    return 0;
-                }
-
-                int lastCompletedIndex = files.Count - 2;
-                int startIndex = 0;
-                string prevHash = GenesisHash;
-                string merkleRoot = GenesisHash;
-                long totalCount = 0;
-
-                for (int i = lastCompletedIndex; i >= 0; i--)
-                {
-                    if (TryLoadValidCheckpoint(files[i], out var cp))
-                    {
-                        prevHash = cp.LastBlockHash;
-                        merkleRoot = cp.CurrentMerkleRoot;
-                        totalCount = cp.TotalEntryCount;
-                        startIndex = i + 1;
-                        break;
-                    }
-                }
-
-                int written = 0;
-                for (int i = startIndex; i <= lastCompletedIndex; i++)
-                {
-                    string file = files[i];
-                    bool fileCorrupted = false;
-                    long fileLength;
-
-                    using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
-                    using (var reader = new StreamReader(fs, Encoding.UTF8))
-                    {
-                        fileLength = fs.Length;
-                        string? line;
-                        while ((line = reader.ReadLine()) != null)
-                        {
-                            if (string.IsNullOrWhiteSpace(line))
-                            {
-                                continue;
-                            }
-
-                            var entry = TryParse(line);
-                            if (entry != null)
-                            {
-                                prevHash = entry.TamperProofHash;
-                                merkleRoot = entry.MerkleRoot;
-                                totalCount++;
-                            }
-                            else
-                            {
-                                fileCorrupted = true;
-                            }
-                        }
-                    }
-
-                    if (!fileCorrupted && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
-                    {
-                        written++;
-                    }
-                }
-
-                return written;
+                return SealCompletedDayCheckpointsCore(utcToday: null, CancellationToken.None);
+            }
+            finally
+            {
+                _lock.Release();
             }
         }
+
+        private int SealCompletedDayCheckpointsCore(DateOnly? utcToday, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var files = GetLedgerFilesInOrder().ToList();
+            if (files.Count == 0)
+            {
+                return 0;
+            }
+
+            if (!WormRetentionAnchorStore.TryLoadAnchor(_options.StorageDirectory, _hmacKey, out var anchor, out bool anchorCorrupt) || anchorCorrupt)
+            {
+                return 0;
+            }
+
+            if (!WormRetentionAnchorStore.ResolveStartBoundary(
+                    anchor,
+                    files,
+                    out string prevHash,
+                    out string merkleRoot,
+                    out long totalCount,
+                    out bool sealKeyedSeen))
+            {
+                return 0;
+            }
+
+            WormRetentionAnchor? pendingUnlink = anchor != null && WormRetentionAnchorStore.IsPendingUnlinkFile(anchor, files[0]) ? anchor : null;
+            int lastCompletedIndex = files.Count - 2;
+            if (utcToday.HasValue)
+            {
+                lastCompletedIndex = -1;
+                for (int i = 0; i < files.Count; i++)
+                {
+                    if (LedgerFileOrder.TryParseDate(files[i], out DateOnly fileDay) && fileDay < utcToday.Value)
+                    {
+                        lastCompletedIndex = i;
+                    }
+                }
+            }
+
+            if (lastCompletedIndex < 0)
+            {
+                return 0;
+            }
+
+            int startIndex = 0;
+            string boundaryHash = prevHash;
+
+            // Same invariant as startup: nothing after a pending-unlink segment is sealed from a later checkpoint unless
+            // that segment's bytes replay intact up to the committed anchor.
+            if (pendingUnlink != null && !PendingUnlinkReplaysIntact(files[0], pendingUnlink, cancellationToken, out _))
+            {
+                return 0; // a damaged pending segment seals nothing, its own checkpoint included
+            }
+
+            for (int i = lastCompletedIndex; i >= 0; i--)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (TryLoadValidCheckpoint(files[i], out var cp))
+                {
+                    prevHash = cp.LastBlockHash;
+                    merkleRoot = cp.CurrentMerkleRoot;
+                    totalCount = cp.TotalEntryCount;
+                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, cp, boundaryHash);
+                    startIndex = i + 1;
+                    if (i == 0 && pendingUnlink != null &&
+                        !WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, totalCount, prevHash, merkleRoot))
+                    {
+                        return 0; // sealed at a boundary the committed anchor does not record: seal nothing after it
+                    }
+
+                    break;
+                }
+            }
+
+            int written = 0;
+            bool sealable = true;
+            for (int i = startIndex; i <= lastCompletedIndex; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string file = files[i];
+                bool fileCorrupted = false;
+                long fileLength;
+
+                using (var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan))
+                using (var reader = new StreamReader(fs, Encoding.UTF8))
+                {
+                    fileLength = fs.Length;
+                    string? line;
+                    int scannedLines = 0;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if ((++scannedLines & 0x7F) == 0)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+
+                        if (string.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        var entry = TryParse(line);
+                        if (entry != null)
+                        {
+                            sealable = sealable && ContinuesSealableChain(entry, prevHash, merkleRoot, ref sealKeyedSeen);
+                            prevHash = entry.TamperProofHash;
+                            merkleRoot = entry.MerkleRoot;
+                            totalCount++;
+                        }
+                        else
+                        {
+                            fileCorrupted = true;
+                        }
+                    }
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                sealable &= !fileCorrupted;
+
+                // A segment left by a failed unlink is replayed from the prior boundary: sealing a prefix that ends before
+                // the anchor's committed boundary would turn lost records into sealed history (and every successor with it).
+                if (i == 0 && pendingUnlink != null &&
+                    !WormRetentionAnchorStore.EndsAtCommittedAnchor(pendingUnlink, totalCount, prevHash, merkleRoot))
+                {
+                    sealable = false;
+                }
+
+                if (sealable && TryWriteCheckpoint(file, fileLength, prevHash, merkleRoot, totalCount))
+                {
+                    written++;
+                }
+            }
+
+            return written;
+        }
+
+        /// <summary>Returns true if <paramref name="ledgerFilePath"/> has a valid matching sealed <c>.checkpoint.json</c> sidecar.</summary>
+        public static bool HasValidSealedCheckpoint(string ledgerFilePath)
+            => TryLoadValidCheckpoint(ledgerFilePath, out _);
+
+        /// <summary>True when the file has no checkpoint sidecar, or a valid one that records this head and entry count.</summary>
+        internal static bool CheckpointAgreesWith(string ledgerFilePath, string lastHash, long entryCount)
+            => !File.Exists(GetCheckpointPath(ledgerFilePath))
+               || (TryLoadValidCheckpoint(ledgerFilePath, out var checkpoint)
+                   && string.Equals(checkpoint.LastBlockHash, lastHash, StringComparison.Ordinal)
+                   && checkpoint.TotalEntryCount == entryCount);
+
+        /// <summary>
+        /// True when the file has a valid sealed checkpoint whose head, Merkle root and entry count equal the chain state
+        /// a scan of the file ended at.
+        /// </summary>
+        internal static bool CheckpointMatchesScan(string ledgerFilePath, string lastHash, string merkleRoot, long entryCount)
+            => TryLoadValidCheckpoint(ledgerFilePath, out var checkpoint)
+               && string.Equals(checkpoint.LastBlockHash, lastHash, StringComparison.Ordinal)
+               && string.Equals(checkpoint.CurrentMerkleRoot, merkleRoot, StringComparison.Ordinal)
+               && checkpoint.TotalEntryCount == entryCount;
 
         private readonly record struct LedgerCheckpointData(
             string LedgerFileName,
@@ -991,7 +1665,17 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string ledgerFileName = Path.GetFileName(ledgerFilePath);
             string integrity = ComputeCheckpointIntegrityHash(ledgerFileName, fileLengthBytes, lastBlockHash, currentMerkleRoot, totalEntryCount);
             string checkpointPath = GetCheckpointPath(ledgerFilePath);
-            string tempPath = checkpointPath + ".tmp";
+            // Per writer: two sealers of the same directory (for example two archive runs) must not open or clean up
+            // each other's temporary file.
+            string tempPath = checkpointPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+
+            // Only seal a file that has never been sealed. An existing checkpoint that no longer matches is the record
+            // of what the file held (for example before its last whole records were lost): keep it so the
+            // discrepancy stays visible to verification, archiving and purge instead of sealing over it.
+            if (File.Exists(checkpointPath))
+            {
+                return false;
+            }
 
             try
             {
@@ -1011,12 +1695,56 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     fs.Flush(flushToDisk: true);
                 }
 
-                File.Move(tempPath, checkpointPath, overwrite: true);
+                File.Move(tempPath, checkpointPath, overwrite: false);
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                {
+                    // Best effort: a stale temp file is never read as a checkpoint.
+                }
+
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// Whether the history a checkpoint seals already contains keyed (v3) entries, so sealing resumed from it must
+        /// still reject an unkeyed entry. A sealed prefix never downgrades, so its last entry decides. Checkpoints do
+        /// not record this, so it fails toward keyed when that entry cannot be read or does not match the checkpoint
+        /// (which only keeps later unkeyed entries unsealed). An empty checkpointed segment (for example after a rolled
+        /// back first append of the day) ends where the last non-empty segment before it ends; when every surviving
+        /// segment up to it is empty, its head must be the retention boundary, whose keyed state the caller already holds.
+        /// </summary>
+        private static bool CheckpointedPrefixIsKeyed(
+            IReadOnlyList<string> files,
+            int checkpointIndex,
+            LedgerCheckpointData checkpoint,
+            string boundaryHash)
+        {
+            try
+            {
+                for (int i = checkpointIndex; i >= 0; i--)
+                {
+                    var tail = ReadLastEntriesFromFile(files[i], 1);
+                    if (tail.Count > 0)
+                    {
+                        return tail[0].HashVersion == KeyedHashVersion
+                            || !string.Equals(tail[0].TamperProofHash, checkpoint.LastBlockHash, StringComparison.Ordinal);
+                    }
+                }
+
+                return checkpoint.TotalEntryCount > 0
+                    && !string.Equals(checkpoint.LastBlockHash, boundaryHash, StringComparison.Ordinal);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return true;
             }
         }
 
@@ -1146,9 +1874,24 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
         }
 
+        /// <summary>The check an entry must pass before a checkpoint may be built on it.</summary>
+        private bool ContinuesSealableChain(TumLogEntry entry, string previousHash, string rollingMerkle, ref bool keyedSeen)
+        {
+            if (keyedSeen && entry.HashVersion != KeyedHashVersion)
+            {
+                return false;
+            }
+
+            keyedSeen |= entry.HashVersion == KeyedHashVersion;
+            return IsLinkedEntry(entry, previousHash, ComputeMerkleNode(rollingMerkle, entry.TamperProofHash));
+        }
+
         /// <summary>The entry's own hash re-derives, it links to the previous one, and its Merkle root is the rolling one.</summary>
         private bool IsLinkedEntry(TumLogEntry entry, string expectedPrev, string rollingMerkle)
-            => TryComputeEntryHash(entry, out string expectedEntryHash) &&
+            => IsLinkedEntry(entry, _hmacKey, expectedPrev, rollingMerkle);
+
+        private static bool IsLinkedEntry(TumLogEntry entry, byte[]? hmacKey, string expectedPrev, string rollingMerkle)
+            => TryComputeEntryHash(entry, hmacKey, out string expectedEntryHash) &&
                string.Equals(entry.PreviousEntryHash, expectedPrev, StringComparison.Ordinal) &&
                string.Equals(entry.TamperProofHash, expectedEntryHash, StringComparison.Ordinal) &&
                string.Equals(entry.MerkleRoot, rollingMerkle, StringComparison.Ordinal);
@@ -1213,7 +1956,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// chain fails closed. v1/v2 entries verify with plain SHA-256 as before.
         /// </summary>
         private bool TryComputeEntryHash(TumLogEntry entry, out string computedHash)
+            => TryComputeEntryHash(entry, _hmacKey, out computedHash);
+
+        /// <summary>
+        /// Computes the expected entry digest for verification (v1/v2 SHA-256, v3 HMAC-SHA256).
+        /// Fails closed for unsupported hash versions, missing HMAC key on v3 entries, or malformed elements.
+        /// </summary>
+        public static bool TryComputeEntryHash(TumLogEntry entry, byte[]? hmacKey, out string computedHash)
         {
+            ArgumentNullException.ThrowIfNull(entry);
             string? payload = entry.HashVersion switch
             {
                 0 or 1 => HashPayloadV1(entry),
@@ -1221,7 +1972,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 _ => null
             };
 
-            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && _hmacKey == null))
+            if (string.IsNullOrEmpty(payload) || (entry.HashVersion == KeyedHashVersion && hmacKey == null))
             {
                 computedHash = string.Empty;
                 return false;
@@ -1229,7 +1980,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             byte[] data = Encoding.UTF8.GetBytes(payload);
             byte[] hash = entry.HashVersion == KeyedHashVersion
-                ? HMACSHA256.HashData(_hmacKey!, data)
+                ? HMACSHA256.HashData(hmacKey!, data)
                 : SHA256.HashData(data);
             computedHash = Convert.ToHexString(hash).ToLowerInvariant();
             return true;
@@ -1359,7 +2110,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return $"{value.Length.ToString(CultureInfo.InvariantCulture)}:{value}";
         }
 
-        private static string ComputeMerkleNode(string leftHash, string rightHash)
+        internal static string ComputeMerkleNode(string leftHash, string rightHash)
         {
             string combined = $"{leftHash}:{rightHash}";
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(combined));

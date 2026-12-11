@@ -37,6 +37,44 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return list;
         }
 
+        /// <summary>
+        /// Parses the Gregorian UTC calendar day covered by a ledger file name or path (<c>tumlog_yyyyMMdd.jsonl</c>,
+        /// normalizing legacy Buddhist-era years).
+        /// </summary>
+        public static bool TryParseDate(string? path, out DateOnly day)
+            => TryParse(path, out day, out _);
+
+        /// <summary>
+        /// Parses the Gregorian UTC calendar day covered by a ledger file name or path and reports whether the file
+        /// name used the legacy Buddhist-era year format.
+        /// </summary>
+        public static bool TryParseDate(string? path, out DateOnly day, out bool buddhistEra)
+            => TryParse(path, out day, out buddhistEra);
+
+        /// <summary>
+        /// Returns true only for a bare, traversal-safe daily ledger file name (<c>tumlog_yyyyMMdd.jsonl</c>).
+        /// </summary>
+        public static bool IsSafeSegmentFileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+            {
+                return false;
+            }
+
+            if (fileName.IndexOfAny(['/', '\\', ':', '\0']) >= 0 ||
+                fileName.Contains("..", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (!string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            return TryParse(fileName, out _, out _);
+        }
+
         private static int Compare(string? a, string? b)
         {
             bool parsedA = TryParse(a, out DateOnly dayA, out bool legacyA);

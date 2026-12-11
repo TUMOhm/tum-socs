@@ -144,6 +144,8 @@ namespace Tum.Log.Infrastructure.Decoders
                 if (priorityPathGroups is { Count: > 0 })
                 {
                     protectedKeys = new HashSet<string>(target.Comparer);
+                    // Requested source paths already resolved; a flattened key equal to a later path is not that path's value.
+                    var resolvedPaths = new HashSet<string>(StringComparer.Ordinal);
                     var rootIndex = new JsonObjectIndex(doc.RootElement);
                     for (int g = 0; g < priorityPathGroups.Count && target.Count < maxKeys; g++)
                     {
@@ -151,7 +153,7 @@ namespace Tum.Log.Infrastructure.Decoders
                         for (int i = 0; i < group.Length; i++)
                         {
                             string path = group[i];
-                            if (target.ContainsKey(path))
+                            if (resolvedPaths.Contains(path))
                             {
                                 break;
                             }
@@ -165,6 +167,7 @@ namespace Tum.Log.Infrastructure.Decoders
                                 {
                                     target[resolvedKey] = capped;
                                     protectedKeys.Add(resolvedKey);
+                                    resolvedPaths.Add(path);
                                     // Keyed by the requested source so another destination's entry cannot shadow it.
                                     if (resolvedSources is not null)
                                     {

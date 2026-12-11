@@ -41,6 +41,7 @@ public sealed class SigmaEngineConfigController : ControllerBase
         (SigmaEngineOptions.AbsoluteMaxLogsourceAliases * ((MaxEscapedTokenBytes * 2L) + 16L)) +
         (SigmaEngineOptions.AbsoluteMaxGlobalBucketProducts * (MaxEscapedTokenBytes + 16L)) +
         4096L;
+    private const long MaxDryRunPayloadBytes = MaxConfigPayloadBytes + (64L * 1024L);
     private const string ExportFileName = "sigma-engine-config.json";
 
     private static readonly JsonSerializerOptions ExportJsonOptions = new()
@@ -303,6 +304,75 @@ public sealed class SigmaEngineConfigController : ControllerBase
                 Title = "Runtime Routing Updates Not Supported",
                 Detail = ex.Message,
                 Status = StatusCodes.Status501NotImplemented
+            });
+        }
+    }
+
+    /// <summary>
+    /// Computes a read-only dry-run impact preview comparing current vs proposed Sigma routing/mode settings
+    /// (bucket rule counts before vs after, and optional single-event match delta) without persisting or mutating state.
+    /// </summary>
+    [Authorize(Policy = SiemPermissions.SettingsRead)]
+    [HttpPost("dry-run")]
+    [RequestSizeLimit(MaxDryRunPayloadBytes)]
+    [ProducesResponseType(typeof(SigmaEngineDryRunResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> DryRunConfig(
+        [FromBody] SigmaEngineDryRunRequest? request,
+        [FromServices] ISigmaExplainService explainService,
+        CancellationToken cancellationToken)
+    {
+        if (PlatformOnly() is { } denied)
+        {
+            return denied;
+        }
+
+        if (request == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Dry-Run Payload",
+                Detail = "A JSON dry-run configuration preview payload is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        bool allowStoredEventLookup = User?.HasClaim(SiemPermissions.ClaimType, SiemPermissions.LogsRead) ?? false;
+
+        try
+        {
+            var result = await explainService
+                .DryRunConfigAsync(request, allowStoredEventLookup, cancellationToken)
+                .ConfigureAwait(false);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+            {
+                Title = "Stored Event Access Denied",
+                Detail = ex.Message,
+                Status = StatusCodes.Status403Forbidden
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new ProblemDetails
+            {
+                Title = "Recent Event Not Found",
+                Detail = ex.Message,
+                Status = StatusCodes.Status404NotFound
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Dry-Run Sigma Engine Configuration",
+                Detail = ex.Message,
+                Status = StatusCodes.Status400BadRequest
             });
         }
     }

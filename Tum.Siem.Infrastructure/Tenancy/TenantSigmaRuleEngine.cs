@@ -23,6 +23,7 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     private readonly ITenantContext? _tenants;
     private readonly Dictionary<string, ISigmaRuleEngine> _engines = new(StringComparer.Ordinal);
     private readonly object _catalogLock = new();
+    private TenantCatalogState? _latestCapture;
 
     public TenantSigmaRuleEngine(ISigmaRuleEngine defaultEngine, Func<ISigmaRuleEngine> newEngine, ITenantContext? tenants)
     {
@@ -55,6 +56,7 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
                     if (engine.SupportsLogsourceRoutingUpdates)
                     {
                         engine.UpdateLogsourceRouting(_default.GetLogsourceRouting());
+                        engine.UpdateEvaluationSettings(_default.GetEvaluationSettings());
                     }
                     foreach (var rule in _default.GetRules())
                     {
@@ -70,10 +72,15 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         }
     }
 
-    private T Everywhere<T>(Func<ISigmaRuleEngine, T> change)
+    private T Everywhere<T>(Func<ISigmaRuleEngine, T> change, bool catalogChange = true)
     {
         lock (_catalogLock)
         {
+            if (catalogChange)
+            {
+                CaptureLateEnginesUnderLock();
+            }
+
             T result = change(_default);
             foreach (var engine in _engines.Values)
             {
@@ -82,6 +89,27 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
 
             return result;
         }
+    }
+
+    // A tenant engine created after the latest capture but before the first catalog change still holds the captured
+    // catalog; capture it now, before that change resets its correlation windows, so a restore can bring them back.
+    private void CaptureLateEnginesUnderLock()
+    {
+        var capture = _latestCapture;
+        if (capture == null || capture.Swapped)
+        {
+            return;
+        }
+
+        foreach (var engine in _engines.Values)
+        {
+            if (!capture.States.ContainsKey(engine))
+            {
+                capture.States[engine] = engine.CaptureCatalogState();
+            }
+        }
+
+        capture.Swapped = true;
     }
 
     public int ActiveRuleCount => _default.ActiveRuleCount;
@@ -100,6 +128,59 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         Everywhere(e => { e.RegisterRules(list); return true; });
     }
 
+    public void ReplaceRules(IEnumerable<SigmaRule> rules)
+    {
+        var list = rules.ToList();
+        Everywhere(e => { e.ReplaceRules(list); return true; });
+    }
+
+    private sealed class TenantCatalogState(Dictionary<ISigmaRuleEngine, object?> states, IReadOnlyList<SigmaRule> rules)
+    {
+        public Dictionary<ISigmaRuleEngine, object?> States { get; } = states;
+        public IReadOnlyList<SigmaRule> Rules { get; } = rules;
+        public bool Swapped { get; set; }
+    }
+
+    public object? CaptureCatalogState()
+    {
+        lock (_catalogLock)
+        {
+            var states = new Dictionary<ISigmaRuleEngine, object?>(ReferenceEqualityComparer.Instance) { [_default] = _default.CaptureCatalogState() };
+            foreach (var engine in _engines.Values)
+            {
+                states[engine] = engine.CaptureCatalogState();
+            }
+
+            var capture = new TenantCatalogState(states, _default.GetRules().ToList());
+            _latestCapture = capture;
+            return capture;
+        }
+    }
+
+    public void RestoreCatalogState(object state)
+    {
+        if (state is not TenantCatalogState captured)
+        {
+            throw new ArgumentException("State was not captured by this engine.", nameof(state));
+        }
+
+        lock (_catalogLock)
+        {
+            // An engine without an exact state (or created after the capture) gets the captured rule set instead.
+            foreach (var engine in new[] { _default }.Concat(_engines.Values))
+            {
+                if (captured.States.TryGetValue(engine, out var engineState) && engineState != null)
+                {
+                    engine.RestoreCatalogState(engineState);
+                }
+                else
+                {
+                    engine.ReplaceRules(captured.Rules);
+                }
+            }
+        }
+    }
+
     public void ClearRules() => Everywhere(e => { e.ClearRules(); return true; });
 
     public bool SupportsLogsourceRoutingUpdates => _default.SupportsLogsourceRoutingUpdates;
@@ -109,7 +190,19 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => _default.GetLogsourceRoutingLimits();
 
     public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
-        => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; });
+        => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; }, catalogChange: false);
+
+    public SigmaEngineRuntimeMode GetEvaluationSettings() => _default.GetEvaluationSettings();
+
+    public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
+        => Everywhere(e => { e.UpdateEvaluationSettings(settings); return true; }, catalogChange: false);
+
+    public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
+        => Everywhere(e => { e.UpdateEngineConfiguration(routing, settings); return true; }, catalogChange: false);
+
+    public SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot() => _default.GetDiagnosticSnapshot();
+
+    public SigmaBucketStats GetBucketStats() => _default.GetBucketStats();
 
     public IReadOnlyList<SigmaMatchResult> Evaluate(TumLogEntry entry) => Current.Evaluate(entry);
 

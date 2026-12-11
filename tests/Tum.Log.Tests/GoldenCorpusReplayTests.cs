@@ -64,6 +64,7 @@ public sealed class GoldenCorpusReplayTests : IAsyncLifetime
         public bool SetRuleEnabled(string ruleId, bool enabled) => inner.SetRuleEnabled(ruleId, enabled);
         public void RegisterRule(SigmaRule rule) => inner.RegisterRule(rule);
         public void RegisterRules(IEnumerable<SigmaRule> rules) => inner.RegisterRules(rules);
+        public void ReplaceRules(IEnumerable<SigmaRule> rules) => inner.ReplaceRules(rules);
         public int WarmUpCorrelations(IEnumerable<TumLogEntry> history, DateTimeOffset nowUtc) => inner.WarmUpCorrelations(history, nowUtc);
         public void ClearRules() => inner.ClearRules();
 

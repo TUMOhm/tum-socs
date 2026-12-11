@@ -1,0 +1,12 @@
+title: Test External Unmapped Logsource Without Attribution
+id: ext-fixture-warn-001
+status: experimental
+level: low
+logsource:
+  product: solaris
+  service: custom_daemon
+  category: exotic_audit
+detection:
+  selection:
+    PayloadSanitized|contains: 'ext-fixture-warn-marker'
+  condition: selection

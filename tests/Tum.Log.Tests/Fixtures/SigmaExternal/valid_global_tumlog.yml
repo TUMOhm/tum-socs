@@ -1,0 +1,20 @@
+title: Test External Global Tumlog Rule
+id: ext-fixture-global-001
+status: stable
+description: Hand-written test fixture routed to the Global Bucket via product tumlog.
+author: TUM Test Suite
+license: DRL-1.1
+references:
+  - https://example.invalid/rules/ext-fixture-global-001
+level: medium
+logsource:
+  product: tumlog
+  category: webserver
+tags:
+  - attack.reconnaissance
+detection:
+  selection:
+    PayloadSanitized|contains: 'ext-fixture-global-marker'
+  condition: selection
+falsepositives:
+  - Unit test fixture only

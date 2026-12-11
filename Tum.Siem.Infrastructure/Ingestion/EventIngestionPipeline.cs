@@ -10,6 +10,8 @@ using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Application.Ports.Detection;
+using Tum.Siem.Application.Ports.Operations;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Trust.Security.Core.Models.Risk;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Infrastructure.Detection;
@@ -38,6 +40,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     private readonly IOtTelemetryStore? _otTelemetry;
     private readonly OtActuationLock? _otLock;
     private readonly Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? _pii;
+    private readonly ILogSourceActivityTracker? _sourceTracker;
 
     public EventIngestionPipeline(
         ITumLogEngine engine,
@@ -55,10 +58,12 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         IOtTelemetryStore? otTelemetry = null,
         Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? piiSanitizer = null,
         Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null,
-        OtActuationLock? otLock = null)
+        OtActuationLock? otLock = null,
+        ILogSourceActivityTracker? sourceTracker = null)
     {
         _tenants = tenants;
         _otLock = otLock;
+        _sourceTracker = sourceTracker;
         _otDrift = otDrift;
         _otTelemetry = otTelemetry;
         _pii = piiSanitizer;
@@ -91,6 +96,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         // 1. Process log through TUMLog Core first (PII masking, Inbound threat detection, WORM Merkle chaining)
         // ISO-27001 guarantee: 100% of logs are committed to immutable WORM storage before downstream sampling.
         var processed = await _engine.LogAsync(entry, cancellationToken);
+        _sourceTracker?.RecordEntry(_tenants?.TenantId ?? TenantIds.Default, processed);
         if (otSnapshot != null)
         {
             _otLock?.RecordRecentTelemetry(_tenants?.TenantId, otSnapshot);
@@ -177,6 +183,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             try
             {
                 sealedEntry = await sealing[i]!.ConfigureAwait(false);
+                _sourceTracker?.RecordEntry(_tenants?.TenantId ?? TenantIds.Default, sealedEntry);
                 if (otSnapshots[i] is { } otSnapshot)
                 {
                     _otLock?.RecordRecentTelemetry(_tenants?.TenantId, otSnapshot);
@@ -335,6 +342,9 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         if (stored)
         {
             _otLock?.RecordRecentTelemetry(_tenants?.TenantId, entry);
+            // A routed sample never reaches the ledger path, so its source is marked alive here (masked attributes).
+            _sourceTracker?.RecordEntry(_tenants?.TenantId ?? TenantIds.Default,
+                new TumLogEntry { ApplicationName = entry.ApplicationName, ClientIp = entry.ClientIp, Attributes = masked.Attributes });
         }
 
         return new IngestLogResponse

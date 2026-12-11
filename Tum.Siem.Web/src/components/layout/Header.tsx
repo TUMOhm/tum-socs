@@ -17,15 +17,16 @@ import {
   Search,
 } from 'lucide-react';
 import type { ActiveTab } from './Sidebar';
-import type { SystemStatus } from '../../types/siem';
+import type { SelfMonitoringSnapshot, SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
-import { translations, type Language } from '../../i18n/translations';
+import { fmt, translations, type Language } from '../../i18n/translations';
 import { hasAnyPermission, hasPermission, PERMISSIONS } from '../../utils/permissions';
 import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
 
 interface HeaderProps {
   activeTab: ActiveTab;
   status: SystemStatus | null;
+  selfMonitoring?: SelfMonitoringSnapshot | null;
   user: UserProfile | null;
   telemetryError?: string | null;
   onOpenSimulator: () => void;
@@ -45,6 +46,7 @@ interface HeaderProps {
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   status,
+  selfMonitoring,
   user,
   telemetryError,
   onOpenSimulator,
@@ -140,6 +142,21 @@ export const Header: React.FC<HeaderProps> = ({
         {status && !telemetryError ? null : (
           <span className="hidden md:inline-flex stamp stamp-critical shrink-0">
             {status ? 'DEGRADED' : 'OFFLINE'}
+          </span>
+        )}
+        {selfMonitoring &&
+          (selfMonitoring.activeConditionCount > 0 ||
+            selfMonitoring.conditions.some((c) => c.status === 'error')) && (
+          <span
+            className={`hidden md:inline-flex stamp shrink-0 ${
+              selfMonitoring.overallStatus === 'Critical' ? 'stamp-critical' : 'stamp-warning'
+            }`}
+          >
+            {fmt(t.selfMonitoringHeaderBadge, {
+              count:
+                selfMonitoring.activeConditionCount +
+                selfMonitoring.conditions.filter((c) => c.status === 'error').length,
+            })}
           </span>
         )}
       </div>

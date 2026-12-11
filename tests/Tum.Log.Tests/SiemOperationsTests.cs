@@ -451,10 +451,14 @@ detection:
                 var options = Options.Create(new SiemServerOptions { StorageDirectory = storageDir });
                 var service = new IncidentManagementService(options, NullLogger<IncidentManagementService>.Instance, clock);
 
+                // Direct controller invocation bypasses ASP.NET Core [Authorize] attributes,
+                // so include the explicit permission claim required for reassigning cases to another analyst.
                 var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
                 {
                     new Claim(ClaimTypes.Name, "soc.analyst1"),
-                    new Claim(ClaimTypes.Role, "SOCAnalyst")
+                    new Claim(ClaimTypes.Role, "SOCAnalyst"),
+                    new Claim(SiemPermissions.ClaimType, SiemPermissions.IncidentsWrite),
+                    new Claim(SiemPermissions.ClaimType, SiemPermissions.SettingsManage)
                 }, "TestAuth"));
 
                 var controller = new IncidentsController(service)

@@ -19,6 +19,8 @@ import { ShieldAlert, ArrowLeft, LogOut } from 'lucide-react';
 import { resolveIdleTimeoutMs, startIdleSessionMonitor } from './utils/idleSession';
 import { Sidebar, type ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
+import { SelfMonitoringBanner } from './components/layout/SelfMonitoringBanner';
+import { isSharedSessionChange } from './utils/selfMonitoringFreshness';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { MetricCards } from './components/dashboard/MetricCards';
@@ -61,6 +63,7 @@ import {
   USER_STORAGE_KEY,
 } from './api/oidcApi';
 import type {
+  SelfMonitoringSnapshot,
   SystemStatus,
   ThreatDashboardSummary,
   AttackGraphData,
@@ -144,6 +147,10 @@ export const App: React.FC = () => {
   }, []);
   const latestLogout = useRef(0);
   const sessionGenerationRef = useRef(0);
+  // Bumped when the shared session changes, so tenant-scoped views remount instead of keeping the old session's state.
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [selfMonitoring, setSelfMonitoring] = useState<SelfMonitoringSnapshot | null>(null);
+  const [selfMonitoringCheckedAt, setSelfMonitoringCheckedAt] = useState(() => Date.now());
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => getInitialTab());
   const [capabilities, setCapabilities] = useState<SystemCapabilities>(DEFAULT_CAPABILITIES);
   const [activeExtensionId, setActiveExtensionId] = useState<string | null>(null);
@@ -162,6 +169,8 @@ export const App: React.FC = () => {
     setSessionExpired(false);
     setInspectedEvent(null);
     setIsCommandPaletteOpen(false);
+    // The snapshot names one tenant's assets: it must not outlive the session.
+    setSelfMonitoring(null);
     setCapabilities(DEFAULT_CAPABILITIES);
     setActiveExtensionId(null);
     void siemApi.logout().then((complete) => {
@@ -194,6 +203,7 @@ export const App: React.FC = () => {
       sessionGenerationRef.current += 1;
       setSessionExpired(false);
       setRevocationIncomplete(false);
+      setSelfMonitoring(null);
       setUser(loggedInUser);
       const isExtensionDeepLink =
         typeof window !== 'undefined' && hasRegisteredUiExtensionPath(window.location.pathname);
@@ -411,6 +421,7 @@ export const App: React.FC = () => {
       setAttackGraph(null);
       setTelemetryError(null);
       setStatus(null);
+      setSelfMonitoring(null);
       setChartData([]);
       setScanResult(null);
       setSelectedEventForAi(null);
@@ -426,6 +437,32 @@ export const App: React.FC = () => {
     window.addEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
     return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onAuthExpired);
   }, []);
+
+  // The session token is shared by every tab. When another tab signs in as someone else, refreshes, or signs out,
+  // drop what this tab fetched under the old token and re-resolve the user, so it never shows another tenant's data.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.storageArea !== localStorage || !isSharedSessionChange(e.key, e.oldValue, e.newValue, TOKEN_STORAGE_KEY)) {
+        return;
+      }
+
+      sessionGenerationRef.current += 1;
+      setSessionEpoch((epoch) => epoch + 1);
+      setSelfMonitoring(null);
+      setSummary(null);
+      setLiveEvents([]);
+      setAttackGraph(null);
+      setInspectedEvent(null);
+      if (!localStorage.getItem(TOKEN_STORAGE_KEY)) {
+        window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT));
+        return;
+      }
+
+      void syncCurrentUser();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [syncCurrentUser]);
 
   useEffect(() => {
     if (!user) return undefined;
@@ -471,12 +508,14 @@ export const App: React.FC = () => {
       const summaryPromise = canReadRadar ? siemApi.getDashboardSummary(signal) : Promise.resolve(null);
       const eventsPromise = canReadLogs ? siemApi.getLiveEvents(25, signal) : Promise.resolve(null);
       const graphPromise = canReadRadar ? siemApi.getAttackGraph(50, signal) : Promise.resolve(null);
+      const selfMonitorPromise = canReadRadar ? siemApi.getSelfMonitoring(signal) : Promise.resolve(null);
 
-      const [statusRes, summaryRes, eventsRes, graphRes] = await Promise.allSettled([
+      const [statusRes, summaryRes, eventsRes, graphRes, selfMonitorRes] = await Promise.allSettled([
         statusPromise,
         summaryPromise,
         eventsPromise,
         graphPromise,
+        selfMonitorPromise,
       ]);
       if (gen !== sessionGenerationRef.current) return;
 
@@ -487,6 +526,16 @@ export const App: React.FC = () => {
       } else {
         setStatus(null);
         errors.push(`status: ${statusRes.reason instanceof Error ? statusRes.reason.message : 'failed'}`);
+      }
+
+      if (canReadRadar) {
+        if (selfMonitorRes.status === 'fulfilled') {
+          setSelfMonitoring(selfMonitorRes.value);
+        }
+        // A failed poll keeps the last snapshot; its age then marks it stale in the banner.
+        setSelfMonitoringCheckedAt(Date.now());
+      } else {
+        setSelfMonitoring(null);
       }
 
       if (canReadRadar) {
@@ -655,6 +704,7 @@ export const App: React.FC = () => {
         <Header
           activeTab={activeTab}
           status={status}
+          selfMonitoring={selfMonitoring}
           user={user}
           telemetryError={telemetryError}
           onOpenSimulator={() => {
@@ -683,6 +733,16 @@ export const App: React.FC = () => {
               {tr(lang).appTelemetryPollingDegraded}
               {telemetryError}
             </div>
+          )}
+
+          {isAuthorizedForActiveTab && (
+            <SelfMonitoringBanner
+              snapshot={selfMonitoring}
+              user={user}
+              lang={lang}
+              onNavigateTab={handleTabChange}
+              checkedAtMs={selfMonitoringCheckedAt}
+            />
           )}
 
           {!isAuthorizedForActiveTab ? (
@@ -809,6 +869,7 @@ export const App: React.FC = () => {
 
               {activeTab === 'incidents' && (
                 <IncidentsView
+                  key={`${sessionEpoch}:${user?.username ?? ''}`}
                   lang={lang}
                   user={user}
                   prefillEvent={selectedEventForIncident}

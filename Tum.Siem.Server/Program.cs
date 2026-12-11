@@ -6,10 +6,15 @@ using System.Security.Authentication;
 using Tum.Siem.Server.Cli;
 using Tum.Siem.Server.Extensions;
 
-// Offline maintenance commands run instead of the web host (e.g. `ledger scrub-raw-pii`).
+// Offline maintenance & self-diagnostics commands run instead of the web host.
 if (args.Length > 0 && args[0] == LedgerCommand.Name)
 {
     return await LedgerCommand.RunAsync(args[1..], Console.Out, Console.Error);
+}
+
+if (DiagnoseCommand.IsInvocation(args))
+{
+    return await DiagnoseCommand.RunAsync(args[1..], Console.Out, Console.Error);
 }
 
 var builder = WebApplication.CreateBuilder(args);
