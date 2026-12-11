@@ -1107,21 +1107,32 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         // Pause inside ReplaceRules (after RebuildAllRulesUnderLock has already read rule_states.json and custom_rules/).
         pausingEngine.ArmPause();
-        var reloadTask = Task.Run(() => loader.ReloadExternalRules());
-        Assert.True(pausingEngine.EnteredReplace.Wait(TimeSpan.FromSeconds(5)));
+        var started = new List<Task>();
+        Task<bool> toggleTask, deleteTask;
+        try
+        {
+            var reloadTask = Task.Run(() => loader.ReloadExternalRules());
+            started.Add(reloadTask);
+            Assert.True(pausingEngine.EnteredReplace.Wait(TimeSpan.FromSeconds(5)));
 
-        // Issue SetRuleEnabled(false) and DeleteRule while reload is mid-flight. They must serialize behind _reloadLock.
-        var toggleTask = Task.Run(() => loader.SetRuleEnabled("ser-base-001", false));
-        var deleteTask = Task.Run(() => loader.DeleteRule("ser-custom-001"));
+            // Issue SetRuleEnabled(false) and DeleteRule while reload is mid-flight. They must serialize behind _reloadLock.
+            toggleTask = Task.Run(() => loader.SetRuleEnabled("ser-base-001", false));
+            deleteTask = Task.Run(() => loader.DeleteRule("ser-custom-001"));
+            started.Add(toggleTask);
+            started.Add(deleteTask);
 
-        // Neither mutation should complete before ReplaceRules is released.
-        await Task.Delay(100);
-        Assert.False(toggleTask.IsCompleted);
-        Assert.False(deleteTask.IsCompleted);
+            // Neither mutation should complete before ReplaceRules is released.
+            await Task.Delay(100);
+            Assert.False(toggleTask.IsCompleted);
+            Assert.False(deleteTask.IsCompleted);
+        }
+        finally
+        {
+            // Release the pause even when an assertion fails, then drain every started task.
+            pausingEngine.ReleaseReplace();
+            await Task.WhenAll(started);
+        }
 
-        pausingEngine.ReleaseReplace();
-
-        await reloadTask;
         Assert.True(await toggleTask);
         Assert.True(await deleteTask);
 
@@ -1997,7 +2008,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
-    public void WarmUpCorrelations_HoldsLiveEvaluationsUntilTheReplayFinishes()
+    public async Task WarmUpCorrelations_HoldsLiveEvaluationsUntilTheReplayFinishes()
     {
         var engine = new SigmaRuleEngine();
         engine.ReplaceRules(
@@ -2023,8 +2034,8 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         Assert.Equal(1, engine.WarmUpCorrelations(History(), DateTimeOffset.UtcNow.AddMinutes(1)));
 
-        Assert.True(live!.Wait(TimeSpan.FromSeconds(10)));
-        Assert.Contains(live.Result, m => m.RuleId == "gate-corr");
+        var liveResult = await live!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains(liveResult, m => m.RuleId == "gate-corr");
     }
 
     [Fact]
@@ -2247,7 +2258,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.Equal(1, raced.BucketCounts[published]);
     }
 
-    private static IDisposable DenyListing(string directory)
+    private static Restore DenyListing(string directory)
     {
         if (OperatingSystem.IsWindows())
         {
@@ -2353,7 +2364,11 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
             {
                 _armed = false;
                 _entered.Set();
-                _release.Wait(TimeSpan.FromSeconds(5));
+                // Watchdog for broken coordination only: expiry fails the reload instead of silently resuming it.
+                if (!_release.Wait(TimeSpan.FromSeconds(60)))
+                {
+                    throw new TimeoutException("The test never released the paused ReplaceRules call.");
+                }
             }
 
             inner.ReplaceRules(rules);
@@ -2685,6 +2700,181 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         var shadowed = Assert.Single(loader.ReloadExternalRules().Rules, r => r.RuleId == "bad-custom-shared");
         Assert.Equal("IdCollision", shadowed.SkipCode);
         Assert.DoesNotContain(engine.Evaluate(Marker("bad-custom-ext-marker")), m => m.RuleId == "bad-custom-shared");
+    }
+
+    [Fact]
+    public void LastGoodExternalRule_SurvivesAnUnreadableFile_WhenItsCustomCorrelationStillCannotLoad()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_lastgood_corr");
+        string extDir = Path.Combine(_tempRoot, "ext_lastgood_corr");
+        string storageDir = Path.Combine(_tempRoot, "storage_lastgood_corr");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), DetectionYaml("lg-base", "lg-base-marker"));
+        File.WriteAllText(
+            Path.Combine(storageDir, "custom_rules", "shared.yml"),
+            CorrelationYaml("lg-shared", "temporal", "", "lg-base", "lg-absent"));
+        string extFile = Path.Combine(extDir, "shared.yml");
+        File.WriteAllText(extFile, DetectionYaml("lg-shared", "lg-ext-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+        Assert.Contains(engine.Evaluate(Marker("lg-ext-marker")), m => m.RuleId == "lg-shared");
+
+        using (new FileStream(extFile, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var report = loader.ReloadExternalRules();
+            Assert.Contains(report.Rules, r => r.SkipCode == "FileUnreadable");
+        }
+
+        // The custom correlation still cannot load, so the last-good external rule must keep matching.
+        Assert.Contains(engine.Evaluate(Marker("lg-ext-marker")), m => m.RuleId == "lg-shared");
+    }
+
+    [Fact]
+    public void CustomCorrelation_WinsOnlyWhenItsReferencesCompile()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_compiled_prec");
+        string extDir = Path.Combine(_tempRoot, "ext_compiled_prec");
+        string storageDir = Path.Combine(_tempRoot, "storage_compiled_prec");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "a.yml"), DetectionYaml("cp-a", "cp-a-marker"));
+        // Parses, but its condition names a selector that does not exist, so the engine cannot compile it.
+        File.WriteAllText(Path.Combine(builtInDir, "b.yml"), DetectionYaml("cp-b", "cp-b-marker").Replace("condition: selection", "condition: selection and undefined_selector"));
+        File.WriteAllText(
+            Path.Combine(storageDir, "custom_rules", "shared.yml"),
+            CorrelationYaml("cp-shared", "temporal", "", "cp-a", "cp-b"));
+        File.WriteAllText(Path.Combine(extDir, "shared.yml"), DetectionYaml("cp-shared", "cp-ext-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "cp-b");
+        var item = Assert.Single(loader.ReloadExternalRules().Rules, r => r.RuleId == "cp-shared");
+        Assert.NotEqual("skipped", item.Status);
+        Assert.Contains(engine.Evaluate(Marker("cp-ext-marker")), m => m.RuleId == "cp-shared");
+        Assert.DoesNotContain(engine.GetRules(), r => r.Id == "cp-shared" && r.Correlation != null);
+    }
+
+    [Fact]
+    public void FailedImportRebuild_RemovesTheRulesItAlreadyPublished()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_import_revert");
+        string storageDir = Path.Combine(_tempRoot, "storage_import_revert");
+        Directory.CreateDirectory(builtInDir);
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        // The first rebuild publishes the upload, routing then changes, and the retry fails.
+        int replaces = 0;
+        engine.BeforeEveryReplace = () =>
+        {
+            replaces++;
+            if (replaces == 1)
+            {
+                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
+                    new Dictionary<string, string> { ["revert_alias"] = "kubernetes" },
+                    Array.Empty<string>(),
+                    inner.GetLogsourceRoutingLimits()));
+            }
+            else if (replaces == 2)
+            {
+                throw new IOException("simulated failure");
+            }
+        };
+
+        using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("revert-ext", "revert-marker")));
+        Assert.Throws<IOException>(() => loader.ImportExternalRules([("revert.yml", upload)]));
+        engine.BeforeEveryReplace = null;
+
+        Assert.DoesNotContain(inner.GetRules(), r => r.Id == "revert-ext");
+        Assert.DoesNotContain(engine.Evaluate(Marker("revert-marker")), m => m.RuleId == "revert-ext");
+        Assert.False(File.Exists(Path.Combine(storageDir, "external_rules", "revert-ext.yml")));
+    }
+
+    [Fact]
+    public void Reload_RoutingChangingOnEveryAttempt_RefreshesLogsourceWarnings()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_warn_race");
+        string extDir = Path.Combine(_tempRoot, "ext_warn_race");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+        File.WriteAllText(Path.Combine(extDir, "k8s.yml"), DetectionYaml("warn-race", "warn-race", "kube_ext"));
+
+        var inner = new SigmaRuleEngine();
+        var engine = new PausingReplaceEngine(inner);
+        var loader = CreateLoader(engine, Path.Combine(_tempRoot, "storage_warn_race"), builtInDir, extDir);
+        loader.LoadAllRules();
+
+        var aliased = SigmaLogsourceRoutingConfig.Create(
+            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
+            Array.Empty<string>(),
+            inner.GetLogsourceRoutingLimits());
+        int replaces = 0;
+        engine.BeforeEveryReplace = () => inner.UpdateLogsourceRouting(++replaces % 2 == 1 ? aliased : SigmaLogsourceRoutingConfig.Empty);
+        var raced = Assert.Single(loader.ReloadExternalRules().Rules);
+        engine.BeforeEveryReplace = null;
+
+        var settled = Assert.Single(loader.ReloadExternalRules().Rules);
+        Assert.Equal(settled.Warnings.Select(w => w.Code).OrderBy(c => c), raced.Warnings.Select(w => w.Code).OrderBy(c => c));
+        Assert.Equal(settled.Status, raced.Status);
+    }
+
+    [Fact]
+    public void SavedCustomRule_KeepsAnAuthorWithApostropheAndHash()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_author");
+        string storageDir = Path.Combine(_tempRoot, "storage_author");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        foreach (var (id, author) in new[] { ("author-plain", "Plain Author"), ("author-quoted", "O'Brien # Team") })
+        {
+            loader.RegisterFromYaml(DetectionYaml(id, id + "-marker").Replace("level: medium", $"author: \"{author}\"\nlevel: medium"));
+        }
+
+        loader.LoadAllRules();
+        Assert.Equal("Plain Author", Assert.Single(engine.GetRules(), r => r.Id == "author-plain").Author);
+        Assert.Equal("O'Brien # Team", Assert.Single(engine.GetRules(), r => r.Id == "author-quoted").Author);
+    }
+
+    [Fact]
+    public void ZipImport_StopsReadingAtTheRemainingArchiveBudget()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_zip_budget");
+        Directory.CreateDirectory(builtInDir);
+        var loader = CreateLoader(new SigmaRuleEngine(), Path.Combine(_tempRoot, "storage_zip_budget"), builtInDir, null, opts =>
+        {
+            opts.ExternalRulesMaxFileBytes = 100_000;
+            opts.ExternalRulesMaxZipUncompressedBytes = 1_500;
+        });
+        loader.LoadAllRules();
+
+        using var zipStream = new MemoryStream();
+        using (var zip = new ZipArchive(zipStream, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach (string id in new[] { "zb-1", "zb-2", "zb-3" })
+            {
+                var entry = zip.CreateEntry(id + ".yml");
+                using var w = new StreamWriter(entry.Open());
+                w.Write(DetectionYaml(id, id + "-marker") + "\n# " + new string('x', 500));
+            }
+        }
+
+        zipStream.Position = 0;
+        var report = loader.ImportExternalRules([("budget.zip", zipStream)]);
+        var item = Assert.Single(report.Rules);
+        Assert.Equal("ArchiveCapExceeded", item.SkipCode);
+        Assert.Contains("decompressed size limit", item.SkipReason);
     }
 
     private sealed class MinimalRuleEngine : ISigmaRuleEngine

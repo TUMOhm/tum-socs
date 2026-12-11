@@ -11,7 +11,7 @@ TUM-OpenSIEM does **not** bundle upstream SigmaHQ rule packs inside the reposito
 1. **Configured Folder Scan (Startup + Explicit Reload):** Point `Siem:ExternalRulesDirectory` at an operator-managed directory (such as a read-only mounted SigmaHQ volume). The loader scans `*.yml` / `*.yaml` recursively on startup and on every explicit `POST /api/sigma/external/reload`.
 2. **Multipart Upload / Import API:** Upload a single `.yml` / `.yaml` file or a `.zip` archive of `.yml` / `.yaml` files via `POST /api/sigma/external/import`. Each accepted rule is persisted as one normalized `.yml` file under `{StorageDirectory}/external_rules/` so it survives restarts and reloads while preserving its YAML metadata and DRL-1.1 attribution. The stored files are not byte-for-byte copies of the upload: they use LF line endings, omit any byte-order mark, and a multi-document upload is split into one file per rule ID (the `---` separators are dropped).
 
-All reloads and imports rebuild the engine through `ISigmaRuleEngine.ReplaceRules` (and `TenantSigmaRuleEngine.ReplaceRules` across all active tenants). Detection compilation happens off-lock and publishes a single immutable `EngineSnapshot` (rules array, `SigmaLogsourceIndex`, and correlation alias map) via one atomic reference swap, so concurrent `Evaluate()` calls never observe an empty or half-built rule set.
+Every reload, and every import that has at least one candidate rule to persist, rebuilds the engine through `ISigmaRuleEngine.ReplaceRules` (and `TenantSigmaRuleEngine.ReplaceRules` across all active tenants). Detection compilation happens off-lock and publishes a single immutable `EngineSnapshot` (rules array, `SigmaLogsourceIndex`, and correlation alias map) via one atomic reference swap, so concurrent `Evaluate()` calls never observe an empty or half-built rule set. An empty import request, or one whose files all fail prevalidation, only updates the import report and does not call `ReplaceRules`, so an import report alone does not prove that the catalog was replaced.
 
 ---
 
@@ -40,7 +40,7 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 **Deterministic ID Collision Resolution:**
 
 - Built-in rules (`rules/`, `source: "standard"`) always take precedence over external rules (`source: "external"`).
-- Custom rules (`source: "custom"`) also take precedence over external rules, both when registered and on every reload.
+- Custom rules (`source: "custom"`) also take precedence over external rules, both when registered and on every reload. One exception: a custom temporal correlation is offered to the engine together with a same-ID external rule, and the engine decides against the detections it actually compiled and the aliases it publishes. If it rejects the correlation (for example a referenced detection is absent or does not compile), the valid external rule keeps the ID and its predicate is active after the reload; the same applies to the last-good copy of a configured rule whose file is temporarily unreadable.
 - Any external rule whose `id` matches a built-in rule ID (case-insensitive) or duplicates an earlier external rule in the same load batch is reported as `skipped` (`SkipCode: "IdCollision"`).
 
 ---
@@ -57,12 +57,12 @@ During each atomic rebuild, every compiled detection rule is classified by `Sigm
 | `MissingTitle` | Missing required `title:` field. |
 | `MissingDetection` | Missing both `detection:` selections and `correlation:` block. |
 | `RestrictedProvenance` | Carries restricted provenance tags (`tum.provenance.ai-suggested`, `tum.provenance.purple-synthesized`) that require the staged-disabled AI/purple gate. |
-| `IdCollision` | Rule ID collides with a built-in rule, a custom rule, or an earlier external rule in the same batch. |
+| `IdCollision` | Rule ID collides with a built-in rule, a custom rule, or an earlier external rule in the same batch (a custom correlation that the engine rejects does not shadow a same-ID external rule). |
 | `UnsupportedModifier` | Uses a value modifier outside the supported set (`contains`, `startswith`, `endswith`, `re`, `cidr`, `all`, `base64`, `base64offset`, `windash`), conflicting modifiers, or non-exact modifier on numeric `StatusCode`. |
 | `UnmappedField` | References a detection field not mapped in `SigmaFieldMap`. |
-| `InvalidRegex` | Syntactically invalid regular expression under `|re`. |
+| `InvalidRegex` | Syntactically invalid regular expression under `\|re`. |
 | `UnsafeRegex` | Pattern exceeds length/quantifier caps, contains catastrophic nested quantifiers / adjacent unbounded wildcards, or times out / exceeds the ReDoS safety probe budget. |
-| `UnsupportedFeature` | Keyword-only (fieldless) selectors, aggregation pipe `|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
+| `UnsupportedFeature` | Keyword-only (fieldless) selectors, aggregation pipe `\|` conditions, `1 of` / `all of` / `near` selector wildcards, invalid CIDR/numeric values, or invalid correlation definitions. |
 | `CompilationFailed` | Rule fails isolated sandbox compilation in `SigmaRuleEngine`. |
 | `PathTraversal` / `ArchiveCapExceeded` / `FileSizeExceeded` | Archive or file violates security or size/count bounds. |
 | `DirectoryCapExceeded` | The configured folder holds more than `ExternalRulesMaxDirectoryFiles` rule files; one entry reports how many were not loaded. |

@@ -583,7 +583,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             return ValidateCorrelationAgainstAliasMap(correlation, aliasMap);
         }
 
-        private static string? ValidateCorrelationAgainstAliasMap(SigmaCorrelation correlation, IReadOnlyDictionary<string, string> aliasMap)
+        private static string? ValidateCorrelationAgainstAliasMap(SigmaCorrelation correlation, Dictionary<string, string> aliasMap)
         {
             string? problem = SigmaCorrelationParser.Validate(correlation);
             if (problem == null && SigmaCorrelationEngine.HasDuplicateResolvedReferences(correlation, aliasMap))

@@ -215,6 +215,17 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 catch
                 {
                     RollbackExternalRuleWrites(writtenBackups);
+                    try
+                    {
+                        // The rebuild may have published the new rules before it failed; rebuild from the rolled-back files
+                        // so no rule stays active without its backing file.
+                        RebuildAllRulesUnderLock(trigger: "import-rollback", overrideLastReport: false);
+                    }
+                    catch (Exception rebuildEx)
+                    {
+                        _logger.LogError(rebuildEx, "Failed to rebuild the Sigma catalog after rolling back a failed external import.");
+                    }
+
                     throw;
                 }
 
@@ -517,13 +528,25 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     "FileUnreadable",
                     fromConfiguredDir
                         ? "Rule file could not be read; rules it previously provided were kept active."
-                        : "Rule file could not be read; its rule is not active until the file can be read again."));
+                        : "Rule file could not be read; no rule was loaded from it in this run."));
                 if (fromConfiguredDir && _configuredExternalRuleIdsByFile.TryGetValue(normalizedFullPath, out var lastGoodIds))
                 {
                     var kept = new List<string>();
+                    int unreadableIndex = externalReportItems.Count - 1;
                     foreach (var active in _sigmaEngine.GetRules())
                     {
                         if (active.Source == "external" && lastGoodIds.Contains(active.Id, StringComparer.OrdinalIgnoreCase) &&
+                            !builtInIds.Contains(active.Id) && customIds.Contains(active.Id) &&
+                            finalRulesById.TryGetValue(active.Id, out var customHolder) && customHolder.Source == "custom" &&
+                            customHolder.Correlation != null && seenExternalIds.Add(active.Id))
+                        {
+                            // Same precedence decision as a readable file: the custom correlation wins only if the
+                            // engine accepts it, otherwise this last-good rule keeps the ID.
+                            shadowedExternal.TryAdd(
+                                active.Id,
+                                (active, unreadableIndex, normalizedFullPath, true, externalReportItems[unreadableIndex]));
+                        }
+                        else if (active.Source == "external" && lastGoodIds.Contains(active.Id, StringComparer.OrdinalIgnoreCase) &&
                             !builtInIds.Contains(active.Id) && !customIds.Contains(active.Id) && seenExternalIds.Add(active.Id))
                         {
                             AddOrReplaceRule(active);
@@ -596,38 +619,15 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
-        // A custom correlation the engine would reject (e.g. a temporal reference to a detection no longer in the
-        // catalog) must not take its ID from a valid external rule: neither would be active.
-        if (shadowedExternal.Count > 0)
+        // A custom correlation outranks a same-ID external rule only if the engine accepts it against the detections it
+        // actually compiles, so the held external rule is offered to the engine alongside it and the outcome is read back.
+        var competingExternal = shadowedExternal
+            .Where(kv => finalRulesById.TryGetValue(kv.Key, out var holder) && holder.Source == "custom" && holder.Correlation != null)
+            .ToList();
+        foreach (var competing in competingExternal)
         {
-            var catalogDetections = finalRulesById.Values.Where(r => r.Correlation == null).ToList();
-            foreach (var (shadowedId, held) in shadowedExternal)
-            {
-                if (!finalRulesById.TryGetValue(shadowedId, out var custom) || custom.Source != "custom" ||
-                    custom.Correlation == null ||
-                    SigmaRuleEngine.ValidateCorrelationForCatalog(custom.Correlation, catalogDetections) is not { } problem)
-                {
-                    continue;
-                }
-
-                _logger.LogWarning(
-                    "Persisted custom Sigma correlation '{RuleId}' is invalid for the current catalog ({Problem}); the external rule with the same ID is active instead.",
-                    SigmaLogText.Sanitize(shadowedId),
-                    SigmaLogText.Sanitize(problem));
-                held.Rule.Source = "external";
-                held.Rule.Enabled = true;
-                finalRulesById[shadowedId] = held.Rule;
-                externalReportItems[held.ReportIndex] = held.Original;
-                outcomesByPathAndId[(held.NormalizedFullPath, shadowedId)] = held.Original;
-                acceptedExternalTracking.Add((held.ReportIndex, held.NormalizedFullPath, held.Rule));
-                if (held.FromConfiguredDir)
-                {
-                    configuredAcceptedIds.Add(shadowedId);
-                    configuredIdsByFile[held.NormalizedFullPath] = configuredIdsByFile.TryGetValue(held.NormalizedFullPath, out var ids)
-                        ? ids.Append(shadowedId).ToArray()
-                        : [shadowedId];
-                }
-            }
+            competing.Value.Rule.Source = "external";
+            competing.Value.Rule.Enabled = true;
         }
 
         // An incomplete scan must not shrink detection coverage: carry over external rules that are already active.
@@ -652,14 +652,52 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
-        var orderedFinalRules = new List<SigmaRule>(finalOrder.Count);
+        var orderedFinalRules = new List<SigmaRule>(finalOrder.Count + competingExternal.Count);
         foreach (string id in finalOrder)
         {
             orderedFinalRules.Add(finalRulesById[id]);
         }
 
+        foreach (var competing in competingExternal)
+        {
+            if (savedStates.TryGetValue(competing.Key, out bool competingEnabled))
+            {
+                competing.Value.Rule.Enabled = competingEnabled;
+            }
+
+            orderedFinalRules.Add(competing.Value.Rule);
+        }
+
         // 5. Atomic rebuild across default and all tenant engines (zero empty window for concurrent Evaluate callers)
         _sigmaEngine.ReplaceRules(orderedFinalRules);
+
+        // The engine keeps the custom correlation when it accepts it; otherwise the external rule holds the ID.
+        if (competingExternal.Count > 0)
+        {
+            var published = _sigmaEngine.GetRules();
+            foreach (var (shadowedId, held) in competingExternal)
+            {
+                var live = published.FirstOrDefault(r => string.Equals(r.Id, shadowedId, StringComparison.OrdinalIgnoreCase));
+                if (live?.Correlation != null)
+                {
+                    continue;
+                }
+
+                _logger.LogWarning(
+                    "Persisted custom Sigma correlation '{RuleId}' was rejected by the engine for the current catalog; the external rule with the same ID is used instead.",
+                    SigmaLogText.Sanitize(shadowedId));
+                externalReportItems[held.ReportIndex] = held.Original;
+                outcomesByPathAndId[(held.NormalizedFullPath, shadowedId)] = held.Original;
+                acceptedExternalTracking.Add((held.ReportIndex, held.NormalizedFullPath, held.Rule));
+                if (held.FromConfiguredDir)
+                {
+                    configuredAcceptedIds.Add(shadowedId);
+                    configuredIdsByFile[held.NormalizedFullPath] = configuredIdsByFile.TryGetValue(held.NormalizedFullPath, out var ids)
+                        ? ids.Append(shadowedId).ToArray()
+                        : [shadowedId];
+                }
+            }
+        }
 
         // Record ownership for the published catalog before any routing retry, so the retry keeps these rules.
         if (!scanIncomplete)
@@ -689,7 +727,18 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
 
                 var (_, bucketKey, _, _, _) = SigmaLogsourceBucket.Classify(extRule.LogSource, routing);
-                var refreshed = externalReportItems[reportIndex] with { Bucket = bucketKey };
+                var current = externalReportItems[reportIndex];
+                var refreshedWarnings = current.Warnings
+                    .Where(w => w.Code is not ("EmptyLogsource" or "UnmappedLogsource"))
+                    .Concat(SigmaRuleCompatibilityValidator.GetLogsourceWarnings(extRule, routing)
+                        .Select(w => new SigmaRuleCompatibilityWarningDto { Code = w.Code, Message = w.Message }))
+                    .ToArray();
+                var refreshed = current with
+                {
+                    Bucket = bucketKey,
+                    Warnings = refreshedWarnings,
+                    Status = current.Status == "skipped" ? current.Status : (refreshedWarnings.Length > 0 ? "loaded-with-warnings" : "loaded")
+                };
                 externalReportItems[reportIndex] = refreshed;
                 outcomesByPathAndId[(normalizedFullPath, extRule.Id)] = refreshed;
             }
@@ -1878,10 +1927,20 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 string displayPath = $"{archiveName}:{fullName}";
                 string content;
                 long entryBytes;
+                long remainingBudget = Math.Max(0, maxZipUncompressedBytes - totalUncompressedBytes);
+                bool budgetIsTighter = remainingBudget < maxFileBytes;
                 try
                 {
                     using var entryStream = entry.Open();
-                    content = ReadBoundedText(entryStream, maxFileBytes, out entryBytes);
+                    content = ReadBoundedText(entryStream, budgetIsTighter ? remainingBudget : maxFileBytes, out entryBytes);
+                }
+                catch (InvalidOperationException) when (budgetIsTighter)
+                {
+                    reportItems.Add(CreateSkippedReportItem(
+                        archiveName,
+                        "ArchiveCapExceeded",
+                        $"ZIP archive rejected: exceeded maximum decompressed size limit ({maxZipUncompressedBytes} bytes)."));
+                    return;
                 }
                 catch (Exception ex)
                 {
@@ -2346,6 +2405,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             return singleLine;
         }
 
+        // The rule reader decodes quotes by trimming them (no '' escape), so a value holding an apostrophe is written
+        // double-quoted to survive a save and reload; the comment stripper keeps a '#' inside the quotes.
+        if (singleLine.Contains('\'') && !singleLine.Contains('"'))
+        {
+            return $"\"{singleLine}\"";
+        }
+
         return $"'{singleLine}'";
     }
 
@@ -2373,7 +2439,8 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         totalRead = 0;
         int bytesRead;
 
-        while ((bytesRead = stream.Read(buffer, 0, buffer.Length)) > 0)
+        // Read at most one byte past the limit: enough to tell an exact fit from an overflow.
+        while ((bytesRead = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, Math.Max(1, maxBytes - totalRead + 1)))) > 0)
         {
             totalRead += bytesRead;
             if (totalRead > maxBytes)

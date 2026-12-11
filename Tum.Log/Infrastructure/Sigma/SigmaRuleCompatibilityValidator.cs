@@ -559,17 +559,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
-        private static void CollectNonFatalWarnings(
-            string rawYaml,
-            SigmaRule rule,
-            SigmaYamlParseMetadata metadata,
+        /// <summary>
+        /// Recomputes the logsource coverage warnings (<c>EmptyLogsource</c>, <c>UnmappedLogsource</c>) of an accepted rule
+        /// under <paramref name="routing"/>, so a report can follow the routing the engine finally published.
+        /// </summary>
+        public static IReadOnlyList<SigmaCompatibilityWarning> GetLogsourceWarnings(SigmaRule rule, SigmaLogsourceRoutingConfig? routing)
+        {
+            ArgumentNullException.ThrowIfNull(rule);
+            var (isGlobal, _, prod, svc, cat) = SigmaLogsourceIndex<object>.Classify(rule.LogSource, routing);
+            var warnings = new List<SigmaCompatibilityWarning>();
+            CollectLogsourceWarnings(isGlobal, prod, svc, cat, warnings);
+            return warnings;
+        }
+
+        private static void CollectLogsourceWarnings(
             bool isGlobalBucket,
             string? normProd,
             string? normSvc,
             string? normCat,
             List<SigmaCompatibilityWarning> warnings)
         {
-            // 1. Logsource coverage against known decoder contract
             if (normProd == null && normSvc == null && normCat == null)
             {
                 warnings.Add(new SigmaCompatibilityWarning(
@@ -599,6 +608,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         $"logsource.category '{normCat}' is not emitted by any built-in decoder (known categories: {string.Join(", ", SigmaDecoderLogsourceContract.KnownCategories)})."));
                 }
             }
+        }
+
+        private static void CollectNonFatalWarnings(
+            string rawYaml,
+            SigmaRule rule,
+            SigmaYamlParseMetadata metadata,
+            bool isGlobalBucket,
+            string? normProd,
+            string? normSvc,
+            string? normCat,
+            List<SigmaCompatibilityWarning> warnings)
+        {
+            // 1. Logsource coverage against known decoder contract
+            CollectLogsourceWarnings(isGlobalBucket, normProd, normSvc, normCat, warnings);
 
             // 2. Missing recommended metadata fields
             if (!metadata.HasDescription)
