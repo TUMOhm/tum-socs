@@ -132,7 +132,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 int removed = _rules.RemoveAll(r =>
                     string.Equals(r.Rule.Id, trimmedId, StringComparison.OrdinalIgnoreCase));
-                var aliasMap = BuildAliasMap(_rules);
+                var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: trimmedId);
                 if (_correlations.Remove(trimmedId, aliasMap, out var corrSnapshot))
                 {
                     removed++;
@@ -358,7 +358,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     lock (_lock)
                     {
                         _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                        var aliasMap = BuildAliasMap(_rules);
+                        var aliasMap = BuildAliasMapUnderLock();
                         var corrSnapshot = _correlations.RefreshSuppression(aliasMap);
                         PublishSnapshotUnderLock(aliasMap, corrSnapshot);
                     }
@@ -379,7 +379,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         EstimatedCost = compiled.EstimatedCost,
                         Enabled = rule.Enabled
                     });
-                    var aliasMap = BuildAliasMap(_rules);
+                    var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id);
                     _correlations.Remove(rule.Id, aliasMap, out var corrSnapshot);
                     PublishSnapshotUnderLock(aliasMap, corrSnapshot);
                 }
@@ -406,7 +406,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             lock (_lock)
             {
                 _rules.RemoveAll(r => string.Equals(r.Rule.Id, rule.Id, StringComparison.OrdinalIgnoreCase));
-                var aliasMap = BuildAliasMap(_rules);
+                // The correlation's own id stays reserved: a detection named like it must not feed it.
+                var aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id, reserveId: rule.Id);
                 var correlation = rule.Correlation!;
                 // A reference may be a rule ID or a name: two spellings of one detection would let a single event (or
                 // two events of one detection) satisfy a temporal correlation. Compare what they resolve to.
@@ -418,6 +419,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 SigmaCorrelationEngine.CorrelationSnapshot corrSnapshot;
                 if (problem != null)
                 {
+                    aliasMap = BuildAliasMapUnderLock(excludeCorrelationId: rule.Id);
                     _correlations.Remove(rule.Id, aliasMap, out corrSnapshot);
                 }
                 else
@@ -969,6 +971,29 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// </summary>
         private static Dictionary<string, string> BuildAliasMap(IReadOnlyList<CompiledSigmaRule> rules)
             => BuildAliasMapFromRules(rules.Select(r => r.Rule));
+
+        /// <summary>
+        /// Alias map for the current detections where every registered correlation id stays reserved, as in the bulk
+        /// rebuild: a detection named like a correlation's (possibly displaced) id must not take over references to it.
+        /// </summary>
+        private Dictionary<string, string> BuildAliasMapUnderLock(string? excludeCorrelationId = null, string? reserveId = null)
+        {
+            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var corr in _correlations.Rules)
+            {
+                if (!string.Equals(corr.Id, excludeCorrelationId, StringComparison.OrdinalIgnoreCase))
+                {
+                    reserved.Add(corr.Id);
+                }
+            }
+
+            if (reserveId != null)
+            {
+                reserved.Add(reserveId);
+            }
+
+            return BuildAliasMapFromRules(_rules.Select(r => r.Rule), reserved);
+        }
 
         private static Dictionary<string, string> BuildAliasMapFromRules(IEnumerable<SigmaRule> rules, ISet<string>? reservedIds = null)
         {

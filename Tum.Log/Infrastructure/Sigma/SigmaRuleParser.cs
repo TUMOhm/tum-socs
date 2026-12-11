@@ -301,6 +301,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                             // An unquoted flow list is the same as the block list (a quoted '[a, b]' stays a literal).
                             if (TryParseFlowSequence(rawFieldValue, out var flowItems))
                             {
+                                if (flowItems.Count == 0 && rawFieldValue.Trim('[', ']', ' ', '	').Length > 0)
+                                {
+                                    // Malformed list ([a, , b], nested, unbalanced quote): drop what an earlier repeat
+                                    // of this field gave too, so the field has no values and the rule is rejected.
+                                    fieldValues.Clear();
+                                }
+
                                 fieldValues.AddRange(flowItems);
                             }
                             else if (!string.IsNullOrEmpty(val))

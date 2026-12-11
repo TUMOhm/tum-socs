@@ -1066,6 +1066,52 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
+    public void ImportExternalRules_FailedImport_DoesNotPublishUnreloadedDiskEdits()
+    {
+        string storageDir = Path.Combine(_tempRoot, "storage_rb_noscan");
+        string builtInDir = Path.Combine(_tempRoot, "builtin_rb_noscan");
+        string extDir = Path.Combine(_tempRoot, "external_rb_noscan");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(extDir);
+
+        string Rule(string id, string marker) => $"""
+            title: NoScan Rule {id}
+            id: {id}
+            status: stable
+            description: A failed import must not republish from disk.
+            author: TUM Test Suite
+            license: DRL-1.1
+            references:
+              - https://example.invalid/{id}
+            level: medium
+            logsource:
+              product: tumlog
+            detection:
+              selection:
+                PayloadSanitized|contains: '{marker}'
+              condition: selection
+            """;
+
+        string configuredFile = Path.Combine(extDir, "configured.yml");
+        File.WriteAllText(configuredFile, Rule("ext-ns-configured", "loaded-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir, extDir);
+        loader.LoadAllRules();
+        Assert.Single(engine.Evaluate(new TumLogEntry { PayloadSanitized = "loaded-marker" }));
+
+        // An edit nobody asked to load yet.
+        File.WriteAllText(configuredFile, Rule("ext-ns-configured", "edited-marker"));
+
+        Directory.CreateDirectory(Path.Combine(storageDir, "external_rules", "ext-ns-fail.yml"));
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(Rule("ext-ns-fail", "fail-marker")));
+        Assert.ThrowsAny<Exception>(() => loader.ImportExternalRules([("fail.yml", stream)]));
+
+        Assert.Single(engine.Evaluate(new TumLogEntry { PayloadSanitized = "loaded-marker" }));
+        Assert.Empty(engine.Evaluate(new TumLogEntry { PayloadSanitized = "edited-marker" }));
+    }
+
+    [Fact]
     public async Task RuleMutations_SerializedWithCatalogRebuilds_NeverOverwrittenByStaleRebuild()
     {
         string storageDir = Path.Combine(_tempRoot, "storage_serialize");
@@ -3528,6 +3574,28 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
+    public void DisplacedIdStaysReservedAfterAnIncrementalRegistration()
+    {
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(DetectionYaml("dr-x", "dr-x-marker")),
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("dr-a", "dr-a-marker"), "dr-x")),
+            SigmaRuleParser.ParseYaml(DetectionYaml("dr-b", "dr-b-marker")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("dr-x", "event_count", CountGte2, "dr-b", "dr-x"))
+        ]);
+        Assert.Contains(engine.GetRules(), r => r.Id == "dr-x" && r.Correlation != null);
+
+        // An unrelated registration rebuilds the alias map; the reserved id must survive it.
+        engine.RegisterRule(SigmaRuleParser.ParseYaml(DetectionYaml("dr-unrelated", "dr-unrelated-marker")));
+
+        Assert.DoesNotContain(engine.Evaluate(Marker("dr-a-marker")), m => m.IsCorrelation);
+        Assert.DoesNotContain(engine.Evaluate(Marker("dr-a-marker")), m => m.IsCorrelation);
+        Assert.DoesNotContain(engine.Evaluate(Marker("dr-b-marker")), m => m.IsCorrelation);
+        Assert.Contains(engine.Evaluate(Marker("dr-b-marker")), m => m.IsCorrelation);
+    }
+
+    [Fact]
     public void SharedNameBecomesUsableOnceOneHolderIsRemoved_WhenItIsNotAReservedId()
     {
         var engine = new SigmaRuleEngine();
@@ -3542,6 +3610,10 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         ]);
 
         Assert.Contains(engine.GetRules(), r => r.Id == "sn-by-name");
+
+        // The surviving holder must actually feed the correlation: the first hit is pending, the second fires.
+        Assert.DoesNotContain(engine.Evaluate(Marker("sn-a-marker")), m => m.RuleId == "sn-by-name");
+        Assert.Contains(engine.Evaluate(Marker("sn-a-marker")), m => m.RuleId == "sn-by-name");
     }
 
     [Fact]
@@ -3615,6 +3687,38 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
+    public void TenantEngineCreatedAfterCapture_KeepsItsPendingHitWhenTheCatalogIsRestored()
+    {
+        var tenantCtx = new MutableTenantContext();
+        var engine = new TenantSigmaRuleEngine(new SigmaRuleEngine(), () => new SigmaRuleEngine(), tenantCtx);
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("tc-base", "tc-marker"), "tc-name")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("tc-corr", "event_count", CountGte2, "tc-name"))
+        ]);
+        object? captured = engine.CaptureCatalogState();
+
+        // The first event of a new tenant arrives after the capture and before the import publishes.
+        tenantCtx.TenantId = "tenant-late";
+        Assert.DoesNotContain(engine.Evaluate(Marker("tc-marker")), m => m.IsCorrelation);
+
+        // The publication makes the reference ambiguous, which resets that tenant's window; the import then fails.
+        engine.ReplaceRules(
+        [
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("tc-base", "tc-marker"), "tc-name")),
+            SigmaRuleParser.ParseYaml(Named(DetectionYaml("tc-ext", "tc-ext-marker"), "tc-name")),
+            SigmaRuleParser.ParseYaml(CorrelationYaml("tc-corr", "event_count", CountGte2, "tc-name"))
+        ]);
+        engine.RestoreCatalogState(captured!);
+
+        Assert.Contains(engine.Evaluate(Marker("tc-marker")), m => m.RuleId == "tc-corr");
+
+        // Another tenant never inherits that window.
+        tenantCtx.TenantId = "tenant-other";
+        Assert.DoesNotContain(engine.Evaluate(Marker("tc-marker")), m => m.IsCorrelation);
+    }
+
+    [Fact]
     public void SavedCustomRule_KeepsEmptyAndSpacePaddedComparisonValues()
     {
         string builtInDir = Path.Combine(_tempRoot, "builtin_lossless");
@@ -3635,6 +3739,27 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         loader.RegisterFromYaml(FlowListYaml("plain"));
         loader.LoadAllRules();
         Assert.Equal(["plain"], Assert.Single(engine.GetRules(), r => r.Id == "flow-list-rule").Selections["selection"]["PayloadSanitized|contains"]);
+    }
+
+    [Fact]
+    public void SavedCustomRule_KeepsLiteralBoundaryQuotesInComparisonValues()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_boundary_quotes");
+        string storageDir = Path.Combine(_tempRoot, "storage_boundary_quotes");
+        Directory.CreateDirectory(builtInDir);
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, storageDir, builtInDir);
+        loader.LoadAllRules();
+
+        foreach (string literal in new[] { "\"ready\"", "'ready'", "\"half", "tail'" })
+        {
+            // A double-quoted flow item states the literal value exactly (backslash and double quote escaped).
+            string flow = "[\"" + literal.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"]";
+            Assert.Equal([literal], FlowValues(flow));
+            loader.RegisterFromYaml(FlowListYaml(flow));
+            loader.LoadAllRules();
+            Assert.Equal([literal], Assert.Single(engine.GetRules(), r => r.Id == "flow-list-rule").Selections["selection"]["PayloadSanitized|contains"]);
+        }
     }
 
     private static List<string> FlowValues(string value)
@@ -3668,6 +3793,21 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         var result = SigmaRuleCompatibilityValidator.ValidateYaml("nested.yml", FlowListYaml(flow));
         Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, result.Status);
+    }
+
+    [Fact]
+    public void FlowSequence_MissingItemAfterARepeatedField_RejectsTheRuleInsteadOfKeepingTheEarlierValue()
+    {
+        string Repeated(string second) => FlowListYaml("alpha").Replace(
+            "  condition: selection",
+            "    PayloadSanitized|contains: " + second + "\n  condition: selection");
+
+        var malformed = SigmaRuleCompatibilityValidator.ValidateYaml("missing.yml", Repeated("[beta, , gamma]"));
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, malformed.Status);
+
+        // A genuinely empty or trailing-comma list keeps the earlier value.
+        Assert.Equal(["alpha"], SigmaRuleParser.ParseYaml(Repeated("[]")).Selections["selection"]["PayloadSanitized|contains"]);
+        Assert.Equal(["alpha", "beta"], SigmaRuleParser.ParseYaml(Repeated("[beta,]")).Selections["selection"]["PayloadSanitized|contains"]);
     }
 
     [Fact]

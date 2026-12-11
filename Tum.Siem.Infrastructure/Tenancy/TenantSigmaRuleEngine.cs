@@ -23,6 +23,7 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     private readonly ITenantContext? _tenants;
     private readonly Dictionary<string, ISigmaRuleEngine> _engines = new(StringComparer.Ordinal);
     private readonly object _catalogLock = new();
+    private TenantCatalogState? _latestCapture;
 
     public TenantSigmaRuleEngine(ISigmaRuleEngine defaultEngine, Func<ISigmaRuleEngine> newEngine, ITenantContext? tenants)
     {
@@ -71,10 +72,15 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         }
     }
 
-    private T Everywhere<T>(Func<ISigmaRuleEngine, T> change)
+    private T Everywhere<T>(Func<ISigmaRuleEngine, T> change, bool catalogChange = true)
     {
         lock (_catalogLock)
         {
+            if (catalogChange)
+            {
+                CaptureLateEnginesUnderLock();
+            }
+
             T result = change(_default);
             foreach (var engine in _engines.Values)
             {
@@ -83,6 +89,27 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
 
             return result;
         }
+    }
+
+    // A tenant engine created after the latest capture but before the first catalog change still holds the captured
+    // catalog; capture it now, before that change resets its correlation windows, so a restore can bring them back.
+    private void CaptureLateEnginesUnderLock()
+    {
+        var capture = _latestCapture;
+        if (capture == null || capture.Swapped)
+        {
+            return;
+        }
+
+        foreach (var engine in _engines.Values)
+        {
+            if (!capture.States.ContainsKey(engine))
+            {
+                capture.States[engine] = engine.CaptureCatalogState();
+            }
+        }
+
+        capture.Swapped = true;
     }
 
     public int ActiveRuleCount => _default.ActiveRuleCount;
@@ -107,7 +134,12 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         Everywhere(e => { e.ReplaceRules(list); return true; });
     }
 
-    private sealed record TenantCatalogState(Dictionary<ISigmaRuleEngine, object?> States, IReadOnlyList<SigmaRule> Rules);
+    private sealed class TenantCatalogState(Dictionary<ISigmaRuleEngine, object?> states, IReadOnlyList<SigmaRule> rules)
+    {
+        public Dictionary<ISigmaRuleEngine, object?> States { get; } = states;
+        public IReadOnlyList<SigmaRule> Rules { get; } = rules;
+        public bool Swapped { get; set; }
+    }
 
     public object? CaptureCatalogState()
     {
@@ -119,7 +151,9 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
                 states[engine] = engine.CaptureCatalogState();
             }
 
-            return new TenantCatalogState(states, _default.GetRules().ToList());
+            var capture = new TenantCatalogState(states, _default.GetRules().ToList());
+            _latestCapture = capture;
+            return capture;
         }
     }
 
@@ -156,15 +190,15 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
     public SigmaLogsourceRoutingLimits GetLogsourceRoutingLimits() => _default.GetLogsourceRoutingLimits();
 
     public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config)
-        => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; });
+        => Everywhere(e => { e.UpdateLogsourceRouting(config); return true; }, catalogChange: false);
 
     public SigmaEngineRuntimeMode GetEvaluationSettings() => _default.GetEvaluationSettings();
 
     public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings)
-        => Everywhere(e => { e.UpdateEvaluationSettings(settings); return true; });
+        => Everywhere(e => { e.UpdateEvaluationSettings(settings); return true; }, catalogChange: false);
 
     public void UpdateEngineConfiguration(SigmaLogsourceRoutingConfig routing, SigmaEngineRuntimeMode settings)
-        => Everywhere(e => { e.UpdateEngineConfiguration(routing, settings); return true; });
+        => Everywhere(e => { e.UpdateEngineConfiguration(routing, settings); return true; }, catalogChange: false);
 
     public SigmaEngineDiagnosticSnapshot GetDiagnosticSnapshot() => _default.GetDiagnosticSnapshot();
 

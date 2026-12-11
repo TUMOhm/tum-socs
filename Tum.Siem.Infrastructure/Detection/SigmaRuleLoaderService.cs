@@ -222,42 +222,30 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 }
                 catch
                 {
-                    // Put the engine back first, in-progress correlation windows included: a publication that was
-                    // followed by a failed retry must not leave the windows of changed correlations discarded.
+                    // Put the engine back from what was captured before the import, in-progress correlation windows
+                    // included. Never rebuild from disk here: that would publish files edited since the last load.
+                    bool restored = false;
                     if (priorState != null)
                     {
                         try
                         {
                             _sigmaEngine.RestoreCatalogState(priorState);
+                            restored = true;
                         }
                         catch (Exception restoreEx)
                         {
-                            _logger.LogError(restoreEx, "Failed to restore the pre-import Sigma engine state after a failed external import.");
+                            _logger.LogError(restoreEx, "Failed to restore the pre-import Sigma engine state after a failed external import; falling back to the saved catalog.");
                         }
                     }
 
                     RollbackExternalRuleWrites(writtenBackups);
-                    try
+                    if (!restored)
                     {
-                        // The rebuild may have published the new rules before it failed; rebuild from the rolled-back files
-                        // so no rule stays active without its backing file.
-                        RebuildAllRulesUnderLock(trigger: "import-rollback", overrideLastReport: false);
+                        _sigmaEngine.ReplaceRules(priorCatalog);
                     }
-                    catch (Exception rebuildEx)
-                    {
-                        _logger.LogError(rebuildEx, "Failed to rebuild the Sigma catalog after rolling back a failed external import; restoring the pre-import catalog.");
-                        if (priorState != null)
-                        {
-                            _sigmaEngine.RestoreCatalogState(priorState);
-                        }
-                        else
-                        {
-                            _sigmaEngine.ReplaceRules(priorCatalog);
-                        }
 
-                        _configuredExternalRuleIds = priorConfiguredIds;
-                        _configuredExternalRuleIdsByFile = priorConfiguredIdsByFile;
-                    }
+                    _configuredExternalRuleIds = priorConfiguredIds;
+                    _configuredExternalRuleIdsByFile = priorConfiguredIdsByFile;
 
                     throw;
                 }
@@ -2397,7 +2385,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             {
                 if (field.Value.Any(IsLossyAsPlainScalar))
                 {
-                    // An empty or space-padded comparison value would be trimmed (or dropped) by the scalar reader, so
+                    // An empty, space-padded or boundary-quoted comparison value would be trimmed (or unquoted) by the scalar reader, so
                     // the whole field is written as a quoted flow list, which the reader decodes exactly.
                     sb.Append("    ").Append(field.Key).Append(": [")
                         .Append(string.Join(", ", field.Value.Select(v => "'" + v.Replace("\r", " ").Replace("\n", " ").Replace("'", "''") + "'")))
@@ -2530,8 +2518,10 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         return FormatYamlScalar(value);
     }
 
+    // A value with a literal boundary quote would be written as YAML quoting syntax and lose that quote on reload.
     private static bool IsLossyAsPlainScalar(string value)
-        => value.Length == 0 || !string.Equals(value, value.Trim(), StringComparison.Ordinal);
+        => value.Length == 0 || !string.Equals(value, value.Trim(), StringComparison.Ordinal) ||
+           value[0] is '"' or '\'' || value[^1] is '"' or '\'';
 
     private static string FormatYamlScalar(string? value)
     {
