@@ -12,6 +12,7 @@
 | **Tier 1: WORM Ledger (Source of Truth)** | Daily `tumlog_YYYYMMDD.jsonl` in `Siem:StorageDirectory` | Synchronous disk append with `HashVersion = 2` SHA-256 chain & Merkle root. Configured retention policy `WormRetentionDays >= 90`. Recent RAM read limit `RecentEntryCacheSize = 10,000` (batch trimming with 25% slack retains up to `12,500` entries in memory between trims). | `IMPLEMENTED` |
 | **Tier 2: ClickHouse Analytical Store** | `ReplacingMergeTree()` keyed on `(timestamp, log_id)` partitioned by `toYYYYMM(timestamp)` | Async file-tailing via `ColumnarLedgerReplicator`; per-destination checkpoint `clickhouse-{hash12}.checkpoint.json`; `LedgerFileReader` tracks SHA-256 first-line fingerprint to detect purges/recreation safely. | `IMPLEMENTED` *(multi-hour live disk soak: `PARTIAL`)* |
 | **Tier 3: DuckDB Embedded Adapter** | Local DuckDB file via `DuckDB.NET.Data.Full` `1.5.6.1` | Compiles and unit-tests in `Tum.Log`; opt-in adapter only (not default Server storage). | `PARTIAL` |
+| **Tier 4: WORM Cold Archive & DR Drill** | Copied sealed `tumlog_YYYYMMDD.jsonl` + atomic `archive-manifest.json` in `Siem:WormArchive:ArchiveDirectory` | Copy-only archiving (never moves/deletes live files), configurable `RequireArchiveBeforePurge` retention guard, isolated DR restore-and-verify drill (`ledger dr-drill` & `/api/worm/archive/dr-drill`) emitting signed-off JSON reports. See [WORM_ARCHIVE_DR_RUNBOOK.md](WORM_ARCHIVE_DR_RUNBOOK.md). | `IMPLEMENTED` |
 
 ---
 

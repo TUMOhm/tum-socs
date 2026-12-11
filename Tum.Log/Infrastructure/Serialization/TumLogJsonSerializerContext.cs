@@ -46,6 +46,17 @@ namespace Tum.Trust.Security.Infrastructure.Serialization
     [JsonSerializable(typeof(AttackGraphEdge))]
     [JsonSerializable(typeof(ThreatDashboardSummary))]
     [JsonSerializable(typeof(ComplianceAuditSummary))]
+    [JsonSerializable(typeof(WormArchiveSegmentManifest))]
+    [JsonSerializable(typeof(List<WormArchiveSegmentManifest>))]
+    [JsonSerializable(typeof(WormArchiveManifest))]
+    [JsonSerializable(typeof(WormArchiveRunResult))]
+    [JsonSerializable(typeof(WormDrDrillFinding))]
+    [JsonSerializable(typeof(List<WormDrDrillFinding>))]
+    [JsonSerializable(typeof(WormDrDrillSegmentResult))]
+    [JsonSerializable(typeof(List<WormDrDrillSegmentResult>))]
+    [JsonSerializable(typeof(WormDrDrillReport))]
+    [JsonSerializable(typeof(WormRetentionPurgeResult))]
+    [JsonSerializable(typeof(WormRetentionAnchor))]
     public partial class TumLogJsonSerializerContext : JsonSerializerContext
     {
     }
@@ -61,6 +72,17 @@ namespace Tum.Trust.Security.Infrastructure.Serialization
     [JsonSerializable(typeof(TumLogEntry))]
     [JsonSerializable(typeof(List<TumLogEntry>))]
     [JsonSerializable(typeof(ComplianceAuditSummary))]
+    [JsonSerializable(typeof(WormArchiveSegmentManifest))]
+    [JsonSerializable(typeof(List<WormArchiveSegmentManifest>))]
+    [JsonSerializable(typeof(WormArchiveManifest))]
+    [JsonSerializable(typeof(WormArchiveRunResult))]
+    [JsonSerializable(typeof(WormDrDrillFinding))]
+    [JsonSerializable(typeof(List<WormDrDrillFinding>))]
+    [JsonSerializable(typeof(WormDrDrillSegmentResult))]
+    [JsonSerializable(typeof(List<WormDrDrillSegmentResult>))]
+    [JsonSerializable(typeof(WormDrDrillReport))]
+    [JsonSerializable(typeof(WormRetentionPurgeResult))]
+    [JsonSerializable(typeof(WormRetentionAnchor))]
     public partial class TumLogIndentedJsonSerializerContext : JsonSerializerContext
     {
     }
