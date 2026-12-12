@@ -1248,7 +1248,186 @@ public sealed class DecoderStudioTests : IDisposable
 
         // NEW~1 does not exist, so it and everything after it stay as written and are not looked up again.
         Assert.Equal(Path.Combine(root, "decoder-packs", "sub-directory", "NEW~1", "plain", "TAIL~1"), expanded);
-        Assert.Equal(new[] { "DECODE~1", "SUB~1", "NEW~1" }, seen);
+        Assert.Equal(ExpectedShortNameLookups, seen);
+    }
+
+    private static readonly string[] ExpectedShortNameLookups = { "DECODE~1", "SUB~1", "NEW~1" };
+
+    private static DecoderPackStore.LongPathLookup ScriptedLookup(Func<int, (uint Length, int Error, string Text)> step, List<int>? bufferSizes = null)
+    {
+        int call = 0;
+        return (string path, char[] buffer, out int error) =>
+        {
+            bufferSizes?.Add(buffer.Length);
+            (uint length, int err, string text) = step(call++);
+            error = err;
+            if (length != 0 && length < buffer.Length)
+            {
+                text.CopyTo(0, buffer, 0, text.Length);
+            }
+
+            return length;
+        };
+    }
+
+    [Fact]
+    public void FindLongName_ResultFitsTheBuffer_ReturnsTheLastComponentOfTheLongPath()
+    {
+        string longPath = Path.Combine(StudioSeamRoot, "x", "decoder-packs");
+
+        string? name = DecoderPackStore.FindLongName(
+            Path.Combine(StudioSeamRoot, "x"),
+            "DECODE~1",
+            ScriptedLookup(_ => ((uint)longPath.Length, 0, longPath)));
+
+        Assert.Equal("decoder-packs", name);
+    }
+
+    [Fact]
+    public void FindLongName_ResultLargerThanTheBuffer_RetriesWithTheReportedLength()
+    {
+        string longPath = Path.Combine(StudioSeamRoot, "x", new string('d', 200));
+        var sizes = new List<int>();
+
+        string? name = DecoderPackStore.FindLongName(
+            Path.Combine(StudioSeamRoot, "x"),
+            "DECODE~1",
+            ScriptedLookup(call => call == 0 ? ((uint)longPath.Length + 1, 0, string.Empty) : ((uint)longPath.Length, 0, longPath), sizes));
+
+        Assert.Equal(new string('d', 200), name);
+        Assert.Equal(2, sizes.Count);
+        Assert.True(sizes[1] > sizes[0]);
+        Assert.Equal(longPath.Length + 2, sizes[1]);
+    }
+
+    [Fact]
+    public void FindLongName_ResultExactlyFillingTheBuffer_IsTreatedAsTooSmallAndRetried()
+    {
+        // A length equal to the buffer size means "required size including the terminator", not "written".
+        string parent = Path.Combine(StudioSeamRoot, "x");
+        int firstSize = Path.Join(parent, "DECODE~1").Length + 32;
+        string longPath = Path.Combine(parent, "abc");
+        var sizes = new List<int>();
+
+        string? name = DecoderPackStore.FindLongName(
+            parent,
+            "DECODE~1",
+            ScriptedLookup(call => call == 0 ? ((uint)firstSize, 0, string.Empty) : ((uint)longPath.Length, 0, longPath), sizes));
+
+        Assert.Equal("abc", name);
+        Assert.Equal(new[] { firstSize, firstSize + 1 }, sizes);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void FindLongName_FileOrPathNotFound_ReturnsNull(int error)
+    {
+        Assert.Null(DecoderPackStore.FindLongName(
+            Path.Combine(StudioSeamRoot, "x"),
+            "GONE~1",
+            ScriptedLookup(_ => (0u, error, string.Empty))));
+    }
+
+    [Theory]
+    [InlineData(5)]
+    [InlineData(1)]
+    [InlineData(123)]
+    public void FindLongName_AnyOtherFailure_Throws(int error)
+    {
+        var ex = Assert.Throws<IOException>(() => DecoderPackStore.FindLongName(
+            Path.Combine(StudioSeamRoot, "x"),
+            "LOCKED~1",
+            ScriptedLookup(_ => (0u, error, string.Empty))));
+
+        Assert.Equal(error, ex.HResult);
+    }
+
+    [Fact]
+    public void CheckLinkTarget_ReadableTarget_IsReturnedOnEveryPlatform()
+    {
+        Assert.Equal("t", DecoderPackStore.CheckLinkTarget("t", isWindows: false));
+        Assert.Equal("t", DecoderPackStore.CheckLinkTarget("t", isWindows: true));
+    }
+
+    [Fact]
+    public void CheckLinkTarget_MissingTarget_IsNotALinkOnWindowsButFailsClosedOnUnix()
+    {
+        Assert.Null(DecoderPackStore.CheckLinkTarget(null, isWindows: true));
+        Assert.Throws<IOException>(() => DecoderPackStore.CheckLinkTarget(null, isWindows: false));
+    }
+
+    [Fact]
+    public void QualifyLinkTarget_RelativeTarget_IsCombinedWithTheResolvedParent()
+    {
+        string parent = Path.Combine(StudioSeamRoot, "r");
+
+        Assert.Equal(Path.Combine(parent, "sub", "x"), DecoderPackStore.QualifyLinkTarget(parent, Path.Combine("sub", "x")));
+    }
+
+    [Fact]
+    public void QualifyLinkTarget_AbsoluteTarget_IsKeptOnTheSameRoot()
+    {
+        string parent = Path.Combine(StudioSeamRoot, "r");
+        string target = Path.Combine(StudioSeamRoot, "elsewhere", "builtin");
+
+        Assert.Equal(target, DecoderPackStore.QualifyLinkTarget(parent, target));
+    }
+
+    [Fact]
+    public void QualifyLinkTarget_SingleSeparatorTarget_TakesTheVolumeOfTheParent()
+    {
+        string root = StudioSeamRoot;
+
+        Assert.Equal(Path.Combine(root, "builtin"), DecoderPackStore.QualifyLinkTarget(Path.Combine(root, "r"), Path.DirectorySeparatorChar + "builtin"));
+        Assert.Equal(root, DecoderPackStore.QualifyLinkTarget(Path.Combine(root, "r"), Path.DirectorySeparatorChar.ToString()));
+    }
+
+    [Fact]
+    public void QualifyLinkTarget_DoubleSeparatorTarget_IsLeftAsWritten()
+    {
+        string target = new string(Path.DirectorySeparatorChar, 2) + "server" + Path.DirectorySeparatorChar + "share";
+
+        Assert.Equal(target, DecoderPackStore.QualifyLinkTarget(Path.Combine(StudioSeamRoot, "r"), target));
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_DotDotAtTheRoot_StaysAtTheRoot()
+    {
+        string resolved = DecoderPackStore.ResolveLinkedPath(
+            Path.Combine(StudioSeamRoot, "..", "..", "x", ".", "y"),
+            _ => null,
+            16);
+
+        Assert.Equal(Path.Combine(StudioSeamRoot, "x", "y"), resolved);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_LinkWithAbsoluteTarget_JumpsToThatTarget()
+    {
+        string root = StudioSeamRoot;
+        var links = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Path.Combine(root, "r", "L")] = Path.Combine(root, "elsewhere"),
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(Path.Combine(root, "r", "L", "child"), FakeLinks(links), 16);
+
+        Assert.Equal(Path.Combine(root, "elsewhere", "child"), resolved);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_ExactlyAsManyLinksAsTheBudget_ResolvesAndOneMoreThrows()
+    {
+        string root = Path.Combine(StudioSeamRoot, "b");
+        var links = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Path.Combine(root, "A")] = "B",
+            [Path.Combine(root, "B")] = "C",
+        };
+
+        Assert.Equal(Path.Combine(root, "C"), DecoderPackStore.ResolveLinkedPath(Path.Combine(root, "A"), FakeLinks(links), 2));
+        Assert.Throws<IOException>(() => DecoderPackStore.ResolveLinkedPath(Path.Combine(root, "A"), FakeLinks(links), 1));
     }
 
     [Fact]

@@ -215,7 +215,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private static string ResolveLinkedPath(string fullPath) =>
             ExpandShortNames(
                 ResolveLinkedPath(fullPath, ReadLinkTarget, MaxLinkResolutionHops),
-                OperatingSystem.IsWindows() ? FindLongName : static (_, _) => null);
+                OperatingSystem.IsWindows() ? static (parent, name) => FindLongName(parent, name, NativeGetLongPathName) : static (_, _) => null);
 
         /// <summary>
         /// Rewrites every existing 8.3 short-name component (for example <c>DECODE~1</c>) of an absolute path to its long
@@ -227,7 +227,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// </summary>
         internal static string ExpandShortNames(string fullPath, Func<string, string, string?> findLongName)
         {
-            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            string root = Path.GetPathRoot(fullPath.AsSpan()).ToString();
             string[] parts = fullPath[root.Length..].Split(
                 new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
                 StringSplitOptions.RemoveEmptyEntries);
@@ -260,20 +260,39 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private const int ErrorFileNotFound = 2;
         private const int ErrorPathNotFound = 3;
 
+        /// <summary>
+        /// One call of the Win32 long-path lookup: returns the required or written length, or 0 on failure with the
+        /// Win32 error code in <paramref name="error"/>.
+        /// </summary>
+        internal delegate uint LongPathLookup(string path, char[] buffer, out int error);
+
         // The managed directory enumeration only matches long names, so the short-name lookup needs the Win32 call.
+        // DllImport rather than LibraryImport: the generator emits unsafe code and Tum.Log does not enable AllowUnsafeBlocks.
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "SYSLIB1054:Use 'LibraryImportAttribute' instead of 'DllImportAttribute' to generate P/Invoke marshalling code at compile time", Justification = "Tum.Log does not enable AllowUnsafeBlocks")]
         [DllImport("kernel32.dll", EntryPoint = "GetLongPathNameW", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern uint GetLongPathName(string shortPath, char[] longPath, uint bufferLength);
 
-        private static string? FindLongName(string parent, string name)
+        // The only platform-specific code: one call plus the error code. All decisions live in FindLongName.
+        private static uint NativeGetLongPathName(string path, char[] buffer, out int error)
+        {
+            uint length = GetLongPathName(path, buffer, (uint)buffer.Length);
+            error = length == 0 ? Marshal.GetLastWin32Error() : 0;
+            return length;
+        }
+
+        /// <summary>
+        /// Returns the long on-disk name of <paramref name="parent"/>\<paramref name="name"/>, or <c>null</c> when it does
+        /// not exist. Grows the buffer when the lookup reports a larger required length; throws on any other failure.
+        /// </summary>
+        internal static string? FindLongName(string parent, string name, LongPathLookup lookup)
         {
             string path = Path.Join(parent, name);
             char[] buffer = new char[path.Length + 32];
             while (true)
             {
-                uint length = GetLongPathName(path, buffer, (uint)buffer.Length);
+                uint length = lookup(path, buffer, out int error);
                 if (length == 0)
                 {
-                    int error = Marshal.GetLastWin32Error();
                     if (error is ErrorFileNotFound or ErrorPathNotFound)
                     {
                         return null;
@@ -325,14 +344,21 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return null;
             }
 
-            string? target = new DirectoryInfo(path).LinkTarget;
-            if (target is null && !OperatingSystem.IsWindows())
+            return CheckLinkTarget(new DirectoryInfo(path).LinkTarget, OperatingSystem.IsWindows());
+        }
+
+        /// <summary>
+        /// On Unix every reparse point is a symlink, so a missing target means it could not be read and the caller must
+        /// fail closed. On Windows a reparse point that is not a symlink or junction (for example a cloud placeholder) has
+        /// no target and is simply not a link.
+        /// </summary>
+        internal static string? CheckLinkTarget(string? target, bool isWindows)
+        {
+            if (target is null && !isWindows)
             {
-                // On Unix every reparse point is a symlink, so a missing target means it could not be read.
                 throw new IOException("A symbolic link in the decoder pack directory path could not be read.");
             }
 
-            // On Windows a reparse point that is not a symlink or junction (for example a cloud placeholder) has no target.
             return target;
         }
 
@@ -343,7 +369,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 throw new IOException("Too many nested symbolic links while resolving the decoder pack directory.");
             }
 
-            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            string root = Path.GetPathRoot(fullPath.AsSpan()).ToString();
             string current = root;
             string[] parts = fullPath[root.Length..].Split(
                 new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
@@ -388,23 +414,27 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             return current;
         }
 
-        private static string QualifyLinkTarget(string parent, string linkTarget)
+        internal static string QualifyLinkTarget(string parent, string linkTarget)
         {
             if (!Path.IsPathRooted(linkTarget))
             {
                 return Path.Combine(parent, linkTarget);
             }
 
-            if (Path.IsPathFullyQualified(linkTarget) || (Path.GetPathRoot(linkTarget)?.Length ?? 0) != 1)
+            // A root-relative target (Windows '\builtin': one leading separator, no volume) is relative to the volume of
+            // the link's parent, not to whichever volume the process happens to be on. Two leading separators are a UNC
+            // or extended path, and anything else rooted already names its volume.
+            bool rootRelative = IsSeparator(linkTarget[0]) && (linkTarget.Length == 1 || !IsSeparator(linkTarget[1]));
+            if (!rootRelative)
             {
                 return linkTarget;
             }
 
-            // A root-relative target (Windows '\builtin': rooted, no volume) is relative to the volume of the link's
-            // parent, not to whichever volume the process happens to be on.
-            string volume = Path.GetPathRoot(parent) ?? string.Empty;
+            string volume = Path.GetPathRoot(parent.AsSpan()).ToString();
             return Path.Join(volume, linkTarget.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         }
+
+        private static bool IsSeparator(char c) => c == Path.DirectorySeparatorChar || c == Path.AltDirectorySeparatorChar;
 
         private static string WithSingleTrailingSeparator(string path)
         {
