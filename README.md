@@ -6,10 +6,11 @@
   <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-8.0%20LTS-512BD4?style=flat-square" alt=".NET 8.0 LTS" /></a>
   <a href="Tum.Siem.Web/package.json"><img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20TS-087EA4?style=flat-square" alt="React 19 + TypeScript" /></a>
   <a href="docs/architecture/SYSTEM_ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-Clean%204--Layer-0F766E?style=flat-square" alt="Clean Architecture" /></a>
+  <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-1806%20Passing-16A34A?style=flat-square" alt="1806 Passing Tests" /></a>
+  <br />
   <a href="LICENSE"><img src="https://img.shields.io/badge/Core_License-AGPLv3-DC2626?style=flat-square" alt="Core GNU AGPLv3 License" /></a>
   <a href="Tum.Log/LICENSE"><img src="https://img.shields.io/badge/Tum.Log_SDK-Apache%202.0-2563EB?style=flat-square" alt="Tum.Log Apache 2.0 License" /></a>
-  <a href="docs/development/TESTING.md"><img src="https://img.shields.io/badge/Tests-1806%20Passing-16A34A?style=flat-square" alt="1806 Passing Tests" /></a>
-  <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://sonarcloud.io/images/project_badges/sonarcloud-light.svg" alt="SonarQube Cloud" /></a>
+  <a href="https://sonarcloud.io/summary/new_code?id=TUMOhm_tum-socs"><img src="https://img.shields.io/sonar/quality_gate/TUMOhm_tum-socs?server=https%3A%2F%2Fsonarcloud.io&style=flat-square&logo=sonarcloud&label=SonarQube%20Cloud" alt="SonarQube Cloud Quality Gate" /></a>
   <a href="https://discord.gg/btPSWtQnX"><img src="https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Community" /></a>
 </p>
 
@@ -30,7 +31,7 @@
 </h3>
 
 <p align="center">
-  <img src="docs/assets/screenshot-radar-hud.jpg" alt="TUM-OpenSIEM live Threat Detection Radar & Security HUD showing ingested events, intercepted threats, PDPA redactions, Dynamic Risk Index, and correlated topology graph" width="960" />
+  <img src="docs/assets/screenshot-threat-map.jpg" alt="TUM-OpenSIEM Global Threat Map showing live attack origins, geo-telemetry, and threat severity distribution" width="960" />
 </p>
 
 ---
