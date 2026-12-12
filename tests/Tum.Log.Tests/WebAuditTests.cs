@@ -620,6 +620,48 @@ public sealed class WebAuditTests
     }
 
     [Fact]
+    public async Task The_Returned_Record_Carries_The_Mirror_Outcome_Even_When_It_Left_The_Query_Cache()
+    {
+        string dir = CreateTempDir("web_audit_mirror_evicted");
+        try
+        {
+            var worm = new ControlledWormStorage();
+            var svc = new WebAuditService(
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<WebAuditService>.Instance,
+                worm,
+                wormMirrorWaitLimit: TimeSpan.FromSeconds(10))
+            {
+                MaxInMemoryRecords = 1   // the second record evicts the first while the first still awaits its mirror
+            };
+
+            var first = svc.RecordAsync(MirroredMutation("/api/users") with { EventId = "first" });
+            var second = svc.RecordAsync(MirroredMutation("/api/users") with { EventId = "second" });
+
+            // Wait until the second record is durable (visible), which has pushed the first out of the cache.
+            for (int i = 0; i < 400 && svc.Query(new WebAuditQueryFilter { Limit = 10 }).Events.All(e => e.EventId != "second"); i++)
+            {
+                await Task.Delay(25);
+            }
+
+            var cached = svc.Query(new WebAuditQueryFilter { Limit = 10 }).Events;
+            Assert.DoesNotContain(cached, e => e.EventId == "first");
+
+            worm.Acknowledge();
+            var firstRecord = await first;
+            var secondRecord = await second;
+
+            Assert.NotNull(firstRecord.WormMirror);
+            Assert.Equal(WormMirrorStates.Confirmed, firstRecord.WormMirror!.State);
+            Assert.Equal(WormMirrorStates.Confirmed, secondRecord.WormMirror!.State);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task Mirror_Delivery_Status_Is_Confirmed_Only_After_The_Ledger_Acknowledges()
     {
         string dir = CreateTempDir("web_audit_mirror_confirmed");

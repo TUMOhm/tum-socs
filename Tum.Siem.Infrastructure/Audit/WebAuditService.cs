@@ -44,7 +44,7 @@ public sealed class WebAuditService : IWebAuditService
     }
 
     private const string AuditLogFileName = "web_audit_logs.jsonl";
-    private const int MaxInMemoryCache = 20_000;
+    private const int DefaultMaxInMemoryRecords = 20_000;
     private static readonly string GenesisHash = new('0', 64);
 
     private static readonly JsonSerializerOptions JsonLineOptions = new()
@@ -58,6 +58,9 @@ public sealed class WebAuditService : IWebAuditService
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true
     };
+
+    /// <summary>Size of the in-memory query window; a test seam so eviction can be exercised with a few records.</summary>
+    internal int MaxInMemoryRecords { get; init; } = DefaultMaxInMemoryRecords;
 
     private readonly TimeSpan _mirrorWaitLimit;
     private readonly string _auditFilePath;
@@ -176,12 +179,15 @@ public sealed class WebAuditService : IWebAuditService
         if (shouldMirrorToWorm && _wormStorage != null)
         {
             DateTimeOffset attemptedAt = _timeProvider.GetUtcNow();
-            SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+            // The status returned with the record. It is carried here, not read back from the bounded cache, because a
+            // large batch can evict the record before its mirror completes.
+            WormMirrorDeliveryStatus returnedStatus = new()
             {
                 State = WormMirrorStates.Pending,
                 AttemptCount = 1,
                 LastAttemptUtc = attemptedAt
-            });
+            };
+            SetMirrorStatus(chained.EventId, returnedStatus);
 
             try
             {
@@ -214,7 +220,7 @@ public sealed class WebAuditService : IWebAuditService
                 string mirroredEventId = chained.EventId;
                 // The task awaited below is the one that publishes the terminal status, so a completed task always means
                 // a published status (no separate callback to race with). It never faults: every outcome is recorded.
-                Task mirror = Task.Run(async () =>
+                Task<WormMirrorDeliveryStatus> mirror = Task.Run(async () =>
                 {
                     WormMirrorDeliveryStatus outcome;
                     try
@@ -233,35 +239,38 @@ public sealed class WebAuditService : IWebAuditService
 
                     // The eventual outcome always wins, including over an Unconfirmed set when the wait expired.
                     SetMirrorStatus(mirroredEventId, outcome);
+                    return outcome;
                 }, CancellationToken.None);
                 // Explicitly not the caller's token: the record is already durable and mirrored, a client that disconnects
                 // must not abandon the mirror's outcome; the time limit alone bounds this wait.
-                await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
+                returnedStatus = await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
             }
             catch (TimeoutException ex)
             {
                 _logger.LogWarning(ex, "WORM mirror of web audit event '{EventId}' was not confirmed in time; it may still be recorded.", chained.EventId);
-                SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+                returnedStatus = new WormMirrorDeliveryStatus
                 {
                     State = WormMirrorStates.Unconfirmed,
                     AttemptCount = 1,
                     LastAttemptUtc = attemptedAt
-                }, onlyIfPending: true);
+                };
+                SetMirrorStatus(chained.EventId, returnedStatus, onlyIfPending: true);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed mirroring critical web audit event '{EventId}' into WORM ledger.", chained.EventId);
                 // Failed before any append was handed to the ledger: nothing was written.
-                SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+                returnedStatus = new WormMirrorDeliveryStatus
                 {
                     State = WormMirrorStates.Failed,
                     AttemptCount = 1,
                     LastAttemptUtc = attemptedAt,
                     LastError = MirrorFailedReason
-                });
+                };
+                SetMirrorStatus(chained.EventId, returnedStatus);
             }
 
-            chained = AttachTrackedMirrorStatus(chained);
+            chained = chained with { WormMirror = returnedStatus };
         }
 
         return chained;
@@ -316,23 +325,6 @@ public sealed class WebAuditService : IWebAuditService
                 return;
             }
         }
-    }
-
-    /// <summary>The record as <see cref="RecordAsync"/> returns it: with the delivery status tracked for it so far.</summary>
-    private WebAuditEventRecord AttachTrackedMirrorStatus(WebAuditEventRecord record)
-    {
-        lock (_lock)
-        {
-            for (int i = _records.Count - 1; i >= 0; i--)
-            {
-                if (string.Equals(_records[i].EventId, record.EventId, StringComparison.Ordinal) && _records[i].WormMirror != null)
-                {
-                    return record with { WormMirror = _records[i].WormMirror };
-                }
-            }
-        }
-
-        return record;
     }
 
     /// <summary>
@@ -578,9 +570,9 @@ public sealed class WebAuditService : IWebAuditService
                 _records.Add(rec);
             }
 
-            if (_records.Count > MaxInMemoryCache)
+            if (_records.Count > MaxInMemoryRecords)
             {
-                _records.RemoveRange(0, _records.Count - MaxInMemoryCache);
+                _records.RemoveRange(0, _records.Count - MaxInMemoryRecords);
             }
         }
         catch (Exception ex)
@@ -708,9 +700,9 @@ public sealed class WebAuditService : IWebAuditService
             {
                 _lastDurableHashSha256 = batch[^1].Record.IntegrityHashSha256;
                 _records.AddRange(batch.Select(b => b.Record));
-                if (_records.Count > MaxInMemoryCache)
+                if (_records.Count > MaxInMemoryRecords)
                 {
-                    _records.RemoveRange(0, _records.Count - MaxInMemoryCache);
+                    _records.RemoveRange(0, _records.Count - MaxInMemoryRecords);
                 }
             }
 
