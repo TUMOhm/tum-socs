@@ -98,22 +98,42 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             get { lock (_lock) return _states.Values.Select(s => s.Rule).ToList(); }
         }
 
-        /// <summary>Copies the registered correlation states (with their live windows) so they can be put back later.</summary>
+        /// <summary>
+        /// Copies the registered correlation states together with the contents of their windows, so later hits on the
+        /// live windows (or a replacement that reuses them) cannot change what a restore puts back.
+        /// </summary>
         public Dictionary<string, CorrelationState> CaptureStates()
         {
-            lock (_lock) return new Dictionary<string, CorrelationState>(_states, StringComparer.OrdinalIgnoreCase);
+            lock (_lock)
+            {
+                var copy = new Dictionary<string, CorrelationState>(_states.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in _states)
+                {
+                    copy[kvp.Key] = kvp.Value.Clone();
+                }
+
+                return copy;
+            }
         }
 
-        /// <summary>Puts back states captured by <see cref="CaptureStates"/>, windows included.</summary>
-        public void RestoreStates(IReadOnlyDictionary<string, CorrelationState> states)
+        /// <summary>
+        /// Puts back states captured by <see cref="CaptureStates"/>, windows included, and returns the snapshot built
+        /// over those restored windows (the previously published snapshot still points at the live ones).
+        /// The captured states stay untouched, so the same capture can be restored again.
+        /// </summary>
+        public CorrelationSnapshot RestoreStates(
+            IReadOnlyDictionary<string, CorrelationState> states,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
             lock (_lock)
             {
                 _states.Clear();
                 foreach (var kvp in states)
                 {
-                    _states[kvp.Key] = kvp.Value;
+                    _states[kvp.Key] = kvp.Value.Clone();
                 }
+
+                return RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
             }
         }
 
@@ -475,6 +495,31 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             public SigmaRule Rule { get; }
             public SigmaCorrelation Correlation { get; }
 
+            /// <summary>An independent copy of this state with the same window contents (the rule definition is shared).</summary>
+            public CorrelationState Clone()
+            {
+                var copy = new CorrelationState(Rule) { HasDuplicateReferences = HasDuplicateReferences };
+                lock (_gate)
+                {
+                    foreach (var kvp in _groups)
+                    {
+                        copy._groups[kvp.Key] = kvp.Value.Clone();
+                    }
+
+                    foreach (var (key, newest) in _groupNewestQueue.UnorderedItems)
+                    {
+                        copy._groupNewestQueue.Enqueue(key, newest);
+                    }
+
+                    foreach (var kvp in _temporal)
+                    {
+                        copy._temporal[kvp.Key] = kvp.Value.Clone();
+                    }
+                }
+
+                return copy;
+            }
+
             public bool IsTemporal => Correlation.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered;
 
             /// <summary>
@@ -504,6 +549,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 public DateTimeOffset?[] SeenAt { get; }
                 public List<(DateTimeOffset Start, DateTimeOffset Last)>[] Stages { get; }
                 public DateTimeOffset LastTouched { get; set; } = DateTimeOffset.MinValue;
+
+                public TemporalProgress Clone()
+                {
+                    var copy = new TemporalProgress(SeenAt.Length) { LastTouched = LastTouched };
+                    Array.Copy(SeenAt, copy.SeenAt, SeenAt.Length);
+                    for (int k = 0; k < Stages.Length; k++)
+                    {
+                        copy.Stages[k].AddRange(Stages[k]);
+                    }
+
+                    return copy;
+                }
             }
 
             /// <summary>
@@ -816,6 +873,32 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             public DateTimeOffset Newest { get; private set; } = DateTimeOffset.MinValue;
+
+            public GroupWindow Clone()
+            {
+                var copy = new GroupWindow(_isValueCount) { Newest = Newest };
+                if (_isValueCount)
+                {
+                    foreach (var kvp in _latestValueTimestamps!)
+                    {
+                        copy._latestValueTimestamps![kvp.Key] = kvp.Value;
+                    }
+
+                    foreach (var (item, priority) in _valueQueue!.UnorderedItems)
+                    {
+                        copy._valueQueue!.Enqueue(item, priority);
+                    }
+                }
+                else
+                {
+                    foreach (var (item, priority) in _eventTimestamps!.UnorderedItems)
+                    {
+                        copy._eventTimestamps!.Enqueue(item, priority);
+                    }
+                }
+
+                return copy;
+            }
 
             public int Count => _isValueCount
                 ? _latestValueTimestamps!.Count

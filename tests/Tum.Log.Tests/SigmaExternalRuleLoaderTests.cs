@@ -2298,7 +2298,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         var raced = loader.ReloadExternalRules();
         engine.BeforeEveryReplace = null;
 
-        Assert.True(replaces >= 2);
+        Assert.Equal(1, replaces);   // one swap: the report follows the routing published at that swap
         var settled = loader.ReloadExternalRules();
         string published = Assert.Single(settled.Rules).Bucket;
         Assert.Equal(published, Assert.Single(raced.Rules).Bucket);
@@ -2406,6 +2406,9 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         public Action? BeforeEveryReplace { get; set; }
 
+        /// <summary>Runs once, right after the next swap has been published (simulates a failure after publication).</summary>
+        public Action? AfterNextReplace { get; set; }
+
         public bool SupportsLogsourceRoutingUpdates => inner.SupportsLogsourceRoutingUpdates;
         public SigmaLogsourceRoutingConfig GetLogsourceRouting() => inner.GetLogsourceRouting();
         public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config) => inner.UpdateLogsourceRouting(config);
@@ -2429,6 +2432,10 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
             }
 
             inner.ReplaceRules(rules);
+
+            var after = AfterNextReplace;
+            AfterNextReplace = null;
+            after?.Invoke();
         }
     }
 
@@ -2685,7 +2692,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
     }
 
     [Fact]
-    public void ConfiguredFileFirstSeenInARoutingRetry_IsKeptWhenUnreadableOnTheRetry()
+    public void ConfiguredFileFirstSeenInARebuild_IsKeptWhenUnreadableOnTheNextReload()
     {
         string builtInDir = Path.Combine(_tempRoot, "builtin_retry_owner");
         string extDir = Path.Combine(_tempRoot, "ext_retry_owner");
@@ -2699,31 +2706,16 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
 
         string added = Path.Combine(extDir, "added.yml");
         File.WriteAllText(added, DetectionYaml("retry-owner", "retry-owner-marker"));
-        FileStream? held = null;
-        try
+        loader.ReloadExternalRules();
+        Assert.Contains(engine.Evaluate(Marker("retry-owner-marker")), m => m.RuleId == "retry-owner");
+
+        using (new FileStream(added, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            // The first attempt publishes the new file's rule; routing then changes and the file is locked for the retry.
-            engine.BeforeNextReplace = () =>
-            {
-                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
-                    new Dictionary<string, string> { ["retry_alias"] = "kubernetes" },
-                    Array.Empty<string>(),
-                    inner.GetLogsourceRoutingLimits()));
-                engine.BeforeEveryReplace = () =>
-                {
-                    held ??= new FileStream(added, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-                };
-            };
+            // Ownership was recorded when the file's rule was published, so a later read failure keeps the rule.
             var report = loader.ReloadExternalRules();
-            engine.BeforeEveryReplace = null;
 
             Assert.Contains(report.Rules, r => r.SkipCode == "FileUnreadable");
             Assert.Contains(engine.Evaluate(Marker("retry-owner-marker")), m => m.RuleId == "retry-owner");
-        }
-        finally
-        {
-            engine.BeforeEveryReplace = null;
-            held?.Dispose();
         }
     }
 
@@ -2829,27 +2821,11 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         var loader = CreateLoader(engine, storageDir, builtInDir);
         loader.LoadAllRules();
 
-        // The first rebuild publishes the upload, routing then changes, and the retry fails.
-        int replaces = 0;
-        engine.BeforeEveryReplace = () =>
-        {
-            replaces++;
-            if (replaces == 1)
-            {
-                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
-                    new Dictionary<string, string> { ["revert_alias"] = "kubernetes" },
-                    Array.Empty<string>(),
-                    inner.GetLogsourceRoutingLimits()));
-            }
-            else if (replaces == 2)
-            {
-                throw new IOException("simulated failure");
-            }
-        };
+        // The rebuild publishes the upload and then fails.
+        engine.AfterNextReplace = () => throw new IOException("simulated failure");
 
         using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("revert-ext", "revert-marker")));
         Assert.Throws<IOException>(() => loader.ImportExternalRules([("revert.yml", upload)]));
-        engine.BeforeEveryReplace = null;
 
         Assert.DoesNotContain(inner.GetRules(), r => r.Id == "revert-ext");
         Assert.DoesNotContain(engine.Evaluate(Marker("revert-marker")), m => m.RuleId == "revert-ext");
@@ -3441,21 +3417,9 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         loader.LoadAllRules();
         loader.RegisterFromYaml(DetectionYaml("imp-keep", "imp-keep-marker"));
 
-        // Replace #1 publishes the upload and changes routing (forcing a retry); #2 (retry) and #3 (the rollback
-        // rebuild) fail the same way a directory that cannot be listed would; #4 is the direct restore.
-        int replaces = 0;
-        engine.BeforeNextReplace = () => inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
-            new Dictionary<string, string> { ["kube_ext"] = "kubernetes" },
-            Array.Empty<string>(),
-            inner.GetLogsourceRoutingLimits()));
-        engine.BeforeEveryReplace = () =>
-        {
-            replaces++;
-            if (replaces is 2 or 3)
-            {
-                throw new IOException("directory cannot be listed");
-            }
-        };
+        // The rebuild publishes the upload and then fails; the rollback is a direct restore of the captured state,
+        // never a rebuild from disk (which a directory that cannot be listed would also fail).
+        engine.AfterNextReplace = () => throw new IOException("directory cannot be listed");
 
         using var upload = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("imp-new", "imp-new-marker")));
         Assert.Throws<IOException>(() => loader.ImportExternalRules([("new.yml", upload)]));
@@ -3734,27 +3698,11 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.DoesNotContain(engine.Evaluate(Marker("iw-marker")), m => m.IsCorrelation);
 
         // The upload makes the correlation's name ambiguous (so its resolved input changes and its window is reset),
-        // routing then changes and the retry fails.
-        int replaces = 0;
-        engine.BeforeEveryReplace = () =>
-        {
-            replaces++;
-            if (replaces == 1)
-            {
-                inner.UpdateLogsourceRouting(SigmaLogsourceRoutingConfig.Create(
-                    new Dictionary<string, string> { ["iw_alias"] = "kubernetes" },
-                    Array.Empty<string>(),
-                    inner.GetLogsourceRoutingLimits()));
-            }
-            else if (replaces == 2)
-            {
-                throw new IOException("simulated failure");
-            }
-        };
+        // and the rebuild then fails after publishing.
+        engine.AfterNextReplace = () => throw new IOException("simulated failure");
 
         using var upload = new MemoryStream(Encoding.UTF8.GetBytes(Named(DetectionYaml("iw-ext", "iw-ext-marker"), "iw-name")));
         Assert.Throws<IOException>(() => loader.ImportExternalRules([("iw.yml", upload)]));
-        engine.BeforeEveryReplace = null;
 
         Assert.DoesNotContain(inner.GetRules(), r => r.Id == "iw-ext");
         Assert.Contains(engine.Evaluate(Marker("iw-marker")), m => m.RuleId == "iw-corr");

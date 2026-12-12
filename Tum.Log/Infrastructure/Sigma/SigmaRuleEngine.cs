@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -135,6 +136,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         // Live evaluations hold the read side; a correlation replay holds the write side, so no live event can land
         // in the windows half-way through a replay (its match would be lost or the replay would swallow it).
         private readonly ReaderWriterLockSlim _replayGate = new(LockRecursionPolicy.SupportsRecursion);
+        // Ids the last correlation replay fed into the windows, kept briefly. Ingestion seals an event before it evaluates
+        // it, so the replay can read an event that is still on its way to a live Evaluate: counting it there too would
+        // put one event in a window twice. Replaced (or dropped) by every replay; set before the replay gate is released.
+        private sealed record ReplayHandover(HashSet<string> LogIds, long ExpiresAtTimestamp);
+        private volatile ReplayHandover? _replayHandover;
+        private static readonly TimeSpan ReplayHandoverWindow = TimeSpan.FromSeconds(30);
+        private const int MaxReplayHandoverIds = 250_000;
+
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaEngineOptions _options;
         private readonly SigmaLogsourceRoutingLimits _routingLimits;
@@ -760,18 +769,30 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
         }
 
+        // Enablement lives on rule objects that stay mutable after a capture (SetRuleEnabled), so the captured values are
+        // kept beside the references and written back on restore: inventory and evaluation then agree again.
         private sealed record CatalogState(
             CompiledSigmaRule[] Rules,
             EngineSnapshot Snapshot,
             Dictionary<string, SigmaCorrelationEngine.CorrelationState> States,
-            HashSet<string> DisplacedIds);
+            HashSet<string> DisplacedIds,
+            bool[] CompiledEnabled,
+            bool[] RuleEnabled,
+            (SigmaRule Rule, bool Enabled)[] CorrelationEnabled);
 
         /// <inheritdoc />
         public object? CaptureCatalogState()
         {
             lock (_lock)
             {
-                return new CatalogState(_rules.ToArray(), _snapshot, _correlations.CaptureStates(), new HashSet<string>(_displacedIds, StringComparer.OrdinalIgnoreCase));
+                return new CatalogState(
+                    _rules.ToArray(),
+                    _snapshot,
+                    _correlations.CaptureStates(),
+                    new HashSet<string>(_displacedIds, StringComparer.OrdinalIgnoreCase),
+                    _rules.Select(r => r.Enabled).ToArray(),
+                    _rules.Select(r => r.Rule.Enabled).ToArray(),
+                    _correlations.Rules.Select(r => (r, r.Enabled)).ToArray());
             }
         }
 
@@ -795,14 +816,27 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         : SigmaLogsourceIndex<CompiledSigmaRule>.Build(captured.Snapshot.Rules, r => r.Rule.LogSource, current.Routing);
                     _rules.Clear();
                     _rules.AddRange(captured.Rules);
-                    _correlations.RestoreStates(captured.States);
+                    for (int i = 0; i < captured.Rules.Length; i++)
+                    {
+                        captured.Rules[i].Enabled = captured.CompiledEnabled[i];
+                        captured.Rules[i].Rule.Enabled = captured.RuleEnabled[i];
+                    }
+
+                    foreach (var (rule, enabled) in captured.CorrelationEnabled)
+                    {
+                        rule.Enabled = enabled;
+                    }
+
+                    // The restored windows are copies, so the snapshot must be rebuilt over them: the captured one still
+                    // points at the windows that were live at capture time.
+                    var restoredCorrelations = _correlations.RestoreStates(captured.States, captured.Snapshot.AliasMap);
                     _displacedIds = new HashSet<string>(captured.DisplacedIds, StringComparer.OrdinalIgnoreCase);
                     _snapshot = NewSnapshot(
                         captured.Snapshot.Rules,
                         index,
                         current.Routing,
                         captured.Snapshot.AliasMap,
-                        captured.Snapshot.Correlations,
+                        restoredCorrelations,
                         current.RuntimeMode,
                         captured.Snapshot);
                 }
@@ -865,9 +899,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // ponytail: O(ledger) evaluation at start-up; persist correlation state instead if that gets too slow.
             // Live events wait at the gate until the replay finishes, then see the restored windows.
             int replayed = 0;
+            var replayedIds = new HashSet<string>(StringComparer.Ordinal);
+            var idHorizon = SigmaCorrelationEngine.SafeSubtractWindow(nowUtc, timespans.Max());
             _replayGate.EnterWriteLock();
             try
             {
+                _replayHandover = null;
                 lock (_lock)
                 {
                     // Evaluate() reads the published snapshot, so the fresh windows must be published before replaying.
@@ -885,7 +922,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 {
                     _ = Evaluate(entry);
                     replayed++;
+                    if (!string.IsNullOrEmpty(entry.LogId) && entry.TimestampUtc >= idHorizon && replayedIds.Count < MaxReplayHandoverIds)
+                    {
+                        replayedIds.Add(entry.LogId);
+                    }
                 }
+
+                _replayHandover = new ReplayHandover(
+                    replayedIds,
+                    Stopwatch.GetTimestamp() + (long)(ReplayHandoverWindow.TotalSeconds * Stopwatch.Frequency));
             }
             finally
             {
@@ -1040,7 +1085,25 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             // Evaluate correlations and suppression from the same EngineSnapshot generation captured above,
             // so concurrent ReplaceRules/RegisterRule/RemoveRule cannot mix old detections with new correlations.
-            var correlated = snapshot.Correlations.Process(entry, matchedIdentifiers!, out var suppressedSnapshot);
+            var handover = _replayHandover;
+            bool alreadyReplayed = false;
+            if (handover != null)
+            {
+                if (Stopwatch.GetTimestamp() >= handover.ExpiresAtTimestamp)
+                {
+                    _replayHandover = null;
+                }
+                else
+                {
+                    alreadyReplayed = !string.IsNullOrEmpty(entry.LogId) && handover.LogIds.Contains(entry.LogId);
+                }
+            }
+
+            // An event the replay already put into the windows still gets its detections, but must not be observed again.
+            var correlated = snapshot.Correlations.Process(
+                entry,
+                alreadyReplayed ? Array.Empty<string>() : (ICollection<string>)matchedIdentifiers!,
+                out var suppressedSnapshot);
             if (correlated.Count == 0 && suppressedSnapshot.Ids.Count == 0 && suppressedSnapshot.Aliases.Count == 0)
             {
                 return matchedEntries.Select(x => x.Match).ToList();
