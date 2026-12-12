@@ -1119,6 +1119,17 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             if (string.IsNullOrWhiteSpace(raw)) return null;
             string trimmed = raw.Trim();
 
+            // BSD syslog header time ("Apr 15 10:15:20"): try first so yearless timestamps get rollover correction.
+            string[] bsd = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (bsd.Length == 3 && bsd[0].Length == 3 && char.IsAsciiLetter(bsd[0][0]))
+            {
+                DateTimeOffset? bsdParsed = OpenSshAuthLogDecoder.ParseBsdTimestamp(bsd[0], bsd[1], bsd[2]);
+                if (bsdParsed.HasValue)
+                {
+                    return bsdParsed;
+                }
+            }
+
             if (DateTimeOffset.TryParse(
                 trimmed,
                 CultureInfo.InvariantCulture,
@@ -1126,13 +1137,6 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 out DateTimeOffset dto))
             {
                 return dto;
-            }
-
-            // BSD syslog header time ("Apr 15 10:15:20"): no year or zone, so the year is inferred and UTC assumed.
-            string[] bsd = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (bsd.Length == 3 && bsd[0].Length == 3 && char.IsAsciiLetter(bsd[0][0]))
-            {
-                return OpenSshAuthLogDecoder.ParseBsdTimestamp(bsd[0], bsd[1], bsd[2]);
             }
 
             // Unix epoch seconds, milliseconds, or nanoseconds fallback
