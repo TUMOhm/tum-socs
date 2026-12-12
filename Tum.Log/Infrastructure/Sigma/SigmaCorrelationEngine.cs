@@ -191,6 +191,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (_states.TryGetValue(rule.Id, out var existingState) &&
                         CanPreserveWindow(existingState, rule, previousBaseRules, previousAliasMap, newBaseRules, newAliasMap))
                     {
+                        existingState.AdoptRuleMetadata(rule);
                         nextStates[rule.Id] = existingState;
                     }
                     else
@@ -486,14 +487,24 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             private readonly Dictionary<string, GroupWindow> _groups = new(StringComparer.Ordinal);
             private readonly PriorityQueue<string, DateTimeOffset> _groupNewestQueue = new();
 
+            private volatile SigmaRule _rule;
+
             public CorrelationState(SigmaRule rule)
             {
-                Rule = rule;
+                _rule = rule;
                 Correlation = rule.Correlation!;
             }
 
-            public SigmaRule Rule { get; }
+            /// <summary>The published rule. It is replaced (not the window) when a reload keeps the window of an equal correlation.</summary>
+            public SigmaRule Rule => _rule;
+
             public SigmaCorrelation Correlation { get; }
+
+            /// <summary>
+            /// Publishes newly loaded metadata (references, dates, ...) for a correlation whose evaluated definition is
+            /// unchanged, so its window is kept while inventory and match results describe the rule that was just loaded.
+            /// </summary>
+            public void AdoptRuleMetadata(SigmaRule rule) => _rule = rule;
 
             /// <summary>An independent copy of this state with the same window contents (the rule definition is shared).</summary>
             public CorrelationState Clone()

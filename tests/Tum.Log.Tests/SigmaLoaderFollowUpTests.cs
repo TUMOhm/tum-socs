@@ -354,6 +354,80 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         public string TenantId { get; set; } = "default";
     }
 
+    private static SigmaRuleCompatibilityResult ValidateWithLogsource(string logsourceLine) => SigmaRuleCompatibilityValidator.ValidateYaml(
+        "inline.yml",
+        $"""
+        title: Inline logsource
+        id: inline-ls
+        status: stable
+        description: Inline logsource regression.
+        author: Tester
+        license: DRL-1.1
+        references:
+          - https://example.invalid/inline
+        level: low
+        {logsourceLine}
+        detection:
+          selection:
+            PayloadSanitized|contains: 'inline-marker'
+          condition: selection
+        """);
+
+    [Theory]
+    [InlineData("logsource: {,}")]
+    [InlineData("logsource: {product: windows, , service: sysmon}")]
+    [InlineData("logsource: {,product: windows}")]
+    [InlineData("logsource: {product: \"\\u0077indows\"}")]
+    [InlineData("logsource: {product: \"win\\ndows\"}")]
+    public void InlineLogsource_RejectsMissingEntriesAndUnsupportedEscapes_InsteadOfRoutingTheRuleGlobally(string line)
+    {
+        var result = ValidateWithLogsource(line);
+
+        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, result.Status);
+        Assert.Equal("ParseError", result.SkipCode);
+    }
+
+    [Theory]
+    [InlineData("logsource: {}", null, "EmptyLogsource")]
+    [InlineData("logsource: {product: windows,}", "windows", null)]
+    [InlineData("logsource: {product: \"windows\", service: 'sysmon'}", "windows", null)]
+    [InlineData("logsource: {product: 'win''dows'}", "win'dows", "UnmappedLogsource")]
+    [InlineData("logsource: {product: \"win\\\\dows\"}", "win\\dows", "UnmappedLogsource")]
+    public void InlineLogsource_KeepsEmptyMappingsTrailingCommasAndSupportedEscapes(string line, string? product, string? warning)
+    {
+        var result = ValidateWithLogsource(line);
+
+        Assert.NotEqual(SigmaRuleCompatibilityStatus.Skipped, result.Status);
+        Assert.Equal(product, result.LogSourceProduct);
+        if (warning != null)
+        {
+            Assert.Contains(result.Warnings, w => w.Code == warning);
+        }
+    }
+
+    [Fact]
+    public void ReplaceRules_KeepingACorrelationWindow_PublishesTheNewlyLoadedMetadata()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = CountEngine(threshold: 2);
+        Assert.False(Fires(engine, Fail(now.AddSeconds(-20))));      // one hit pending
+
+        var detection = engine.GetRules().Single(r => r.Id == "fu-fail");
+        var corr = engine.GetRules().Single(r => r.Id == "fu-burst");
+        var reloaded = new SigmaRule
+        {
+            Id = corr.Id,
+            Title = corr.Title,
+            Correlation = corr.Correlation,
+            References = { "https://example.invalid/new-attribution" }
+        };
+        engine.ReplaceRules([detection, reloaded]);
+
+        // Same evaluated definition: the pending hit survives, and the inventory shows the references just loaded.
+        Assert.Equal(["https://example.invalid/new-attribution"], engine.GetRules().Single(r => r.Id == "fu-burst").References);
+        Assert.True(Fires(engine, Fail(now.AddSeconds(-10))));
+    }
+
     private sealed class HookedEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         public int ReplaceCount { get; private set; }
