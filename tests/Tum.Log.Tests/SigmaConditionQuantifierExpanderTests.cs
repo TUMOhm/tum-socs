@@ -1,0 +1,39 @@
+// Copyright (c) 2026 TUM Trust Security. All rights reserved.
+// Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+// Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+using Tum.Trust.Security.Infrastructure.Sigma;
+using Xunit;
+
+namespace Tum.Log.Tests;
+
+public sealed class SigmaConditionQuantifierExpanderTests
+{
+    [Fact]
+    public void TryExpand_ExpandsOneOfWildcardAndAllOfThem()
+    {
+        var selections = new[] { "selection_a", "selection_b", "filter_main" };
+
+        Assert.True(SigmaConditionQuantifierExpander.TryExpand(
+            "1 of selection_* and not filter_main",
+            selections,
+            out string oneOfExpanded));
+        Assert.Equal("(selection_a or selection_b) and not filter_main", oneOfExpanded);
+
+        Assert.True(SigmaConditionQuantifierExpander.TryExpand(
+            "all of them",
+            selections,
+            out string allOfExpanded));
+        Assert.Equal("(selection_a and selection_b and filter_main)", allOfExpanded);
+    }
+
+    [Fact]
+    public void TryExpand_RejectsCountGreaterThanOneAndUnmatchedWildcard()
+    {
+        var selections = new[] { "selection_a", "selection_b" };
+
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand("2 of selection_*", selections, out _));
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand("1 of missing_*", selections, out _));
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand("", selections, out _));
+    }
+}
