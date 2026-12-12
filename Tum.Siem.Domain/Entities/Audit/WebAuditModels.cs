@@ -22,10 +22,10 @@ public static class WormMirrorStates
     /// <summary>The ledger acknowledged the append: the mirror exists.</summary>
     public const string Confirmed = "Confirmed";
 
-    /// <summary>The wait for the ledger's acknowledgement expired. The append can still commit (and then becomes <see cref="Confirmed"/>) or fail.</summary>
+    /// <summary>Delivery is uncertain: the wait for the ledger's acknowledgement expired, or the append faulted after it may have written (a failed flush whose rollback also failed can keep the bytes). The mirror may or may not exist; a late success becomes <see cref="Confirmed"/>.</summary>
     public const string Unconfirmed = "Unconfirmed";
 
-    /// <summary>The ledger refused the append or it was cancelled before being written: no mirror exists.</summary>
+    /// <summary>The append was cancelled before the ledger wrote it, or never reached the ledger: no mirror exists. A fault that may have left bytes behind is <see cref="Unconfirmed"/>, not this.</summary>
     public const string Failed = "Failed";
 
     /// <summary>The record is mirror-intended but this process has no delivery history for it (for example it was loaded from disk after a restart).</summary>

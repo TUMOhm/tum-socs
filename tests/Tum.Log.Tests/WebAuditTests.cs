@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
@@ -711,7 +712,7 @@ public sealed class WebAuditTests
     }
 
     [Fact]
-    public async Task A_Mirror_The_Ledger_Refused_Is_Failed_With_The_Error_Attempt_And_Time()
+    public async Task A_Mirror_Append_That_Faulted_Is_Unconfirmed_Not_Failed_With_The_Error_Attempt_And_Time()
     {
         string dir = CreateTempDir("web_audit_mirror_failed");
         try
@@ -723,7 +724,8 @@ public sealed class WebAuditTests
             var record = await svc.RecordAsync(MirroredMutation());
 
             Assert.True(record.WormMirrored);
-            Assert.Equal(WormMirrorStates.Failed, record.WormMirror!.State);
+            // The ledger can keep the bytes when its flush and rollback both fail, so a fault never proves absence.
+            Assert.Equal(WormMirrorStates.Unconfirmed, record.WormMirror!.State);
             Assert.Equal(1, record.WormMirror.AttemptCount);
             Assert.NotNull(record.WormMirror.LastAttemptUtc);
             // A fixed reason code: never the exception text, which can carry internal paths.
@@ -734,11 +736,85 @@ public sealed class WebAuditTests
             Assert.Equal(1, query.Summary.WormMirroredCount);
             Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
             Assert.Equal(1, query.Summary.WormMirrorUndeliveredCount);
-            Assert.Equal(WormMirrorStates.Failed, query.Events.Single().WormMirror!.State);
+            Assert.Equal(WormMirrorStates.Unconfirmed, query.Events.Single().WormMirror!.State);
         }
         finally
         {
             CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task A_Mirror_Cancelled_Before_It_Was_Written_Is_Failed()
+    {
+        string dir = CreateTempDir("web_audit_mirror_cancelled");
+        try
+        {
+            var controlled = new ControlledWormStorage();
+            controlled.Fail(new OperationCanceledException());
+            var svc = MirrorService(dir, controlled, waitMs: 5000);
+
+            var record = await svc.RecordAsync(MirroredMutation());
+
+            Assert.Equal(WormMirrorStates.Failed, record.WormMirror!.State);
+            Assert.Equal("mirror_append_cancelled", record.WormMirror.LastError);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task An_Acknowledged_Append_Is_Not_Returned_Until_Its_Terminal_Status_Is_Published()
+    {
+        string dir = CreateTempDir("web_audit_mirror_settled");
+        try
+        {
+            var controlled = new ControlledWormStorage();
+            controlled.Fail(new IOException("flush failed"));
+            var logger = new BlockingMirrorLogger();
+            var svc = new WebAuditService(Options.Create(new SiemServerOptions { StorageDirectory = dir }), logger, controlled,
+                wormMirrorWaitLimit: TimeSpan.FromSeconds(5));
+
+            // The ledger's task is already finished, but its outcome is still being processed (held in its log line).
+            var recording = Task.Run(() => svc.RecordAsync(MirroredMutation()));
+            try
+            {
+                Assert.True(logger.CallbackEntered.Wait(TimeSpan.FromSeconds(5)));
+                await Task.Delay(200);
+                Assert.False(recording.IsCompleted); // it must not return a copy that still says Pending
+            }
+            finally
+            {
+                logger.Release.Set();
+            }
+
+            var record = await recording.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal(WormMirrorStates.Unconfirmed, record.WormMirror!.State);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    /// <summary>Holds the mirror outcome processing inside its own failure log line until released.</summary>
+    private sealed class BlockingMirrorLogger : ILogger<WebAuditService>
+    {
+        public ManualResetEventSlim CallbackEntered { get; } = new(false);
+        public ManualResetEventSlim Release { get; } = new(false);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (formatter(state, exception).Contains("WORM mirror append of web audit event", StringComparison.Ordinal))
+            {
+                CallbackEntered.Set();
+                Release.Wait(TimeSpan.FromSeconds(10));
+            }
         }
     }
 

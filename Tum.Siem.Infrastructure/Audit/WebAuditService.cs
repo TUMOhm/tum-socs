@@ -211,28 +211,29 @@ public sealed class WebAuditService : IWebAuditService
                 // wait itself is bounded. An expired wait leaves the mirror unconfirmed (it may still commit) and its
                 // eventual outcome is observed, never abandoned as an unobserved fault.
                 var mirrorDeadline = new CancellationTokenSource(_mirrorWaitLimit);
-                Task mirror = Task.Run(() => _wormStorage.AppendEntryAsync(wormEntry, mirrorDeadline.Token), CancellationToken.None);
                 string mirroredEventId = chained.EventId;
-                _ = mirror.ContinueWith(
-                    (t, state) =>
+                // The task awaited below is the one that publishes the terminal status, so a completed task always means
+                // a published status (no separate callback to race with). It never faults: every outcome is recorded.
+                Task mirror = Task.Run(async () =>
+                {
+                    WormMirrorDeliveryStatus outcome;
+                    try
                     {
-                        ((CancellationTokenSource)state!).Dispose();
-                        // The eventual outcome always wins, including over an Unconfirmed set when the wait expired.
-                        SetMirrorStatus(mirroredEventId, t.IsCompletedSuccessfully
-                            ? new WormMirrorDeliveryStatus { State = WormMirrorStates.Confirmed, AttemptCount = 1, LastAttemptUtc = attemptedAt }
-                            : new WormMirrorDeliveryStatus
-                            {
-                                State = WormMirrorStates.Failed,
-                                AttemptCount = 1,
-                                LastAttemptUtc = attemptedAt,
-                                LastError = DescribeMirrorFailure(mirroredEventId, t)
-                            });
-                        _ = t.Exception;
-                    },
-                    mirrorDeadline,
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                        await _wormStorage.AppendEntryAsync(wormEntry, mirrorDeadline.Token).ConfigureAwait(false);
+                        outcome = new WormMirrorDeliveryStatus { State = WormMirrorStates.Confirmed, AttemptCount = 1, LastAttemptUtc = attemptedAt };
+                    }
+                    catch (Exception ex)
+                    {
+                        outcome = MirrorFaultOutcome(mirroredEventId, attemptedAt, ex);
+                    }
+                    finally
+                    {
+                        mirrorDeadline.Dispose();
+                    }
+
+                    // The eventual outcome always wins, including over an Unconfirmed set when the wait expired.
+                    SetMirrorStatus(mirroredEventId, outcome);
+                }, CancellationToken.None);
                 // Explicitly not the caller's token: the record is already durable and mirrored, a client that disconnects
                 // must not abandon the mirror's outcome; the time limit alone bounds this wait.
                 await mirror.WaitAsync(_mirrorWaitLimit + TimeSpan.FromMilliseconds(250), CancellationToken.None).ConfigureAwait(false);
@@ -250,12 +251,13 @@ public sealed class WebAuditService : IWebAuditService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed mirroring critical web audit event '{EventId}' into WORM ledger.", chained.EventId);
+                // Failed before any append was handed to the ledger: nothing was written.
                 SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
                 {
                     State = WormMirrorStates.Failed,
                     AttemptCount = 1,
                     LastAttemptUtc = attemptedAt,
-                    LastError = DescribeMirrorFailure(ex)
+                    LastError = MirrorFailedReason
                 });
             }
 
@@ -269,21 +271,25 @@ public sealed class WebAuditService : IWebAuditService
     private const string MirrorCancelledReason = "mirror_append_cancelled";
 
     /// <summary>
-    /// A fixed reason code for readers: exception text can carry internal paths, so it goes to the service log only.
+    /// The terminal delivery status of a faulted mirror append. A cancellation proves the append never started
+    /// (the token only stops a queued append), so only that is <see cref="WormMirrorStates.Failed"/>. Any other fault
+    /// is indeterminate: the ledger can keep the entry bytes when its flush and rollback both fail, so it is reported as
+    /// <see cref="WormMirrorStates.Unconfirmed"/> and never as proof of absence. The reason is a fixed code for readers
+    /// (exception text can carry internal paths), the detail goes to the service log only.
     /// </summary>
-    private string DescribeMirrorFailure(string eventId, Task failed)
+    private WormMirrorDeliveryStatus MirrorFaultOutcome(string eventId, DateTimeOffset attemptedAt, Exception ex)
     {
-        Exception? ex = failed.Exception?.GetBaseException();
-        if (ex != null)
+        _logger.LogWarning(ex, "WORM mirror append of web audit event '{EventId}' failed.", eventId);
+
+        bool cancelled = ex is OperationCanceledException;
+        return new WormMirrorDeliveryStatus
         {
-            _logger.LogWarning(ex, "WORM mirror append of web audit event '{EventId}' failed.", eventId);
-        }
-
-        return failed.IsCanceled || ex is OperationCanceledException ? MirrorCancelledReason : MirrorFailedReason;
+            State = cancelled ? WormMirrorStates.Failed : WormMirrorStates.Unconfirmed,
+            AttemptCount = 1,
+            LastAttemptUtc = attemptedAt,
+            LastError = cancelled ? MirrorCancelledReason : MirrorFailedReason
+        };
     }
-
-    private static string DescribeMirrorFailure(Exception ex)
-        => ex is OperationCanceledException ? MirrorCancelledReason : MirrorFailedReason;
 
     /// <summary>
     /// Records a mirror delivery status on the in-memory copy of the record (newest first: the record was just
