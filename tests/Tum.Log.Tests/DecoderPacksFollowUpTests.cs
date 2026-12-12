@@ -296,6 +296,58 @@ public sealed class DecoderPacksFollowUpTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), watch.Elapsed.ToString());
     }
 
+    [Theory]
+    [InlineData("[abc\\] message", "[abc\\]", "message")]
+    [InlineData("[abc\\][d@1 k=\"v\"] message", "[abc\\][d@1 k=\"v\"]", "message")]
+    [InlineData("[ex@1 a=\"x\\]y\\\\\"] message", "[ex@1 a=\"x\\]y\\\\\"]", "message")]
+    public void SyslogRfc5424_BackslashOutsideQuotedValue_IsLiteral(string tail, string expectedSd, string expectedMessage)
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<134>1 2026-04-15T10:30:00Z host app 1 ID1 " + tail, out DecodedLogResult? res));
+
+        Assert.Equal(expectedSd, res!.ExtractedFields["structured_data"]);
+        Assert.Equal(expectedMessage, res.Message);
+    }
+
+    [Fact]
+    public void SyslogRfc5424_ManyBackslashesAndQuotes_StaysLinear()
+    {
+        var decoder = new SyslogRfcDecoder();
+        string line = "<134>1 2026-04-15T10:30:00Z host app 1 ID1 [ex@1 a=\"" + string.Concat(Enumerable.Repeat("\\\"", 20000)) + " tail";
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        _ = decoder.TryDecode(line, out _);
+        watch.Stop();
+
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), watch.Elapsed.ToString());
+    }
+
+    // ---- BSD header year inference in the sender's offset ----
+
+    [Theory]
+    // UTC is still 2026-12-31 20:00, a +07:00 sender is already at 2027-01-01 03:00.
+    [InlineData("2026-12-31T20:00:00Z", "Jan", "1", "03:00:00", "+07:00", "2026-12-31T20:00:00Z")]
+    // UTC already 2027-01-01 02:00, a -08:00 sender is still at 2026-12-31 18:00.
+    [InlineData("2027-01-01T02:00:00Z", "Dec", "31", "18:00:00", "-08:00", "2027-01-01T02:00:00Z")]
+    // Same-year, mid-year, and zero offset keep their previous behaviour.
+    [InlineData("2026-06-15T12:00:00Z", "Jun", "15", "10:00:00", "+00:00", "2026-06-15T10:00:00Z")]
+    [InlineData("2026-06-15T12:00:00Z", "Apr", "15", "10:15:20", "+07:00", "2026-04-15T03:15:20Z")]
+    // A genuinely future header (more than a day ahead in the sender frame) rolls back a year.
+    [InlineData("2026-06-15T12:00:00Z", "Dec", "1", "10:00:00", "+07:00", "2025-12-01T03:00:00Z")]
+    // Dec 31 header read at UTC Jan 1 with zero offset rolls to the old year, as before.
+    [InlineData("2027-01-01T01:00:00Z", "Dec", "31", "23:00:00", "+00:00", "2026-12-31T23:00:00Z")]
+    public void ParseBsdTimestamp_InfersYearInTheSendersOffset(string nowUtc, string month, string day, string time, string offset, string expectedUtc)
+    {
+        DateTimeOffset now = DateTimeOffset.Parse(nowUtc, System.Globalization.CultureInfo.InvariantCulture);
+        TimeSpan sourceOffset = TimeSpan.Parse(offset.TrimStart('+'), System.Globalization.CultureInfo.InvariantCulture);
+
+        DateTimeOffset? parsed = OpenSshAuthLogDecoder.ParseBsdTimestamp(month, day, time, sourceOffset, now);
+
+        Assert.Equal(DateTimeOffset.Parse(expectedUtc, System.Globalization.CultureInfo.InvariantCulture), parsed);
+        Assert.Equal(TimeSpan.Zero, parsed!.Value.Offset);
+    }
+
     // ---- 5. Review findings ----
 
     [Theory]

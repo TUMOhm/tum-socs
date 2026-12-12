@@ -409,29 +409,33 @@ namespace Tum.Log.Infrastructure.Decoders
         /// Parses a yearless BSD syslog header time, reading the wall-clock fields in the fixed
         /// <paramref name="sourceOffset"/> the sender logs in, and returns it as UTC.
         /// </summary>
-        internal static DateTimeOffset? ParseBsdTimestamp(string month, string day, string time, TimeSpan sourceOffset)
+        internal static DateTimeOffset? ParseBsdTimestamp(string month, string day, string time, TimeSpan sourceOffset) =>
+            ParseBsdTimestamp(month, day, time, sourceOffset, DateTimeOffset.UtcNow);
+
+        /// <summary>
+        /// Clock-injectable form. The year is inferred from <paramref name="utcNow"/> expressed in the sender's
+        /// offset, and the future-date rollback is applied in that same frame, so a sender already in the new
+        /// year (or still in the old one) near New Year resolves to the right year.
+        /// </summary>
+        internal static DateTimeOffset? ParseBsdTimestamp(
+            string month, string day, string time, TimeSpan sourceOffset, DateTimeOffset utcNow)
         {
-            int year = DateTimeOffset.UtcNow.Year;
-            string combined = $"{year} {month} {day} {time}";
-            if (DateTimeOffset.TryParseExact(
+            DateTimeOffset senderNow = utcNow.ToOffset(sourceOffset);
+            string combined = $"{senderNow.Year} {month} {day} {time}";
+            if (DateTime.TryParseExact(
                     combined,
                     ["yyyy MMM d HH:mm:ss", "yyyy MMM dd HH:mm:ss"],
                     CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
-                    out var parsed))
+                    DateTimeStyles.None,
+                    out DateTime wallClock))
             {
-                if (sourceOffset != TimeSpan.Zero)
+                var parsed = new DateTimeOffset(wallClock, sourceOffset);
+                if (parsed > senderNow.AddDays(1))
                 {
-                    // The fields were read as UTC; reinterpret the same wall clock in the sender's offset.
-                    parsed = new DateTimeOffset(DateTime.SpecifyKind(parsed.DateTime, DateTimeKind.Unspecified), sourceOffset)
-                        .ToUniversalTime();
+                    parsed = new DateTimeOffset(wallClock.AddYears(-1), sourceOffset);
                 }
 
-                if (parsed > DateTimeOffset.UtcNow.AddDays(1))
-                {
-                    parsed = parsed.AddYears(-1);
-                }
-                return parsed;
+                return parsed.ToUniversalTime();
             }
 
             return null;
