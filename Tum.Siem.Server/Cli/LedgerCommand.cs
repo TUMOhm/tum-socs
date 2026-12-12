@@ -13,7 +13,7 @@ namespace Tum.Siem.Server.Cli;
 /// Offline ledger maintenance and disaster-recovery CLI, run instead of the web host:
 /// <list type="bullet">
 /// <item><c>dotnet Tum.Siem.Server.dll ledger scrub-raw-pii --storage &lt;dir&gt; (--backup &lt;dir&gt; | --dry-run)</c></item>
-/// <item><c>dotnet Tum.Siem.Server.dll ledger archive --storage &lt;dir&gt; --archive &lt;dir&gt; [--after-days &lt;N&gt;] [--tenant &lt;id&gt;] [--include-archived] [--key-path &lt;file&gt;]</c></item>
+/// <item><c>dotnet Tum.Siem.Server.dll ledger archive --storage &lt;dir&gt; --archive &lt;dir&gt; [--after-days &lt;N&gt;] [--tenant &lt;id&gt;] [--include-archived] [--bundle-unsealed-tail] [--key-path &lt;file&gt;]</c></item>
 /// <item><c>dotnet Tum.Siem.Server.dll ledger dr-drill --archive &lt;bundle-dir&gt; --restore &lt;empty-dir&gt; [--report &lt;file&gt;] [--key-path &lt;file&gt;]</c></item>
 /// </list>
 /// Exit codes: 0 success / drill passed, 1 failure / drill failed, 2 usage error.
@@ -26,7 +26,7 @@ public static class LedgerCommand
         Usage:
           ledger scrub-raw-pii --storage <ledger-dir> --backup <empty-dir>
           ledger scrub-raw-pii --storage <ledger-dir> --dry-run
-          ledger archive --storage <ledger-dir> --archive <archive-dir> [--after-days <N>] [--tenant <id>] [--include-archived] [--key-path <p8-file>]
+          ledger archive --storage <ledger-dir> --archive <archive-dir> [--after-days <N>] [--tenant <id>] [--include-archived] [--bundle-unsealed-tail] [--key-path <p8-file>]
           ledger dr-drill --archive <archive-bundle-dir> --restore <empty-dir> [--report <report.json>] [--key-path <p8-file>] [--require-signature]
 
         Commands:
@@ -40,8 +40,22 @@ public static class LedgerCommand
 
     public const string HmacKeyVariable = "Siem__Ledger__HmacKey";
 
-    public static async Task<int> RunAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken = default)
+    /// <param name="args">The subcommand and its options.</param>
+    /// <param name="stdout">Receives success output.</param>
+    /// <param name="stderr">Receives errors and failed-run output.</param>
+    /// <param name="cancellationToken">Cancels the command.</param>
+    /// <param name="environment">
+    /// Looks up an environment variable by name; defaults to the process environment. Callers that must not depend on
+    /// the ambient process environment (tests) supply their own.
+    /// </param>
+    public static async Task<int> RunAsync(
+        string[] args,
+        TextWriter stdout,
+        TextWriter stderr,
+        CancellationToken cancellationToken = default,
+        Func<string, string?>? environment = null)
     {
+        environment ??= Environment.GetEnvironmentVariable;
         if (args.Length == 0)
         {
             await stderr.WriteLineAsync(Usage);
@@ -50,14 +64,14 @@ public static class LedgerCommand
 
         return args[0] switch
         {
-            "scrub-raw-pii" => await RunScrubRawPiiAsync(args[1..], stdout, stderr, cancellationToken),
-            "archive" => await RunArchiveAsync(args[1..], stdout, stderr, cancellationToken),
-            "dr-drill" => await RunDrDrillAsync(args[1..], stdout, stderr, cancellationToken),
+            "scrub-raw-pii" => await RunScrubRawPiiAsync(args[1..], stdout, stderr, environment, cancellationToken),
+            "archive" => await RunArchiveAsync(args[1..], stdout, stderr, environment, cancellationToken),
+            "dr-drill" => await RunDrDrillAsync(args[1..], stdout, stderr, environment, cancellationToken),
             _ => await UsageErrorAsync($"Unknown ledger subcommand '{args[0]}'.", stderr)
         };
     }
 
-    private static async Task<int> RunScrubRawPiiAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    private static async Task<int> RunScrubRawPiiAsync(string[] args, TextWriter stdout, TextWriter stderr, Func<string, string?> environment, CancellationToken cancellationToken)
     {
         string? storage = null;
         string? backup = null;
@@ -86,7 +100,7 @@ public static class LedgerCommand
             return await UsageErrorAsync("Specify --storage and exactly one of --backup or --dry-run.", stderr);
         }
 
-        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
+        if (!TryReadHmacKey(stderr, environment, out byte[]? hmacKey))
         {
             return 2;
         }
@@ -113,13 +127,14 @@ public static class LedgerCommand
         return result.Succeeded ? 0 : 1;
     }
 
-    private static async Task<int> RunArchiveAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    private static async Task<int> RunArchiveAsync(string[] args, TextWriter stdout, TextWriter stderr, Func<string, string?> environment, CancellationToken cancellationToken)
     {
         string? storage = null;
         string? archiveDir = null;
         int afterDays = 30;
         string tenantId = "default";
         bool includeArchived = false;
+        bool bundleUnsealedTail = false;
         string? keyPath = null;
 
         if (FindOptionWithoutValue(args, "--storage", "--archive", "--after-days", "--tenant", "--key-path") is { } bare)
@@ -156,6 +171,9 @@ public static class LedgerCommand
                 case "--include-archived":
                     includeArchived = true;
                     break;
+                case "--bundle-unsealed-tail":
+                    bundleUnsealedTail = true;
+                    break;
                 case "--key-path" when i + 1 < args.Length:
                     keyPath = args[++i];
                     break;
@@ -169,7 +187,7 @@ public static class LedgerCommand
             return await UsageErrorAsync("Specify both --storage and --archive.", stderr);
         }
 
-        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
+        if (!TryReadHmacKey(stderr, environment, out byte[]? hmacKey))
         {
             return 2;
         }
@@ -202,7 +220,8 @@ public static class LedgerCommand
             var result = await archiver.ArchiveEligibleSegmentsAsync(
                 afterDays,
                 includeAlreadyArchived: includeArchived,
-                cancellationToken: cancellationToken);
+                cancellationToken: cancellationToken,
+                bundleUnsealedTail: bundleUnsealedTail);
 
             var output = result.Succeeded ? stdout : stderr;
             await output.WriteLineAsync(result.Message);
@@ -226,7 +245,7 @@ public static class LedgerCommand
         }
     }
 
-    private static async Task<int> RunDrDrillAsync(string[] args, TextWriter stdout, TextWriter stderr, CancellationToken cancellationToken)
+    private static async Task<int> RunDrDrillAsync(string[] args, TextWriter stdout, TextWriter stderr, Func<string, string?> environment, CancellationToken cancellationToken)
     {
         string? archiveBundleDir = null;
         string? restoreDir = null;
@@ -268,7 +287,7 @@ public static class LedgerCommand
             return await UsageErrorAsync("Specify both --archive and --restore.", stderr);
         }
 
-        if (!TryReadHmacKey(stderr, out byte[]? hmacKey))
+        if (!TryReadHmacKey(stderr, environment, out byte[]? hmacKey))
         {
             return 2;
         }
@@ -298,7 +317,7 @@ public static class LedgerCommand
             var output = report.Passed ? stdout : stderr;
             await output.WriteLineAsync(report.Summary);
             await output.WriteLineAsync(
-                $"drillId: {report.DrillId}, archiveId: {report.ArchiveId}, passed: {report.Passed}, segments: {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount}, records: {report.VerifiedRecordCount}/{report.ExpectedRecordCount}, missing: {report.MissingSegmentCount}, tampered: {report.TamperedCount}, gaps: {report.GapCount}");
+                $"drillId: {report.DrillId}, archiveId: {report.ArchiveId}, passed: {report.Passed}, status: {report.VerificationStatus}, segments: {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount}, records: {report.VerifiedRecordCount}/{report.ExpectedRecordCount}, missing: {report.MissingSegmentCount}, tampered: {report.TamperedCount}, gaps: {report.GapCount}");
             await output.WriteLineAsync($"reportSha256: {report.ReportSha256}");
 
             foreach (var finding in report.Findings)
@@ -346,10 +365,10 @@ public static class LedgerCommand
         return null;
     }
 
-    private static bool TryReadHmacKey(TextWriter stderr, out byte[]? hmacKey)
+    private static bool TryReadHmacKey(TextWriter stderr, Func<string, string?> environment, out byte[]? hmacKey)
     {
         hmacKey = null;
-        string? encodedKey = Environment.GetEnvironmentVariable(HmacKeyVariable);
+        string? encodedKey = environment(HmacKeyVariable);
         if (string.IsNullOrWhiteSpace(encodedKey))
         {
             return true;

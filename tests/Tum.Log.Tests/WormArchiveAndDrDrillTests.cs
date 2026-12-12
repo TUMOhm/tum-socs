@@ -557,13 +557,13 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today.AddDays(-35), today], entriesPerDay: 2);
 
         // Usage errors -> exit code 2.
-        Assert.Equal(2, await LedgerCommand.RunAsync(["archive"], new StringWriter(), new StringWriter()));
-        Assert.Equal(2, await LedgerCommand.RunAsync(["dr-drill", "--archive", archiveDir], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["archive"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["dr-drill", "--archive", archiveDir], new StringWriter(), new StringWriter()));
 
         // CLI archive -> exit code 0.
         var archiveOut = new StringWriter();
         var archiveErr = new StringWriter();
-        int archiveExit = await LedgerCommand.RunAsync(
+        int archiveExit = await RunCliAsync(
             ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30"],
             archiveOut, archiveErr);
         Assert.Equal(0, archiveExit);
@@ -578,7 +578,7 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         string reportPath = Path.Combine(_root, "cli_report.json");
         var drillOut = new StringWriter();
         var drillErr = new StringWriter();
-        int drillExit = await LedgerCommand.RunAsync(
+        int drillExit = await RunCliAsync(
             ["dr-drill", "--archive", bundleDir, "--restore", restoreOk, "--report", reportPath],
             drillOut, drillErr);
         Assert.Equal(0, drillExit);
@@ -593,7 +593,7 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
 
         var failOut = new StringWriter();
         var failErr = new StringWriter();
-        int failExit = await LedgerCommand.RunAsync(
+        int failExit = await RunCliAsync(
             ["dr-drill", "--archive", bundleDir, "--restore", Path.Combine(_root, "cli_restore_fail")],
             failOut, failErr);
         Assert.Equal(1, failExit);
@@ -917,6 +917,44 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
 
         int sealedCount = await chain.SealCompletedDayCheckpointsAsync(today);
         Assert.Equal(2, sealedCount);
+    }
+
+    [Fact]
+    public async Task SealCompletedDayCheckpointsAsync_Cancelled_After_Acquiring_The_Lock_Writes_Nothing_And_Releases_It()
+    {
+        string ledgerDir = SubDir("seal_cancel_held_ledger");
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-5), today.AddDays(-4), today], entriesPerDay: 3);
+        foreach (string cp in Directory.GetFiles(ledgerDir, "*.checkpoint.json"))
+        {
+            File.Delete(cp);
+        }
+
+        var chain = new TamperProofLogChain(new TumLogOptions { StorageDirectory = ledgerDir });
+        foreach (string cp in Directory.GetFiles(ledgerDir, "*.checkpoint.json"))
+        {
+            File.Delete(cp);
+        }
+
+        // Cancelled while the sealer already holds the append lock (the token was live when it was acquired).
+        using var cts = new System.Threading.CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => chain.SealCompletedDayCheckpointsAsync(today, cts.Token, afterLockAcquired: cts.Cancel));
+        Assert.Empty(Directory.GetFiles(ledgerDir, "*.checkpoint.json"));
+
+        // A leaked lock fails here with a timeout instead of hanging the run.
+        var receipt = await chain.AppendEntryAsync(new TumLogEntry
+        {
+            EventName = "POST.CANCEL.HELD.APPEND",
+            StandardAction = "TEST",
+            Category = LogCategory.AuditTrail,
+            UserId = "tester",
+            PayloadSanitized = "ok"
+        }).WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.False(string.IsNullOrEmpty(receipt.EntryHashSha256));
+
+        // Boundary: the same call with a token that stays live seals both completed days.
+        Assert.Equal(2, await chain.SealCompletedDayCheckpointsAsync(today, default, afterLockAcquired: null).WaitAsync(TimeSpan.FromSeconds(20)));
     }
 
     [Fact]
@@ -1468,30 +1506,30 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         Assert.Throws<ArgumentOutOfRangeException>(() => new Tum.Siem.Domain.Configuration.WormArchiveOptions { CheckIntervalMinutes = 0 }.Validate());
 
         // CLI argument validation -> exit code 2.
-        Assert.Equal(2, await LedgerCommand.RunAsync(["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "-5"], new StringWriter(), new StringWriter()));
-        Assert.Equal(2, await LedgerCommand.RunAsync(["archive", "--unknown-flag"], new StringWriter(), new StringWriter()));
-        Assert.Equal(2, await LedgerCommand.RunAsync(["dr-drill", "--unknown-flag"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "-5"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["archive", "--unknown-flag"], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["dr-drill", "--unknown-flag"], new StringWriter(), new StringWriter()));
 
         // Missing signing key file -> exit code 1.
-        Assert.Equal(1, await LedgerCommand.RunAsync(
+        Assert.Equal(1, await RunCliAsync(
             ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30", "--key-path", Path.Combine(_root, "missing.p8")],
             new StringWriter(), new StringWriter()));
 
         // Signed archive + signed DR drill with --require-signature -> exit code 0.
         var outArchive = new StringWriter();
-        Assert.Equal(0, await LedgerCommand.RunAsync(
+        Assert.Equal(0, await RunCliAsync(
             ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30", "--tenant", "default", "--include-archived", "--key-path", keyPath],
             outArchive, new StringWriter()));
 
         var target = new DirectoryWormArchiveTarget(archiveDir);
         string bundleDir = await target.ResolveArchiveBundleDirectoryAsync((await target.ListManifestsAsync()).Single().ArchiveId);
 
-        Assert.Equal(0, await LedgerCommand.RunAsync(
+        Assert.Equal(0, await RunCliAsync(
             ["dr-drill", "--archive", bundleDir, "--restore", Path.Combine(_root, "cli_cov_restore"), "--key-path", keyPath, "--require-signature"],
             new StringWriter(), new StringWriter()));
 
         // Missing signing key on dr-drill -> exit code 1.
-        Assert.Equal(1, await LedgerCommand.RunAsync(
+        Assert.Equal(1, await RunCliAsync(
             ["dr-drill", "--archive", bundleDir, "--restore", Path.Combine(_root, "cli_cov_restore_miss"), "--key-path", Path.Combine(_root, "missing.p8")],
             new StringWriter(), new StringWriter()));
     }
@@ -2454,7 +2492,7 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
     {
         var stderr = new StringWriter();
 
-        Assert.Equal(2, await LedgerCommand.RunAsync(args, new StringWriter(), stderr));
+        Assert.Equal(2, await RunCliAsync(args, new StringWriter(), stderr));
         Assert.Contains("requires a value", stderr.ToString(), StringComparison.Ordinal);
     }
 
@@ -2869,7 +2907,7 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         using var stdout = new StringWriter();
         using var stderr = new StringWriter();
 
-        int code = await LedgerCommand.RunAsync(["archive", "--storage", ledgerDir, "--archive", nested, "--after-days", "30"], stdout, stderr, default);
+        int code = await RunCliAsync(["archive", "--storage", ledgerDir, "--archive", nested, "--after-days", "30"], stdout, stderr, default);
 
         Assert.Equal(2, code);
         Assert.False(Directory.Exists(Path.Combine(_root, "cli_nested_missing_parent")));
@@ -3229,7 +3267,10 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
             try
             {
                 Entered.Set();
-                release.Wait(TimeSpan.FromSeconds(4)); // a synchronous stall inside the storage call itself
+                // A synchronous stall inside the storage call itself. It holds until the test releases the gate (the test always
+                // does, in a finally, after its assertions), never on a timer: a bounded stall could expire while a starved
+                // pool was still delaying the deadline's own timer, and the append would then complete before the deadline fired.
+                release.Wait();
                 var appended = inner.AppendEntryAsync(entry, cancellationToken);
                 InnerAppend = appended;
                 return appended;
@@ -3551,13 +3592,13 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
         string[] args = ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30", "--tenant", " acme "];
 
-        Assert.Equal(0, await LedgerCommand.RunAsync(args, new StringWriter(), new StringWriter()));
-        Assert.Equal(0, await LedgerCommand.RunAsync(args, new StringWriter(), new StringWriter()));
+        Assert.Equal(0, await RunCliAsync(args, new StringWriter(), new StringWriter()));
+        Assert.Equal(0, await RunCliAsync(args, new StringWriter(), new StringWriter()));
 
         var manifests = await new DirectoryWormArchiveTarget(archiveDir).ListManifestsAsync();
         Assert.Single(manifests);
         Assert.Equal("acme", manifests[0].TenantId);
-        Assert.Equal(2, await LedgerCommand.RunAsync(["archive", "--storage", ledgerDir, "--archive", archiveDir, "--tenant", "  "], new StringWriter(), new StringWriter()));
+        Assert.Equal(2, await RunCliAsync(["archive", "--storage", ledgerDir, "--archive", archiveDir, "--tenant", "  "], new StringWriter(), new StringWriter()));
     }
 
     [Fact]
@@ -3853,6 +3894,232 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         }
 
         Assert.Equal(4, target.BundleVerificationCount);
+    }
+
+    // ---- Never-sealed tail ----
+
+    private async Task<(string LedgerDir, string ArchiveDir, List<string> Files, DateOnly Today)> UnsealedTailLedgerAsync(string name, int unsealedIndex)
+    {
+        string ledgerDir = SubDir(name + "_ledger");
+        string archiveDir = SubDir(name + "_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-60), today.AddDays(-45), today], entriesPerDay: 2);
+
+        // The seed seals completed days; remove the sidecar so this segment was never sealed.
+        string sidecar = files[unsealedIndex] + ".checkpoint.json";
+        Assert.True(File.Exists(sidecar));
+        File.Delete(sidecar);
+        return (ledgerDir, archiveDir, files, today);
+    }
+
+    [Fact]
+    public async Task A_Never_Sealed_Tail_Is_Not_Bundled_Unless_The_Option_Is_Set()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_default", unsealedIndex: 1);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+
+        var run = await new WormColdArchiver(l.LedgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false);
+
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Equal(1, run.ArchivedSegmentCount); // only the sealed segment
+        Assert.True(run.Manifest!.TailSealed);
+        Assert.Empty(run.UnsealedTailBundledSegments);
+        Assert.DoesNotContain("tail-unsealed", run.Manifest.ComputeCanonicalPayload());
+    }
+
+    [Fact]
+    public async Task A_Never_Sealed_Tail_Is_Bundled_Marked_And_A_Drill_Reports_It_Unverified_Never_Passed()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_marked", unsealedIndex: 1);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+
+        var run = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Equal(2, run.ArchivedSegmentCount);
+        Assert.False(run.Manifest!.TailSealed);
+        Assert.Equal([Path.GetFileName(l.Files[1])], run.UnsealedTailBundledSegments);
+        Assert.Contains("tail-unsealed", run.Manifest.ComputeCanonicalPayload());
+        Assert.True(run.Manifest.VerifyManifestSha256());
+
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(run.ArchiveId);
+        var onDisk = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(Path.Combine(bundleDir, WormArchiveManifest.ManifestFileName)),
+            TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        Assert.False(onDisk.TailSealed);
+        Assert.True(onDisk.VerifyManifestSha256());
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(bundleDir, Path.Combine(_root, "tail_marked_restore"));
+
+        // Everything inside the bundle verifies, and it is still not a pass.
+        Assert.False(report.Passed);
+        Assert.Equal("UnverifiedTail", report.VerificationStatus);
+        Assert.False(report.TailSealed);
+        Assert.True(report.ManifestValid);
+        Assert.True(report.AllFileHashesValid);
+        Assert.True(report.MerkleChainValid);
+        Assert.True(report.SequenceContinuous);
+        Assert.Equal(4, report.VerifiedRecordCount);
+        var finding = Assert.Single(report.Findings);
+        Assert.Equal(WormDrDrillReport.TailUnsealedFindingCode, finding.Code);
+        Assert.Equal("Warning", finding.Severity);
+        Assert.Equal(Path.GetFileName(l.Files[1]), finding.FileName);
+        Assert.Contains("NOT CERTIFIED", report.Summary);
+        Assert.True(report.VerifyReportSha256());
+
+        // The status survives a round trip through the saved JSON report.
+        var saved = JsonSerializer.Deserialize(
+            await File.ReadAllBytesAsync(Path.Combine(_root, "tail_marked_restore", WormDrDrillReport.DefaultReportFileName)),
+            TumLogJsonSerializerContext.Default.WormDrDrillReport)!;
+        Assert.False(saved.TailSealed);
+        Assert.Equal("UnverifiedTail", saved.VerificationStatus);
+        Assert.True(saved.VerifyReportSha256());
+
+        // It is never purge evidence, and is not recognized as an archived copy of either segment.
+        foreach (var seg in run.Manifest.Segments)
+        {
+            Assert.False(await target.IsSegmentArchivedAsync(seg.FileName, seg.SizeBytes, seg.Sha256));
+        }
+    }
+
+    [Fact]
+    public async Task A_Sealed_Range_Keeps_Its_Digest_And_Passes_A_Drill_As_Before()
+    {
+        var source = await ArchiveOneSegmentAsync("tail_sealed_control");
+
+        Assert.True(source.Manifest.TailSealed);
+        Assert.DoesNotContain("tail-unsealed", source.Manifest.ComputeCanonicalPayload());
+        Assert.True(source.Manifest.VerifyManifestSha256());
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(source.BundleDir, Path.Combine(_root, "tail_sealed_control_restore"));
+        Assert.True(report.Passed, report.Summary);
+        Assert.Equal("Passed", report.VerificationStatus);
+        Assert.True(report.TailSealed);
+        Assert.DoesNotContain("tail-unsealed", report.ComputeCanonicalPayload());
+
+        // A manifest written before the field existed reads as sealed (the option only ever archived sealed segments).
+        string legacyJson = (await File.ReadAllTextAsync(Path.Combine(source.BundleDir, WormArchiveManifest.ManifestFileName)))
+            .Replace("\"tailSealed\": true,", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("\"tailSealed\":true,", string.Empty, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("tailSealed", legacyJson, StringComparison.OrdinalIgnoreCase);
+        var legacy = JsonSerializer.Deserialize(Encoding.UTF8.GetBytes(legacyJson), TumLogJsonSerializerContext.Default.WormArchiveManifest)!;
+        Assert.True(legacy.TailSealed);
+        Assert.True(legacy.VerifyManifestSha256());
+    }
+
+    [Fact]
+    public async Task Flipping_The_Tail_Marker_Back_To_Sealed_Is_Caught_As_Manifest_Tampering()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_flip", unsealedIndex: 1);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+        var run = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(run.ArchiveId);
+
+        // Re-labelling the range as sealed without recomputing the digest changes the canonical payload.
+        var manifest = run.Manifest!;
+        manifest.TailSealed = true;
+        await File.WriteAllBytesAsync(
+            Path.Combine(bundleDir, WormArchiveManifest.ManifestFileName),
+            JsonSerializer.SerializeToUtf8Bytes(manifest, TumLogJsonSerializerContext.Default.WormArchiveManifest));
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(bundleDir, Path.Combine(_root, "tail_flip_restore"));
+
+        Assert.False(report.Passed);
+        Assert.Equal("Failed", report.VerificationStatus);
+        Assert.Contains(report.Findings, f => f.Code == "MANIFEST_TAMPERED");
+    }
+
+    [Fact]
+    public async Task An_Unsealed_Segment_Followed_By_A_Sealed_One_Still_Fails_Closed()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_middle", unsealedIndex: 0);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+
+        var run = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        // Only a trailing run can be the unsealed tail; the earlier segment is reported unsealed, not bundled.
+        Assert.False(run.Succeeded);
+        Assert.Equal([Path.GetFileName(l.Files[0])], run.UnsealedEligibleSegments);
+        Assert.Empty(run.UnsealedTailBundledSegments);
+        Assert.Equal(1, run.ArchivedSegmentCount);
+        Assert.True(run.Manifest!.TailSealed);
+        Assert.DoesNotContain(run.Manifest.Segments, s => s.FileName == Path.GetFileName(l.Files[0]));
+    }
+
+    [Fact]
+    public async Task A_Checkpoint_That_Exists_But_Does_Not_Match_Is_Never_Treated_As_An_Unsealed_Tail()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_badseal", unsealedIndex: 1);
+
+        // A sidecar that is present but invalid is a discrepancy, not a never-sealed file.
+        await File.WriteAllTextAsync(l.Files[1] + ".checkpoint.json", "{ \"schemaVersion\": 1 }");
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+        var run = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        Assert.Empty(run.UnsealedTailBundledSegments);
+        Assert.DoesNotContain(run.Manifest?.Segments ?? [], s => s.FileName == Path.GetFileName(l.Files[1]));
+        Assert.True(run.Manifest?.TailSealed ?? true);
+    }
+
+    [Fact]
+    public async Task Cli_Archive_Bundles_An_Unsealed_Tail_Only_On_Request_And_The_Drill_Exits_Non_Zero_With_The_Unverified_Status()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_cli", unsealedIndex: 1);
+
+        // The CLI seals first; occupying the sidecar path keeps the segment from being sealed.
+        Directory.CreateDirectory(l.Files[1] + ".checkpoint.json");
+        string[] baseArgs = ["archive", "--storage", l.LedgerDir, "--archive", l.ArchiveDir, "--after-days", "30"];
+
+        // Negative: without the flag the unsealed segment fails the run closed (the sealed one is still archived).
+        Assert.Equal(1, await RunCliAsync(baseArgs, new StringWriter(), new StringWriter()));
+        var before = await new DirectoryWormArchiveTarget(l.ArchiveDir).ListManifestsAsync();
+        Assert.Single(before);
+        Assert.True(before[0].TailSealed);
+
+        // Positive: with the flag the tail is bundled and marked, and a drill on that bundle is not a pass.
+        Assert.Equal(0, await RunCliAsync([.. baseArgs, "--bundle-unsealed-tail", "--include-archived"], new StringWriter(), new StringWriter()));
+        var manifests = await new DirectoryWormArchiveTarget(l.ArchiveDir).ListManifestsAsync();
+        var marked = Assert.Single(manifests, m => !m.TailSealed);
+        string bundle = Path.Combine(l.ArchiveDir, marked.ArchiveId);
+        var drillErr = new StringWriter();
+        Assert.Equal(1, await RunCliAsync(
+            ["dr-drill", "--archive", bundle, "--restore", Path.Combine(_root, "tail_cli_restore")], new StringWriter(), drillErr));
+        Assert.Contains("status: UnverifiedTail", drillErr.ToString());
+        Assert.Contains(WormDrDrillReport.TailUnsealedFindingCode, drillErr.ToString());
+
+        // An unknown flag is still a usage error.
+        Assert.Equal(2, await RunCliAsync([.. baseArgs, "--bundle-unsealed-tails"], new StringWriter(), new StringWriter()));
+    }
+
+    /// <summary>
+    /// Runs the CLI with an explicit, empty environment: the archive and drill commands read the ledger key from the
+    /// environment, and a malformed value inherited by the test process must not decide these tests.
+    /// </summary>
+    private static Task<int> RunCliAsync(string[] args, TextWriter stdout, TextWriter stderr, Func<string, string?>? environment = null)
+        => LedgerCommand.RunAsync(args, stdout, stderr, environment: environment ?? (_ => null));
+
+    [Fact]
+    public async Task Cli_Reads_The_Ledger_Key_Only_From_The_Supplied_Environment_And_Rejects_A_Malformed_One()
+    {
+        string ledgerDir = SubDir("cli_env_ledger");
+        string archiveDir = SubDir("cli_env_archive");
+        var today = new DateOnly(2026, 12, 10);
+        await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-40), today], entriesPerDay: 2);
+        string[] args = ["archive", "--storage", ledgerDir, "--archive", archiveDir, "--after-days", "30"];
+
+        // A malformed key is a usage error (2) and nothing is archived.
+        var err = new StringWriter();
+        Assert.Equal(2, await RunCliAsync(args, new StringWriter(), err, name => name == LedgerCommand.HmacKeyVariable ? "not base64 !!" : null));
+        Assert.Contains("must be base64", err.ToString());
+        Assert.Empty(await new DirectoryWormArchiveTarget(archiveDir).ListManifestsAsync());
+
+        // A blank key, like no key, leaves the unkeyed ledger archivable.
+        Assert.Equal(0, await RunCliAsync(args, new StringWriter(), new StringWriter(), name => name == LedgerCommand.HmacKeyVariable ? "  " : null));
+        Assert.Single(await new DirectoryWormArchiveTarget(archiveDir).ListManifestsAsync());
     }
 
     private static void CopyDirectory(string source, string destination)

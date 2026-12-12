@@ -1398,11 +1398,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <paramref name="utcToday"/>, or all files prior to the active file when <paramref name="utcToday"/> is null)
         /// that do not already have a valid matching checkpoint. Synchronizes against concurrent appends via <see cref="_lock"/>.
         /// </summary>
-        public async Task<int> SealCompletedDayCheckpointsAsync(DateOnly? utcToday = null, CancellationToken cancellationToken = default)
+        public Task<int> SealCompletedDayCheckpointsAsync(DateOnly? utcToday = null, CancellationToken cancellationToken = default)
+            => SealCompletedDayCheckpointsAsync(utcToday, cancellationToken, afterLockAcquired: null);
+
+        /// <summary>
+        /// As the public overload; <paramref name="afterLockAcquired"/> runs once the append lock is held and before any
+        /// segment is read, so a test can cancel at exactly that point and prove the lock is still released.
+        /// </summary>
+        internal async Task<int> SealCompletedDayCheckpointsAsync(DateOnly? utcToday, CancellationToken cancellationToken, Action? afterLockAcquired)
         {
             await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
+                afterLockAcquired?.Invoke();
                 return SealCompletedDayCheckpointsCore(utcToday, cancellationToken);
             }
             finally
@@ -1567,6 +1575,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <summary>Returns true if <paramref name="ledgerFilePath"/> has a valid matching sealed <c>.checkpoint.json</c> sidecar.</summary>
         public static bool HasValidSealedCheckpoint(string ledgerFilePath)
             => TryLoadValidCheckpoint(ledgerFilePath, out _);
+
+        /// <summary>True when a checkpoint sidecar exists for the file, valid or not (a file with none was never sealed).</summary>
+        internal static bool HasCheckpointSidecar(string ledgerFilePath) => File.Exists(GetCheckpointPath(ledgerFilePath));
 
         /// <summary>True when the file has no checkpoint sidecar, or a valid one that records this head and entry count.</summary>
         internal static bool CheckpointAgreesWith(string ledgerFilePath, string lastHash, long entryCount)
