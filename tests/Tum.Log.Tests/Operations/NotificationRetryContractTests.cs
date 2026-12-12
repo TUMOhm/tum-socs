@@ -201,7 +201,9 @@ public sealed class NotificationRetryContractTests : IDisposable
         int guard = 0;
         while (!dispatch.IsCompleted && guard++ < 2_000)
         {
-            await Task.Delay(2);
+            // A registered timer means the dispatch has recorded its request and is waiting out the backoff; only then is
+            // the next advance safe. Completion is the other way out (the last attempt has no wait after it).
+            await clock.WaitForPendingTimerOrAsync(dispatch);
             clock.Advance(TimeSpan.FromMilliseconds(500));
         }
 
@@ -248,6 +250,53 @@ public sealed class NotificationRetryContractTests : IDisposable
         var (service2, _) = CreateEmailService(permanent, new ExternalNotificationOptions { MaxRetries = 5, InitialBackoffMs = 0 });
         Assert.False(Assert.Single(await service2.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
         Assert.Equal(1, permanent.Calls);
+    }
+
+    [Fact]
+    public async Task AFailedRecipientIsRetriedAloneWhenTemporaryAndNotAtAllWhenPermanent()
+    {
+        string[] both = ["a@example.com", "b@example.com"];
+        var transient = new ThrowingSmtp(new SmtpFailedRecipientException(SmtpStatusCode.MailboxBusy, "b@example.com"), failFirst: 1);
+        var (service, _) = CreateEmailService(transient, new ExternalNotificationOptions { MaxRetries = 3, InitialBackoffMs = 0 }, both);
+        Assert.True(Assert.Single(await service.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
+        Assert.Equal(both, transient.Recipients[0]);
+        Assert.Equal(["b@example.com"], transient.Recipients[1]);   // the recipient that did not fail is not mailed twice
+
+        var permanent = new ThrowingSmtp(new SmtpFailedRecipientException(SmtpStatusCode.MailboxUnavailable, "b@example.com"), failFirst: int.MaxValue);
+        var (service2, _) = CreateEmailService(permanent, new ExternalNotificationOptions { MaxRetries = 5, InitialBackoffMs = 0 }, both);
+        Assert.False(Assert.Single(await service2.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
+        Assert.Equal(1, permanent.Calls);
+
+        // A refusal that names no recipient cannot be narrowed down, so it is not replayed either.
+        var unnamed = new ThrowingSmtp(new SmtpFailedRecipientException(SmtpStatusCode.MailboxBusy, ""), failFirst: int.MaxValue);
+        var (service3, _) = CreateEmailService(unnamed, new ExternalNotificationOptions { MaxRetries = 5, InitialBackoffMs = 0 }, both);
+        Assert.False(Assert.Single(await service3.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
+        Assert.Equal(1, unnamed.Calls);
+    }
+
+    [Fact]
+    public async Task OnlyTheTemporarilyFailedRecipientsOfAMultiRecipientRefusalAreRetried()
+    {
+        string[] three = ["a@example.com", "b@example.com", "c@example.com"];
+        var mixed = new SmtpFailedRecipientsException("some recipients failed",
+        [
+            new SmtpFailedRecipientException(SmtpStatusCode.MailboxBusy, "b@example.com"),
+            new SmtpFailedRecipientException(SmtpStatusCode.MailboxUnavailable, "c@example.com")
+        ]);
+        var smtp = new ThrowingSmtp(mixed, failFirst: 1);
+        var (service, _) = CreateEmailService(smtp, new ExternalNotificationOptions { MaxRetries = 3, InitialBackoffMs = 0 }, three);
+        Assert.True(Assert.Single(await service.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
+        Assert.Equal(["b@example.com"], smtp.Recipients[1]);   // not a (accepted) and not c (refused for good)
+
+        var allPermanent = new SmtpFailedRecipientsException("all refused",
+        [
+            new SmtpFailedRecipientException(SmtpStatusCode.MailboxUnavailable, "b@example.com"),
+            new SmtpFailedRecipientException(SmtpStatusCode.MailboxUnavailable, "c@example.com")
+        ]);
+        var refused = new ThrowingSmtp(allPermanent, failFirst: int.MaxValue);
+        var (service2, _) = CreateEmailService(refused, new ExternalNotificationOptions { MaxRetries = 5, InitialBackoffMs = 0 }, three);
+        Assert.False(Assert.Single(await service2.DispatchToChannelsAsync("default", Alert("alt-1"), new HashSet<string>())).Succeeded);
+        Assert.Equal(1, refused.Calls);
     }
 
     // ---- per-channel delivery -----------------------------------------------------------------------------------------
@@ -346,6 +395,81 @@ public sealed class NotificationRetryContractTests : IDisposable
         Assert.Equal(2, handler.Hosts.Count);   // nothing accepted it, so both are tried again
     }
 
+    [Fact]
+    public async Task SlaNotifier_NeverResendsToAnAcceptingChannelEvenWithMoreThanTheTrackingLimitPending()
+    {
+        var state = new Dictionary<string, HttpStatusCode> { ["a.example.com"] = HttpStatusCode.OK, ["b.example.com"] = HttpStatusCode.ServiceUnavailable };
+        var handler = new ScriptedHandler((request, _) => new HttpResponseMessage(state[request.RequestUri!.Host]));
+        var (channels, service, _) = CreateServiceAndChannels(
+            handler,
+            new ExternalNotificationOptions { MaxRetries = 1, InitialBackoffMs = 0 },
+            ("a", "https://a.example.com/hook"),
+            ("b", "https://b.example.com/hook"));
+        var notify = IncidentSlaChannelNotifier.Create("default", channels, service);
+        int pending = IncidentSlaChannelNotifier.MaxTrackedAlerts + 1;
+
+        for (int i = 0; i < pending; i++)
+        {
+            Assert.False(await notify(Alert($"sla-breach-{i}"), CancellationToken.None));
+        }
+
+        // Every later sweep retries only the failing channel for every pending alert, the over-limit one included.
+        for (int sweep = 0; sweep < 2; sweep++)
+        {
+            handler.Reset();
+            for (int i = 0; i < pending; i++)
+            {
+                Assert.False(await notify(Alert($"sla-breach-{i}"), CancellationToken.None));
+            }
+
+            Assert.Equal(pending, handler.Hosts.Count);
+            Assert.All(handler.Hosts, host => Assert.Equal("b.example.com", host));
+        }
+    }
+
+    [Fact]
+    public async Task SlaNotifier_PrunesOnlyRecordsOfAlertsNoLongerRetriedOnceTheLimitIsReached()
+    {
+        var state = new Dictionary<string, HttpStatusCode> { ["a.example.com"] = HttpStatusCode.OK, ["b.example.com"] = HttpStatusCode.ServiceUnavailable };
+        var handler = new ScriptedHandler((request, _) => new HttpResponseMessage(state[request.RequestUri!.Host]));
+        var (channels, service, _) = CreateServiceAndChannels(
+            handler,
+            new ExternalNotificationOptions { MaxRetries = 1, InitialBackoffMs = 0 },
+            ("a", "https://a.example.com/hook"),
+            ("b", "https://b.example.com/hook"));
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+        var notify = IncidentSlaChannelNotifier.Create("default", channels, service, clock);
+
+        // The first record is older than every other one by the time the limit is reached.
+        Assert.False(await notify(Alert("sla-breach-old"), CancellationToken.None));
+        clock.Advance(IncidentSlaChannelNotifier.StaleAfter - TimeSpan.FromMinutes(1));
+        for (int i = 1; i < IncidentSlaChannelNotifier.MaxTrackedAlerts; i++)
+        {
+            Assert.False(await notify(Alert($"sla-breach-{i}"), CancellationToken.None));
+        }
+
+        // One minute short of the stale age: a new record does not remove the old one.
+        Assert.False(await notify(Alert("sla-breach-new-1"), CancellationToken.None));
+        handler.Reset();
+        Assert.False(await notify(Alert("sla-breach-old"), CancellationToken.None));
+        Assert.Equal(["b.example.com"], handler.Hosts);
+
+        // Half a stale period later one alert is still being retried; at the full stale age the others were not touched,
+        // so a new record prunes them (their alerts were resolved or taken over) but keeps the retried one.
+        clock.Advance(IncidentSlaChannelNotifier.StaleAfter / 2);
+        Assert.False(await notify(Alert("sla-breach-1"), CancellationToken.None));
+        clock.Advance(IncidentSlaChannelNotifier.StaleAfter / 2);
+        Assert.False(await notify(Alert("sla-breach-new-2"), CancellationToken.None));
+
+        handler.Reset();
+        Assert.False(await notify(Alert("sla-breach-1"), CancellationToken.None));
+        Assert.Equal(["b.example.com"], handler.Hosts);
+
+        handler.Reset();
+        Assert.False(await notify(Alert("sla-breach-3"), CancellationToken.None));
+        Assert.Equal(["a.example.com", "b.example.com"], handler.Hosts.OrderBy(h => h, StringComparer.Ordinal));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------------
 
     private static AlertNotification Alert(string id) => new()
@@ -409,7 +533,7 @@ public sealed class NotificationRetryContractTests : IDisposable
         return (manager, service, ids);
     }
 
-    private (ExternalNotificationService Service, List<string> ChannelIds) CreateEmailService(ThrowingSmtp smtp, ExternalNotificationOptions options)
+    private (ExternalNotificationService Service, List<string> ChannelIds) CreateEmailService(ThrowingSmtp smtp, ExternalNotificationOptions options, string[]? recipients = null)
     {
         string dir = Path.Combine(_dir, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -428,7 +552,7 @@ public sealed class NotificationRetryContractTests : IDisposable
             SmtpHost = "smtp.example.com",
             SmtpPort = 587,
             SmtpFromAddress = "siem@example.com",
-            SmtpToAddresses = ["soc@example.com"]
+            SmtpToAddresses = recipients ?? ["soc@example.com"]
         });
         Assert.Null(error);
         var service = new ExternalNotificationService(manager, smtpClient: smtp, options: Options.Create(options));
@@ -442,6 +566,25 @@ public sealed class NotificationRetryContractTests : IDisposable
         private DateTimeOffset _now = start;
 
         public override DateTimeOffset GetUtcNow() => _now;
+
+        /// <summary>Completes when a timer is waiting for the clock to move, or when <paramref name="work"/> has finished.</summary>
+        public async Task WaitForPendingTimerOrAsync(Task work)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(30);   // a hang guard only; it never orders events
+            while (!work.IsCompleted && !HasPendingTimer())
+            {
+                Assert.True(DateTime.UtcNow < deadline, "Neither a pending timer nor completion was observed.");
+                await Task.Yield();
+            }
+        }
+
+        private bool HasPendingTimer()
+        {
+            lock (_timers)
+            {
+                return _timers.Any(t => t.DueAt is not null);
+            }
+        }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
@@ -534,9 +677,17 @@ public sealed class NotificationRetryContractTests : IDisposable
 
         public int Calls => Volatile.Read(ref _calls);
 
+        /// <summary>The recipients of each send, in order.</summary>
+        public List<string[]> Recipients { get; } = new();
+
         public Task SendAsync(string host, int port, bool useTls, string? username, string? password, string fromAddress, IReadOnlyList<string> toAddresses, string subject, string body, CancellationToken cancellationToken)
         {
             int call = Interlocked.Increment(ref _calls);
+            lock (Recipients)
+            {
+                Recipients.Add(toAddresses.ToArray());
+            }
+
             return call <= failFirst ? throw failure : Task.CompletedTask;
         }
     }

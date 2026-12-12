@@ -506,7 +506,8 @@ public static class DependencyInjection
             => IncidentSlaChannelNotifier.Create(
                 tenant,
                 sp.GetRequiredService<IAlertChannelManagerService>(),
-                sp.GetRequiredService<IExternalNotificationService>());
+                sp.GetRequiredService<IExternalNotificationService>(),
+                sp.GetService<TimeProvider>());
         services.AddSingleton<IIncidentManagementService>(sp =>
         {
             var defaultIncidents = new IncidentManagementService(

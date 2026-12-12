@@ -22,9 +22,13 @@ namespace Tum.Siem.Infrastructure.Operations;
 /// </remarks>
 public static class IncidentSlaChannelNotifier
 {
-    // Alerts with at least one accepting channel but not all of them. Bounded: past the limit the record is dropped, which
-    // can only cause a repeat delivery, never a missed one.
+    // Alerts with at least one accepting channel but not all of them. A record of an alert that is still being retried is
+    // never dropped (that would resend to the accepting channels on every sweep). Past this many records, the ones that
+    // have not been touched for StaleAfter are pruned: the incident service retries a pending breach every few minutes,
+    // so an untouched record belongs to an alert that was resolved, deleted or taken over, and is only dead weight.
     internal const int MaxTrackedAlerts = 1_000;
+
+    internal static readonly TimeSpan StaleAfter = TimeSpan.FromHours(24);
 
     /// <summary>
     /// The returned delegate answers true when delivery is complete (every eligible channel accepted the alert, or no
@@ -33,12 +37,14 @@ public static class IncidentSlaChannelNotifier
     public static Func<AlertNotification, CancellationToken, Task<bool>> Create(
         string tenantId,
         IAlertChannelManagerService channels,
-        IExternalNotificationService notifications)
+        IExternalNotificationService notifications,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(channels);
         ArgumentNullException.ThrowIfNull(notifications);
 
-        var accepted = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var clock = timeProvider ?? TimeProvider.System;
+        var accepted = new Dictionary<string, (HashSet<string> Channels, DateTimeOffset TouchedAt)>(StringComparer.Ordinal);
         var gate = new object();
 
         return async (alert, cancellationToken) =>
@@ -53,9 +59,10 @@ public static class IncidentSlaChannelNotifier
                 HashSet<string> delivered;
                 lock (gate)
                 {
-                    accepted.TryGetValue(alert.AlertId, out var known);
                     // A channel removed or disabled since is no longer owed the alert.
-                    delivered = known == null ? new HashSet<string>(StringComparer.Ordinal) : known.Where(eligible.Contains).ToHashSet(StringComparer.Ordinal);
+                    delivered = accepted.TryGetValue(alert.AlertId, out var known)
+                        ? known.Channels.Where(eligible.Contains).ToHashSet(StringComparer.Ordinal)
+                        : new HashSet<string>(StringComparer.Ordinal);
                 }
 
                 if (eligible.IsSubsetOf(delivered))
@@ -88,12 +95,16 @@ public static class IncidentSlaChannelNotifier
                     }
                     else
                     {
+                        var now = clock.GetUtcNow();
                         if (accepted.Count >= MaxTrackedAlerts && !accepted.ContainsKey(alert.AlertId))
                         {
-                            accepted.Clear();
+                            foreach (var stale in accepted.Where(e => now - e.Value.TouchedAt >= StaleAfter).Select(e => e.Key).ToList())
+                            {
+                                accepted.Remove(stale);
+                            }
                         }
 
-                        accepted[alert.AlertId] = delivered;
+                        accepted[alert.AlertId] = (delivered, now);
                     }
                 }
 

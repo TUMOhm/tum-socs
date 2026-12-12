@@ -77,10 +77,17 @@ public sealed class IncidentCaseWorkflowTests
 
         public bool Refuse { get; set; }
 
+        /// <summary>Runs just before an append, as the caller cancelling while the ledger is busy.</summary>
+        public Action? BeforeAppend { get; set; }
+
         public int Count(string eventName) => _chain.ReadSealedEntries().Count(e => e.EventName == eventName);
 
         public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
-            => Refuse ? throw new IOException("ledger unavailable") : _chain.AppendEntryAsync(entry, cancellationToken);
+        {
+            BeforeAppend?.Invoke();
+            cancellationToken.ThrowIfCancellationRequested();
+            return Refuse ? throw new IOException("ledger unavailable") : _chain.AppendEntryAsync(entry, cancellationToken);
+        }
 
         public IEnumerable<TumLogEntry> ReadSealedEntries() => _chain.ReadSealedEntries();
 
@@ -158,11 +165,18 @@ public sealed class IncidentCaseWorkflowTests
         public IncidentSlaBreachClaim? ClaimIncidentSlaBreach(string incidentId, DateTimeOffset nowUtc, TimeSpan lease)
         {
             ClaimTimes.Add(nowUtc);
+            OnClaim?.Invoke();
             return Claim;
         }
 
+        public bool FailReads { get; set; }
+        public bool IgnoreDeletes { get; set; }
+
+        /// <summary>Runs when a replica asks for the claim, as something else happening in between.</summary>
+        public Action? OnClaim { get; set; }
+
         public IncidentSlaBreachProgress? ReadIncidentSlaBreachProgress(string incidentId)
-            => _incidents.TryGetValue(incidentId, out var row)
+            => FailReads ? throw new IOException("store unavailable") : _incidents.TryGetValue(incidentId, out var row)
                 ? new IncidentSlaBreachProgress(row.SlaBreachEscalated ? row.SlaBreachEscalatedAtUtc ?? DateTimeOffset.UnixEpoch : null, row.SlaBreachNotifiedAtUtc)
                 : null;
 
@@ -176,7 +190,7 @@ public sealed class IncidentCaseWorkflowTests
             Released++;
             ReleasedTokens.Add(claimedAtUtc);
         }
-        public bool DeleteIncident(string incidentId) => _incidents.Remove(incidentId);
+        public bool DeleteIncident(string incidentId) => !IgnoreDeletes && _incidents.Remove(incidentId);
 
         public bool MarkIncidentSlaBreachProgress(string incidentId, DateTimeOffset? escalatedAtUtc, DateTimeOffset? notifiedAtUtc, DateTimeOffset updatedAtUtc)
         {
@@ -1891,6 +1905,170 @@ public sealed class IncidentCaseWorkflowTests
     }
 
     [Fact]
+    public async Task SlaBreach_ACaseDeletedWhileItsAlertIsInFlightLeavesNothingToRetry()
+    {
+        string dir = CreateTempDir("inc_sla_deleted_in_flight");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier { Delivers = false };
+            var svc = BreachService(dir, clock, notifier, new RefusableLedger(Path.Combine(dir, "ledger")));
+            string id = CreateCritical(svc, "Deleted during delivery");
+            clock.Advance(TimeSpan.FromMinutes(16));
+            notifier.OnNotify = () => Assert.True(svc.DeleteIncident(id));
+
+            await svc.EvaluateSlaBreachesAsync();
+
+            Assert.Single(notifier.Dispatched);
+            Assert.Equal(0, svc.PendingBreachStateCount);
+            clock.Advance(TimeSpan.FromMinutes(6));
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_AnUnreadableSharedStoreDoesNotStopTheScanAndIsReadAgainLater()
+    {
+        string dir = CreateTempDir("inc_sla_read_failure");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier();
+            var store = new InMemoryIncidentStoreHarness { Claim = null, FailReads = true };
+            var svc = BreachService(dir, clock, notifier, new RefusableLedger(Path.Combine(dir, "ledger")), store);
+            CreateCritical(svc, "Store read fails");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            // The claim is held elsewhere and its progress cannot be read: nothing is sent, nothing throws.
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.Empty(notifier.Dispatched);
+
+            store.FailReads = false;
+            store.Claim = new IncidentSlaBreachClaim(false, false);
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_AnEscalationAnotherReplicaStoredIsAdoptedAndOnlyItsAlertIsSentHere()
+    {
+        string dir = CreateTempDir("inc_sla_adopt_escalation");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier();
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var store = new InMemoryIncidentStoreHarness { Claim = null };
+            var svc = BreachService(dir, clock, notifier, ledger, store);
+            string id = CreateCritical(svc, "Escalated elsewhere, alert not yet sent");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            // The other replica recorded the breach but has not delivered the alert (stored escalation, no notification).
+            DateTimeOffset escalatedAt = clock.GetUtcNow();
+            store.ChangeBehindTheCache(id, row => row with { SlaBreachEscalated = true, SlaBreachEscalatedAtUtc = escalatedAt });
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.True(svc.GetIncident(id)!.Sla!.BreachEscalated);
+            Assert.Empty(notifier.Dispatched);
+
+            // Once this replica holds the claim it delivers the alert but does not record the breach a second time.
+            store.Claim = new IncidentSlaBreachClaim(true, false);
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);
+            Assert.Equal(0, ledger.Count(Breached));
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_ACaseGoneFromThisReplicaWhileTheClaimWasPendingIsSkipped()
+    {
+        string dir = CreateTempDir("inc_sla_gone_locally");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier();
+            var store = new InMemoryIncidentStoreHarness { Claim = null, IgnoreDeletes = true };
+            var svc = BreachService(dir, clock, notifier, new RefusableLedger(Path.Combine(dir, "ledger")), store);
+            string id = CreateCritical(svc, "Removed here, still stored");
+            clock.Advance(TimeSpan.FromMinutes(16));
+            store.OnClaim = () => svc.DeleteIncident(id);
+
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+
+            Assert.Null(svc.GetIncident(id));
+            Assert.Empty(notifier.Dispatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SlaBreach_ACancellationDuringTheLedgerAppendStopsTheScanAndALaterScanRecordsTheBreachOnce()
+    {
+        string dir = CreateTempDir("inc_sla_cancel_append");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier();
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger"));
+            var svc = BreachService(dir, clock, notifier, ledger);
+            CreateCritical(svc, "Cancelled while the ledger is busy");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            using var cts = new CancellationTokenSource();
+            ledger.BeforeAppend = cts.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => svc.EvaluateSlaBreachesAsync(cts.Token));
+            Assert.Equal(0, ledger.Count(Breached));
+            Assert.Empty(notifier.Dispatched);
+
+            ledger.BeforeAppend = null;
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+            Assert.Equal(1, ledger.Count(Breached));
+            Assert.Single(notifier.Dispatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public void ListIncidents_UnassignedFilterReturnsOnlyCasesWithoutAnAssignee()
+    {
+        string dir = CreateTempDir("inc_list_unassigned");
+        try
+        {
+            var svc = BreachService(dir, new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero)), new RecordingNotifier(), new RefusableLedger(Path.Combine(dir, "ledger")));
+            string free = CreateCritical(svc, "Nobody yet");
+            string taken = CreateCritical(svc, "Taken");
+            svc.AssignIncident(taken, new AssignIncidentRequest { AssignedTo = "analyst1" }, "admin");
+
+            Assert.Equal([free], svc.ListIncidents(assigneeFilter: "unassigned").Items.Select(i => i.IncidentId));
+            Assert.Equal([taken], svc.ListIncidents(assigneeFilter: "analyst1").Items.Select(i => i.IncidentId));
+            Assert.Empty(svc.ListIncidents(assigneeFilter: "someone-else").Items);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
     public void Incident_SnapshotsCannotEditWhatTheServiceHolds()
     {
         string dir = CreateTempDir("inc_snapshot");
@@ -1900,6 +2078,7 @@ public sealed class IncidentCaseWorkflowTests
             string id = CreateCritical(svc, "Snapshot");
             svc.AssignIncident(id, new AssignIncidentRequest { AssignedTo = "analyst1" }, "admin");
             var noted = svc.AddNote(id, new AddIncidentNoteRequest { Content = "original" }, "analyst1");
+            Assert.NotNull(noted);
 
             var snapshot = svc.GetIncident(id)!;
             snapshot.AssignmentHistory[0].Actor = "tampered";
