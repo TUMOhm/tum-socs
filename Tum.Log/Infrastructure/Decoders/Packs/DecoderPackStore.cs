@@ -54,6 +54,30 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public IReadOnlyList<CompiledDecoderPack> BuiltInPacks => _builtInPacks;
 
         /// <summary>
+        /// <c>true</c> when <paramref name="pack"/> was loaded from the local user-pack directory. Origin is decided by
+        /// the loaded instance, not by the display path: a built-in pack that merely lives in a sub-directory named
+        /// <c>user</c> keeps a <see cref="UserSourcePrefix"/>-looking source but is still built-in.
+        /// </summary>
+        public bool IsUserPack(CompiledDecoderPack pack)
+        {
+            ArgumentNullException.ThrowIfNull(pack);
+            if (!pack.Source.StartsWith(UserSourcePrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            foreach (CompiledDecoderPack builtIn in _builtInPacks)
+            {
+                if (ReferenceEquals(builtIn, pack))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
         /// Gets the resolved canonical user-pack directory path if configured and safe, otherwise <c>null</c>.
         /// </summary>
         /// <remarks>
@@ -70,6 +94,21 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// <c>true</c> after <see cref="BlockReloads"/> was called; every reload is then refused and the active snapshot is kept.
         /// </summary>
         public bool ReloadsBlocked => _reloadsBlocked;
+
+        /// <summary>
+        /// <c>true</c> while a reload requested during an open mutation scope is waiting to run; the active snapshot is
+        /// then older than the files on disk.
+        /// </summary>
+        public bool ReloadDeferred
+        {
+            get
+            {
+                lock (_reloadLock)
+                {
+                    return _reloadDeferred;
+                }
+            }
+        }
 
         /// <summary>
         /// Refuses all further reloads (fail closed) because an unaudited on-disk change could not be rolled back.
@@ -137,10 +176,68 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
+            // Compare the real locations: a symlink or junction in either path must not hide an overlap. When the
+            // links cannot be resolved the overlap cannot be ruled out, so fail closed (the user directory is disabled).
+            // Bind mounts are not visible to the filesystem API and are out of scope here.
+            string realUser;
+            string realBuiltIn;
+            try
+            {
+                realUser = ResolveLinkedPath(resolvedUserDir, 0);
+                realBuiltIn = ResolveLinkedPath(builtIn, 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return true;
+            }
+
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string a = WithSingleTrailingSeparator(resolvedUserDir);
-            string b = WithSingleTrailingSeparator(builtIn);
+            string a = WithSingleTrailingSeparator(realUser);
+            string b = WithSingleTrailingSeparator(realBuiltIn);
             return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
+
+        private const int MaxLinkResolutionDepth = 16;
+
+        /// <summary>
+        /// Canonicalises an absolute path by replacing every symlink or junction component with its final target,
+        /// component by component. Throws <see cref="IOException"/> when the link chain is too deep (for example a cycle).
+        /// </summary>
+        private static string ResolveLinkedPath(string fullPath, int depth)
+        {
+            if (depth > MaxLinkResolutionDepth)
+            {
+                throw new IOException("Too many nested symbolic links while resolving the decoder pack directory.");
+            }
+
+            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            string current = root;
+            string[] parts = fullPath[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            foreach (string part in parts)
+            {
+                current = Path.Combine(current, part);
+                FileSystemInfo? target;
+                try
+                {
+                    target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // A component that does not exist yet (for example a user directory created on first save) is not a link.
+                    target = null;
+                }
+
+                if (target is not null)
+                {
+                    // The target may itself sit below another link, so canonicalise it again.
+                    current = ResolveLinkedPath(Path.GetFullPath(target.FullName), depth + 1);
+                }
+            }
+
+            return current;
         }
 
         private static string WithSingleTrailingSeparator(string path)
@@ -443,7 +540,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             fullPath = null;
             relativeName = pack.Source ?? string.Empty;
 
-            bool isUser = relativeName.StartsWith(UserSourcePrefix, StringComparison.Ordinal);
+            bool isUser = IsUserPack(pack);
             string? root = isUser ? ResolvedUserDirectory : ResolvedDirectory;
             string relative = isUser ? relativeName[UserSourcePrefix.Length..] : relativeName;
             if (root is null || string.IsNullOrWhiteSpace(relative) || relative.Contains('\0'))

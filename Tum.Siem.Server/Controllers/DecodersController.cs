@@ -157,6 +157,8 @@ public sealed class DecodersController : ControllerBase
     [Authorize(Policy = SiemPermissions.SettingsManage)]
     [HttpPost("packs/reload")]
     [ProducesResponseType(typeof(DecoderPackInventoryResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public IActionResult ReloadPacks()
     {
         if (_decoderPackService is null)
@@ -169,7 +171,28 @@ public sealed class DecodersController : ControllerBase
             });
         }
 
-        return Ok(_decoderPackService.Reload());
+        try
+        {
+            return Ok(_decoderPackService.Reload());
+        }
+        catch (DecoderStudioConflictException ex)
+        {
+            return StatusCode(StatusCodes.Status409Conflict, new ProblemDetails
+            {
+                Title = "Reload Deferred",
+                Detail = ex.Message,
+                Status = StatusCodes.Status409Conflict
+            });
+        }
+        catch (DecoderStudioRecoveryRequiredException ex)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Recovery Required",
+                Detail = ex.Message,
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
     }
 
     /// <summary>
