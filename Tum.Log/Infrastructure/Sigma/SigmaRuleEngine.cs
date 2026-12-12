@@ -1330,7 +1330,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
-                    IEnumerable<string> modTokens = string.IsNullOrEmpty(fieldName) && !parts.Skip(1).Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr")
+                    IEnumerable<string> modTokens = string.IsNullOrEmpty(fieldName)
+                        && !parts.Skip(1).Any(m => m.Trim().ToLowerInvariant() is "contains" or "startswith" or "endswith" or "re" or "cidr")
                         ? parts.Skip(1).Prepend("contains")
                         : parts.Skip(1);
                     if (!SigmaModifiers.TryParse(modTokens, out var modifiers, out string? modifierError))
@@ -1402,8 +1403,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask, combinedFormula);
             }
 
-            // Expand '1 of ...' / 'all of ...' quantifiers before building the expression tree
-            if (!SigmaConditionQuantifierExpander.TryExpand(rule.Condition, selectorExpressions.Keys, out string expandedCondition))
+            // Restore default 'selection' condition when blank before expanding quantifiers.
+            string effectiveCondition = string.IsNullOrWhiteSpace(rule.Condition) && selectorExpressions.ContainsKey("selection")
+                ? "selection"
+                : rule.Condition;
+
+            // Expand '1 of ...' / 'all of ...' / 'N of ...' quantifiers before building the expression tree
+            if (!SigmaConditionQuantifierExpander.TryExpand(effectiveCondition, selectorExpressions.Keys, out string expandedCondition))
             {
                 return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
             }

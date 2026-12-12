@@ -245,7 +245,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         string fieldName = parts[0].Trim();
 
                         // Check modifiers first so unsupported modifiers report clearly even if paired with any field.
-                        var modParts = string.IsNullOrEmpty(fieldName) && !parts.Skip(1).Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr")
+                        var modParts = string.IsNullOrEmpty(fieldName)
+                            && !parts.Skip(1).Any(m => m.Trim().ToLowerInvariant() is "contains" or "startswith" or "endswith" or "re" or "cidr")
                             ? parts.Skip(1).Prepend("contains")
                             : parts.Skip(1);
                         if (!SigmaModifiers.TryParse(modParts, out var modifiers, out string? modifierError))
