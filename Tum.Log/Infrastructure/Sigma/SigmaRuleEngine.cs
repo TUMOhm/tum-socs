@@ -1330,7 +1330,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
-                    if (!SigmaModifiers.TryParse(parts.Skip(1), out var modifiers, out string? modifierError))
+                    IEnumerable<string> modTokens = string.IsNullOrEmpty(fieldName)
+                        && !parts.Skip(1).Any(m => m.Trim().ToLowerInvariant() is "contains" or "startswith" or "endswith" or "re" or "cidr")
+                        ? parts.Skip(1).Prepend("contains")
+                        : parts.Skip(1);
+                    if (!SigmaModifiers.TryParse(modTokens, out var modifiers, out string? modifierError))
                     {
                         _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(modifierError));
                         return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
@@ -1399,8 +1403,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask, combinedFormula);
             }
 
+            // Restore default 'selection' condition when blank before expanding quantifiers.
+            string effectiveCondition = string.IsNullOrWhiteSpace(rule.Condition) && selectorExpressions.ContainsKey("selection")
+                ? "selection"
+                : rule.Condition;
+
+            // Expand '1 of ...' / 'all of ...' / 'N of ...' quantifiers before building the expression tree
+            if (!SigmaConditionQuantifierExpander.TryExpand(effectiveCondition, selectorExpressions.Keys, out string expandedCondition))
+            {
+                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
+            }
+
             // Build condition expression tree with parentheses, NOT, AND, OR precedence + cost ordering
-            if (!TryBuildConditionExpression(rule.Condition, selectorExpressions, out var conditionNode))
+            if (!TryBuildConditionExpression(expandedCondition, selectorExpressions, out var conditionNode))
             {
                 return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
             }
