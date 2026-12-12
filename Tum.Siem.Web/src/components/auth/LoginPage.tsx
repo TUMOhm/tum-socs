@@ -25,6 +25,8 @@ import {
   REFRESH_TOKEN_STORAGE_KEY,
   TOKEN_STORAGE_KEY,
 } from '../../api/oidcApi';
+import type { SystemCapabilities } from '../../api/capabilitiesApi';
+import { getFooterLicenseDisplay } from '../../utils/footerLicense';
 import type { OidcProvidersResponse, UserProfile } from '../../types/auth';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
 
@@ -32,6 +34,7 @@ interface LoginPageProps {
   onLoginSuccess: (user: UserProfile) => void;
   lang: Language;
   onLanguageChange: (lang: Language) => void;
+  capabilities?: SystemCapabilities | null;
 }
 
 const EXTERNAL_SSO_PENDING_KEY = 'tum_siem_external_sso_pending';
@@ -58,6 +61,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   lang,
   onLanguageChange,
+  capabilities,
 }) => {
   const [username, setUsername] = useState<string>('');
   const [password, setPassword] = useState<string>('');
@@ -467,17 +471,30 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           )}
 
           <div className="pt-4 border-t border-[var(--border-hairline)] space-y-1 text-[11px] text-[var(--ink-muted)]">
-            <p>
-              AGPL-3.0-or-later ·{' '}
-              <a
-                href="https://github.com/TUMOhm/tum-socs"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline hover:text-[var(--ink-primary)]"
-              >
-                {tr(lang).loginPageCorrespondingSource}
-              </a>
-            </p>
+            {(() => {
+              const footer = getFooterLicenseDisplay(capabilities);
+              if (footer.isCommercial) {
+                return (
+                  <p>
+                    {footer.label}
+                    {footer.organization ? ` · ${footer.organization}` : ''}
+                  </p>
+                );
+              }
+              return (
+                <p>
+                  {footer.label} ·{' '}
+                  <a
+                    href="https://github.com/TUMOhm/tum-socs"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-[var(--ink-primary)]"
+                  >
+                    {tr(lang).loginPageCorrespondingSource}
+                  </a>
+                </p>
+              );
+            })()}
           </div>
         </div>
       </main>

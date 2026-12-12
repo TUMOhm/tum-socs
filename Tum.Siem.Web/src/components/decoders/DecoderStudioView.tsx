@@ -20,10 +20,12 @@ import {
   CORE_TARGETS,
   EXTENDED_TARGETS,
   MAX_SAMPLE_LENGTH,
+  REGEX_FALLBACK_CANDIDATE,
   applyHintToDraft,
   assignToken,
   autoMapTokens,
   buildDraftFromCandidate,
+  canAssignToLogsource,
   clearToken,
   emptyDraft,
   exportFileName,
@@ -111,6 +113,8 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const [importOverride, setImportOverride] = useState(false);
 
   const previewSeq = useRef(0);
+  // Bumped whenever the draft is replaced so an analysis that started earlier cannot apply to the new draft.
+  const analysisSeq = useRef(0);
 
   const candidate = analysis && candidateIndex >= 0 ? (analysis.candidates[candidateIndex] ?? null) : null;
   const isRegexDraft = draft.parse.primitive === 'regex';
@@ -192,9 +196,11 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       setError(fmt(t[SAMPLE_ERROR_KEYS[check.error]], { max: MAX_SAMPLE_LENGTH }));
       return;
     }
+    const seq = ++analysisSeq.current;
     void guard(async () => {
       // A loaded pack keeps its own parser: analyze with exactly that parser so the tokens carry the keys its mappings use.
       const result = await decoderStudioApi.analyze(check.sample, parserLoaded ? draft.parse : undefined);
+      if (seq !== analysisSeq.current) return;
       setAnalysis(result);
       setSelectedToken(null);
       const index = parserLoaded ? (result.candidates.length > 0 ? 0 : -1) : result.recommendedIndex;
@@ -218,7 +224,17 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
 
   const useRegex = () => {
     const regex = analysis?.candidates.findIndex((c) => c.primitive === 'regex') ?? -1;
-    if (regex >= 0) chooseCandidate(regex);
+    if (regex >= 0) {
+      chooseCandidate(regex);
+      return;
+    }
+
+    // Retained-parser analysis returns only that parser's candidate, so switch to a regex draft explicitly.
+    analysisSeq.current += 1;
+    setCandidateIndex(-1);
+    setSelectedToken(null);
+    setParserLoaded(false);
+    setDraft((current) => buildDraftFromCandidate(REGEX_FALLBACK_CANDIDATE, normalizeSample(sample).sample, current));
   };
 
   const mapToken = (target: MappingTarget) => {
@@ -229,6 +245,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const patchDraft = (patch: (d: DecoderStudioDraft) => DecoderStudioDraft) => setDraft((current) => patch(current));
 
   const startNewDraft = () => {
+    analysisSeq.current += 1;
     setDraft(emptyDraft());
     setParserLoaded(false);
     setEditingId(null);
@@ -243,6 +260,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
     guard(async () => {
       const detail = await decoderStudioApi.get(id, builtInOriginal);
       if (!detail.draft) return;
+      analysisSeq.current += 1;
       const loaded: DecoderStudioDraft = { ...detail.draft, id: cloneAsNew ? `${detail.draft.id}-copy`.slice(0, 64) : detail.draft.id };
       setDraft(loaded);
       setParserLoaded(true);
@@ -333,7 +351,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       <button
         key={targetId(target)}
         type="button"
-        disabled={!selectedToken}
+        disabled={!selectedToken || (target.kind === 'logsource' && !canAssignToLogsource(selectedToken))}
         onClick={() => mapToken(target)}
         className={`px-2 py-1 rounded-[2px] border text-[11px] font-tabular cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
           active

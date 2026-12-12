@@ -335,6 +335,15 @@ public sealed class DecoderStudioController : ControllerBase
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
+        catch (DecoderStudioStoredNotActiveException)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+            {
+                Title = "Stored But Not Active",
+                Detail = "The decoder pack change was stored and audited, but it did not become active. Review the pack inventory errors and reload; do not repeat the request.",
+                Status = StatusCodes.Status503ServiceUnavailable
+            });
+        }
         catch (IOException)
         {
             // The message can name host paths; clients only learn that the audited change was not applied.

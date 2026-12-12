@@ -10,6 +10,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using Tum.Log.Core.Interfaces;
 using Tum.Log.Core.Models.Decoders;
@@ -18,6 +19,7 @@ using Tum.Log.Infrastructure.Decoders.Packs;
 using Tum.Siem.Application.Contracts.Ingestion;
 using Tum.Siem.Application.Ports.Ingestion;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Server.Controllers;
 using Tum.Siem.Infrastructure.Ingestion;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -1093,6 +1095,400 @@ public sealed class DecoderStudioTests : IDisposable
         Assert.Single(fx.Ledger.Entries); // only the at-limit import
     }
 
+
+    // =========================================================================
+    // Follow-ups: directory aliases, analyzer parity, read ordering, rollback, reload outcome
+    // =========================================================================
+
+    [DirectoryLinkFact]
+    public void UserDirectoryThatIsALinkToTheBuiltInDirectory_OverlapsAndIsDisabled()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string alias = Path.Combine(_tempDir, "alias");
+        Directory.CreateDirectory(builtInDir);
+        StudioDirectoryLinks.Create(alias, builtInDir);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, alias);
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [DirectoryLinkFact]
+    public void UserDirectoryInsideTheBuiltInDirectoryThroughALink_Overlaps()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string inside = Path.Combine(builtInDir, "inside");
+        string alias = Path.Combine(_tempDir, "alias");
+        Directory.CreateDirectory(inside);
+        StudioDirectoryLinks.Create(alias, inside);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, Path.Combine(alias, "packs"));
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [DirectoryLinkFact]
+    public void BuiltInDirectoryReachedThroughALink_OverlapsTheRealUserDirectory()
+    {
+        string real = Path.Combine(_tempDir, "real");
+        string alias = Path.Combine(_tempDir, "alias");
+        Directory.CreateDirectory(real);
+        StudioDirectoryLinks.Create(alias, real);
+
+        // The built-in side is the alias, the user side is the real directory: the string paths share no prefix.
+        var store = new DecoderPackStore(alias, AppContext.BaseDirectory, real);
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [DirectoryLinkFact]
+    public void UserDirectoryLinkedToAnUnrelatedDirectory_StaysEnabled()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string elsewhere = Path.Combine(_tempDir, "elsewhere");
+        string alias = Path.Combine(_tempDir, "alias");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(elsewhere);
+        StudioDirectoryLinks.Create(alias, elsewhere);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, alias);
+        store.Reload();
+
+        Assert.NotNull(store.ResolvedUserDirectory);
+        Assert.DoesNotContain(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [DirectorySymlinkFact]
+    public void UserDirectoryWhoseLinksCannotBeResolved_FailsClosed()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        Directory.CreateDirectory(builtInDir);
+        string a = Path.Combine(_tempDir, "loop-a");
+        string b = Path.Combine(_tempDir, "loop-b");
+        Directory.CreateSymbolicLink(a, b);
+        Directory.CreateSymbolicLink(b, a);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, a);
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [Fact]
+    public void SiblingDirectoriesSharingANamePrefix_DoNotOverlap()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string sibling = Path.Combine(_tempDir, "builtin-extra");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(sibling);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, sibling);
+        store.Reload();
+
+        Assert.NotNull(store.ResolvedUserDirectory);
+        Assert.DoesNotContain(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [Fact]
+    public void Analyze_RetainedParserWithControlCharacterDelimiter_MatchesProductionDecoding()
+    {
+        // U+001F (unit separator) is accepted by the production compiler but cannot be written to pack YAML.
+        var parse = new DecoderPackParseDefinition
+        {
+            Primitive = "delimited",
+            Delimiter = "\u001f",
+            Headers = ["first", "second", "third"]
+        };
+
+        DecoderSampleAnalysis analysis = DecoderSampleAnalyzer.AnalyzeWithParser("a\u001fb\u001fc", parse);
+
+        DecoderSampleCandidate only = Assert.Single(analysis.Candidates);
+        Assert.True(only.Detected);
+        Assert.Equal(0, analysis.RecommendedIndex);
+        Assert.Contains(only.Fields, f => f.Key == "second" && f.Value == "b");
+        Assert.Equal(3, only.Fields.Count);
+
+        // Same parser through the comma delimiter still works (control).
+        var comma = new DecoderPackParseDefinition { Primitive = "delimited", Delimiter = ",", Headers = ["first", "second", "third"] };
+        Assert.True(Assert.Single(DecoderSampleAnalyzer.AnalyzeWithParser("a,b,c", comma).Candidates).Detected);
+    }
+
+    [Fact]
+    public void Analyze_RetainedParserTheCompilerRejects_IsReportedUndetectedNotThrown()
+    {
+        var parse = new DecoderPackParseDefinition { Primitive = "delimited", Delimiter = "\n", Headers = ["a", "b", "c"] };
+
+        DecoderSampleCandidate only = Assert.Single(DecoderSampleAnalyzer.AnalyzeWithParser("a,b,c", parse).Candidates);
+
+        Assert.False(only.Detected);
+        Assert.Equal(-1, DecoderSampleAnalyzer.AnalyzeWithParser("a,b,c", parse).RecommendedIndex);
+    }
+
+    [Fact]
+    public async Task Get_WaitingBehindADeleteOfAnOverride_ReturnsTheRestoredBuiltInPack()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("fortigate-syslog"), OverrideBuiltIn = true }, "alice");
+
+        Task<DecoderStudioPackDetail>? read = null;
+        fx.Ledger.OnAppend = () =>
+        {
+            read = Task.Run(() => fx.Service.Get("fortigate-syslog", false));
+            Thread.Sleep(300);
+        };
+
+        await fx.Service.DeleteAsync("fortigate-syslog", "alice");
+
+        DecoderStudioPackDetail detail = await read!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("builtin", detail.Pack.Origin);
+        Assert.Contains("product: fortigate", detail.Yaml);
+    }
+
+    [Fact]
+    public async Task Get_WaitingBehindAReplace_ReturnsMetadataAndDraftOfTheSameVersion()
+    {
+        StudioFixture fx = new(_tempDir);
+        await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice");
+
+        Task<DecoderStudioPackDetail>? read = null;
+        fx.Ledger.OnAppend = () =>
+        {
+            read = Task.Run(() => fx.Service.Get("studio-test-kv", false));
+            Thread.Sleep(300);
+        };
+        DecoderStudioDraft changed = KvDraft();
+        changed.Version = "9.9.9";
+
+        await fx.Service.ReplaceAsync("studio-test-kv", new DecoderStudioSaveRequest { Draft = changed }, "alice");
+
+        DecoderStudioPackDetail detail = await read!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("9.9.9", detail.Pack.Version);
+        Assert.Equal("9.9.9", detail.Draft!.Version);
+    }
+
+    [Fact]
+    public async Task BuiltInPackUnderADirectoryNamedUser_IsStillBuiltInAndNeverReadsOrDeletesUserFiles()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string userDir = Path.Combine(_tempDir, "userpacks");
+        Directory.CreateDirectory(Path.Combine(builtInDir, "user"));
+        Directory.CreateDirectory(userDir);
+        File.WriteAllText(Path.Combine(builtInDir, "user", "nested.yml"), KvPackYaml("nested-builtin", "BUILTIN="));
+        File.WriteAllText(Path.Combine(userDir, "nested.yml"), KvPackYaml("same-path-user", "USER="));
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
+        store.Reload();
+        var ledger = new RecordingAuditLedger();
+        var service = new DecoderStudioService(
+            store,
+            new DecoderPackService(store),
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }),
+            ledger);
+
+        CompiledDecoderPack builtIn = Assert.Single(store.BuiltInPacks);
+        Assert.StartsWith("user/", builtIn.Source);
+        Assert.False(store.IsUserPack(builtIn));
+        Assert.True(store.IsUserPack(Assert.Single(store.CurrentSnapshot.Packs, p => p.Id == "same-path-user")));
+
+        DecoderStudioPackEntry entry = Assert.Single(service.List().Packs, p => p.Id == "nested-builtin");
+        Assert.Equal("builtin", entry.Origin);
+        Assert.False(entry.Deletable);
+        Assert.Contains("nested-builtin", service.ExportYaml("nested-builtin", builtInOriginal: true));
+        Assert.DoesNotContain("same-path-user", service.ExportYaml("nested-builtin", builtInOriginal: true));
+        Assert.Contains("nested-builtin", service.ExportYaml("nested-builtin", builtInOriginal: false));
+
+        await Assert.ThrowsAsync<DecoderStudioConflictException>(() => service.DeleteAsync("nested-builtin", "alice"));
+        Assert.True(File.Exists(Path.Combine(userDir, "nested.yml")));
+        Assert.True(File.Exists(Path.Combine(builtInDir, "user", "nested.yml")));
+        Assert.Empty(ledger.Entries);
+    }
+
+    [Fact]
+    public async Task Create_WhenAuditFailsAndRollbackCannotConfirmRemoval_EntersRecoveryRequiredAndRefusesNextCalls()
+    {
+        StudioFixture fx = new(_tempDir, failAudit: true);
+        string probed = string.Empty;
+        fx.Service.ConfirmedAbsentProbe = path =>
+        {
+            probed = path;
+            throw new UnauthorizedAccessException("Simulated access denied while checking the rolled-back file.");
+        };
+        long generation = fx.Store.CurrentSnapshot.Generation;
+
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+            () => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+
+        Assert.EndsWith("studio-test-kv.yml", probed);
+        Assert.True(fx.Store.ReloadsBlocked);
+        Assert.Equal(generation, fx.Store.Reload().Generation);
+        Assert.DoesNotContain(fx.Store.CurrentSnapshot.Packs, p => p.Id == "studio-test-kv");
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+            () => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft("other-pack") }, "alice"));
+        await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(() => fx.Service.DeleteAsync("studio-test-kv", "alice"));
+        Assert.Throws<DecoderStudioRecoveryRequiredException>(() => fx.Service.Get("fortigate-syslog", false));
+        Assert.Throws<DecoderStudioRecoveryRequiredException>(() => fx.Service.ExportYaml("fortigate-syslog", false));
+    }
+
+    [Fact]
+    public async Task Create_WhenRollbackProbeReportsTheFileStillPresentOrFailsUnexpectedly_AlsoQuarantines()
+    {
+        foreach (Func<string, bool> probe in new Func<string, bool>[]
+                 {
+                     _ => false,
+                     _ => throw new IOException("Simulated I/O failure."),
+                     _ => throw new InvalidOperationException("Simulated unexpected failure.")
+                 })
+        {
+            StudioFixture fx = new(Path.Combine(_tempDir, Guid.NewGuid().ToString("N")), failAudit: true);
+            fx.Service.ConfirmedAbsentProbe = probe;
+
+            await Assert.ThrowsAsync<DecoderStudioRecoveryRequiredException>(
+                () => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+            Assert.True(fx.Store.ReloadsBlocked);
+        }
+    }
+
+    [Fact]
+    public async Task Create_WhenAuditFailsAndRemovalIsConfirmed_DoesNotQuarantine()
+    {
+        StudioFixture fx = new(_tempDir, failAudit: true);
+        fx.Service.ConfirmedAbsentProbe = _ => true;
+
+        await Assert.ThrowsAsync<IOException>(() => fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+
+        Assert.False(fx.Store.ReloadsBlocked);
+        fx.Ledger.FailAppends = false;
+        Assert.True((await fx.Service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice")).Succeeded);
+    }
+
+    [Fact]
+    public async Task Controller_MapsAnUnconfirmedRollbackTo503OnMutationsAndReads()
+    {
+        StudioFixture fx = new(_tempDir, failAudit: true);
+        fx.Service.ConfirmedAbsentProbe = _ => throw new UnauthorizedAccessException("Simulated access denied.");
+        var controller = new DecoderStudioController(fx.Service);
+
+        var first = Assert.IsType<ObjectResult>(await controller.Create(new DecoderStudioSaveRequest { Draft = KvDraft() }, CancellationToken.None));
+        var second = Assert.IsType<ObjectResult>(await controller.Create(new DecoderStudioSaveRequest { Draft = KvDraft("other-pack") }, CancellationToken.None));
+        var read = Assert.IsType<ObjectResult>(controller.Get("fortigate-syslog"));
+
+        Assert.Equal(503, first.StatusCode);
+        Assert.Equal("Recovery Required", Assert.IsType<ProblemDetails>(first.Value).Title);
+        Assert.Equal(503, second.StatusCode);
+        Assert.Equal(503, read.StatusCode);
+        Assert.DoesNotContain(Assert.IsType<ProblemDetails>(first.Value).Detail!, _tempDir);
+    }
+
+    [Fact]
+    public async Task Controller_StoredButNotActive_IsReportedDistinctlyFromNothingChanged()
+    {
+        StudioFixture fx = new(_tempDir);
+        // The audit append succeeds, but the file is damaged before the reload, so the stored pack never activates.
+        fx.Ledger.OnAppend = () => File.WriteAllText(Path.Combine(fx.UserDir, "studio-test-kv.yml"), "not: [valid");
+        var controller = new DecoderStudioController(fx.Service);
+
+        var result = Assert.IsType<ObjectResult>(await controller.Create(new DecoderStudioSaveRequest { Draft = KvDraft() }, CancellationToken.None));
+
+        Assert.Equal(503, result.StatusCode);
+        ProblemDetails problem = Assert.IsType<ProblemDetails>(result.Value);
+        Assert.Equal("Stored But Not Active", problem.Title);
+        Assert.DoesNotContain("nothing was changed", problem.Detail!, StringComparison.OrdinalIgnoreCase);
+        Assert.Single(fx.Ledger.Entries);
+    }
+
+    [Fact]
+    public async Task Reload_DuringPendingAudit_IsReportedAsDeferredNotAsCompleted()
+    {
+        StudioFixture fx = new(_tempDir);
+        var service = new DecoderPackService(fx.Store);
+        var controller = new DecodersController(new NullIngestionPipeline(), decoderPackService: service);
+
+        using (fx.Store.BeginMutation())
+        {
+            Assert.Throws<DecoderStudioConflictException>(() => service.Reload());
+            var deferred = Assert.IsType<ObjectResult>(controller.ReloadPacks());
+            Assert.Equal(409, deferred.StatusCode);
+            Assert.Equal("Reload Deferred", Assert.IsType<ProblemDetails>(deferred.Value).Title);
+        }
+
+        // The scope end ran the deferred reload; a fresh reload now completes normally.
+        Assert.IsType<OkObjectResult>(controller.ReloadPacks());
+        Assert.False(fx.Store.ReloadDeferred);
+    }
+
+    [Fact]
+    public void Reload_ReportsItsOwnOutcomeTogetherWithTheSnapshot()
+    {
+        StudioFixture fx = new(_tempDir);
+
+        DecoderPackSnapshot completed = fx.Store.Reload(out DecoderPackReloadOutcome first);
+        Assert.Equal(DecoderPackReloadOutcome.Completed, first);
+
+        using (fx.Store.BeginMutation())
+        {
+            DecoderPackSnapshot deferred = fx.Store.Reload(out DecoderPackReloadOutcome second);
+            Assert.Equal(DecoderPackReloadOutcome.Deferred, second);
+            Assert.Equal(completed.Generation, deferred.Generation);
+        }
+
+        // The scope end ran the deferred reload; this attempt is Completed even though no flag is set any more.
+        DecoderPackSnapshot after = fx.Store.Reload(out DecoderPackReloadOutcome third);
+        Assert.Equal(DecoderPackReloadOutcome.Completed, third);
+        Assert.True(after.Generation > completed.Generation);
+
+        fx.Store.BlockReloads();
+        DecoderPackSnapshot blocked = fx.Store.Reload(out DecoderPackReloadOutcome fourth);
+        Assert.Equal(DecoderPackReloadOutcome.Blocked, fourth);
+        Assert.Equal(after.Generation, blocked.Generation);
+    }
+
+    [Fact]
+    public void IsUserPack_KeepsTheOriginOfARetainedInstanceAcrossReload()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin-retain");
+        string userDir = Path.Combine(_tempDir, "userpacks-retain");
+        Directory.CreateDirectory(Path.Combine(builtInDir, "user"));
+        Directory.CreateDirectory(userDir);
+        File.WriteAllText(Path.Combine(builtInDir, "user", "nested.yml"), KvPackYaml("nested-retained", "BUILTIN="));
+        File.WriteAllText(Path.Combine(userDir, "mine.yml"), KvPackYaml("mine-retained", "USER="));
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
+        store.Reload();
+
+        CompiledDecoderPack builtIn = Assert.Single(store.BuiltInPacks);
+        CompiledDecoderPack user = Assert.Single(store.CurrentSnapshot.Packs, p => p.Id == "mine-retained");
+        Assert.StartsWith("user/", builtIn.Source);
+        Assert.False(store.IsUserPack(builtIn));
+        Assert.True(store.IsUserPack(user));
+
+        store.Reload();
+
+        Assert.False(store.IsUserPack(builtIn));
+        Assert.True(store.IsUserPack(user));
+    }
+
+    [Fact]
+    public async Task Reload_AfterQuarantine_IsReportedAsRecoveryRequired()
+    {
+        StudioFixture fx = new(_tempDir);
+        var service = new DecoderPackService(fx.Store);
+        var controller = new DecodersController(new NullIngestionPipeline(), decoderPackService: service);
+        Assert.IsType<OkObjectResult>(controller.ReloadPacks());
+
+        fx.Store.BlockReloads();
+
+        Assert.Throws<DecoderStudioRecoveryRequiredException>(() => service.Reload());
+        var blocked = Assert.IsType<ObjectResult>(controller.ReloadPacks());
+        Assert.Equal(503, blocked.StatusCode);
+        Assert.Equal("Recovery Required", Assert.IsType<ProblemDetails>(blocked.Value).Title);
+        await Task.CompletedTask;
+    }
+
     // =========================================================================
     // Export
     // =========================================================================
@@ -1301,6 +1697,12 @@ public sealed class DecoderStudioTests : IDisposable
         public IEnumerable<TumLogEntry> ReadSealedEntries() => _entries.ToArray();
     }
 
+    private sealed class NullIngestionPipeline : IEventIngestionPipeline
+    {
+        public Task<IngestLogResponse> IngestAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+            => Task.FromResult(new IngestLogResponse());
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         private readonly List<string> _messages = new();
@@ -1313,5 +1715,89 @@ public sealed class DecoderStudioTests : IDisposable
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
             => _messages.Add(formatter(state, exception) + (exception?.ToString() ?? string.Empty));
+    }
+}
+
+
+/// <summary>Creates directory links for the alias tests: a symbolic link, or an NTFS junction where symlinks need a privilege.</summary>
+internal static class StudioDirectoryLinks
+{
+    public static bool TryCreate(string link, string target, bool symlinkOnly = false)
+    {
+        try
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return true;
+        }
+        catch (Exception) when (!symlinkOnly && OperatingSystem.IsWindows())
+        {
+            using var mklink = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            });
+            mklink?.WaitForExit();
+            return mklink is { ExitCode: 0 };
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    public static void Create(string link, string target)
+    {
+        if (!TryCreate(link, target))
+        {
+            throw new InvalidOperationException("Directory link creation failed after the capability probe succeeded.");
+        }
+    }
+
+    /// <summary>Probes once whether this machine can create the requested kind of directory link; returns a skip reason when it cannot.</summary>
+    public static string? ProbeSkipReason(bool symlinkOnly)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "decoder_studio_probe_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(root, "target"));
+            string link = Path.Combine(root, "link");
+            if (!TryCreate(link, Path.Combine(root, "target"), symlinkOnly))
+            {
+                return symlinkOnly
+                    ? "This machine cannot create directory symbolic links (privilege or filesystem support missing)."
+                    : "This machine cannot create directory symbolic links or junctions.";
+            }
+
+            Directory.Delete(link);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return "Directory link probe failed: " + ex.GetType().Name;
+        }
+        finally
+        {
+            try { Directory.Delete(root, true); } catch { }
+        }
+    }
+}
+
+/// <summary>A fact that runs only where directory links (symbolic link or junction) can be created; otherwise it is skipped with the reason.</summary>
+public sealed class DirectoryLinkFactAttribute : FactAttribute
+{
+    public DirectoryLinkFactAttribute()
+    {
+        Skip = StudioDirectoryLinks.ProbeSkipReason(symlinkOnly: false);
+    }
+}
+
+/// <summary>A fact that needs real directory symbolic links (for example a link cycle); skipped with the reason where they are unavailable.</summary>
+public sealed class DirectorySymlinkFactAttribute : FactAttribute
+{
+    public DirectorySymlinkFactAttribute()
+    {
+        Skip = StudioDirectoryLinks.ProbeSkipReason(symlinkOnly: true);
     }
 }

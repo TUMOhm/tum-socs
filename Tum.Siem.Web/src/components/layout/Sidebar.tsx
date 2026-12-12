@@ -27,6 +27,8 @@ import {
   X,
 } from 'lucide-react';
 import { formatEditionBadge, type UiExtensionModule } from '../../extensions/extensionRegistry';
+import type { SystemCapabilities } from '../../api/capabilitiesApi';
+import { getFooterLicenseDisplay } from '../../utils/footerLicense';
 import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
@@ -66,6 +68,7 @@ interface SidebarProps {
   activeExtensionId?: string | null;
   onSelectExtension?: (ext: UiExtensionModule) => void;
   edition?: string;
+  capabilities?: SystemCapabilities | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -80,6 +83,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeExtensionId = null,
   onSelectExtension,
   edition,
+  capabilities,
 }) => {
   const t = translations[lang];
 
@@ -357,15 +361,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
 
         <div className="pt-2 border-t border-[var(--border-hairline)] text-[10px] text-[var(--ink-muted)] flex items-center justify-between gap-2">
-          <span>AGPL-3.0-or-later</span>
-          <a
-            href="https://github.com/TUMOhm/tum-socs"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="underline hover:text-[var(--ink-primary)] truncate"
-          >
-            {tr(lang).sidebarSource}
-          </a>
+          {(() => {
+            const footer = getFooterLicenseDisplay(
+              capabilities ?? (edition ? { edition, features: [] } : null),
+            );
+            if (footer.isCommercial) {
+              return (
+                <>
+                  <span className="truncate">{footer.label}</span>
+                  {footer.organization && (
+                    <span className="truncate text-[var(--ink-secondary)]">{footer.organization}</span>
+                  )}
+                </>
+              );
+            }
+            return (
+              <>
+                <span>{footer.label}</span>
+                <a
+                  href="https://github.com/TUMOhm/tum-socs"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline hover:text-[var(--ink-primary)] truncate"
+                >
+                  {tr(lang).sidebarSource}
+                </a>
+              </>
+            );
+          })()}
         </div>
       </div>
     </div>

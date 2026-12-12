@@ -30,6 +30,17 @@ public sealed class DecoderStudioRecoveryRequiredException : global::System.IO.I
     }
 }
 
+/// <summary>
+/// Raised when a pack was written and its audit entry was recorded, but the reload did not activate it. The change
+/// is stored on disk; retrying the same request would conflict with it.
+/// </summary>
+public sealed class DecoderStudioStoredNotActiveException : global::System.IO.IOException
+{
+    public DecoderStudioStoredNotActiveException(string message) : base(message)
+    {
+    }
+}
+
 /// <summary>Structured <c>logsource</c> block of a studio draft.</summary>
 public sealed class DecoderStudioLogSourceDraft
 {
