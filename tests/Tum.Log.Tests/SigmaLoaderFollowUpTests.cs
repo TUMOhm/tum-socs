@@ -224,6 +224,84 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         Assert.True(Fires(engine, Fail(now.AddSeconds(-1))));
     }
 
+    private static string CorrelationYaml(string id, params string[] rules) => $"""
+        title: Correlation {id}
+        id: {id}
+        status: stable
+        description: Follow-up regression correlation.
+        level: high
+        correlation:
+          type: temporal
+          rules: [{string.Join(", ", rules)}]
+          timespan: 5m
+        """;
+
+    [Fact]
+    public void UnreadableExternalSubdirectory_KeepsTheConfiguredRuleThatBacksUpARejectedCustomCorrelation()
+    {
+        string builtInDir = Path.Combine(_tempRoot, "builtin_fb");
+        string extDir = Path.Combine(_tempRoot, "ext_fb");
+        string storageDir = Path.Combine(_tempRoot, "fb_storage");
+        string lockedDir = Path.Combine(extDir, "locked");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(lockedDir);
+        Directory.CreateDirectory(Path.Combine(storageDir, "custom_rules"));
+        File.WriteAllText(Path.Combine(builtInDir, "base.yml"), DetectionYaml("fb-base", "fb-base-marker"));
+        // The custom correlation needs a detection that is not in the catalog, so the engine rejects it.
+        File.WriteAllText(Path.Combine(storageDir, "custom_rules", "shared.yml"), CorrelationYaml("fb-shared", "fb-base", "fb-absent"));
+        File.WriteAllText(Path.Combine(extDir, "shared.yml"), DetectionYaml("fb-shared", "fb-ext-marker"));
+
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, "fb", extDir);
+        loader.LoadAllRules();
+        Assert.Contains(engine.Evaluate(Marker("fb-ext-marker")), m => m.RuleId == "fb-shared");
+
+        using var restore = DenyListing(lockedDir);
+        try
+        {
+            Directory.GetFiles(lockedDir);
+            return; // privileged accounts ignore the permission, so there is nothing to observe
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+
+        var report = loader.ReloadExternalRules();
+
+        Assert.Single(report.Rules, r => r.SkipCode == "DirectoryUnreadable");
+        Assert.Contains(engine.GetRules(), r => r.Id == "fb-shared" && r.Correlation == null);
+        Assert.Contains(engine.Evaluate(Marker("fb-ext-marker")), m => m.RuleId == "fb-shared");
+    }
+
+    private static IDisposable DenyListing(string directory)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var info = new DirectoryInfo(directory);
+            var deny = new System.Security.AccessControl.FileSystemAccessRule(
+                System.Security.Principal.WindowsIdentity.GetCurrent().User!,
+                System.Security.AccessControl.FileSystemRights.ListDirectory,
+                System.Security.AccessControl.AccessControlType.Deny);
+            var security = info.GetAccessControl();
+            security.AddAccessRule(deny);
+            info.SetAccessControl(security);
+            return new Undo(() =>
+            {
+                security.RemoveAccessRule(deny);
+                info.SetAccessControl(security);
+            });
+        }
+
+        var mode = File.GetUnixFileMode(directory);
+        File.SetUnixFileMode(directory, UnixFileMode.None);
+        return new Undo(() => File.SetUnixFileMode(directory, mode));
+    }
+
+    private sealed class Undo(Action undo) : IDisposable
+    {
+        public void Dispose() => undo();
+    }
+
     private sealed class HookedEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         public int ReplaceCount { get; private set; }

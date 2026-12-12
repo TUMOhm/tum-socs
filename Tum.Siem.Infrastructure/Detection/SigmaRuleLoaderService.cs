@@ -685,14 +685,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         // An incomplete scan must not shrink detection coverage: carry over external rules that are already active.
+        var carriedFallbacks = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         if (scanIncomplete)
         {
-            foreach (var active in _sigmaEngine.GetRules()
-                         .Where(r => r.Source == "external" && !finalRulesById.ContainsKey(r.Id))
-                         .ToList())
+            foreach (var active in _sigmaEngine.GetRules().Where(r => r.Source == "external").ToList())
             {
-                AddOrReplaceRule(active);
-                loadedCount++;
+                if (!finalRulesById.TryGetValue(active.Id, out var holder))
+                {
+                    AddOrReplaceRule(active);
+                    loadedCount++;
+                }
+                else if (holder.Source == "custom" && holder.Correlation != null && !shadowedExternal.ContainsKey(active.Id))
+                {
+                    // The live engine rejected this custom correlation (an external rule holds the ID). The folder could
+                    // not be read, so that rule is carried over as the fallback, as when the folder was readable.
+                    carriedFallbacks.TryAdd(active.Id, active);
+                }
             }
         }
 
@@ -710,6 +718,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         // before its custom holder: the custom correlation wins whenever the engine accepts it, and the external rule
         // is only the fallback.
         var competingById = competingExternal.ToDictionary(c => c.Key, c => c.Value.Rule, StringComparer.OrdinalIgnoreCase);
+        foreach (var (carriedId, carriedRule) in carriedFallbacks)
+        {
+            competingById.TryAdd(carriedId, carriedRule);
+        }
+
         var orderedFinalRules = new List<SigmaRule>(finalOrder.Count + competingExternal.Count);
         foreach (string id in finalOrder)
         {
