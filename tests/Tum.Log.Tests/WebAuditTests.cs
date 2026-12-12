@@ -726,9 +726,9 @@ public sealed class WebAuditTests
             Assert.Equal(WormMirrorStates.Failed, record.WormMirror!.State);
             Assert.Equal(1, record.WormMirror.AttemptCount);
             Assert.NotNull(record.WormMirror.LastAttemptUtc);
-            Assert.StartsWith("IOException: disk full", record.WormMirror.LastError);
-            Assert.DoesNotContain('\n', record.WormMirror.LastError!);
-            Assert.True(record.WormMirror.LastError!.Length <= 256);
+            // A fixed reason code: never the exception text, which can carry internal paths.
+            Assert.Equal("mirror_append_failed", record.WormMirror.LastError);
+            Assert.DoesNotContain("disk full", record.WormMirror.LastError!);
 
             var query = svc.Query(new WebAuditQueryFilter());
             Assert.Equal(1, query.Summary.WormMirroredCount);
@@ -767,6 +767,44 @@ public sealed class WebAuditTests
             Assert.Equal(record.IntegrityHashSha256, restored.IntegrityHashSha256);
             Assert.Equal(WormMirrorStates.Unknown, restored.WormMirror!.State);
             Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task A_Caller_Supplied_Delivery_Status_Is_Never_Persisted_Or_Trusted()
+    {
+        string dir = CreateTempDir("web_audit_mirror_supplied");
+        try
+        {
+            var supplied = new WormMirrorDeliveryStatus { State = WormMirrorStates.Confirmed, AttemptCount = 1 };
+            var svc = MirrorService(dir, worm: null);
+
+            var record = await svc.RecordAsync(MirroredMutation() with { WormMirror = supplied });
+
+            // Nothing mirrored it, so nothing may report it as delivered, now or after a restart.
+            string path = Path.Combine(dir, "web_audit_logs.jsonl");
+            string line = (await File.ReadAllLinesAsync(path)).Single(l => !string.IsNullOrWhiteSpace(l));
+            Assert.DoesNotContain("\"wormMirror\":", line, StringComparison.Ordinal);
+            Assert.NotEqual(WormMirrorStates.Confirmed, svc.Query(new WebAuditQueryFilter()).Events.Single().WormMirror!.State);
+
+            // A stored status (written by an older build or edited by hand) is discarded on load; the hash is unaffected.
+            string tampered = line.Replace("\"wormMirrored\":false", "\"wormMirrored\":true,\"wormMirror\":{\"state\":\"Confirmed\",\"attemptCount\":1}", StringComparison.Ordinal);
+            if (tampered == line)
+            {
+                tampered = line.Replace("\"wormMirrored\":true", "\"wormMirrored\":true,\"wormMirror\":{\"state\":\"Confirmed\",\"attemptCount\":1}", StringComparison.Ordinal);
+            }
+
+            Assert.Contains("\"wormMirror\":", tampered, StringComparison.Ordinal);
+            await File.WriteAllTextAsync(path, tampered + "\n");
+            var reloaded = MirrorService(dir, worm: null);
+            var query = reloaded.Query(new WebAuditQueryFilter());
+            Assert.NotEqual(WormMirrorStates.Confirmed, Assert.Single(query.Events).WormMirror!.State);
+            Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
+            Assert.NotNull(record);
         }
         finally
         {

@@ -982,6 +982,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             var unsealedTailNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int skippedAlreadyArchived = 0;
             int skippedActiveOrNotAged = parsedFiles.Count - (lastCandidateIndex + 1);
+            // Newest age-eligible segment that carries a valid seal, whether or not it is archived already: a sealed
+            // successor vouches for everything before it either way.
+            string? lastSealedFileName = null;
 
             // Stream through segments up to lastCandidateIndex in chain order to verify integrity and capture exact chain state & seq bounds.
             for (int idx = 0; idx <= lastCandidateIndex; idx++)
@@ -1064,6 +1067,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     if (bundleUnsealedTail && !TamperProofLogChain.HasCheckpointSidecar(filePath))
                     {
+                        // A segment the committed anchor says was purged is replayed from the prior boundary; one that no
+                        // longer ends where the anchor recorded lost records, which no tail marker may present as merely unsealed.
+                        if (retentionAnchor != null &&
+                            WormRetentionAnchorStore.IsPendingUnlinkFile(retentionAnchor, filePath) &&
+                            !WormRetentionAnchorStore.EndsAtCommittedAnchor(retentionAnchor, globalSeq, expectedPrev, rollingMerkle))
+                        {
+                            return Fail($"Refusing to archive '{fileName}': it does not end where the committed retention anchor recorded.");
+                        }
+
                         unsealedTail = true;
                     }
                     else
@@ -1085,6 +1097,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     // The seal records what this file held when it was completed: a scan that ends elsewhere (for example a
                     // same-length file that lost its last record) must not be archived as if it were that history.
                     return Fail($"Refusing to archive '{fileName}': its records do not match its sealed checkpoint.");
+                }
+
+                if (isSealed)
+                {
+                    lastSealedFileName = fileName;
                 }
 
                 if (!includeAlreadyArchived)
@@ -1133,7 +1150,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     sealedAfter = true;
                 }
-                else if (sealedAfter)
+                else if (sealedAfter ||
+                         (lastSealedFileName != null && LedgerFileOrder.Comparer.Compare(lastSealedFileName, name) > 0))
                 {
                     unsealedTailNames.Remove(name);
                     unsealedEligible.Add(name);

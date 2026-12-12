@@ -147,6 +147,7 @@ public sealed class WebAuditService : IWebAuditService
                 QueryStringMasked = safeQuery,
                 ClientIp = safeIp,
                 WormMirrored = shouldMirrorToWorm && _wormStorage != null,
+                WormMirror = null,   // delivery status is service-owned and memory-only: never taken from the caller
                 HashVersion = 2,
                 PreviousHashSha256 = prevHash,
                 IntegrityHashSha256 = string.Empty
@@ -224,7 +225,7 @@ public sealed class WebAuditService : IWebAuditService
                                 State = WormMirrorStates.Failed,
                                 AttemptCount = 1,
                                 LastAttemptUtc = attemptedAt,
-                                LastError = DescribeMirrorFailure(t)
+                                LastError = DescribeMirrorFailure(mirroredEventId, t)
                             });
                         _ = t.Exception;
                     },
@@ -264,18 +265,25 @@ public sealed class WebAuditService : IWebAuditService
         return chained;
     }
 
-    private const int MaxMirrorErrorLength = 256;
+    private const string MirrorFailedReason = "mirror_append_failed";
+    private const string MirrorCancelledReason = "mirror_append_cancelled";
 
-    private static string DescribeMirrorFailure(Task failed)
-        => DescribeMirrorFailure(failed.Exception?.GetBaseException() ?? (Exception?)new OperationCanceledException("The mirror append was cancelled before it was written."));
-
-    private static string DescribeMirrorFailure(Exception? ex)
+    /// <summary>
+    /// A fixed reason code for readers: exception text can carry internal paths, so it goes to the service log only.
+    /// </summary>
+    private string DescribeMirrorFailure(string eventId, Task failed)
     {
-        string text = ex == null
-            ? "unknown failure"
-            : $"{ex.GetType().Name}: {AuditTextSanitizer.StripControlChars(ex.Message)}";
-        return text.Length <= MaxMirrorErrorLength ? text : text[..MaxMirrorErrorLength];
+        Exception? ex = failed.Exception?.GetBaseException();
+        if (ex != null)
+        {
+            _logger.LogWarning(ex, "WORM mirror append of web audit event '{EventId}' failed.", eventId);
+        }
+
+        return failed.IsCanceled || ex is OperationCanceledException ? MirrorCancelledReason : MirrorFailedReason;
     }
+
+    private static string DescribeMirrorFailure(Exception ex)
+        => ex is OperationCanceledException ? MirrorCancelledReason : MirrorFailedReason;
 
     /// <summary>
     /// Records a mirror delivery status on the in-memory copy of the record (newest first: the record was just
@@ -546,6 +554,12 @@ public sealed class WebAuditService : IWebAuditService
                     continue;
                 }
 
+                // A delivery status is never trusted from disk: this process has no delivery history for the record.
+                if (rec.WormMirror != null)
+                {
+                    rec = rec with { WormMirror = null };
+                }
+
                 string expectedHash = ComputeRecordHash(rec with { IntegrityHashSha256 = string.Empty });
                 if (!string.Equals(rec.PreviousHashSha256, expectedPrev, StringComparison.Ordinal) ||
                     !string.Equals(rec.IntegrityHashSha256, expectedHash, StringComparison.Ordinal))
@@ -571,7 +585,7 @@ public sealed class WebAuditService : IWebAuditService
     }
 
     private static byte[] SerializeLine(WebAuditEventRecord record)
-        => Encoding.UTF8.GetBytes(AotJson.Serialize(record, JsonLineOptions) + "\n");
+        => Encoding.UTF8.GetBytes(AotJson.Serialize(record.WormMirror == null ? record : record with { WormMirror = null }, JsonLineOptions) + "\n");
 
     /// <summary>
     /// Group commit (TS-124): every API request is audited, and one fsync per request under the lock capped the whole API

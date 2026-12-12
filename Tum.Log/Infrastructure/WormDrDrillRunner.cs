@@ -182,6 +182,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
             }
 
+            // Describes the bundle as it is, whichever validation below then fails the drill.
+            report.TailSealed = manifest.TailSealed;
+
             // Validate segment items before canonicalization, signature checks, or restore loops.
             if (!manifest.HasNonNullSegments())
             {

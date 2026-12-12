@@ -4065,6 +4065,91 @@ public sealed class WormArchiveAndDrDrillTests : IDisposable
         Assert.True(run.Manifest?.TailSealed ?? true);
     }
 
+    private async Task<(string LedgerDir, string ArchiveDir, string PendingFile, DateOnly Today)> PendingUnlinkTailLedgerAsync(string name)
+    {
+        string ledgerDir = SubDir(name + "_ledger");
+        string archiveDir = SubDir(name + "_archive");
+        var today = new DateOnly(2026, 12, 10);
+        var files = await SeedMultiDayLedgerAsync(ledgerDir, [today.AddDays(-130), today], entriesPerDay: 3);
+        string backup = Path.Combine(SubDir(name + "_backup"), Path.GetFileName(files[0]));
+        File.Copy(files[0], backup);
+        await new WormRetentionPurger().PurgeExpiredSegmentsAsync(ledgerDir, wormRetentionDays: 90, utcToday: today, dryRun: false);
+
+        // The anchor was committed but the unlink "failed": the file is back, never sealed.
+        File.Copy(backup, files[0]);
+        if (File.Exists(files[0] + ".checkpoint.json"))
+        {
+            File.Delete(files[0] + ".checkpoint.json");
+        }
+
+        return (ledgerDir, archiveDir, files[0], today);
+    }
+
+    [Fact]
+    public async Task An_Intact_Pending_Unlink_Segment_Is_Still_Admitted_As_An_Unsealed_Tail()
+    {
+        var l = await PendingUnlinkTailLedgerAsync("tail_pending_intact");
+
+        var run = await new WormColdArchiver(l.LedgerDir, new DirectoryWormArchiveTarget(l.ArchiveDir))
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        Assert.True(run.Succeeded, run.Message);
+        Assert.Equal([Path.GetFileName(l.PendingFile)], run.UnsealedTailBundledSegments);
+    }
+
+    [Fact]
+    public async Task A_Pending_Unlink_Segment_That_Lost_Records_Is_Rejected_Not_Bundled_As_An_Unsealed_Tail()
+    {
+        var l = await PendingUnlinkTailLedgerAsync("tail_pending_short");
+        string[] lines = (await File.ReadAllLinesAsync(l.PendingFile)).Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+        await File.WriteAllLinesAsync(l.PendingFile, lines[..^1]);
+
+        var run = await new WormColdArchiver(l.LedgerDir, new DirectoryWormArchiveTarget(l.ArchiveDir))
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        Assert.False(run.Succeeded);
+        Assert.Empty(run.UnsealedTailBundledSegments);
+        Assert.Equal(0, run.ArchivedSegmentCount);
+        Assert.Empty(Directory.GetDirectories(l.ArchiveDir));
+    }
+
+    [Fact]
+    public async Task An_Unsealed_Segment_Before_An_Already_Archived_Sealed_One_Is_Not_Bundled_On_Retry()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_archived_successor", unsealedIndex: 0);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+
+        var first = await new WormColdArchiver(l.LedgerDir, target).ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false);
+        Assert.Equal(1, first.ArchivedSegmentCount); // only the sealed successor
+
+        var retry = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+
+        Assert.False(retry.Succeeded);
+        Assert.Empty(retry.UnsealedTailBundledSegments);
+        Assert.Equal([Path.GetFileName(l.Files[0])], retry.UnsealedEligibleSegments);
+        Assert.Equal(0, retry.ArchivedSegmentCount);
+        Assert.Single(Directory.GetDirectories(l.ArchiveDir));
+    }
+
+    [Fact]
+    public async Task A_Drill_Reports_The_Unsealed_Tail_Even_When_Identity_Validation_Fails_Early()
+    {
+        var l = await UnsealedTailLedgerAsync("tail_identity", unsealedIndex: 1);
+        var target = new DirectoryWormArchiveTarget(l.ArchiveDir);
+        var run = await new WormColdArchiver(l.LedgerDir, target)
+            .ArchiveEligibleSegmentsAsync(30, utcToday: l.Today, sealCompletedSegments: false, bundleUnsealedTail: true);
+        string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(run.ArchiveId);
+
+        var report = await new WormDrDrillRunner().RunDrillAsync(
+            bundleDir, Path.Combine(_root, "tail_identity_restore"), expectedTenantId: "some-other-tenant");
+
+        Assert.False(report.Passed);
+        Assert.Equal("Failed", report.VerificationStatus);
+        Assert.Contains(report.Findings, f => f.Code == "MANIFEST_IDENTITY_MISMATCH");
+        Assert.False(report.TailSealed);
+    }
+
     [Fact]
     public async Task Cli_Archive_Bundles_An_Unsealed_Tail_Only_On_Request_And_The_Drill_Exits_Non_Zero_With_The_Unverified_Status()
     {

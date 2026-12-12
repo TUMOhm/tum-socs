@@ -40,7 +40,7 @@ public static class WormMirrorStates
 /// <param name="State">One of <see cref="WormMirrorStates"/>.</param>
 /// <param name="AttemptCount">How many times an append to the WORM ledger was attempted for this record.</param>
 /// <param name="LastAttemptUtc">When the latest attempt was started (UTC); null when none was made.</param>
-/// <param name="LastError">Why the latest attempt failed (type and truncated message); null unless it failed.</param>
+/// <param name="LastError">A fixed reason code for why the latest attempt failed (never exception text); null unless it failed.</param>
 public sealed record WormMirrorDeliveryStatus(
     string State = WormMirrorStates.NotApplicable,
     int AttemptCount = 0,
