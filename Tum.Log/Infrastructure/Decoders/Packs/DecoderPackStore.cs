@@ -186,8 +186,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             string realBuiltIn;
             try
             {
-                realUser = ResolveLinkedPath(resolvedUserDir, 0);
-                realBuiltIn = ResolveLinkedPath(builtIn, 0);
+                realUser = ResolveLinkedPath(resolvedUserDir);
+                realBuiltIn = ResolveLinkedPath(builtIn);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
@@ -202,11 +202,64 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
         private const int MaxLinkResolutionDepth = 16;
 
+        // Total link hops allowed across one whole resolution. The depth limit alone does not bound the work: a chain
+        // of links that each name the previous one twice doubles the hops per level.
+        private const int MaxLinkResolutionHops = 256;
+
         /// <summary>
         /// Canonicalises an absolute path by replacing every symlink or junction component with its final target,
-        /// component by component. Throws <see cref="IOException"/> when the link chain is too deep (for example a cycle).
+        /// component by component. Throws <see cref="IOException"/> when the link chain is too deep (for example a cycle),
+        /// when the total number of link hops exceeds the budget, or when a component cannot be inspected.
         /// </summary>
-        private static string ResolveLinkedPath(string fullPath, int depth)
+        private static string ResolveLinkedPath(string fullPath) =>
+            ResolveLinkedPath(fullPath, ReadLinkTarget, MaxLinkResolutionHops);
+
+        internal static string ResolveLinkedPath(string fullPath, Func<string, string?> readLinkTarget, int maxHops)
+        {
+            var budget = new LinkBudget { Remaining = maxHops };
+            return ResolveLinkedPath(fullPath, readLinkTarget, 0, budget);
+        }
+
+        private sealed class LinkBudget
+        {
+            public int Remaining;
+        }
+
+        /// <summary>
+        /// Returns the raw target of a link component, or <c>null</c> when the component is confirmed not to be a link
+        /// (including a component that does not exist yet). Throws when the component cannot be inspected, so that the
+        /// caller fails closed instead of treating an unreadable link as a plain directory.
+        /// </summary>
+        internal static string? ReadLinkTarget(string path)
+        {
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(path);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // A component that does not exist yet (for example a user directory created on first save) is not a link.
+                return null;
+            }
+
+            if ((attributes & FileAttributes.ReparsePoint) == 0)
+            {
+                return null;
+            }
+
+            string? target = new DirectoryInfo(path).LinkTarget;
+            if (target is null && !OperatingSystem.IsWindows())
+            {
+                // On Unix every reparse point is a symlink, so a missing target means it could not be read.
+                throw new IOException("A symbolic link in the decoder pack directory path could not be read.");
+            }
+
+            // On Windows a reparse point that is not a symlink or junction (for example a cloud placeholder) has no target.
+            return target;
+        }
+
+        private static string ResolveLinkedPath(string fullPath, Func<string, string?> readLinkTarget, int depth, LinkBudget budget)
         {
             if (depth > MaxLinkResolutionDepth)
             {
@@ -228,29 +281,30 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 if (part == "..")
                 {
-                    // 'current' is already fully resolved, so its lexical parent is the real parent.
-                    current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current)) ?? root;
+                    // 'current' is already fully resolved, so its lexical parent is the real parent. A volume root is its
+                    // own parent, so '..' there stays on that volume.
+                    current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current)) ?? current;
                     continue;
                 }
 
                 string parent = current;
                 current = Path.Combine(current, part);
-                string? linkTarget;
-                try
-                {
-                    linkTarget = new DirectoryInfo(current).LinkTarget;
-                }
-                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-                {
-                    // A component that does not exist yet (for example a user directory created on first save) is not a link.
-                    linkTarget = null;
-                }
+                string? linkTarget = readLinkTarget(current);
 
                 if (linkTarget is not null)
                 {
+                    if (--budget.Remaining < 0)
+                    {
+                        throw new IOException("Too many symbolic links while resolving the decoder pack directory.");
+                    }
+
                     // Walk the raw target (it may be relative and contain '..') against the resolved parent, one hop at a
                     // time: the recursion resolves each component of it, including a link that a '..' steps out of.
-                    current = ResolveLinkedPath(Path.IsPathRooted(linkTarget) ? linkTarget : Path.Combine(parent, linkTarget), depth + 1);
+                    current = ResolveLinkedPath(
+                        Path.IsPathRooted(linkTarget) ? linkTarget : Path.Combine(parent, linkTarget),
+                        readLinkTarget,
+                        depth + 1,
+                        budget);
                 }
             }
 
