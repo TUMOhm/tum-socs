@@ -221,22 +221,36 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             foreach (string part in parts)
             {
+                if (part == ".")
+                {
+                    continue;
+                }
+
+                if (part == "..")
+                {
+                    // 'current' is already fully resolved, so its lexical parent is the real parent.
+                    current = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(current)) ?? root;
+                    continue;
+                }
+
+                string parent = current;
                 current = Path.Combine(current, part);
-                FileSystemInfo? target;
+                string? linkTarget;
                 try
                 {
-                    target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                    linkTarget = new DirectoryInfo(current).LinkTarget;
                 }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
                 {
                     // A component that does not exist yet (for example a user directory created on first save) is not a link.
-                    target = null;
+                    linkTarget = null;
                 }
 
-                if (target is not null)
+                if (linkTarget is not null)
                 {
-                    // The target may itself sit below another link, so canonicalise it again.
-                    current = ResolveLinkedPath(Path.GetFullPath(target.FullName), depth + 1);
+                    // Walk the raw target (it may be relative and contain '..') against the resolved parent, one hop at a
+                    // time: the recursion resolves each component of it, including a link that a '..' steps out of.
+                    current = ResolveLinkedPath(Path.IsPathRooted(linkTarget) ? linkTarget : Path.Combine(parent, linkTarget), depth + 1);
                 }
             }
 

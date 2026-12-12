@@ -1181,6 +1181,24 @@ public sealed class DecoderStudioTests : IDisposable
         Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
     }
 
+    [DirectorySymlinkFact]
+    public void RelativeLinkTargetWithDotDotThroughAnotherLink_ResolvesAgainstTheRealDirectory_AndOverlaps()
+    {
+        // L -> S/../builtin and S -> elsewhere/deep: the OS resolves L to elsewhere/builtin, not to <root>/builtin.
+        string root = Path.Combine(_tempDir, "r");
+        string builtInDir = Path.Combine(root, "elsewhere", "builtin");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(Path.Combine(root, "elsewhere", "deep"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "S"), Path.Combine(root, "elsewhere", "deep"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "L"), Path.Combine("S", "..", "builtin"));
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, Path.Combine(root, "L", "child"));
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
     [Fact]
     public void SiblingDirectoriesSharingANamePrefix_DoNotOverlap()
     {
