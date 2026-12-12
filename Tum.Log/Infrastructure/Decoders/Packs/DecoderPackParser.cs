@@ -214,6 +214,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                         case "severity":
                             def.Severity = ReadJsonScalarString(prop, source, def.Id, errors);
                             break;
+                        case "timezone":
+                            def.Timezone = ReadJsonScalarString(prop, source, def.Id, errors);
+                            break;
                         case "logsource":
                             ParseJsonLogSource(prop.Value, def, source, errors);
                             break;
@@ -761,6 +764,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                             break;
                         case "severity":
                             if (TryParseYamlScalar(rawVal, lineNo, source, def.Id, errors, out string sevVal)) def.Severity = sevVal;
+                            break;
+                        case "timezone":
+                            if (TryParseYamlScalar(rawVal, lineNo, source, def.Id, errors, out string tzVal)) def.Timezone = tzVal;
                             break;
                         case "logsource":
                         case "match":
