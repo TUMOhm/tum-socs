@@ -16,8 +16,10 @@ logsource:
   category: audit
 
 match:
+  # Keyed on the diagnostic category property, not the bare word.
   literals:
-    - "\"AuditLogs\""
+    - "\"category\":\"AuditLogs\""
+    - "\"category\": \"AuditLogs\""
 
 parse:
   primitive: json
