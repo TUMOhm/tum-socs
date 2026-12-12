@@ -82,6 +82,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
     }
 
+    public SigmaExternalLoadReport RecordRejectedImport(string skipCode, string skipReason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(skipCode);
+        var items = new List<SigmaExternalRuleReportItemDto> { CreateSkippedReportItem("(request)", skipCode, skipReason) };
+        lock (_reloadLock)
+        {
+            return FinalizeImportReport(items);
+        }
+    }
+
     public SigmaExternalLoadReport GetLastExternalLoadReport()
     {
         var existing = _lastExternalLoadReport;

@@ -675,6 +675,8 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 ["Siem:StorageDirectory"] = storageDir,
                 ["Siem:RulesDirectory"] = BuiltInRulesDir(),
                 ["Siem:ExternalRulesDirectory"] = extDir,
+                // Above the controller's hard ceiling (200), so only the ceiling can reject the 201-file request below.
+                ["Siem:ExternalRulesMaxFilesPerImport"] = "500",
                 ["Auth:SigningKey"] = "sigma-external-rbac-test-key-32-bytes-minimum!!",
                 ["Auth:AdminPassword"] = "SigmaAdmin!2026",
                 ["Auth:AnalystPassword"] = "SigmaAnalyst!2026",
@@ -788,6 +790,13 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 var capReport = await capResp.Content.ReadFromJsonAsync<SigmaExternalLoadReport>();
                 Assert.NotNull(capReport);
                 Assert.Equal("ImportCapExceeded", capReport!.Rules[0].SkipCode);
+                Assert.Contains("200", capReport.Rules[0].SkipReason);
+
+                // The rejected attempt is the latest import report, as for a rejection by the loader's own cap.
+                var latest = await client.GetFromJsonAsync<SigmaExternalLoadReport>("/api/sigma/external/report");
+                Assert.NotNull(latest);
+                Assert.Equal("import", latest!.Trigger);
+                Assert.Equal("ImportCapExceeded", Assert.Single(latest.Rules).SkipCode);
             }
         }
         finally
