@@ -227,10 +227,11 @@ export function buildDraftFromCandidate(
       base.mappings = { normalized: {}, attributes: {}, keepUnmapped: existing.mappings.keepUnmapped };
     } else if (base.parse.headers.length > 0) {
       // Same primitive with new column headers: drop mapping sources the new parser no longer produces.
-      const produced = new Set(base.parse.headers);
+      // The decoder resolves source keys case-insensitively, so compare the same way.
+      const produced = new Set(base.parse.headers.map((h) => h.toLowerCase()));
       for (const table of [base.mappings.normalized, base.mappings.attributes]) {
         for (const [key, sources] of Object.entries(table)) {
-          const remaining = sources.filter((src) => produced.has(src));
+          const remaining = sources.filter((src) => produced.has(src.toLowerCase()));
           if (remaining.length > 0) table[key] = remaining;
           else delete table[key];
         }
@@ -240,15 +241,56 @@ export function buildDraftFromCandidate(
   return base;
 }
 
-/** Named capture groups of a .NET regex pattern, exposed as mappable tokens (no sample value is involved). */
+/**
+ * Named capture groups of a .NET regex pattern, exposed as mappable tokens (no sample value is involved).
+ * Escaped text and character classes (including .NET class subtraction) are skipped, because a group-looking
+ * sequence inside them is plain text to the engine and would produce a mapping that can never yield a value.
+ * The server stays the authority and re-validates every saved pattern.
+ */
 export function regexCaptureTokens(pattern: string | null | undefined): DecoderStudioToken[] {
   if (!pattern) return [];
   const names = new Set<string>();
-  for (const match of pattern.matchAll(/\(\?<([A-Za-z_][A-Za-z0-9_]*)>/g)) {
-    names.add(match[1]);
-    if (names.size >= MAX_MAPPED_FIELDS) break;
+  let classDepth = 0;
+  for (let i = 0; i < pattern.length && names.size < MAX_MAPPED_FIELDS; i++) {
+    const ch = pattern[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (classDepth > 0) {
+      if (ch === '[') classDepth += 1;
+      else if (ch === ']') classDepth -= 1;
+      continue;
+    }
+    if (ch === '[') {
+      classDepth = 1;
+      // A leading "]" (optionally after "^") is a literal member of the class.
+      if (pattern[i + 1] === '^') i += 1;
+      if (pattern[i + 1] === ']') i += 1;
+      continue;
+    }
+    if (ch === '(' && pattern[i + 1] === '?') {
+      const named = /^\(\?(?:<([A-Za-z_][A-Za-z0-9_]*)>|'([A-Za-z_][A-Za-z0-9_]*)')/.exec(pattern.slice(i, i + 80));
+      const name = named?.[1] ?? named?.[2];
+      if (name) names.add(name);
+    }
   }
   return [...names].map((key) => ({ key, value: '' }));
+}
+
+/** Client-side regex candidate for switching to a regex parser when analysis returned none (for example a retained parser). */
+export const REGEX_FALLBACK_CANDIDATE: DecoderStudioCandidate = {
+  primitive: 'regex',
+  label: 'regular expression',
+  detected: false,
+  parse: { primitive: 'regex', headers: [] },
+  tokens: [],
+  note: null,
+};
+
+/** A logsource tag is taken from the token's value, so a token without a usable value cannot feed one. */
+export function canAssignToLogsource(token: DecoderStudioToken): boolean {
+  return toLogsourceTag(token.value) !== '';
 }
 
 /** Remount key for the Studio view so another account never sees the previous account's sample, analysis or draft. */
@@ -286,6 +328,8 @@ export function assignToken(
   const next = cloneDraft(draft);
 
   if (target.kind === 'logsource') {
+    // Never overwrite an existing tag with an empty one (regex capture tokens carry no sample value).
+    if (!canAssignToLogsource(token)) return draft;
     next.logSource = { ...next.logSource, [target.key]: toLogsourceTag(token.value) };
     return next;
   }
