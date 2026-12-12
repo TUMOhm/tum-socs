@@ -69,6 +69,12 @@ public interface ISigmaRuleLoaderService
     SigmaExternalLoadReport ImportExternalRules(IReadOnlyList<(string FileName, Stream Content)> files);
 
     /// <summary>
+    /// Records a request-level rejection (rejected before any file is opened) as the latest import report, so the
+    /// console shows the attempt after a refresh. The catalog is not touched.
+    /// </summary>
+    SigmaExternalLoadReport RecordRejectedImport(string skipCode, string skipReason);
+
+    /// <summary>
     /// Returns the compatibility report from the most recent startup scan, external reload, or external import.
     /// </summary>
     SigmaExternalLoadReport GetLastExternalLoadReport();

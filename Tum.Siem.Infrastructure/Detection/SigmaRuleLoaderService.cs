@@ -51,8 +51,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     // incomplete scan reserves them so an imported rule cannot replace a configured rule it never saw.
     private HashSet<string> _configuredExternalRuleIds = new(StringComparer.OrdinalIgnoreCase);
 
+    // File paths compare the way the filesystem does: A.yml and a.yml are two files on a case-sensitive filesystem, so
+    // their rule ownership must not share a key. Rule IDs always compare case-insensitively.
+    private static readonly StringComparer FilePathComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     // Rule IDs each configured file contributed to the last published catalog, so a transient read failure keeps them.
-    private Dictionary<string, string[]> _configuredExternalRuleIdsByFile = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string[]> _configuredExternalRuleIdsByFile = new(FilePathComparer);
 
     public SigmaRuleLoaderService(
         ISigmaRuleEngine sigmaEngine,
@@ -79,6 +84,16 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         {
             var (report, _, _) = RebuildAllRulesUnderLock(trigger: "reload");
             return report;
+        }
+    }
+
+    public SigmaExternalLoadReport RecordRejectedImport(string skipCode, string skipReason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(skipCode);
+        var items = new List<SigmaExternalRuleReportItemDto> { CreateSkippedReportItem("(request)", skipCode, skipReason) };
+        lock (_reloadLock)
+        {
+            return FinalizeImportReport(items);
         }
     }
 
@@ -223,7 +238,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                 var priorState = _sigmaEngine.CaptureCatalogState();
                 var priorConfiguredIds = _configuredExternalRuleIds;
                 var priorConfiguredIdsByFile = _configuredExternalRuleIdsByFile;
-                bool mayHavePublished = false;
+                var progress = new RebuildProgress();
 
                 try
                 {
@@ -233,18 +248,17 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                         writtenBackups.Add((targetPath, existedBefore, previousBytes, reportIndex, rule.Id));
                     }
 
-                    // From here the import may change the live catalog; before this point only files were written.
-                    mayHavePublished = true;
-
                     // Atomically rebuild the engine (built-in + custom + configured external dir + persisted imported external rules).
-                    (rebuildReport, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false);
+                    (rebuildReport, _, rebuildOutcomes) = RebuildAllRulesUnderLock(trigger: "import", overrideLastReport: false, progress);
                 }
                 catch
                 {
                     // Put the engine back from what was captured before the import, in-progress correlation windows
                     // included. Never rebuild from disk here: that would publish files edited since the last load.
-                    // A failure while persisting files (before publication) never touched the engine, so restoring it
-                    // would only overwrite concurrent changes such as a deferred startup recovery: roll back files only.
+                    // A failure before the rebuild reached its swap (persisting files, or reading and validating them)
+                    // never touched the engine, so restoring it would only overwrite concurrent changes such as a
+                    // deferred startup recovery: roll back files only.
+                    bool mayHavePublished = progress.PublishAttempted;
                     bool restored = !mayHavePublished;
                     if (mayHavePublished && priorState != null)
                     {
@@ -269,6 +283,14 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
                     _configuredExternalRuleIdsByFile = priorConfiguredIdsByFile;
 
                     throw;
+                }
+                finally
+                {
+                    // The capture only serves this import's rollback; let the engine drop it on success and on failure.
+                    if (priorState != null)
+                    {
+                        _sigmaEngine.ReleaseCatalogState(priorState);
+                    }
                 }
 
                 // Reconcile each uploaded item against its actual rebuild outcome (by exact persisted file path + rule ID,
@@ -311,8 +333,6 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             return FinalizeImportReport(reportItems, rebuildReport);
         }
     }
-
-    private const int MaxRoutingAttempts = 3;
 
     /// <summary>
     /// Returns the first <paramref name="cap"/> rule files in relative-path order, plus how many more exist, without
@@ -379,17 +399,23 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         public static readonly PathRuleIdKeyComparer Instance = new();
 
         public bool Equals((string FullPath, string RuleId) x, (string FullPath, string RuleId) y)
-            => string.Equals(x.FullPath, y.FullPath, StringComparison.OrdinalIgnoreCase)
+            => FilePathComparer.Equals(x.FullPath, y.FullPath)
             && string.Equals(x.RuleId, y.RuleId, StringComparison.OrdinalIgnoreCase);
 
         public int GetHashCode((string FullPath, string RuleId) obj)
             => HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FullPath),
+                FilePathComparer.GetHashCode(obj.FullPath),
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.RuleId));
     }
 
+    /// <summary>Set by a rebuild just before it swaps the catalog, so a caller knows whether the engine may have changed.</summary>
+    private sealed class RebuildProgress
+    {
+        public bool PublishAttempted { get; set; }
+    }
+
     private (SigmaExternalLoadReport Report, int TotalLoaded, Dictionary<(string FullPath, string RuleId), SigmaExternalRuleReportItemDto> OutcomesByPathAndId)
-        RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true, int routingAttempt = 1)
+        RebuildAllRulesUnderLock(string trigger, bool overrideLastReport = true, RebuildProgress? progress = null)
     {
         var finalRulesById = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         var finalOrder = new List<string>();
@@ -549,7 +575,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
         var routing = _sigmaEngine.GetLogsourceRouting();
         var configuredAcceptedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var configuredIdsByFile = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var configuredIdsByFile = new Dictionary<string, string[]>(FilePathComparer);
         int sourceIndex = 0;
 
         // External rules held back by a same-ID custom rule, restored below if that custom rule cannot load.
@@ -682,14 +708,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         // An incomplete scan must not shrink detection coverage: carry over external rules that are already active.
+        var carriedFallbacks = new Dictionary<string, SigmaRule>(StringComparer.OrdinalIgnoreCase);
         if (scanIncomplete)
         {
-            foreach (var active in _sigmaEngine.GetRules()
-                         .Where(r => r.Source == "external" && !finalRulesById.ContainsKey(r.Id))
-                         .ToList())
+            foreach (var active in _sigmaEngine.GetRules().Where(r => r.Source == "external").ToList())
             {
-                AddOrReplaceRule(active);
-                loadedCount++;
+                if (!finalRulesById.TryGetValue(active.Id, out var holder))
+                {
+                    AddOrReplaceRule(active);
+                    loadedCount++;
+                }
+                else if (holder.Source == "custom" && holder.Correlation != null && !shadowedExternal.ContainsKey(active.Id))
+                {
+                    // The live engine rejected this custom correlation (an external rule holds the ID). The folder could
+                    // not be read, so that rule is carried over as the fallback, as when the folder was readable.
+                    carriedFallbacks.TryAdd(active.Id, active);
+                }
             }
         }
 
@@ -707,6 +741,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         // before its custom holder: the custom correlation wins whenever the engine accepts it, and the external rule
         // is only the fallback.
         var competingById = competingExternal.ToDictionary(c => c.Key, c => c.Value.Rule, StringComparer.OrdinalIgnoreCase);
+        foreach (var (carriedId, carriedRule) in carriedFallbacks)
+        {
+            competingById.TryAdd(carriedId, carriedRule);
+        }
+
         var orderedFinalRules = new List<SigmaRule>(finalOrder.Count + competingExternal.Count);
         foreach (string id in finalOrder)
         {
@@ -724,6 +763,11 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         }
 
         // 5. Atomic rebuild across default and all tenant engines (zero empty window for concurrent Evaluate callers)
+        if (progress != null)
+        {
+            progress.PublishAttempted = true;
+        }
+
         _sigmaEngine.ReplaceRules(orderedFinalRules);
 
         // The engine keeps the custom correlation when it accepts it; otherwise the external rule holds the ID.
@@ -754,22 +798,17 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             }
         }
 
-        // Record ownership for the published catalog before any routing retry, so the retry keeps these rules.
+        // Record ownership for the published catalog straight after the swap.
         if (!scanIncomplete)
         {
             _configuredExternalRuleIds = configuredAcceptedIds;
             _configuredExternalRuleIdsByFile = configuredIdsByFile;
         }
 
-        // A routing update can land between validation and the swap; redo the rebuild so the report describes the
-        // placement that was published (bounded, so constant churn cannot hold the reload lock).
-        if (routingAttempt < MaxRoutingAttempts && !ReferenceEquals(routing, _sigmaEngine.GetLogsourceRouting()))
-        {
-            return RebuildAllRulesUnderLock(trigger, overrideLastReport, routingAttempt + 1);
-        }
-
-        // Retries exhausted while routing kept changing: describe placements with the routing the engine now
-        // publishes, not the value this attempt validated with.
+        // INVARIANT (publish once): this rebuild swaps the catalog exactly once. A routing update can land between
+        // validation and the swap; the engine indexes the catalog under the routing current at the swap, so the report
+        // is re-derived from that routing below instead of rebuilding and publishing a second time (a second swap would
+        // make a first, already visible, catalog the thing a failed rebuild has to retract).
         var publishedRouting = _sigmaEngine.GetLogsourceRouting();
         if (!ReferenceEquals(routing, publishedRouting))
         {

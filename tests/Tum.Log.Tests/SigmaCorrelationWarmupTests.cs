@@ -193,4 +193,102 @@ public sealed class SigmaCorrelationWarmupTests : IDisposable
         Assert.Equal(0, engine.WarmUpCorrelations(restartedChain.ReadSealedEntries(), now));
         Assert.False(Fires(engine, Fail(now)));   // the two forged failures did not count
     }
+
+    [Fact]
+    public void Replayed_Event_That_Completes_A_Correlation_Delivers_It_Once_On_Its_Live_Evaluation()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = NewEngine();
+        var e1 = Fail(now.AddSeconds(-3));
+        var e2 = Fail(now.AddSeconds(-2));
+        var e3 = Fail(now.AddSeconds(-1));   // completes gte 3 during the replay
+
+        Assert.Equal(3, engine.WarmUpCorrelations(new[] { e1, e2, e3 }, now));
+
+        // The three events were sealed before they were evaluated: their live passes follow the replay.
+        Assert.False(Fires(engine, e1));
+        Assert.False(Fires(engine, e2));
+        var live = engine.Evaluate(e3);
+        Assert.Single(live, m => m.IsCorrelation);
+        Assert.Contains(live, m => m.RuleId == "auth-fail");   // its detection is still reported
+
+        // Delivered once only, and the event was not counted a second time: one new failure is not a burst.
+        Assert.DoesNotContain(engine.Evaluate(e3), m => m.IsCorrelation);
+        Assert.False(Fires(engine, Fail(now)));
+    }
+
+    [Fact]
+    public void Replayed_Event_Counts_Once_Toward_A_Correlation_After_The_Handover()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = NewEngine();
+        var e1 = Fail(now.AddSeconds(-2));
+        var e2 = Fail(now.AddSeconds(-1));
+        engine.WarmUpCorrelations(new[] { e1, e2 }, now);
+
+        Assert.False(Fires(engine, e1));
+        Assert.False(Fires(engine, e2));
+        Assert.True(Fires(engine, Fail(now)));   // 2 replayed + 1 live, not 4
+    }
+
+    [Fact]
+    public async Task Capture_Takes_Every_Correlation_At_The_Same_Event_Prefix_Under_Live_Evaluation()
+    {
+        const int threshold = 400;
+        var engine = new SigmaRuleEngine();
+        engine.RegisterRule(new SigmaRule
+        {
+            Id = "auth-fail",
+            Title = "Auth failure",
+            Selections = { ["selection"] = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["EventName"] = new() { "AUTH.FAILED" } } },
+            Condition = "selection"
+        });
+        foreach (var id in new[] { "burst-a", "burst-b" })
+        {
+            engine.RegisterRule(new SigmaRule
+            {
+                Id = id,
+                Title = id,
+                Correlation = new SigmaCorrelation
+                {
+                    Type = SigmaCorrelationType.EventCount,
+                    Rules = { "auth-fail" },
+                    GroupBy = { "ClientIp" },
+                    Timespan = TimeSpan.FromMinutes(5),
+                    Condition = new SigmaCorrelationCondition { Gte = threshold },
+                    Generate = true
+                }
+            });
+        }
+
+        var captures = new List<object>();
+        var writer = Task.Run(() =>
+        {
+            for (int i = 0; i < threshold - 1; i++)
+            {
+                engine.Evaluate(Fail(DateTimeOffset.UtcNow));
+            }
+        });
+        while (!writer.IsCompleted)
+        {
+            captures.Add(engine.CaptureCatalogState()!);
+        }
+
+        await writer;
+        captures.Add(engine.CaptureCatalogState()!);
+
+        foreach (var captured in captures)
+        {
+            engine.RestoreCatalogState(captured);
+            for (int i = 0; i < threshold; i++)
+            {
+                var fired = engine.Evaluate(Fail(DateTimeOffset.UtcNow)).Where(m => m.IsCorrelation).Select(m => m.RuleId).ToList();
+                if (fired.Count > 0)
+                {
+                    Assert.Equal(new[] { "burst-a", "burst-b" }, fired.OrderBy(x => x, StringComparer.Ordinal));
+                    break;
+                }
+            }
+        }
+    }
 }
