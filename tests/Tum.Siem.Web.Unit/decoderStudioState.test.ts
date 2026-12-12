@@ -346,6 +346,16 @@ test('regexCaptureTokens treats a literal "[" inside a class as a member and kee
   assert.equal(regexCaptureTokens(Array.from({ length: 200 }, (_, n) => `(?<g${n}>x)`).join('')).length <= 64, true);
 });
 
+test('regexCaptureTokens skips inline comments so a bracket inside one cannot hide later groups', () => {
+  assert.deepEqual(regexCaptureTokens('(?# [)(?<src>x)').map((t) => t.key), ['src']);
+  assert.deepEqual(regexCaptureTokens('(?# (?<ghost>x) )(?<real>y)').map((t) => t.key), ['real']);
+  assert.deepEqual(regexCaptureTokens('(?#)(?<a>x)').map((t) => t.key), ['a']);
+  assert.deepEqual(regexCaptureTokens('(?# never closed (?<ghost>x)').map((t) => t.key), []);
+  // Inside a class "(?#" is literal text, and an escaped paren does not start a comment.
+  assert.deepEqual(regexCaptureTokens('[(?#](?<in>x)').map((t) => t.key), ['in']);
+  assert.deepEqual(regexCaptureTokens(String.raw`\(?# [)(?<esc>x)`).map((t) => t.key), []);
+});
+
 test('a token without a usable value cannot feed a logsource tag and never clears an existing one', () => {
   const synthetic = { key: 'src', value: '' };
   assert.equal(canAssignToLogsource(synthetic), false);

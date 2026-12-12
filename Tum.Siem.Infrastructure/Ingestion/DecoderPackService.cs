@@ -45,7 +45,7 @@ public sealed class DecoderPackService : IDecoderPackService
         if (outcome == DecoderPackReloadOutcome.Deferred)
         {
             throw new DecoderStudioConflictException(
-                "A Decoder Studio change is being audited; the reload was deferred and runs when it completes.");
+                "A Decoder Studio change is in progress; this reload attempt was deferred behind it and may not take effect if that change rolls back. Check the pack inventory to confirm what is active.");
         }
 
         return ToInventory(snapshot);

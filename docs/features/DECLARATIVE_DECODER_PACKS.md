@@ -134,7 +134,7 @@ Configure pack directory loading under `Siem:DecoderPacks` in `appsettings.json`
 | :--- | :--- | :--- |
 | `GET /api/decoders/packs` | `decoders:read` | Returns loaded pack summaries, snapshot generation, directory status, and any validation errors (relative filenames only). |
 | `POST /api/decoders/packs/validate` | `settings:manage` | Validates inline YAML/JSON `packText` (max 64 KB) in isolation and optionally tests a `sampleLine` (max 32 KB) with PII-sanitized preview output. Never mutates live pipeline state or writes to WORM. |
-| `POST /api/decoders/packs/reload` | `settings:manage` | Triggers an immediate atomic snapshot reload from the configured directory. Answers `409` while a Decoder Studio change awaits its audit entry (the reload is deferred and runs afterwards) and `503` after a failed Studio rollback has blocked reloads; the previous inventory is never returned as a completed reload. |
+| `POST /api/decoders/packs/reload` | `settings:manage` | Triggers an immediate atomic snapshot reload from the configured directory. Answers `409` while a Decoder Studio change awaits its audit entry (the reload attempt is deferred behind that change and may not take effect if the change rolls back, so a `409` is not a promise of activation; check the inventory) and `503` after a failed Studio rollback has blocked reloads; the previous inventory is never returned as a completed reload. |
 
 The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only inventory of loaded packs, snapshot status, and validation errors. Packs are authored in the [Decoder Studio](#8-decoder-studio-single-node).
 

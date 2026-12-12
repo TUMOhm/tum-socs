@@ -243,7 +243,7 @@ export function buildDraftFromCandidate(
 
 /**
  * Named capture groups of a .NET regex pattern, exposed as mappable tokens (no sample value is involved).
- * Escaped text and character classes (including .NET class subtraction) are skipped, because a group-looking
+ * Escaped text, inline comments and character classes (including .NET class subtraction) are skipped, because a group-looking
  * sequence inside them is plain text to the engine and would produce a mapping that can never yield a value.
  * The server stays the authority and re-validates every saved pattern.
  */
@@ -270,6 +270,13 @@ export function regexCaptureTokens(pattern: string | null | undefined): DecoderS
         classDepth -= 1;
       }
       afterDash = ch === '-';
+      continue;
+    }
+    if (ch === '(' && pattern.startsWith('(?#', i)) {
+      // A .NET inline comment runs to the first ")" (no escapes or nesting), so its text is never pattern syntax.
+      const close = pattern.indexOf(')', i + 3);
+      if (close < 0) break;
+      i = close;
       continue;
     }
     if (ch === '[') {
