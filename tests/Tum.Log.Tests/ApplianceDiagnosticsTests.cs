@@ -803,21 +803,21 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         // Pass -> exit 0, table output
         var stdout = new StringWriter();
         var stderr = new StringWriter();
-        int passExit = await DiagnoseCommand.RunAsync(Array.Empty<string>(), stdout, stderr, _ => Task.FromResult(passReport));
+        int passExit = await DiagnoseCommand.RunAsync(Array.Empty<string>(), stdout, stderr, _ => Task.FromResult(passReport), getEnvironmentVariable: _ => null);
         Assert.Equal(0, passExit);
         Assert.Contains("worm.ledger", stdout.ToString());
         Assert.Contains("PASS", stdout.ToString());
 
         // Warn -> exit 0, remediation printed
         stdout = new StringWriter();
-        int warnExit = await DiagnoseCommand.RunAsync(Array.Empty<string>(), stdout, stderr, _ => Task.FromResult(warnReport));
+        int warnExit = await DiagnoseCommand.RunAsync(Array.Empty<string>(), stdout, stderr, _ => Task.FromResult(warnReport), getEnvironmentVariable: _ => null);
         Assert.Equal(0, warnExit);
         Assert.Contains("Remediation Hints:", stdout.ToString());
         Assert.Contains("Configure NTP.", stdout.ToString());
 
         // Fail -> exit 1 + --json produces valid DiagnosticsReport
         stdout = new StringWriter();
-        int failExit = await DiagnoseCommand.RunAsync(["--json"], stdout, stderr, _ => Task.FromResult(failReport));
+        int failExit = await DiagnoseCommand.RunAsync(["--json"], stdout, stderr, _ => Task.FromResult(failReport), getEnvironmentVariable: _ => null);
         Assert.Equal(1, failExit);
         var parsedJson = JsonSerializer.Deserialize<DiagnosticsReport>(stdout.ToString(), WebJsonOptions);
         Assert.NotNull(parsedJson);
@@ -1151,7 +1151,8 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         Assert.Equal(DiagnosticStatus.Fail, wrongKeyReport.Checks.Single(c => c.Id == "worm.ledger").Status);
 
         // 4. Genuine tampering on disk -> Fail (TamperDetected)
-        string ledgerFile = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").Single();
+        // The writer names files by UTC date, so a run across midnight can leave two; corrupt the last one.
+        string ledgerFile = Directory.GetFiles(ledgerDir, "tumlog_*.jsonl").OrderBy(f => f, StringComparer.Ordinal).Last();
         await File.AppendAllTextAsync(ledgerFile, "{\"corrupt\":true\n");
         var tamperedReport = await svc.RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
         Assert.Equal(DiagnosticStatus.Fail, tamperedReport.Checks.Single(c => c.Id == "worm.ledger").Status);
@@ -1860,6 +1861,28 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     [Fact]
+    public async Task Offline_Snapshot_Does_Not_Count_An_Unterminated_Tail_That_Is_Appended_To_After_It_Was_Verified()
+    {
+        var (ledgerDir, newest, lines) = await FixedNameLedgerAsync("tail-appended-after-ledger", 3);
+        await File.WriteAllTextAsync(newest, lines[0] + "\n" + lines[1] + "\n" + lines[2]);
+
+        // The append starts after the tail was read and accepted, before the final length check: it may have joined the
+        // tail record to the next one on disk, so the record is not reported as verified.
+        bool appended = false;
+        var result = await TamperProofLogChain.VerifyDirectorySnapshotAsync(
+            ledgerDir, null, afterFrontier: null, CancellationToken.None,
+            afterPendingTailCheck: () =>
+            {
+                File.AppendAllText(newest, "{\"next\":");
+                appended = true;
+            });
+
+        Assert.True(appended);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedSnapshotWithLiveWriter, result.Status);
+        Assert.Equal(2, result.EntriesVerified);
+    }
+
+    [Fact]
     public async Task Local_Diagnostics_Report_An_Snmp_V3_User_The_Binder_Drops()
     {
         var report = await DiagnoseCommand.RunLocalDiagnosticsAsync(
@@ -1950,6 +1973,28 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = retentionDays },
             new DiagnosticsOptions { ClickHouseDiskWarnPercent = 50.0, ClickHouseDiskFailPercent = 58.0 },
             () => new HttpClient(handler)).RunAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task ClickHouse_Worst_Disk_Is_Chosen_By_Exact_Usage_So_A_Nearly_Full_Disk_Cannot_Mask_A_Full_One()
+    {
+        // Both fractions round to 1.0 as binary doubles; only exact arithmetic tells them apart.
+        string disks =
+            "{\"name\":\"a\",\"path\":\"/a\",\"free_space\":\"1\",\"total_space\":\"100000000000000000\"}\n" +
+            "{\"name\":\"b\",\"path\":\"/b\",\"free_space\":\"0\",\"total_space\":\"100000000000000000\"}\n";
+        var handler = new StubHttpHandler(req =>
+        {
+            string sql = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (sql.Contains("SELECT 1", StringComparison.Ordinal)) return TextResponse("1\n");
+            return TextResponse(sql.Contains("system.disks", StringComparison.Ordinal) ? disks : Ttl90Table);
+        });
+
+        var checks = await new ClickHouseDiagnosticsChecker(
+            new ClickHouseStorageOptions { Endpoint = "http://127.0.0.1:8123", RetentionDays = 90 },
+            new DiagnosticsOptions { ClickHouseDiskWarnPercent = 50.0, ClickHouseDiskFailPercent = 100.0 },
+            () => new HttpClient(handler)).RunAsync(CancellationToken.None);
+
+        Assert.Equal(DiagnosticStatus.Fail, checks.Single(c => c.Id == "clickhouse.disk").Status);
     }
 
     private const string Ttl90Table = "{\"name\":\"tum_security_logs\",\"create_table_query\":\"CREATE TABLE x ENGINE = MergeTree TTL toDateTime(timestamp) + INTERVAL 90 DAY DELETE\"}\n";
@@ -2055,15 +2100,20 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         var sink = new CapturingLoggerProvider();
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(sink));
-        services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
-            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)));
-        services.AddLogging(logging => logging.AddFilter(
-            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
+        // Production registration; only the transport is replaced so the request reaches a stub instead of the network.
+        int requests = 0;
+        Tum.Siem.Infrastructure.DependencyInjection.AddDiagnosticsCrlHttpClient(services)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHttpHandler(_ =>
+            {
+                Interlocked.Increment(ref requests);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }));
         using var provider = services.BuildServiceProvider();
 
         using var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(ApplianceDiagnosticsService.CrlHttpClientName);
         client.GetAsync("https://crl.example.test/list.crl?signature=SECRET").GetAwaiter().GetResult().Dispose();
 
+        Assert.Equal(1, requests);
         Assert.DoesNotContain(sink.Messages, m => m.Contains("SECRET", StringComparison.Ordinal));
     }
 
@@ -2123,6 +2173,73 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
         // No sender trust and no CRL target: nothing to check.
         Assert.Equal(DiagnosticStatus.Skipped, (await Run(null, null)).Status);
         Assert.Equal(DiagnosticStatus.Pass, (await Run(null, extraCrl)).Status);
+    }
+
+    [Fact]
+    public async Task Syslog_Sender_Ca_Problem_Is_Not_A_Startup_Failure_When_The_Tls_Port_Is_Unset()
+    {
+        using var ca = new TestCa("Syslog Staged CA");
+        using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
+        string certPath = WriteFile("staged-cert.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile("staged-cert.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+
+        async Task<DiagnosticCheckResult> Run(int? tlsPort)
+        {
+            var checks = await new TlsCertificateDiagnosticsChecker(
+                new DiagnosticsOptions { ExpectedHostName = "syslog.local" },
+                new SiemServerOptions(),
+                syslogOptions: new SyslogListenerOptions
+                {
+                    TlsPort = tlsPort,
+                    TlsCertificatePath = certPath,
+                    TlsCertificateKeyPath = keyPath,
+                    TlsClientCaPath = Path.Combine(_tempRoot, "staged-missing-ca.pem")
+                }).RunAsync(CancellationToken.None);
+            return checks.Single(c => c.Id == "tls.crl");
+        }
+
+        // The listener reads the sender CA only when TlsPort is set: staged files alone cannot stop it from starting.
+        var staged = await Run(null);
+        Assert.Equal(DiagnosticStatus.Skipped, staged.Status);
+        Assert.DoesNotContain("refuse to start", staged.Message, StringComparison.Ordinal);
+
+        var enabled = await Run(6514);
+        Assert.Equal(DiagnosticStatus.Fail, enabled.Status);
+        Assert.Contains("refuse to start", enabled.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Syslog_Crl_Path_Is_Checked_Exactly_As_The_Listener_Receives_It()
+    {
+        using var ca = new TestCa("Syslog Padded CA");
+        string caPath = WriteFile("padded-ca.pem", ca.ExportPem());
+        using var serverCert = ca.IssueServerCert("syslog.local", DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90), ["syslog.local"]);
+        string certPath = WriteFile("padded-cert.pem", serverCert.ExportCertificatePem());
+        string keyPath = WriteFile("padded-cert.key", serverCert.GetRSAPrivateKey()!.ExportPkcs8PrivateKeyPem());
+        string crlPath = WriteFile("padded.crl", new string(PemEncoding.Write("X509 CRL", ca.CreateCrl(DateTimeOffset.UtcNow.AddHours(72)))));
+
+        async Task<DiagnosticCheckResult> Run(string crl)
+        {
+            var checks = await new TlsCertificateDiagnosticsChecker(
+                new DiagnosticsOptions { ExpectedHostName = "syslog.local", CustomCaBundlePath = caPath },
+                new SiemServerOptions(),
+                syslogOptions: new SyslogListenerOptions
+                {
+                    TlsPort = 6514,
+                    TlsCertificatePath = certPath,
+                    TlsCertificateKeyPath = keyPath,
+                    TlsClientCaPath = caPath,
+                    TlsClientCrlPath = crl
+                }).RunAsync(CancellationToken.None);
+            return checks.Single(c => c.Id == "tls.crl");
+        }
+
+        Assert.Equal(DiagnosticStatus.Pass, (await Run(crlPath)).Status);
+
+        // A leading space makes a different path on Linux, and the listener passes the value unchanged.
+        var padded = await Run(" " + crlPath);
+        Assert.Equal(DiagnosticStatus.Fail, padded.Status);
+        Assert.Contains("not found", padded.Message, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -2189,6 +2306,71 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     }
 
     [Theory]
+    [InlineData("pass", "warn", "pass", false)]      // a warn row cannot read as pass
+    [InlineData("pass", "pass", "fail", false)]      // fail claimed with only passing checks
+    [InlineData("fail", "warn", "warn", false)]      // fail claimed with only warnings
+    [InlineData("warn", "warn", "pass", true)]
+    [InlineData("fail", "warn", "pass", true)]
+    [InlineData("pass", "skipped", "pass", true)]    // skipped checks do not change the verdict
+    public void Remote_Report_Overall_Status_Must_Follow_Its_Check_Rows(string overall, string checkA, string checkB, bool valid)
+    {
+        // Parameters: claimed overall, then the status of each of the two checks; valid cases claim the derived verdict.
+        string[] statuses = [checkA, checkB];
+        string derived = statuses.Contains("fail") ? "fail" : statuses.Contains("warn") ? "warn" : "pass";
+        var report = new DiagnosticsReport
+        {
+            OverallStatus = valid ? derived : overall,
+            GeneratedAtUtc = DateTimeOffset.UtcNow,
+            Engine = "e",
+            Summary = new DiagnosticsSummary
+            {
+                TotalChecks = 2,
+                PassedCount = statuses.Count(s => s == "pass"),
+                WarnCount = statuses.Count(s => s == "warn"),
+                FailCount = statuses.Count(s => s == "fail"),
+                SkippedCount = statuses.Count(s => s == "skipped")
+            },
+            Checks = statuses.Select((s, i) => new DiagnosticCheckResult { Id = $"c{i}", Name = $"c{i}", Category = "x", Status = s, Message = "m" }).ToList()
+        };
+
+        if (valid)
+        {
+            Assert.Equal(derived, DiagnoseCommand.ValidateRemoteReport(report).OverallStatus);
+        }
+        else
+        {
+            Assert.Throws<InvalidDataException>(() => DiagnoseCommand.ValidateRemoteReport(report));
+        }
+    }
+
+    [Theory]
+    [InlineData("https://siem.example.test/proxy?token=x", "/proxy/api/diagnostics", "?token=x")]
+    [InlineData("https://siem.example.test?x=1#frag", "/api/diagnostics", "?x=1")]
+    [InlineData("https://siem.example.test/api/diagnostics?x=1", "/api/diagnostics", "?x=1")]
+    [InlineData("https://siem.example.test/", "/api/diagnostics", "")]
+    public async Task Diagnose_Appends_The_Endpoint_To_The_Url_Path_Not_Its_Query(string url, string expectedPath, string expectedQuery)
+    {
+        var passJson = JsonSerializer.Serialize(
+            MakeReport(DiagnosticStatus.Pass,
+                new DiagnosticCheckResult { Id = "worm.ledger", Name = "WORM", Category = "worm", Status = DiagnosticStatus.Pass, Message = "OK" }),
+            WebJsonOptions);
+        Uri? requested = null;
+        using var client = new HttpClient(new StubHttpHandler(request =>
+        {
+            requested = request.RequestUri;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(passJson, Encoding.UTF8, "application/json") };
+        }));
+
+        int exit = await DiagnoseCommand.RunAsync(["--url", url], new StringWriter(), new StringWriter(), remoteHttpClient: client, getEnvironmentVariable: _ => null);
+
+        Assert.Equal(0, exit);
+        Assert.NotNull(requested);
+        Assert.Equal(expectedPath, requested!.AbsolutePath);
+        Assert.Equal(expectedQuery, requested.Query);
+        Assert.Equal(string.Empty, requested.Fragment);
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("   ")]
     public async Task Diagnose_Rejects_An_Empty_Ca_Cert_Path(string value)
@@ -2232,6 +2414,28 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
             ledgerDir: Path.Combine(_tempRoot, "port-range"),
             syslogOptions: new SyslogListenerOptions { UdpPort = 0, TcpPort = 65535 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
         Assert.Equal(DiagnosticStatus.Warn, boundary.Checks.Single(c => c.Id == "listeners.ports").Status);
+    }
+
+    [Fact]
+    public async Task Local_Diagnostics_Reject_An_Out_Of_Range_Otlp_Port_Only_When_The_Check_Is_Enabled()
+    {
+        string dir = Path.Combine(_tempRoot, "otlp-port-range");
+        var enabled = await BuildDiagnosticsService(
+            ledgerDir: dir,
+            diagnosticsOptions: new DiagnosticsOptions { OtlpEnabled = true, OtlpPort = 65536 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        var ports = enabled.Checks.Single(c => c.Id == "listeners.ports");
+        Assert.Equal(DiagnosticStatus.Fail, ports.Status);
+        Assert.Contains("Siem:Diagnostics:OtlpPort=65536", ports.Message, StringComparison.Ordinal);
+
+        var disabled = await BuildDiagnosticsService(
+            ledgerDir: dir,
+            diagnosticsOptions: new DiagnosticsOptions { OtlpEnabled = false, OtlpPort = 65536 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.DoesNotContain("OtlpPort", disabled.Checks.Single(c => c.Id == "listeners.ports").Message, StringComparison.Ordinal);
+
+        var boundary = await BuildDiagnosticsService(
+            ledgerDir: dir,
+            diagnosticsOptions: new DiagnosticsOptions { OtlpEnabled = true, OtlpPort = 65535 }).RunDiagnosticsAsync(DiagnosticsExecutionMode.OfflineCli);
+        Assert.DoesNotContain("OtlpPort", boundary.Checks.Single(c => c.Id == "listeners.ports").Message, StringComparison.Ordinal);
     }
 
     // =========================================================================
@@ -2356,6 +2560,22 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
 
         Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.TamperDetected, result.Status);
         Assert.Equal(1, result.EntriesVerified);
+    }
+
+    [Fact]
+    public async Task Offline_Snapshot_Honors_A_Cancelled_Token_Even_When_There_Are_No_Ledger_Files()
+    {
+        string emptyDir = Path.Combine(_tempRoot, "empty-cancel-ledger");
+        Directory.CreateDirectory(emptyDir);
+
+        var uncancelled = await TamperProofLogChain.VerifyDirectorySnapshotAsync(emptyDir);
+        Assert.Equal(TamperProofLogChain.OfflineLedgerSnapshotStatus.VerifiedIntact, uncancelled.Status);
+        Assert.Equal(0, uncancelled.EntriesVerified);
+
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => TamperProofLogChain.VerifyDirectorySnapshotAsync(emptyDir, null, cts.Token));
     }
 
     [Fact]
@@ -2712,7 +2932,18 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
 
         public Task ServeOnceAsync(TimeSpan offset, byte stratum = 1, byte leap = 0) => Task.Run(async () =>
         {
-            var req = await _udp.ReceiveAsync();
+            // Bounded: a probe that never sends must fail its own assertion, not hang the test run.
+            using var receiveTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            UdpReceiveResult req;
+            try
+            {
+                req = await _udp.ReceiveAsync(receiveTimeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
             var reply = new byte[48];
             reply[0] = (byte)((leap << 6) | 0x20 | 4); // VN=4, Mode=4 (server)
             reply[1] = stratum;

@@ -16,10 +16,26 @@ public sealed class ExternalNotificationOptions
 
     public bool BlockPrivateIps { get; set; } = true;
     public List<string> AllowedHosts { get; set; } = new();
+
+    /// <summary>
+    /// Total delivery attempts per channel (the first try included, despite the name), kept within 1 to 5. A value outside
+    /// that range is clamped, not rejected. See <c>NotificationRetryPolicy</c> for the full retry contract.
+    /// </summary>
     public int MaxRetries { get; set; } = 3;
+
+    /// <summary>Delay before the second attempt in milliseconds, kept within 0 to 10000; it doubles before each later attempt.</summary>
     public int InitialBackoffMs { get; set; } = 500;
+
+    /// <summary>Time limit of one attempt in seconds, kept within 1 to 60.</summary>
     public int TimeoutSeconds { get; set; } = 15;
 }
+
+/// <summary>
+/// What one channel did with one alert dispatch: it accepted the alert, or every attempt failed.
+/// </summary>
+/// <param name="ChannelId">The channel's id.</param>
+/// <param name="Succeeded">True when the channel accepted the alert.</param>
+public sealed record ChannelDispatchOutcome(string ChannelId, bool Succeeded);
 
 /// <summary>
 /// Immutable audit record of an outbound notification delivery attempt.

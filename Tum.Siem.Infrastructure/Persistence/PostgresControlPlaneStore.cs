@@ -190,7 +190,8 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolution_reason_code VARCHAR(64);
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS acknowledged_at_utc TIMESTAMPTZ;
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolved_at_utc TIMESTAMPTZ;
-        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolved_by VARCHAR(64);
+        ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS resolved_by TEXT;
+        ALTER TABLE security_incidents ALTER COLUMN resolved_by TYPE TEXT;
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS sla_breach_escalated BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS sla_breach_escalated_at_utc TIMESTAMPTZ;
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS sla_breach_notified_at_utc TIMESTAMPTZ;
@@ -475,6 +476,12 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
           AND (sla_breach_escalated = FALSE OR sla_breach_notified_at_utc IS NULL)
           AND (sla_breach_claimed_at_utc IS NULL OR sla_breach_claimed_at_utc <= @stale_before_utc)
         RETURNING sla_breach_escalated, sla_breach_notified_at_utc IS NOT NULL, sla_breach_claimed_at_utc;
+        """;
+
+    private const string SqlReadIncidentSlaBreachProgress = """
+        SELECT sla_breach_escalated_at_utc, sla_breach_notified_at_utc, sla_breach_escalated
+        FROM security_incidents
+        WHERE incident_id = @incident_id;
         """;
 
     private const string SqlReleaseIncidentSlaBreachClaim = """
@@ -1316,9 +1323,9 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             {
                 Value = incident.ResolvedAtUtc.HasValue ? incident.ResolvedAtUtc.Value.ToUniversalTime() : DBNull.Value
             });
-            cmd.Parameters.Add(new NpgsqlParameter("resolved_by", NpgsqlDbType.Varchar)
+            cmd.Parameters.Add(new NpgsqlParameter("resolved_by", NpgsqlDbType.Text)
             {
-                Value = string.IsNullOrWhiteSpace(incident.ResolvedBy) ? DBNull.Value : Truncate(incident.ResolvedBy.Trim(), 64)
+                Value = string.IsNullOrWhiteSpace(incident.ResolvedBy) ? DBNull.Value : incident.ResolvedBy.Trim()
             });
             cmd.Parameters.Add(new NpgsqlParameter("sla_breach_escalated", NpgsqlDbType.Boolean) { Value = incident.SlaBreachEscalated });
             cmd.Parameters.Add(new NpgsqlParameter("sla_breach_escalated_at_utc", NpgsqlDbType.TimestampTz)
@@ -1354,6 +1361,32 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             return reader.Read()
                 ? new IncidentSlaBreachClaim(reader.GetBoolean(0), reader.GetBoolean(1), reader.GetFieldValue<DateTimeOffset>(2))
                 : null;
+        });
+    }
+
+    public IncidentSlaBreachProgress? ReadIncidentSlaBreachProgress(string incidentId)
+    {
+        string trimmed = incidentId.Trim();
+        return ExecuteFailClosed("ReadIncidentSlaBreachProgress", conn =>
+        {
+            using var cmd = CreateCommand(SqlReadIncidentSlaBreachProgress, conn);
+            cmd.Parameters.Add(new NpgsqlParameter("incident_id", NpgsqlDbType.Uuid) { Value = ToDeterministicUuid(trimmed) });
+            using var reader = cmd.ExecuteReader();
+            if (!reader.Read())
+            {
+                return null;
+            }
+
+            // An escalation flag set without a stored time still counts as escalated.
+            DateTimeOffset? escalatedAt = reader.IsDBNull(0) ? null : reader.GetFieldValue<DateTimeOffset>(0);
+            if (escalatedAt == null && !reader.IsDBNull(2) && reader.GetBoolean(2))
+            {
+                escalatedAt = DateTimeOffset.UnixEpoch;
+            }
+
+            return new IncidentSlaBreachProgress(
+                escalatedAt,
+                reader.IsDBNull(1) ? null : reader.GetFieldValue<DateTimeOffset>(1));
         });
     }
 

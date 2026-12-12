@@ -1289,6 +1289,52 @@ public sealed class SelfMonitoringTests
         }
     }
 
+    [Fact]
+    public void Worm_Probe_Refuses_A_Path_Whose_Links_Nest_Past_The_Resolution_Limit()
+    {
+        // Windows resolves a junction chain, parents included, in one call, so the nesting this builds never reaches the
+        // limit there; the check runs where links are followed one component at a time.
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string root = Path.Combine(Path.GetTempPath(), "selfmon_deep_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        string realRoot = StorageDiskWatermarkProbe.ResolveLinks(root);
+        string deepest = Path.Combine(new[] { realRoot, "real" }.Concat(Enumerable.Repeat("sub", 12)).ToArray());
+        Directory.CreateDirectory(deepest);
+        var links = new List<string>();
+        try
+        {
+            // link0 -> real; link<i> -> link<i-1>/sub, so resolving link<i> must resolve i links one inside the other.
+            string previous = Path.Combine(realRoot, "real");
+            for (int i = 0; i <= 10; i++)
+            {
+                string link = Path.Combine(realRoot, "link" + i);
+                CreateDirectoryLink(link, i == 0 ? previous : Path.Combine(previous, "sub"));
+                links.Add(link);
+                previous = link;
+            }
+
+            // Within the limit the whole path is resolved.
+            Assert.Equal(
+                Path.Combine(new[] { realRoot, "real" }.Concat(Enumerable.Repeat("sub", 3)).ToArray()),
+                StorageDiskWatermarkProbe.ResolveLinks(links[3]));
+            // Past it the path is only partly resolved, which must not be passed on to measure a volume.
+            Assert.Throws<IOException>(() => StorageDiskWatermarkProbe.ResolveLinks(links[10]));
+        }
+        finally
+        {
+            foreach (string link in links.AsEnumerable().Reverse())
+            {
+                if (Directory.Exists(link)) Directory.Delete(link);
+            }
+
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     // Windows needs a privilege for symbolic links but not for junctions.
     private static void CreateDirectoryLink(string link, string target)
     {

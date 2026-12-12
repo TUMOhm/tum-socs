@@ -427,8 +427,14 @@ public sealed class StorageDiskWatermarkProbe : IStorageDiskProbe
             var component = new DirectoryInfo(current);
             if (component.LinkTarget != null && component.ResolveLinkTarget(returnFinalTarget: true) is { } target)
             {
-                // The target's own parents may be links too; the depth bound stops a link cycle.
-                current = depth < 8 ? ResolveLinks(target.FullName, depth + 1) : target.FullName;
+                // The target's own parents may be links too; the depth bound stops a link cycle. Past it the volume is not
+                // known: stop rather than measure the volume of a path that is only partly resolved.
+                if (depth >= 8)
+                {
+                    throw new IOException("Symbolic links nest too deeply to resolve the storage volume.");
+                }
+
+                current = ResolveLinks(target.FullName, depth + 1);
             }
         }
 

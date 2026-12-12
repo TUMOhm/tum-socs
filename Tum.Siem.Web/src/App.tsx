@@ -511,14 +511,12 @@ export const App: React.FC = () => {
       const summaryPromise = canReadRadar ? siemApi.getDashboardSummary(signal) : Promise.resolve(null);
       const eventsPromise = canReadLogs ? siemApi.getLiveEvents(25, signal) : Promise.resolve(null);
       const graphPromise = canReadRadar ? siemApi.getAttackGraph(50, signal) : Promise.resolve(null);
-      const selfMonitorPromise = canReadRadar ? siemApi.getSelfMonitoring(signal) : Promise.resolve(null);
 
-      const [statusRes, summaryRes, eventsRes, graphRes, selfMonitorRes] = await Promise.allSettled([
+      const [statusRes, summaryRes, eventsRes, graphRes] = await Promise.allSettled([
         statusPromise,
         summaryPromise,
         eventsPromise,
         graphPromise,
-        selfMonitorPromise,
       ]);
       if (gen !== sessionGenerationRef.current) return;
 
@@ -529,16 +527,6 @@ export const App: React.FC = () => {
       } else {
         setStatus(null);
         errors.push(`status: ${statusRes.reason instanceof Error ? statusRes.reason.message : 'failed'}`);
-      }
-
-      if (canReadRadar) {
-        if (selfMonitorRes.status === 'fulfilled') {
-          setSelfMonitoring(selfMonitorRes.value);
-        }
-        // A failed poll keeps the last snapshot; its age then marks it stale in the banner.
-        setSelfMonitoringCheckedAt(Date.now());
-      } else {
-        setSelfMonitoring(null);
       }
 
       if (canReadRadar) {
@@ -589,6 +577,49 @@ export const App: React.FC = () => {
       clearInterval(interval);
     };
   }, [user, fetchTelemetry]);
+
+  // Self-monitoring is polled on its own: a stalled monitoring request must neither hold back the live telemetry above
+  // nor be skipped because that poll is still in flight.
+  const isSelfMonitoringInFlightRef = useRef(false);
+
+  const fetchSelfMonitoring = useCallback(async () => {
+    if (!user || isSelfMonitoringInFlightRef.current) return;
+    if (!canReadRadar) {
+      setSelfMonitoring(null);
+      return;
+    }
+    isSelfMonitoringInFlightRef.current = true;
+    const gen = sessionGenerationRef.current;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    try {
+      const snapshot = await siemApi.getSelfMonitoring(controller.signal);
+      if (gen !== sessionGenerationRef.current) return;
+      setSelfMonitoring(snapshot);
+    } catch {
+      // A failed poll keeps the last snapshot; its age then marks it stale in the banner.
+    } finally {
+      clearTimeout(timeoutId);
+      isSelfMonitoringInFlightRef.current = false;
+    }
+    if (gen === sessionGenerationRef.current) {
+      setSelfMonitoringCheckedAt(Date.now());
+    }
+  }, [user, canReadRadar]);
+
+  useEffect(() => {
+    if (!user) return;
+    const initTimer = setTimeout(() => {
+      void fetchSelfMonitoring();
+    }, 0);
+    const interval = setInterval(() => {
+      void fetchSelfMonitoring();
+    }, 3000);
+    return () => {
+      clearTimeout(initTimer);
+      clearInterval(interval);
+    };
+  }, [user, fetchSelfMonitoring]);
 
   const handleAttackInjected = (response: IngestLogResponse) => {
     setChartData((prev) => [...prev.slice(-29), Math.min(100, Math.max(0, response.riskScore))]);

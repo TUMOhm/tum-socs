@@ -265,10 +265,13 @@ public static class DiagnoseCommand
                 client = ownedClient;
             }
 
-            string baseString = baseUri.ToString().TrimEnd('/');
-            string endpoint = baseString.EndsWith("/api/diagnostics", StringComparison.OrdinalIgnoreCase)
-                ? baseString
-                : $"{baseString}/api/diagnostics";
+            // The suffix goes on the path, not the end of the string: a query or fragment must not swallow it.
+            var endpointBuilder = new UriBuilder(baseUri) { Fragment = string.Empty };
+            string endpointPath = endpointBuilder.Path.TrimEnd('/');
+            endpointBuilder.Path = endpointPath.EndsWith("/api/diagnostics", StringComparison.OrdinalIgnoreCase)
+                ? endpointPath
+                : endpointPath + "/api/diagnostics";
+            string endpoint = endpointBuilder.Uri.AbsoluteUri;
 
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -471,9 +474,13 @@ public static class DiagnoseCommand
             throw new InvalidDataException("Diagnostics report summary counts do not match its checks list.");
         }
 
-        if (failCount > 0 && !string.Equals(report.OverallStatus, DiagnosticStatus.Fail, StringComparison.OrdinalIgnoreCase))
+        // The same rule the appliance applies: fail if any check fails, otherwise warn if any warns, otherwise pass.
+        string expectedOverall = failCount > 0
+            ? DiagnosticStatus.Fail
+            : warnCount > 0 ? DiagnosticStatus.Warn : DiagnosticStatus.Pass;
+        if (!string.Equals(report.OverallStatus, expectedOverall, StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidDataException("Diagnostics report overallStatus contradicts failing check results.");
+            throw new InvalidDataException("Diagnostics report overallStatus contradicts its check results.");
         }
 
         return report;

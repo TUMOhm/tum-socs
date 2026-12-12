@@ -762,6 +762,8 @@ public sealed class ApplianceDiagnosticsService : IApplianceDiagnosticsService
         CheckPortRange("Siem:Syslog:TcpPort", _syslogOptions?.TcpPort);
         CheckPortRange("Siem:Syslog:TlsPort", _syslogOptions?.TlsPort);
         CheckPortRange("Siem:SnmpTrap:UdpPort", _snmpOptions?.UdpPort);
+        // The dedicated OTLP port is only read when the check is enabled; a disabled check ignores it.
+        CheckPortRange("Siem:Diagnostics:OtlpPort", _diagnosticsOptions.OtlpEnabled ? _diagnosticsOptions.OtlpPort : null);
         if (outOfRange.Count > 0)
         {
             sw.Stop();

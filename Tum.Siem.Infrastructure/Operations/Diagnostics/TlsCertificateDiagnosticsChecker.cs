@@ -405,7 +405,8 @@ public sealed class TlsCertificateDiagnosticsChecker
 
         if (!string.IsNullOrWhiteSpace(_syslogOptions?.TlsClientCrlPath))
         {
-            targets.Add((_syslogOptions.TlsClientCrlPath.Trim(), true));
+            // The listener hands this value to the file system as configured, so it is checked exactly as written.
+            targets.Add((_syslogOptions.TlsClientCrlPath, true));
         }
 
         if (_diagnosticsOptions.CrlPathsOrUrls is { Count: > 0 } extraCrls)
@@ -421,7 +422,8 @@ public sealed class TlsCertificateDiagnosticsChecker
         }
 
         // Syslog mutual TLS without a CRL never checks sender revocation (the listener does no online checks).
-        bool syslogTrustWithoutCrl = SyslogTlsConfigured &&
+        // The listener loads the sender CA and CRL only when TlsPort is set; staged files without it are not a startup problem.
+        bool syslogTrustWithoutCrl = _syslogOptions?.TlsPort.HasValue == true &&
             !string.IsNullOrWhiteSpace(_syslogOptions!.TlsClientCaPath) &&
             string.IsNullOrWhiteSpace(_syslogOptions.TlsClientCrlPath);
         const string SyslogNoCrlIssue = "Syslog mutual TLS trusts the senders' CA (TlsClientCaPath) but no TlsClientCrlPath is set, so revoked sender certificates are accepted";
@@ -1041,7 +1043,8 @@ public sealed class TlsCertificateDiagnosticsChecker
 
     private string? FindSyslogSenderCaProblem()
     {
-        string caPath = _syslogOptions!.TlsClientCaPath!.Trim();
+        // As written, like the listener: a padded path is a different path.
+        string caPath = _syslogOptions!.TlsClientCaPath!;
         try
         {
             if (!File.Exists(caPath))
