@@ -138,9 +138,31 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string a = WithSingleTrailingSeparator(resolvedUserDir);
-            string b = WithSingleTrailingSeparator(builtIn);
+            string a = WithSingleTrailingSeparator(ResolveCanonicalDirectoryPath(resolvedUserDir));
+            string b = WithSingleTrailingSeparator(ResolveCanonicalDirectoryPath(builtIn));
             return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
+
+        private static string ResolveCanonicalDirectoryPath(string path)
+        {
+            try
+            {
+                var info = new DirectoryInfo(path);
+                if (info.Exists)
+                {
+                    FileSystemInfo? target = info.ResolveLinkTarget(returnFinalTarget: true);
+                    if (target is not null)
+                    {
+                        return Path.GetFullPath(target.FullName);
+                    }
+                }
+            }
+            catch
+            {
+                // Fall back to the normalized path if link resolution is denied or unsupported.
+            }
+
+            return Path.GetFullPath(path);
         }
 
         private static string WithSingleTrailingSeparator(string path)
