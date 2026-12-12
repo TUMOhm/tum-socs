@@ -848,7 +848,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// <summary>
         /// Archives sealed ledger segments strictly older than <paramref name="utcToday"/> (default UTC today)
         /// and at least <paramref name="archiveAfterDays"/> calendar days old. Live files are strictly copied,
-        /// never moved or deleted.
+        /// never moved or deleted. By default a segment that is not sealed is never copied. With
+        /// <paramref name="bundleUnsealedTail"/>, trailing segments that were never sealed (no checkpoint sidecar at all;
+        /// one that exists but does not match is a discrepancy and still refuses) are bundled in a range whose manifest
+        /// says <c>TailSealed = false</c>: such a bundle is reported as unverified at its end by a drill and is never
+        /// purge evidence.
         /// </summary>
         public async Task<WormArchiveRunResult> ArchiveEligibleSegmentsAsync(
             int archiveAfterDays,
@@ -856,7 +860,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             bool includeAlreadyArchived = false,
             bool sealCompletedSegments = true,
             CancellationToken cancellationToken = default,
-            Func<DateOnly, CancellationToken, Task<int>>? externalSealer = null)
+            Func<DateOnly, CancellationToken, Task<int>>? externalSealer = null,
+            bool bundleUnsealedTail = false)
         {
             if (archiveAfterDays < 0 || archiveAfterDays > 36500)
             {
@@ -974,8 +979,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             var eligible = new List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>();
             var unsealedEligible = new List<string>();
+            var unsealedTailNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int skippedAlreadyArchived = 0;
             int skippedActiveOrNotAged = parsedFiles.Count - (lastCandidateIndex + 1);
+            // Newest age-eligible segment that carries a valid seal, whether or not it is archived already: a sealed
+            // successor vouches for everything before it either way.
+            string? lastSealedFileName = null;
 
             // Stream through segments up to lastCandidateIndex in chain order to verify integrity and capture exact chain state & seq bounds.
             for (int idx = 0; idx <= lastCandidateIndex; idx++)
@@ -1053,25 +1062,46 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
+                bool unsealedTail = false;
                 if (!isSealed)
                 {
-                    if (sealCompletedSegments)
+                    if (bundleUnsealedTail && !TamperProofLogChain.HasCheckpointSidecar(filePath))
                     {
-                        unsealedEligible.Add(fileName);
+                        // A segment the committed anchor says was purged is replayed from the prior boundary; one that no
+                        // longer ends where the anchor recorded lost records, which no tail marker may present as merely unsealed.
+                        if (retentionAnchor != null &&
+                            WormRetentionAnchorStore.IsPendingUnlinkFile(retentionAnchor, filePath) &&
+                            !WormRetentionAnchorStore.EndsAtCommittedAnchor(retentionAnchor, globalSeq, expectedPrev, rollingMerkle))
+                        {
+                            return Fail($"Refusing to archive '{fileName}': it does not end where the committed retention anchor recorded.");
+                        }
+
+                        unsealedTail = true;
                     }
                     else
                     {
-                        skippedActiveOrNotAged++;
-                    }
+                        if (sealCompletedSegments)
+                        {
+                            unsealedEligible.Add(fileName);
+                        }
+                        else
+                        {
+                            skippedActiveOrNotAged++;
+                        }
 
-                    continue;
+                        continue;
+                    }
+                }
+                else if (!TamperProofLogChain.CheckpointMatchesScan(filePath, expectedPrev, rollingMerkle, globalSeq))
+                {
+                    // The seal records what this file held when it was completed: a scan that ends elsewhere (for example a
+                    // same-length file that lost its last record) must not be archived as if it were that history.
+                    return Fail($"Refusing to archive '{fileName}': its records do not match its sealed checkpoint.");
                 }
 
-                // The seal records what this file held when it was completed: a scan that ends elsewhere (for example a
-                // same-length file that lost its last record) must not be archived as if it were that history.
-                if (!TamperProofLogChain.CheckpointMatchesScan(filePath, expectedPrev, rollingMerkle, globalSeq))
+                if (isSealed)
                 {
-                    return Fail($"Refusing to archive '{fileName}': its records do not match its sealed checkpoint.");
+                    lastSealedFileName = fileName;
                 }
 
                 if (!includeAlreadyArchived)
@@ -1104,7 +1134,32 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     LastEntryHash = segLastHash,
                     MerkleRoot = rollingMerkle
                 }, segHasKeyed));
+                if (unsealedTail)
+                {
+                    unsealedTailNames.Add(fileName);
+                }
             }
+
+            // Only a trailing run can be an unsealed tail: a sealed segment after an unsealed one vouches for it through
+            // the chain, which this run does not rely on, so such a segment stays an unsealed failure as without the option.
+            bool sealedAfter = false;
+            for (int i = eligible.Count - 1; i >= 0; i--)
+            {
+                string name = eligible[i].Meta.FileName;
+                if (!unsealedTailNames.Contains(name))
+                {
+                    sealedAfter = true;
+                }
+                else if (sealedAfter ||
+                         (lastSealedFileName != null && LedgerFileOrder.Comparer.Compare(lastSealedFileName, name) > 0))
+                {
+                    unsealedTailNames.Remove(name);
+                    unsealedEligible.Add(name);
+                    eligible.RemoveAt(i);
+                }
+            }
+
+            unsealedEligible.Sort(LedgerFileOrder.Comparer);
 
             if (eligible.Count == 0)
             {
@@ -1169,7 +1224,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     LastRecordSeq = rangeRecords > 0 ? range.Last(e => e.Meta.RecordCount > 0).Meta.LastRecordSeq : 0,
                     FirstRecordTimestampUtc = range.FirstOrDefault(e => e.Meta.FirstRecordTimestampUtc.HasValue).Meta?.FirstRecordTimestampUtc,
                     LastRecordTimestampUtc = range.LastOrDefault(e => e.Meta.LastRecordTimestampUtc.HasValue).Meta?.LastRecordTimestampUtc,
-                    Segments = range.Select(e => e.Meta).ToList()
+                    Segments = range.Select(e => e.Meta).ToList(),
+                    TailSealed = !range.Any(e => unsealedTailNames.Contains(e.Meta.FileName))
                 };
 
                 manifest.ManifestSha256 = manifest.ComputeManifestSha256();
@@ -1226,6 +1282,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string message = allSucceeded
                 ? $"Archived {grandTotalSegments} sealed segment(s) ({grandTotalRecords} record(s), {grandTotalBytes} bytes) to {bundleSummary}. Live ledger segments remain untouched."
                 : $"Archived {grandTotalSegments} sealed segment(s) to {bundleSummary}, but failed to seal {unsealedEligible.Count} eligible segment(s): {string.Join(", ", unsealedEligible)}.";
+            if (unsealedTailNames.Count > 0)
+            {
+                message += $" Never-sealed tail bundled with TailSealed=false (unverified at its end, not certified, never purge evidence): {string.Join(", ", unsealedTailNames.OrderBy(n => n, LedgerFileOrder.Comparer))}.";
+            }
 
             return new WormArchiveRunResult
             {
@@ -1240,6 +1300,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 Manifest = lastManifest,
                 PublishedArchiveIds = publishedIds,
                 UnsealedEligibleSegments = unsealedEligible,
+                UnsealedTailBundledSegments = unsealedTailNames.OrderBy(n => n, LedgerFileOrder.Comparer).ToList(),
                 Message = message
             };
         }

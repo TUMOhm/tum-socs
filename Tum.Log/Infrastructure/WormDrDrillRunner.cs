@@ -182,6 +182,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return await FinalizeAndWriteReportAsync(report, resolvedReportPath, cancellationToken).ConfigureAwait(false);
             }
 
+            // Describes the bundle as it is, whichever validation below then fails the drill.
+            report.TailSealed = manifest.TailSealed;
+
             // Validate segment items before canonicalization, signature checks, or restore loops.
             if (!manifest.HasNonNullSegments())
             {
@@ -718,6 +721,20 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     Code = "MERKLE_ROOT_MISMATCH",
                     Severity = "Critical",
                     Message = $"Recomputed Merkle root '{rollingMerkle}' does not match manifest Merkle root '{manifest.MerkleRoot}'."
+                });
+            }
+
+            if (!manifest.TailSealed)
+            {
+                // The bundle's own bytes can all verify and still end where an attacker cut them: nothing outside the
+                // bundle recorded this range's end. That is reported, never certified.
+                report.TailSealed = false;
+                AddFinding(report, new WormDrDrillFinding
+                {
+                    Code = WormDrDrillReport.TailUnsealedFindingCode,
+                    Severity = "Warning",
+                    FileName = manifest.Segments.Count > 0 ? manifest.Segments[^1].FileName : null,
+                    Message = "The archived range's tail was never sealed, so no independent witness records where it ends; the bundle is unverified at its end and is not certified."
                 });
             }
 
@@ -1307,6 +1324,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             report.Summary = report.Passed
                 ? $"DR drill PASSED: restored and verified {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount} segment(s) and {report.VerifiedRecordCount} record(s) with 0 gaps, 0 tampered, 0 missing."
+                : report.VerificationStatus == "UnverifiedTail"
+                ? $"DR drill NOT CERTIFIED (unverified tail): restored and verified {report.VerifiedSegmentCount}/{report.ExpectedSegmentCount} segment(s) and {report.VerifiedRecordCount} record(s) inside the bundle, but the range's tail was never sealed, so nothing independent witnesses its end."
                 : $"DR drill FAILED: {report.Findings.Count} finding(s) (missing={report.MissingSegmentCount}, tampered={report.TamperedCount}, gaps={report.GapCount}, manifestValid={report.ManifestValid}, chainValid={report.MerkleChainValid}).";
 
             report.ReportSha256 = report.ComputeReportSha256();
@@ -1343,6 +1362,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             if (!manifest.HasValidStructure() ||
                 !manifest.VerifyManifestSha256() ||
+                !manifest.TailSealed || // an unsealed tail has no independent end witness: never purge evidence
                 !Directory.Exists(bundleDirectory))
             {
                 return false;

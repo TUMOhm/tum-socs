@@ -58,6 +58,15 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public DateTimeOffset? LastRecordTimestampUtc { get; set; }
         public List<WormArchiveSegmentManifest> Segments { get; set; } = new();
 
+        /// <summary>
+        /// Whether the last segment of this range was sealed (a valid <c>.checkpoint.json</c>) when it was archived, so
+        /// an independent witness recorded the range's end. <c>false</c> marks a range whose tail was never sealed: its
+        /// bytes can be internally consistent, but nothing outside the bundle vouches that its end was not cut off, so a
+        /// drill reports it as unverified at the end and never as a plain pass. A manifest without the field predates
+        /// the option, which only ever archived sealed segments, so it reads as <c>true</c>.
+        /// </summary>
+        public bool TailSealed { get; set; } = true;
+
         /// <summary>SHA-256 digest of <see cref="ComputeCanonicalPayload"/> (hex, lowercase).</summary>
         public string ManifestSha256 { get; set; } = string.Empty;
 
@@ -129,6 +138,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
                 Field(seg.FirstEntryHash);
                 Field(seg.LastEntryHash);
                 Field(seg.MerkleRoot);
+            }
+
+            if (!TailSealed)
+            {
+                // Only written for an unsealed tail, so every sealed manifest keeps its original digest and signature.
+                Field("tail-unsealed");
             }
 
             return sb.ToString();
@@ -224,6 +239,13 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public WormArchiveManifest? Manifest { get; set; }
         public List<string> PublishedArchiveIds { get; set; } = new();
         public List<string> UnsealedEligibleSegments { get; set; } = new();
+
+        /// <summary>
+        /// Segments bundled although they were never sealed (only with the unsealed-tail option): their range's manifest
+        /// says <c>TailSealed = false</c>, so a drill reports it unverified at the end and it is never purge evidence.
+        /// </summary>
+        public List<string> UnsealedTailBundledSegments { get; set; } = new();
+
         public string Message { get; set; } = string.Empty;
 
         /// <summary>
@@ -292,6 +314,29 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public bool AllFileHashesValid { get; set; }
         public bool MerkleChainValid { get; set; }
         public bool SequenceContinuous { get; set; }
+
+        /// <summary>
+        /// Mirrors <see cref="WormArchiveManifest.TailSealed"/>. <c>false</c> means the drilled bundle's tail has no
+        /// independent end witness; the drill then never passes (see <see cref="VerificationStatus"/>).
+        /// </summary>
+        public bool TailSealed { get; set; } = true;
+
+        /// <summary>Finding code a drill reports for a bundle whose tail was never sealed.</summary>
+        public const string TailUnsealedFindingCode = "TAIL_UNSEALED_NO_END_WITNESS";
+
+        /// <summary>
+        /// Output-only verdict: <c>Passed</c>, <c>UnverifiedTail</c> (every check that can run inside the bundle held, but
+        /// its tail was never sealed, so the end is unverified; never certified), or <c>Failed</c>.
+        /// </summary>
+        public string VerificationStatus
+            => Passed ? "Passed"
+             : !TailSealed && ManifestValid && ManifestSignatureVerified != false && ManifestTrustedSignerVerified != false
+               && AllFileHashesValid && MerkleChainValid && SequenceContinuous
+               && MissingSegmentCount == 0 && TamperedCount == 0 && GapCount == 0
+               && Findings != null && Findings.Count > 0 && Findings.TrueForAll(static f => f != null && f.Code == TailUnsealedFindingCode)
+                 ? "UnverifiedTail"
+                 : "Failed";
+
         public int ExpectedSegmentCount { get; set; }
         public int RestoredSegmentCount { get; set; }
         public int VerifiedSegmentCount { get; set; }
@@ -417,6 +462,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
                 NullableNum(f.LineNumber);
                 NullableNum(f.SequenceNumber);
                 Field(f.Message);
+            }
+
+            if (!TailSealed)
+            {
+                // Only written for an unsealed tail, so every other report keeps its original digest.
+                Field("tail-unsealed");
             }
 
             if (OmittedFindingCount > 0)
