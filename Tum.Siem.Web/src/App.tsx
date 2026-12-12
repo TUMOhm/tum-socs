@@ -677,6 +677,7 @@ export const App: React.FC = () => {
           onLoginSuccess={handleLoginSuccess}
           lang={lang}
           onLanguageChange={handleLanguageChange}
+          capabilities={capabilities}
         />
       </>
     );
@@ -701,6 +702,7 @@ export const App: React.FC = () => {
         activeExtensionId={activeExtension?.id ?? null}
         onSelectExtension={handleSelectExtension}
         edition={user ? capabilities.edition : undefined}
+        capabilities={capabilities}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
