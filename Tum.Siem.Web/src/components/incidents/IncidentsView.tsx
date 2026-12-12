@@ -249,6 +249,11 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
   const [closingTarget, setClosingTarget] = useState<{ incidentId: string; status: 'resolved' | 'false_positive' } | null>(null);
   const [closeReasonCode, setCloseReasonCode] = useState<string>('');
   const [closeNote, setCloseNote] = useState<string>('');
+  // The close form as it is now, for a request that finishes later and must not clear a form opened since.
+  const closingTargetRef = useRef(closingTarget);
+  useEffect(() => {
+    closingTargetRef.current = closingTarget;
+  }, [closingTarget]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -537,9 +542,14 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
         resolutionReasonCode: resolutionReasonCode || undefined,
         note: note?.trim() || undefined,
       });
-      setClosingTarget(null);
-      setCloseReasonCode('');
-      setCloseNote('');
+      // Clear the close form only if it still belongs to the action that just finished: the analyst may have opened the
+      // form for another case, or another status, while this request was running.
+      const openForm = closingTargetRef.current;
+      if (openForm?.incidentId === inc.incidentId && openForm.status === targetStatus) {
+        setClosingTarget(null);
+        setCloseReasonCode('');
+        setCloseNote('');
+      }
       setNotice({
         type: 'success',
         text: fmt(dict.incidentsTransitionUpdated, {
@@ -562,7 +572,10 @@ export const IncidentsView: React.FC<IncidentsViewProps> = ({
     setNotice(null);
     try {
       await operationsApi.addIncidentNote(inc.incidentId, { content });
-      setDraftNote((prev) => ({ ...prev, [inc.incidentId]: '' }));
+      // Text typed while the request ran is a new draft, not the note that was just saved.
+      setDraftNote((prev) =>
+        (prev[inc.incidentId] ?? '').trim() === content ? { ...prev, [inc.incidentId]: '' } : prev,
+      );
       setNotice({
         type: 'success',
         text: fmt(dict.incidentsNoteAdded, { incidentId: inc.incidentId }),
