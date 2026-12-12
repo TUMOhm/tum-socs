@@ -1207,6 +1207,89 @@ public sealed class DecoderStudioTests : IDisposable
         };
 
     [Fact]
+    public void ResolveLinkedPath_RootRelativeTargetOnExtendedUncParent_KeepsTheSeparatorAfterTheShare()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // Extended UNC volumes only exist on Windows.
+        }
+
+        // The share root has no trailing separator, so a plain concatenation would yield "...\\sharebuiltin".
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"\\?\UNC\server\share\L"] = @"\builtin",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"\\?\UNC\server\share\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"\\?\UNC\server\share\builtin\child", resolved, ignoreCase: true);
+    }
+
+    private static string StudioSeamRoot => OperatingSystem.IsWindows() ? @"C:\" : "/";
+
+    [Fact]
+    public void ExpandShortNames_RewritesExistingShortComponentsAndKeepsTheRest()
+    {
+        string root = Path.Combine(StudioSeamRoot, "x");
+        var longNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [Path.Combine(root, "DECODE~1")] = "decoder-packs",
+            [Path.Combine(root, "decoder-packs", "SUB~1")] = "sub-directory",
+        };
+        var seen = new List<string>();
+
+        string expanded = DecoderPackStore.ExpandShortNames(
+            Path.Combine(root, "DECODE~1", "SUB~1", "NEW~1", "plain", "TAIL~1"),
+            (parent, name) =>
+            {
+                seen.Add(name);
+                return longNames.TryGetValue(Path.Combine(parent, name), out string? longName) ? longName : null;
+            });
+
+        // NEW~1 does not exist, so it and everything after it stay as written and are not looked up again.
+        Assert.Equal(Path.Combine(root, "decoder-packs", "sub-directory", "NEW~1", "plain", "TAIL~1"), expanded);
+        Assert.Equal(new[] { "DECODE~1", "SUB~1", "NEW~1" }, seen);
+    }
+
+    [Fact]
+    public void ExpandShortNames_PathWithoutShortNames_IsNeverLookedUp()
+    {
+        string path = Path.Combine(StudioSeamRoot, "x", "decoder-packs");
+
+        string expanded = DecoderPackStore.ExpandShortNames(path, (_, _) => throw new InvalidOperationException("must not be called"));
+
+        Assert.Equal(path, expanded);
+    }
+
+    [Fact]
+    public void ExpandShortNames_ExistingComponentThatCannotBeInspected_Propagates()
+    {
+        Assert.Throws<UnauthorizedAccessException>(() => DecoderPackStore.ExpandShortNames(
+            Path.Combine(StudioSeamRoot, "x", "DECODE~1"),
+            (_, _) => throw new UnauthorizedAccessException()));
+    }
+
+    [ShortNameLinkFact]
+    public void LinkTargetWrittenAs83ShortName_OverlapsTheBuiltInDirectory()
+    {
+        string root = Path.Combine(_tempDir, "r83");
+        string builtInDir = Path.Combine(root, "decoder-packs-long-name");
+        Directory.CreateDirectory(builtInDir);
+        string shortName = Path.GetFileName(ShortNameLinkFactAttribute.GetShortPath(builtInDir));
+        Assert.Contains('~', shortName);
+
+        // alias -> <8.3 short name of the built-in directory> (a junction keeps the target as written): the raw target is joined as written, so only expanding it
+        // to the long name lets the overlap check see that alias\child is inside the built-in directory.
+        StudioDirectoryLinks.Create(Path.Combine(root, "alias"), Path.Combine(root, shortName));
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, Path.Combine(root, "alias", "child"));
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [Fact]
     public void ResolveLinkedPath_DotDotAtAVolumeRoot_StaysOnThatVolume()
     {
         if (!OperatingSystem.IsWindows())
@@ -1987,5 +2070,55 @@ public sealed class DirectorySymlinkFactAttribute : FactAttribute
     public DirectorySymlinkFactAttribute()
     {
         Skip = StudioDirectoryLinks.ProbeSkipReason(symlinkOnly: true);
+    }
+}
+
+/// <summary>A fact that needs directory links (symbolic link or junction) and a volume that generates 8.3 short names; skipped with the reason otherwise.</summary>
+public sealed class ShortNameLinkFactAttribute : FactAttribute
+{
+    public ShortNameLinkFactAttribute()
+    {
+        Skip = ProbeSkipReason();
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "GetShortPathNameW", SetLastError = true)]
+    private static extern uint GetShortPathName(string longPath, System.Text.StringBuilder shortPath, uint bufferLength);
+
+    public static string GetShortPath(string longPath)
+    {
+        var buffer = new System.Text.StringBuilder(1024);
+        uint length = GetShortPathName(longPath, buffer, (uint)buffer.Capacity);
+        return length == 0 || length > buffer.Capacity ? longPath : buffer.ToString();
+    }
+
+    private static string? ProbeSkipReason()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return "8.3 short names exist only on Windows.";
+        }
+
+        string? linkSkip = StudioDirectoryLinks.ProbeSkipReason(symlinkOnly: false);
+        if (linkSkip is not null)
+        {
+            return linkSkip;
+        }
+
+        string dir = Path.Combine(Path.GetTempPath(), "decoder_studio_short_probe_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            return Path.GetFileName(GetShortPath(dir)).Contains('~')
+                ? null
+                : "The temp volume does not generate 8.3 short names.";
+        }
+        catch (Exception ex)
+        {
+            return "Short-name probe failed: " + ex.GetType().Name;
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
     }
 }

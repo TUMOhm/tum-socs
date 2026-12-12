@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Tum.Log.Core.Models.Decoders;
@@ -212,7 +213,83 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// when the total number of link hops exceeds the budget, or when a component cannot be inspected.
         /// </summary>
         private static string ResolveLinkedPath(string fullPath) =>
-            ResolveLinkedPath(fullPath, ReadLinkTarget, MaxLinkResolutionHops);
+            ExpandShortNames(
+                ResolveLinkedPath(fullPath, ReadLinkTarget, MaxLinkResolutionHops),
+                OperatingSystem.IsWindows() ? FindLongName : static (_, _) => null);
+
+        /// <summary>
+        /// Rewrites every existing 8.3 short-name component (for example <c>DECODE~1</c>) of an absolute path to its long
+        /// on-disk name, so a link target written as a short name compares equal to the long form of the same directory.
+        /// <paramref name="findLongName"/> receives the already expanded parent and a component, and returns the long name,
+        /// or <c>null</c> when that component does not exist (it and the rest of the path are then kept as written, for
+        /// example a user directory created on first save). It throws when an existing component cannot be inspected, so
+        /// the caller fails closed.
+        /// </summary>
+        internal static string ExpandShortNames(string fullPath, Func<string, string, string?> findLongName)
+        {
+            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            string[] parts = fullPath[root.Length..].Split(
+                new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+                StringSplitOptions.RemoveEmptyEntries);
+
+            string current = root;
+            bool exists = true;
+            foreach (string part in parts)
+            {
+                string name = part;
+                if (exists && part.Contains('~'))
+                {
+                    // A short name always contains '~'; other components are already long names.
+                    string? longName = findLongName(current, part);
+                    if (longName is null)
+                    {
+                        exists = false;
+                    }
+                    else
+                    {
+                        name = longName;
+                    }
+                }
+
+                current = Path.Join(current, name);
+            }
+
+            return current;
+        }
+
+        private const int ErrorFileNotFound = 2;
+        private const int ErrorPathNotFound = 3;
+
+        // The managed directory enumeration only matches long names, so the short-name lookup needs the Win32 call.
+        [DllImport("kernel32.dll", EntryPoint = "GetLongPathNameW", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern uint GetLongPathName(string shortPath, char[] longPath, uint bufferLength);
+
+        private static string? FindLongName(string parent, string name)
+        {
+            string path = Path.Join(parent, name);
+            char[] buffer = new char[path.Length + 32];
+            while (true)
+            {
+                uint length = GetLongPathName(path, buffer, (uint)buffer.Length);
+                if (length == 0)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error is ErrorFileNotFound or ErrorPathNotFound)
+                    {
+                        return null;
+                    }
+
+                    throw new IOException("A component of the decoder pack directory path could not be expanded to its long name.", error);
+                }
+
+                if (length < buffer.Length)
+                {
+                    return Path.GetFileName(new string(buffer, 0, (int)length));
+                }
+
+                buffer = new char[length + 1];
+            }
+        }
 
         internal static string ResolveLinkedPath(string fullPath, Func<string, string?> readLinkTarget, int maxHops)
         {
@@ -326,7 +403,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             // A root-relative target (Windows '\builtin': rooted, no volume) is relative to the volume of the link's
             // parent, not to whichever volume the process happens to be on.
             string volume = Path.GetPathRoot(parent) ?? string.Empty;
-            return volume + linkTarget.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            return Path.Join(volume, linkTarget.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         }
 
         private static string WithSingleTrailingSeparator(string path)
