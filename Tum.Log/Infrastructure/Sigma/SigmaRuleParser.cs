@@ -885,10 +885,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 else if (c == ',')
                 {
                     string part = inner.Substring(start, i - start).Trim();
-                    if (part.Length > 0)
+                    if (part.Length == 0)
                     {
-                        entries.Add(part);
+                        // '{,}' or '{a: b, , c: d}': a missing entry is malformed, not an empty logsource.
+                        throw new ArgumentException($"Empty entry in inline logsource '{trimmed}'.");
                     }
+
+                    entries.Add(part);
                     start = i + 1;
                 }
             }
@@ -912,12 +915,72 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     throw new ArgumentException($"Invalid inline logsource entry '{entry}'. Expected 'key: value'.");
                 }
 
-                string k = entry.Substring(0, colon).Trim().Trim('\'', '"').ToLowerInvariant();
-                string v = entry.Substring(colon + 1).Trim().Trim('\'', '"').Trim();
+                string k = DecodeInlineLogSourceScalar(entry.Substring(0, colon), trimmed).ToLowerInvariant();
+                string v = DecodeInlineLogSourceScalar(entry.Substring(colon + 1), trimmed).Trim();
                 if (k == "category") logSource.Category = v;
                 else if (k == "product") logSource.Product = v;
                 else if (k == "service") logSource.Service = v;
             }
+        }
+
+        /// <summary>
+        /// Decodes one key or value of an inline logsource mapping. A quoted scalar is decoded exactly (single quotes:
+        /// <c>''</c> is an apostrophe; double quotes: <c>\"</c> and <c>\\</c>); any other escape, or text around the
+        /// closing quote, is rejected so a rule is never scoped by a value other than the one written. A plain scalar
+        /// is data as written (an apostrophe inside it is not a quote).
+        /// </summary>
+        private static string DecodeInlineLogSourceScalar(string raw, string inlineValue)
+        {
+            string value = raw.Trim();
+            if (value.Length == 0 || value[0] is not ('\'' or '"'))
+            {
+                return value;
+            }
+
+            char quote = value[0];
+            if (value.Length < 2 || value[^1] != quote)
+            {
+                throw new ArgumentException($"Invalid quoted value in inline logsource '{inlineValue}'.");
+            }
+
+            var sb = new System.Text.StringBuilder(value.Length);
+            for (int i = 1; i < value.Length - 1; i++)
+            {
+                char c = value[i];
+                if (quote == '\'' && c == '\'')
+                {
+                    if (i + 1 < value.Length - 1 && value[i + 1] == '\'')
+                    {
+                        sb.Append('\'');
+                        i++;
+                        continue;
+                    }
+
+                    throw new ArgumentException($"Invalid quoted value in inline logsource '{inlineValue}'.");
+                }
+
+                if (quote == '"' && c == '"')
+                {
+                    throw new ArgumentException($"Invalid quoted value in inline logsource '{inlineValue}'.");
+                }
+
+                if (quote == '"' && c == '\\')
+                {
+                    char next = i + 1 < value.Length - 1 ? value[i + 1] : '\0';
+                    if (next is not ('"' or '\\'))
+                    {
+                        throw new ArgumentException($"Unsupported escape in inline logsource '{inlineValue}'.");
+                    }
+
+                    sb.Append(next);
+                    i++;
+                    continue;
+                }
+
+                sb.Append(c);
+            }
+
+            return sb.ToString();
         }
 
         private static bool IsQuoteOpeningBoundary(char previous) =>

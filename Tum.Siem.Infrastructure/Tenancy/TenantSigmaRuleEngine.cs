@@ -157,6 +157,31 @@ public sealed class TenantSigmaRuleEngine : ISigmaRuleEngine
         }
     }
 
+    public void ReleaseCatalogState(object state)
+    {
+        if (state is not TenantCatalogState captured)
+        {
+            return;
+        }
+
+        lock (_catalogLock)
+        {
+            // The capture is only needed until the update it guarded has finished; do not keep the old catalogs and windows.
+            if (ReferenceEquals(_latestCapture, captured))
+            {
+                _latestCapture = null;
+            }
+
+            foreach (var (engine, engineState) in captured.States)
+            {
+                if (engineState != null)
+                {
+                    engine.ReleaseCatalogState(engineState);
+                }
+            }
+        }
+    }
+
     public void RestoreCatalogState(object state)
     {
         if (state is not TenantCatalogState captured)

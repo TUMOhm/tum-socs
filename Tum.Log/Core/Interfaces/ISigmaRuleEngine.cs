@@ -78,6 +78,14 @@ namespace Tum.Trust.Security.Core.Interfaces.Logging
             => throw new NotSupportedException("This ISigmaRuleEngine implementation cannot restore a captured catalog state.");
 
         /// <summary>
+        /// Tells the engine that a state returned by <see cref="CaptureCatalogState"/> will not be restored any more
+        /// (the update finished or was rolled back), so it can drop whatever it keeps to support that restore.
+        /// </summary>
+        void ReleaseCatalogState(object state)
+        {
+        }
+
+        /// <summary>
         /// Evaluates a log entry against all compiled Sigma rules in memory.
         /// </summary>
         /// <param name="entry">The log entry to evaluate.</param>

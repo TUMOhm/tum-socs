@@ -342,26 +342,11 @@ public sealed class SigmaController : ControllerBase
 
         if (files.Count > MaxExternalImportFilesHardCap)
         {
-            return BadRequest(new SigmaExternalLoadReport
-            {
-                HasRun = true,
-                Trigger = "import",
-                LoadedAtUtc = DateTimeOffset.UtcNow,
-                TotalEvaluated = 1,
-                SkippedCount = 1,
-                ActiveRuleCount = _sigmaEngine.ActiveRuleCount,
-                TotalRuleCount = _sigmaEngine.GetRules().Count,
-                Rules = new[]
-                {
-                    new SigmaExternalRuleReportItemDto
-                    {
-                        SourceFile = "(request)",
-                        Status = "skipped",
-                        SkipCode = "ImportCapExceeded",
-                        SkipReason = $"Maximum {MaxExternalImportFilesHardCap} files allowed per external import request."
-                    }
-                }
-            });
+            // Same publication path as the loader's own cap: the rejected attempt becomes the latest import report,
+            // and no uploaded file is opened.
+            return BadRequest(_ruleLoader.RecordRejectedImport(
+                "ImportCapExceeded",
+                $"Maximum {MaxExternalImportFilesHardCap} files allowed per external import request."));
         }
 
         var openedStreams = new List<Stream>();

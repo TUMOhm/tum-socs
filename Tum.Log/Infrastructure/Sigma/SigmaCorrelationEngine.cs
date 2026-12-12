@@ -88,32 +88,54 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private readonly Dictionary<string, CorrelationState> _states = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Reports whether a resolved base detection id is enabled; called while the owning engine holds its lock.
-        /// A temporal correlation with a disabled input can never complete, so it must not suppress its other inputs.
+        /// Builds, once per suppression refresh, a lookup that reports whether a resolved base detection id is enabled;
+        /// called while the owning engine holds its lock. A temporal correlation with a disabled input can never
+        /// complete, so it must not suppress its other inputs. Built once per refresh so the work does not grow with
+        /// the number of temporal references times the number of detections.
         /// </summary>
-        internal Func<string, bool>? IsBaseRuleEnabled { get; set; }
+        internal Func<Func<string, bool>>? EnabledBaseRuleLookupFactory { get; set; }
 
         public IReadOnlyList<SigmaRule> Rules
         {
             get { lock (_lock) return _states.Values.Select(s => s.Rule).ToList(); }
         }
 
-        /// <summary>Copies the registered correlation states (with their live windows) so they can be put back later.</summary>
+        /// <summary>
+        /// Copies the registered correlation states together with the contents of their windows, so later hits on the
+        /// live windows (or a replacement that reuses them) cannot change what a restore puts back.
+        /// </summary>
         public Dictionary<string, CorrelationState> CaptureStates()
         {
-            lock (_lock) return new Dictionary<string, CorrelationState>(_states, StringComparer.OrdinalIgnoreCase);
+            lock (_lock)
+            {
+                var copy = new Dictionary<string, CorrelationState>(_states.Count, StringComparer.OrdinalIgnoreCase);
+                foreach (var kvp in _states)
+                {
+                    copy[kvp.Key] = kvp.Value.Clone();
+                }
+
+                return copy;
+            }
         }
 
-        /// <summary>Puts back states captured by <see cref="CaptureStates"/>, windows included.</summary>
-        public void RestoreStates(IReadOnlyDictionary<string, CorrelationState> states)
+        /// <summary>
+        /// Puts back states captured by <see cref="CaptureStates"/>, windows included, and returns the snapshot built
+        /// over those restored windows (the previously published snapshot still points at the live ones).
+        /// The captured states stay untouched, so the same capture can be restored again.
+        /// </summary>
+        public CorrelationSnapshot RestoreStates(
+            IReadOnlyDictionary<string, CorrelationState> states,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId = null)
         {
             lock (_lock)
             {
                 _states.Clear();
                 foreach (var kvp in states)
                 {
-                    _states[kvp.Key] = kvp.Value;
+                    _states[kvp.Key] = kvp.Value.Clone();
                 }
+
+                return RefreshSuppressionAndBuildSnapshotUnderLock(aliasToCanonicalId);
             }
         }
 
@@ -171,6 +193,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     if (_states.TryGetValue(rule.Id, out var existingState) &&
                         CanPreserveWindow(existingState, rule, previousBaseRules, previousAliasMap, newBaseRules, newAliasMap))
                     {
+                        existingState.AdoptRuleMetadata(rule);
                         nextStates[rule.Id] = existingState;
                     }
                     else
@@ -248,11 +271,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 && correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered)
                 && !correlation.Rules.Any(aliasToCanonicalId.ContainsKey);
 
-        private bool HasDisabledTemporalInput(SigmaCorrelation correlation, IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+        private static bool HasDisabledTemporalInput(
+            SigmaCorrelation correlation,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId,
+            Lazy<Func<string, bool>?> enabledLookup)
         {
-            var isEnabled = IsBaseRuleEnabled;
-            if (isEnabled == null || aliasToCanonicalId == null ||
+            if (aliasToCanonicalId == null ||
                 correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered))
+            {
+                return false;
+            }
+
+            var isEnabled = enabledLookup.Value;
+            if (isEnabled == null)
             {
                 return false;
             }
@@ -417,13 +448,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var suppressedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var generatedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var activeStates = new List<CorrelationState>();
+            var enabledLookup = new Lazy<Func<string, bool>?>(() => EnabledBaseRuleLookupFactory?.Invoke());
 
             foreach (var state in _states.Values)
             {
                 bool hasDup = HasDuplicateResolvedReferences(state.Correlation, aliasToCanonicalId);
                 state.HasDuplicateReferences = hasDup;
                 if (state.Rule.Enabled && !hasDup && !HasUnresolvedTemporalReferences(state.Correlation, aliasToCanonicalId) &&
-                    !HasDisabledTemporalInput(state.Correlation, aliasToCanonicalId))
+                    !HasDisabledTemporalInput(state.Correlation, aliasToCanonicalId, enabledLookup))
                 {
                     activeStates.Add(state);
                 }
@@ -466,14 +498,49 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             private readonly Dictionary<string, GroupWindow> _groups = new(StringComparer.Ordinal);
             private readonly PriorityQueue<string, DateTimeOffset> _groupNewestQueue = new();
 
+            private volatile SigmaRule _rule;
+
             public CorrelationState(SigmaRule rule)
             {
-                Rule = rule;
+                _rule = rule;
                 Correlation = rule.Correlation!;
             }
 
-            public SigmaRule Rule { get; }
+            /// <summary>The published rule. It is replaced (not the window) when a reload keeps the window of an equal correlation.</summary>
+            public SigmaRule Rule => _rule;
+
             public SigmaCorrelation Correlation { get; }
+
+            /// <summary>
+            /// Publishes newly loaded metadata (references, dates, ...) for a correlation whose evaluated definition is
+            /// unchanged, so its window is kept while inventory and match results describe the rule that was just loaded.
+            /// </summary>
+            public void AdoptRuleMetadata(SigmaRule rule) => _rule = rule;
+
+            /// <summary>An independent copy of this state with the same window contents (the rule definition is shared).</summary>
+            public CorrelationState Clone()
+            {
+                var copy = new CorrelationState(Rule) { HasDuplicateReferences = HasDuplicateReferences };
+                lock (_gate)
+                {
+                    foreach (var kvp in _groups)
+                    {
+                        copy._groups[kvp.Key] = kvp.Value.Clone();
+                    }
+
+                    foreach (var (key, newest) in _groupNewestQueue.UnorderedItems)
+                    {
+                        copy._groupNewestQueue.Enqueue(key, newest);
+                    }
+
+                    foreach (var kvp in _temporal)
+                    {
+                        copy._temporal[kvp.Key] = kvp.Value.Clone();
+                    }
+                }
+
+                return copy;
+            }
 
             public bool IsTemporal => Correlation.Type is SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered;
 
@@ -504,6 +571,18 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 public DateTimeOffset?[] SeenAt { get; }
                 public List<(DateTimeOffset Start, DateTimeOffset Last)>[] Stages { get; }
                 public DateTimeOffset LastTouched { get; set; } = DateTimeOffset.MinValue;
+
+                public TemporalProgress Clone()
+                {
+                    var copy = new TemporalProgress(SeenAt.Length) { LastTouched = LastTouched };
+                    Array.Copy(SeenAt, copy.SeenAt, SeenAt.Length);
+                    for (int k = 0; k < Stages.Length; k++)
+                    {
+                        copy.Stages[k].AddRange(Stages[k]);
+                    }
+
+                    return copy;
+                }
             }
 
             /// <summary>
@@ -816,6 +895,32 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
 
             public DateTimeOffset Newest { get; private set; } = DateTimeOffset.MinValue;
+
+            public GroupWindow Clone()
+            {
+                var copy = new GroupWindow(_isValueCount) { Newest = Newest };
+                if (_isValueCount)
+                {
+                    foreach (var kvp in _latestValueTimestamps!)
+                    {
+                        copy._latestValueTimestamps![kvp.Key] = kvp.Value;
+                    }
+
+                    foreach (var (item, priority) in _valueQueue!.UnorderedItems)
+                    {
+                        copy._valueQueue!.Enqueue(item, priority);
+                    }
+                }
+                else
+                {
+                    foreach (var (item, priority) in _eventTimestamps!.UnorderedItems)
+                    {
+                        copy._eventTimestamps!.Enqueue(item, priority);
+                    }
+                }
+
+                return copy;
+            }
 
             public int Count => _isValueCount
                 ? _latestValueTimestamps!.Count
