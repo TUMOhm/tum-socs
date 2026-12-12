@@ -427,10 +427,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     .Split(new[] { ' ', '\t', '\r', '\n', '(', ')' }, StringSplitOptions.RemoveEmptyEntries)
                     .Any(t => string.Equals(t, "near", StringComparison.OrdinalIgnoreCase)
                         && !rule.Selections.Keys.Contains(t, StringComparer.OrdinalIgnoreCase));
-                if (usesNearOperator ||
-                    Regex.IsMatch(cond, @"\b(1|all|\d+)\s+of\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)))
+                if (usesNearOperator)
                 {
-                    return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", $"Detection condition '{cond}' uses wildcard/quantifier selector syntax ('of' / 'near'), which is not supported.", bucketKey, normProd, normSvc, normCat, warnings);
+                    return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", $"Detection condition '{cond}' uses 'near' operator, which is not supported.", bucketKey, normProd, normSvc, normCat, warnings);
+                }
+
+                if (!SigmaConditionQuantifierExpander.TryExpand(cond, rule.Selections.Keys, out _))
+                {
+                    return Skipped(safeSource, rule.Id, rule.Title, rule, "UnsupportedFeature", $"Detection condition '{cond}' uses unsupported quantifier selector syntax ('of').", bucketKey, normProd, normSvc, normCat, warnings);
                 }
             }
 

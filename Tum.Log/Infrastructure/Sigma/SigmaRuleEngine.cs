@@ -1399,8 +1399,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 selectorExpressions[selectorName] = new CompiledExprNode(combinedFields, totalCost, combinedMask, combinedFormula);
             }
 
+            // Expand '1 of ...' / 'all of ...' quantifiers before building the expression tree
+            if (!SigmaConditionQuantifierExpander.TryExpand(rule.Condition, selectorExpressions.Keys, out string expandedCondition))
+            {
+                return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
+            }
+
             // Build condition expression tree with parentheses, NOT, AND, OR precedence + cost ordering
-            if (!TryBuildConditionExpression(rule.Condition, selectorExpressions, out var conditionNode))
+            if (!TryBuildConditionExpression(expandedCondition, selectorExpressions, out var conditionNode))
             {
                 return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
             }
