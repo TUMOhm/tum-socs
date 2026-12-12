@@ -93,6 +93,12 @@ public interface IControlPlaneStore
     IncidentSlaBreachClaim? ClaimIncidentSlaBreach(string incidentId, DateTimeOffset nowUtc, TimeSpan lease) => new(false, false);
 
     /// <summary>
+    /// Reads the SLA breach steps another writer sharing this store may have completed. Returns null when the incident no
+    /// longer exists. The default is for single-writer stores, where nobody else records progress: no steps, still present.
+    /// </summary>
+    IncidentSlaBreachProgress? ReadIncidentSlaBreachProgress(string incidentId) => new(null, null);
+
+    /// <summary>
     /// Releases the claim taken at <paramref name="claimedAtUtc"/>; a newer claim by another writer is left in place.
     /// </summary>
     void ReleaseIncidentSlaBreachClaim(string incidentId, DateTimeOffset? claimedAtUtc) { }

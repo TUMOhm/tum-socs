@@ -99,6 +99,18 @@ public sealed class IncidentManagementService : IIncidentManagementService
     /// </summary>
     internal TimeSpan NotifyDeadline { get; set; } = BreachClaimLease - TimeSpan.FromMinutes(1);
 
+    /// <summary>How many breach delivery states this instance still holds (pending, retry timers, memos); for tests.</summary>
+    internal int PendingBreachStateCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _breachPending.Count + _notifyRetryAfter.Count + _deliveredUnstored.Count + _recordedBreach.Count;
+            }
+        }
+    }
+
     public IncidentManagementService(
         IOptions<SiemServerOptions> options,
         ILogger<IncidentManagementService> logger,
@@ -187,53 +199,56 @@ public sealed class IncidentManagementService : IIncidentManagementService
             DateTimeOffset now = _timeProvider.GetUtcNow();
             var config = _slaConfig;
 
-            var allDtos = _incidents
-                .Select(r => ToDto(r, config, now))
+            // Counters come from the records and their SLA summaries; the notes and histories are copied (under the lock)
+            // only for the cases that pass the filters, not for every case held.
+            var evaluated = _incidents
+                .Select(r => (Record: r, SlaStatus: EvaluateSla(r, now).Status))
                 .ToList();
 
-            int totalCount = allDtos.Count;
-            int openCount = allDtos.Count(i => string.Equals(i.Status, "open", StringComparison.OrdinalIgnoreCase));
-            int investigatingCount = allDtos.Count(i => string.Equals(i.Status, "investigating", StringComparison.OrdinalIgnoreCase));
-            int containedCount = allDtos.Count(i => string.Equals(i.Status, "contained", StringComparison.OrdinalIgnoreCase));
-            int resolvedCount = allDtos.Count(i => string.Equals(i.Status, "resolved", StringComparison.OrdinalIgnoreCase));
-            int falsePositiveCount = allDtos.Count(i => string.Equals(i.Status, "false_positive", StringComparison.OrdinalIgnoreCase));
-            int slaOkCount = allDtos.Count(i => string.Equals(i.Sla?.Status, IncidentSlaStatuses.Ok, StringComparison.OrdinalIgnoreCase));
-            int slaAtRiskCount = allDtos.Count(i => string.Equals(i.Sla?.Status, IncidentSlaStatuses.AtRisk, StringComparison.OrdinalIgnoreCase));
-            int slaBreachedCount = allDtos.Count(i => string.Equals(i.Sla?.Status, IncidentSlaStatuses.Breached, StringComparison.OrdinalIgnoreCase));
+            int totalCount = evaluated.Count;
+            int openCount = evaluated.Count(i => string.Equals(i.Record.Status, "open", StringComparison.OrdinalIgnoreCase));
+            int investigatingCount = evaluated.Count(i => string.Equals(i.Record.Status, "investigating", StringComparison.OrdinalIgnoreCase));
+            int containedCount = evaluated.Count(i => string.Equals(i.Record.Status, "contained", StringComparison.OrdinalIgnoreCase));
+            int resolvedCount = evaluated.Count(i => string.Equals(i.Record.Status, "resolved", StringComparison.OrdinalIgnoreCase));
+            int falsePositiveCount = evaluated.Count(i => string.Equals(i.Record.Status, "false_positive", StringComparison.OrdinalIgnoreCase));
+            int slaOkCount = evaluated.Count(i => string.Equals(i.SlaStatus, IncidentSlaStatuses.Ok, StringComparison.OrdinalIgnoreCase));
+            int slaAtRiskCount = evaluated.Count(i => string.Equals(i.SlaStatus, IncidentSlaStatuses.AtRisk, StringComparison.OrdinalIgnoreCase));
+            int slaBreachedCount = evaluated.Count(i => string.Equals(i.SlaStatus, IncidentSlaStatuses.Breached, StringComparison.OrdinalIgnoreCase));
 
-            IEnumerable<SecurityIncidentDto> query = allDtos;
+            IEnumerable<(PersistedIncidentRecord Record, string SlaStatus)> query = evaluated;
             if (normalizedStatus != null)
             {
-                query = query.Where(i => string.Equals(i.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(i => string.Equals(i.Record.Status, normalizedStatus, StringComparison.OrdinalIgnoreCase));
             }
 
             if (trimmedAssignee != null)
             {
                 if (string.Equals(trimmedAssignee, "unassigned", StringComparison.OrdinalIgnoreCase))
                 {
-                    query = query.Where(i => string.IsNullOrWhiteSpace(i.AssignedTo));
+                    query = query.Where(i => string.IsNullOrWhiteSpace(i.Record.AssignedTo));
                 }
                 else
                 {
-                    query = query.Where(i => string.Equals(i.AssignedTo, trimmedAssignee, StringComparison.OrdinalIgnoreCase));
+                    query = query.Where(i => string.Equals(i.Record.AssignedTo, trimmedAssignee, StringComparison.OrdinalIgnoreCase));
                 }
             }
 
             if (filterUnassignedTier)
             {
-                query = query.Where(i => string.IsNullOrWhiteSpace(i.AssignedTier));
+                query = query.Where(i => string.IsNullOrWhiteSpace(i.Record.AssignedTier));
             }
             else if (normalizedTier != null)
             {
-                query = query.Where(i => string.Equals(i.AssignedTier, normalizedTier, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(i => string.Equals(i.Record.AssignedTier, normalizedTier, StringComparison.OrdinalIgnoreCase));
             }
 
             if (normalizedSla != null)
             {
-                query = query.Where(i => string.Equals(i.Sla?.Status, normalizedSla, StringComparison.OrdinalIgnoreCase));
+                query = query.Where(i => string.Equals(i.SlaStatus, normalizedSla, StringComparison.OrdinalIgnoreCase));
             }
 
             var items = query
+                .Select(i => ToDto(i.Record, config, now))
                 .OrderByDescending(i => i.UpdatedAtUtc)
                 .ToList();
 
@@ -1070,6 +1085,9 @@ public sealed class IncidentManagementService : IIncidentManagementService
         int escalatedCount = 0;
         foreach (string incidentId in candidates)
         {
+            // A cancelled scan starts no further case: its ledger append could not be undone.
+            cancellationToken.ThrowIfCancellationRequested();
+
             // Reserve only when processing starts, so an aborted tick leaves nothing else reserved.
             lock (_lock)
             {
@@ -1144,6 +1162,8 @@ public sealed class IncidentManagementService : IIncidentManagementService
             var claim = _controlPlaneStore.ClaimIncidentSlaBreach(incidentId, claimedAt, BreachClaimLease);
             if (claim == null)
             {
+                // Held by another replica, or finished by one: take over whatever it has stored.
+                RefreshSlaProgressFromStore(incidentId);
                 return false;
             }
 
@@ -1172,7 +1192,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 }
             }
 
-            bool newlyRecorded = !recorded && RecordBreach(record, sla, breachKinds);
+            bool newlyRecorded = !recorded && RecordBreach(record, sla, breachKinds, cancellationToken);
             recorded |= newlyRecorded;
             if (newlyRecorded)
             {
@@ -1202,12 +1222,22 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 }
             }
 
+            if (!notified && !retryWaiting && _controlPlaneStore != null && !RefreshSlaProgressFromStore(incidentId))
+            {
+                return false;   // deleted by another replica since the claim: nothing may be sent for it
+            }
+
             if (!notified && !retryWaiting)
             {
                 notified = await NotifyBreachAsync(record, sla, breachKinds, now, claimedAt, cancellationToken).ConfigureAwait(false);
                 lock (_lock)
                 {
-                    if (notified)
+                    // A case deleted while the alert was in flight has nothing left to retry.
+                    if (FindIncidentNoLock(incidentId) == null)
+                    {
+                        ForgetBreachNoLock(incidentId);
+                    }
+                    else if (notified)
                     {
                         _notifyRetryAfter.Remove(incidentId);
                         _deliveredUnstored.Add(incidentId);
@@ -1226,6 +1256,79 @@ public sealed class IncidentManagementService : IIncidentManagementService
         finally
         {
             _controlPlaneStore?.ReleaseIncidentSlaBreachClaim(incidentId, claimToken);
+        }
+    }
+
+    /// <summary>
+    /// Brings this replica's cached copy of one case up to the SLA steps the shared store holds: another replica may have
+    /// escalated or notified it, or deleted it. Returns false when the case no longer exists. A case another replica merely
+    /// holds a claim on is left as it is.
+    /// </summary>
+    private bool RefreshSlaProgressFromStore(string incidentId)
+    {
+        if (_controlPlaneStore == null)
+        {
+            return true;
+        }
+
+        IncidentSlaBreachProgress? stored;
+        try
+        {
+            stored = _controlPlaneStore.ReadIncidentSlaBreachProgress(incidentId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the SLA breach progress of incident '{IncidentId}' from the shared store.", LogText.Sanitize(incidentId));
+            return true;   // unknown: the claim and the progress write still guard the case
+        }
+
+        lock (_lock)
+        {
+            var current = FindIncidentNoLock(incidentId);
+            if (stored == null)
+            {
+                if (current != null)
+                {
+                    _incidents.Remove(current);
+                }
+
+                ForgetBreachNoLock(incidentId);
+                return false;
+            }
+
+            if (current == null)
+            {
+                return false;
+            }
+
+            bool escalated = stored.EscalatedAtUtc != null && !current.SlaBreachEscalated;
+            bool notified = stored.NotifiedAtUtc != null && current.SlaBreachNotifiedAtUtc == null;
+            if (escalated || notified)
+            {
+                var updated = CloneRecord(current);
+                if (escalated)
+                {
+                    updated.SlaBreachEscalated = true;
+                    updated.SlaBreachEscalatedAtUtc = stored.EscalatedAtUtc;
+                }
+
+                if (notified)
+                {
+                    updated.SlaBreachNotifiedAtUtc = stored.NotifiedAtUtc;
+                }
+
+                _incidents[_incidents.IndexOf(current)] = updated;
+                if (stored.NotifiedAtUtc != null)
+                {
+                    ForgetBreachNoLock(incidentId);
+                }
+                else if (escalated)
+                {
+                    _breachPending.Remove(incidentId);
+                }
+            }
+
+            return true;
         }
     }
 
@@ -1271,15 +1374,17 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     updated.SlaBreachNotifiedAtUtc = now;
                 }
 
-                updated.UpdatedAtUtc = now;
+                // A note or edit made while the alert was in flight is newer than this scan: never move the case back.
+                updated.UpdatedAtUtc = current.UpdatedAtUtc > now ? current.UpdatedAtUtc : now;
                 if (_controlPlaneStore != null)
                 {
-                    // Write only the SLA columns: this cached copy may predate another replica's notes or deletion.
+                    // Write only the SLA columns: this cached copy may predate another replica's notes or deletion. The
+                    // store keeps the later of its own and this timestamp.
                     bool stored = _controlPlaneStore.MarkIncidentSlaBreachProgress(
                         incidentId,
                         flag ? now : null,
                         markNotified ? now : null,
-                        now);
+                        updated.UpdatedAtUtc);
                     if (!stored)
                     {
                         _incidents.Remove(current);
@@ -1324,7 +1429,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
     /// Appends the breach to the WORM ledger once per incident: the entry id is derived from the incident, so a
     /// retry after a failed flag write (even after a restart) finds the sealed entry instead of appending again.
     /// </summary>
-    private bool RecordBreach(PersistedIncidentRecord record, IncidentSlaDto sla, string breachKinds)
+    private bool RecordBreach(PersistedIncidentRecord record, IncidentSlaDto sla, string breachKinds, CancellationToken cancellationToken)
     {
         _logger.LogWarning(
             "Incident SLA breached ({BreachKinds}): '{IncidentId}' ({Severity}) assignee={Assignee} tier={Tier} responseDue={ResponseDue:O} resolutionDue={ResolutionDue:O}",
@@ -1373,7 +1478,8 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 BreachEventName,
                 "sla-monitor",
                 $"incident={LogText.Sanitize(record.IncidentId)} severity={record.Severity} breach={breachKinds} responseDue={sla.ResponseDueUtc:O} resolutionDue={sla.ResolutionDueUtc:O}",
-                logId);
+                logId,
+                cancellationToken);
             if (appended)
             {
                 _sealedBreachIds.Add(logId);
@@ -1464,6 +1570,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 _incidents.Remove(existing);
             }
 
+            ForgetBreachNoLock(existing.IncidentId);
             _logger.LogInformation("Deleted security incident '{IncidentId}'.", LogText.Sanitize(existing.IncidentId));
             return true;
         }
@@ -1707,9 +1814,10 @@ public sealed class IncidentManagementService : IIncidentManagementService
             Sla = sla,
             RelatedLogIds = record.RelatedLogIds.ToList().AsReadOnly(),
             MitreTechniques = record.MitreTechniques.ToList().AsReadOnly(),
-            Notes = record.Notes.ToList().AsReadOnly(),
-            AssignmentHistory = record.AssignmentHistory.ToList().AsReadOnly(),
-            TransitionHistory = record.TransitionHistory.ToList().AsReadOnly(),
+            // Copies, not the stored entries: a caller that edits one must not change what the service holds and later saves.
+            Notes = record.Notes.Select(n => n with { }).ToList().AsReadOnly(),
+            AssignmentHistory = record.AssignmentHistory.Select(a => a with { }).ToList().AsReadOnly(),
+            TransitionHistory = record.TransitionHistory.Select(h => h with { }).ToList().AsReadOnly(),
             CreatedAtUtc = record.CreatedAtUtc,
             UpdatedAtUtc = record.UpdatedAtUtc
         };
@@ -1889,7 +1997,7 @@ public sealed class IncidentManagementService : IIncidentManagementService
         File.Move(tempPath, _slaConfigFilePath, overwrite: true);
     }
 
-    private bool AuditWorkflowEvent(string eventName, string actor, string payload, string? logId = null)
+    private bool AuditWorkflowEvent(string eventName, string actor, string payload, string? logId = null, CancellationToken cancellationToken = default)
     {
         if (_ledger == null)
         {
@@ -1914,8 +2022,12 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 entry.LogId = logId;
             }
 
-            _ledger.AppendEntryAsync(entry, CancellationToken.None).GetAwaiter().GetResult();
+            _ledger.AppendEntryAsync(entry, cancellationToken).GetAwaiter().GetResult();
             return true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;   // the caller asked to stop before the append was selected for commit
         }
         catch (Exception ex)
         {
