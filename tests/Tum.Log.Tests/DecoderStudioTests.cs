@@ -781,6 +781,86 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     [Fact]
+    public async Task SymlinkedUserDirectory_OverlapsBuiltInDirectory_AndDisablesStudioWrites()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin-real");
+        string linkUserDir = Path.Combine(_tempDir, "user-link");
+        Directory.CreateDirectory(builtInDir);
+        try
+        {
+            Directory.CreateSymbolicLink(linkUserDir, builtInDir);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return;
+        }
+        catch (IOException)
+        {
+            return;
+        }
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, linkUserDir);
+        store.Reload();
+        var service = new DecoderStudioService(
+            store,
+            new DecoderPackService(store),
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+    }
+
+    [Fact]
+    public async Task SymlinkedAncestorUserDirectory_OverlapsBuiltInDirectory_EvenWhenLeafAbsent()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin-ancestor-real");
+        string linkParent = Path.Combine(_tempDir, "ancestor-link");
+        string absentChild = Path.Combine(linkParent, "nested-user");
+        Directory.CreateDirectory(builtInDir);
+        try
+        {
+            Directory.CreateSymbolicLink(linkParent, builtInDir);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return;
+        }
+        catch (IOException)
+        {
+            return;
+        }
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, absentChild);
+        store.Reload();
+        var service = new DecoderStudioService(
+            store,
+            new DecoderPackService(store),
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+        await Assert.ThrowsAsync<IOException>(() =>
+            service.CreateAsync(new DecoderStudioSaveRequest { Draft = KvDraft() }, "alice"));
+    }
+
+    [Fact]
+    public void DisjointBuiltInAndUserDirectories_AllowUserDirectoryResolution()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin-disjoint");
+        string userDir = Path.Combine(_tempDir, "user-disjoint");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(userDir);
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
+        store.Reload();
+
+        Assert.NotNull(store.ResolvedUserDirectory);
+        Assert.DoesNotContain(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    [Fact]
     public void Analyze_WithRetainedDelimitedParser_UsesTheLoadedHeaderNames()
     {
         StudioFixture fx = new(_tempDir);
