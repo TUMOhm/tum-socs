@@ -23,6 +23,24 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// </summary>
         public static bool TryResolve(string? fieldName, out string propertyName)
         {
+            if (TryResolveStatic(fieldName, out propertyName))
+            {
+                return true;
+            }
+
+            if (!string.IsNullOrWhiteSpace(fieldName))
+            {
+                propertyName = AttributePrefix + fieldName.Trim();
+                return true;
+            }
+
+            propertyName = string.Empty;
+            return false;
+        }
+
+        /// <summary>Resolves only statically mapped core properties and known attribute keys.</summary>
+        public static bool TryResolveStatic(string? fieldName, out string propertyName)
+        {
             propertyName = fieldName?.Trim().ToLowerInvariant() switch
             {
                 "parentimage" or "parent_image" or "parentprocessname" or "parent_process" => AttributePrefix + TumLogAttributes.ParentImage,

@@ -497,8 +497,8 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
               condition: selection
             """;
         var fieldRes = SigmaRuleCompatibilityValidator.ValidateYaml("unmapped.yml", unmappedFieldYaml);
-        Assert.Equal(SigmaRuleCompatibilityStatus.Skipped, fieldRes.Status);
-        Assert.Equal("UnmappedField", fieldRes.SkipCode);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, fieldRes.Status);
+        Assert.Contains(fieldRes.Warnings, w => w.Code == "DynamicAttributeFallback");
 
         // Aggregation pipe condition must be rejected
         string pipeCondYaml = """

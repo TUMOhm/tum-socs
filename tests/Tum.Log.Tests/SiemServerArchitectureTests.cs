@@ -1081,13 +1081,12 @@ detection:
                 ("malware.exe", exeStream)
             });
 
-            Assert.Equal(3, result.ImportedCount);
-            Assert.Equal(2, result.FailedCount);
-            Assert.Equal(3, result.ActiveRuleCount);
+            Assert.Equal(4, result.ImportedCount);
+            Assert.Equal(1, result.FailedCount);
+            Assert.Equal(4, result.ActiveRuleCount);
             Assert.Contains(result.Imported, r => r.RuleId == "upload-yaml-1");
             Assert.Contains(result.Imported, r => r.RuleId == "upload-json-1");
             Assert.Contains(result.Imported, r => r.RuleId == "upload-zip-1");
-            Assert.Contains(result.Errors, e => e.SourceFile == "broken.yaml");
             Assert.Contains(result.Errors, e => e.SourceFile == "malware.exe");
         }
 

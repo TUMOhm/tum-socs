@@ -292,6 +292,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                                 warnings);
                         }
 
+                        if (!SigmaFieldMap.TryResolveStatic(fieldName, out _))
+                        {
+                            warnings.Add(new SigmaCompatibilityWarning(
+                                "DynamicAttributeFallback",
+                                $"Detection field '{fieldName}' is not statically mapped; falling back to dynamic Attributes['{fieldName.Trim()}']."));
+                        }
+
                         bool isNumericField = string.Equals(mappedProperty, nameof(Tum.Trust.Security.Core.Models.Logging.TumLogEntry.StatusCode), StringComparison.Ordinal);
 
                         foreach (string rawVal in values)

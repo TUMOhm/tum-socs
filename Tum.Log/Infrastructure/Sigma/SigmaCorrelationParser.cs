@@ -256,7 +256,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     return "temporal correlations must not reference the same rule twice";
                 foreach (string field in correlation.GroupBy)
                 {
-                    if (!SigmaFieldMap.TryResolve(field, out _))
+                    if (!SigmaFieldMap.TryResolveStatic(field, out _))
                         return $"correlation.group-by field '{field}' is not a known log field";
                 }
 
@@ -306,7 +306,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             foreach (string field in correlation.GroupBy)
             {
-                if (!SigmaFieldMap.TryResolve(field, out _))
+                if (!SigmaFieldMap.TryResolveStatic(field, out _))
                     return $"correlation.group-by field '{field}' is not a known log field";
             }
 
@@ -314,7 +314,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             {
                 if (string.IsNullOrWhiteSpace(correlation.Field))
                     return "value_count correlations require correlation.field";
-                if (!SigmaFieldMap.TryResolve(correlation.Field, out _))
+                if (!SigmaFieldMap.TryResolveStatic(correlation.Field, out _))
                     return $"correlation.field '{correlation.Field}' is not a known log field";
             }
 
