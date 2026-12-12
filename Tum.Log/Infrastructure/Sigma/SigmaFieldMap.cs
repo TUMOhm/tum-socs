@@ -28,9 +28,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return true;
             }
 
-            if (!string.IsNullOrWhiteSpace(fieldName))
+            if (fieldName is not null)
             {
-                propertyName = AttributePrefix + fieldName.Trim();
+                propertyName = fieldName.Length == 0
+                    ? nameof(TumLogEntry.PayloadSanitized)
+                    : AttributePrefix + fieldName.Trim();
                 return true;
             }
 
