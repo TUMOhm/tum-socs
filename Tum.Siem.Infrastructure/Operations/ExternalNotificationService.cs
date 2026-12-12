@@ -185,13 +185,24 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         AlertNotification alert,
         CancellationToken cancellationToken = default)
     {
+        var outcomes = await DispatchToChannelsAsync(tenantId, alert, new HashSet<string>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+        return outcomes.Count(o => o.Succeeded);
+    }
+
+    public async Task<IReadOnlyList<ChannelDispatchOutcome>> DispatchToChannelsAsync(
+        string tenantId,
+        AlertNotification alert,
+        IReadOnlySet<string> skipChannelIds,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentNullException.ThrowIfNull(alert);
+        ArgumentNullException.ThrowIfNull(skipChannelIds);
         string tid = string.IsNullOrWhiteSpace(tenantId) ? TenantIds.Default : tenantId.Trim();
 
         var channels = _channelManager.GetEnabledDispatchChannels();
         if (channels.Count == 0)
         {
-            return 0;
+            return Array.Empty<ChannelDispatchOutcome>();
         }
 
         string redactedTitle = AiEgressRedactor.Redact(alert.Title ?? string.Empty);
@@ -202,8 +213,10 @@ public sealed class ExternalNotificationService : IExternalNotificationService
 
         // Channels are independent destinations: deliver to all of them at once, so a slow or unresponsive one cannot
         // use up the caller's deadline before the others are even tried.
-        var deliveries = channels
-            .Where(channel => MatchesChannel(channel, alert))
+        var attempted = channels
+            .Where(channel => !skipChannelIds.Contains(channel.Id) && MatchesChannel(channel, alert))
+            .ToArray();
+        var deliveries = attempted
             .Select(channel => DeliverAndAuditAsync(tid, channel, alert, redactedTitle, redactedDesc, redactedRules, cancellationToken))
             .ToArray();
         try
@@ -215,7 +228,17 @@ public sealed class ExternalNotificationService : IExternalNotificationService
             // Inspected below: channels that already accepted the alert still count.
         }
 
-        int deliveredCount = deliveries.Count(t => t.IsCompletedSuccessfully && t.Result);
+        // A channel that threw (cancelled mid-delivery) has no outcome: the caller must treat it as not delivered.
+        var outcomes = new List<ChannelDispatchOutcome>(attempted.Length);
+        for (int i = 0; i < attempted.Length; i++)
+        {
+            if (deliveries[i].IsCompletedSuccessfully)
+            {
+                outcomes.Add(new ChannelDispatchOutcome(attempted[i].Id, deliveries[i].Result));
+            }
+        }
+
+        int deliveredCount = outcomes.Count(o => o.Succeeded);
         if (deliveries.Any(t => t.IsCanceled))
         {
             if (deliveredCount == 0)
@@ -229,7 +252,7 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                 deliveredCount);
         }
 
-        return deliveredCount;
+        return outcomes;
     }
 
     private async Task<bool> DeliverAndAuditAsync(
@@ -316,8 +339,7 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         CancellationToken cancellationToken)
     {
         string deliveryId = Guid.NewGuid().ToString("N");
-        int maxAttempts = Math.Clamp(_options.MaxRetries, 1, 5);
-        int baseBackoffMs = Math.Clamp(_options.InitialBackoffMs, 0, 10_000);
+        int maxAttempts = NotificationRetryPolicy.MaxAttempts(_options);
         int? lastStatusCode = null;
         string? lastError = null;
         int attempts = 0;
@@ -328,7 +350,7 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         {
             attempts = attempt;
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_options.TimeoutSeconds, 1, 60)));
+            timeoutCts.CancelAfter(NotificationRetryPolicy.AttemptTimeout(_options));
 
             try
             {
@@ -392,12 +414,14 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                     Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
                 };
 
+                // The same key on every attempt, and on any later redelivery of this alert to this channel, signed or not.
+                req.Headers.TryAddWithoutValidation("X-Tum-Delivery", deliveryId);
+                req.Headers.TryAddWithoutValidation("Idempotency-Key", $"{alert.AlertId}.{channel.Id}");
+
                 if (!string.IsNullOrEmpty(channel.SigningSecret))
                 {
                     long ts = _time.GetUtcNow().ToUnixTimeSeconds();
                     req.Headers.TryAddWithoutValidation("X-Tum-Timestamp", ts.ToString(CultureInfo.InvariantCulture));
-                    req.Headers.TryAddWithoutValidation("X-Tum-Delivery", deliveryId);
-                    req.Headers.TryAddWithoutValidation("Idempotency-Key", deliveryId);
                     req.Headers.TryAddWithoutValidation("X-Tum-Signature",
                         AlertChannelManagerService.SignHmacSha256(channel.SigningSecret, ts, payloadJson));
                 }
@@ -415,8 +439,7 @@ public sealed class ExternalNotificationService : IExternalNotificationService
                 }
 
                 lastError = $"HTTP {lastStatusCode} ({resp.ReasonPhrase ?? "Error"})";
-                // Retry only on 429 or 5xx
-                if (lastStatusCode != 429 && lastStatusCode < 500)
+                if (!NotificationRetryPolicy.IsRetryableHttpStatus(lastStatusCode.Value))
                 {
                     break;
                 }
@@ -450,15 +473,23 @@ public sealed class ExternalNotificationService : IExternalNotificationService
             {
                 throw;
             }
+            catch (SmtpException ex)
+            {
+                lastError = ex.Message;
+                if (!NotificationRetryPolicy.IsRetryableSmtpFailure(ex))
+                {
+                    break;
+                }
+            }
             catch (Exception ex)
             {
                 lastError = ex.Message;
             }
 
-            if (attempt < maxAttempts && baseBackoffMs > 0)
+            TimeSpan backoff = NotificationRetryPolicy.BackoffAfter(_options, attempt);
+            if (attempt < maxAttempts && backoff > TimeSpan.Zero)
             {
-                int delayMs = baseBackoffMs * (1 << (attempt - 1));
-                await Task.Delay(TimeSpan.FromMilliseconds(delayMs), cancellationToken).ConfigureAwait(false);
+                await Task.Delay(backoff, _time, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -471,11 +502,8 @@ public sealed class ExternalNotificationService : IExternalNotificationService
         return CreateAuditRecord(tenantId, channel, alert, deliveryId, false, attempts, lastStatusCode, lastError);
     }
 
-    private static bool IsTransientSmtpStatus(SmtpStatusCode statusCode) =>
-        statusCode is SmtpStatusCode.ServiceNotAvailable
-            or SmtpStatusCode.MailboxBusy
-            or SmtpStatusCode.InsufficientStorage
-            or SmtpStatusCode.LocalErrorInProcessing;
+    private static bool IsTransientSmtpStatus(SmtpStatusCode statusCode)
+        => NotificationRetryPolicy.IsTransientSmtpStatus(statusCode);
 
     private NotificationDeliveryAuditRecord CreateAuditRecord(
         string tenantId,

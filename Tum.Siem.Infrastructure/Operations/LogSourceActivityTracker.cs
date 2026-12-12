@@ -82,18 +82,26 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
         // Silence is measured on the collector clock: a source with a skewed clock must not look alive (or dead) because of it.
         DateTimeOffset observedAt = _timeProvider.GetUtcNow();
 
+        string? sourceId = ResolveSourceIdentifier(entry);
+
         if (_expected.Count > 0)
         {
             string normalizedTenant = TenantIds.Normalize(tenantId);
+            // A placeholder sender address (the model default 127.0.0.1) says nothing about who sent the event: it counts
+            // as evidence only when the event identifies nothing else, so unrelated traffic cannot keep a configured
+            // loopback source green.
+            bool senderIpIsEvidence = sourceId == null || !NonIdentifiableIps.Contains(entry.ClientIp?.Trim() ?? string.Empty);
             lock (_lock)
             {
                 TouchExpectedNoLock(normalizedTenant, TumLogAttributes.Get(entry, TumLogAttributes.Hostname), observedAt);
                 TouchExpectedNoLock(normalizedTenant, entry.ApplicationName, observedAt);
-                TouchExpectedNoLock(normalizedTenant, entry.ClientIp, observedAt);
+                if (senderIpIsEvidence)
+                {
+                    TouchExpectedNoLock(normalizedTenant, entry.ClientIp, observedAt);
+                }
             }
         }
 
-        string? sourceId = ResolveSourceIdentifier(entry);
         if (!string.IsNullOrWhiteSpace(sourceId))
         {
             RecordActivity(tenantId, sourceId, observedAt);
@@ -102,8 +110,8 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
 
     private static string ToSourceKey(string sourceId)
     {
-        string trimmed = sourceId.Trim();
-        return (trimmed.Length > 255 ? trimmed[..255] : trimmed).ToLowerInvariant();
+        // The full identifier: two configured sources that share a long prefix are still two sources.
+        return sourceId.Trim().ToLowerInvariant();
     }
 
     private bool TouchExpectedNoLock(string tenantId, string? identifier, DateTimeOffset seenAtUtc)
@@ -140,15 +148,13 @@ public sealed class LogSourceActivityTracker : ILogSourceActivityTracker
             return;
         }
 
-        string trimmedSource = sourceId.Trim();
-        if (trimmedSource.Length > 255)
-        {
-            trimmedSource = trimmedSource[..255];
-        }
+        string fullSource = sourceId.Trim();
+        // The length cap bounds what discovery stores, not how a configured source is matched.
+        string trimmedSource = fullSource.Length > 255 ? fullSource[..255] : fullSource;
 
         lock (_lock)
         {
-            if (TouchExpectedNoLock(normalizedTenant, trimmedSource, timestampUtc))
+            if (TouchExpectedNoLock(normalizedTenant, fullSource, timestampUtc))
             {
                 return;
             }

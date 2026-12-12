@@ -141,9 +141,11 @@ public sealed record ControlPlaneIncidentRecord
     public DateTimeOffset UpdatedAtUtc { get; init; }
 }
 
-/// <summary>SLA breach steps already recorded in the shared store when a writer claimed the breach.</summary>
 /// <summary>
 /// The pending SLA breach steps of a claimed incident. <paramref name="ClaimedAtUtc"/> identifies this claim (null for
 /// single-writer stores) so only its holder can release it.
 /// </summary>
 public sealed record IncidentSlaBreachClaim(bool Escalated, bool Notified, DateTimeOffset? ClaimedAtUtc = null);
+
+/// <summary>The SLA breach steps a store has recorded for one incident: when it was escalated and when it was notified.</summary>
+public sealed record IncidentSlaBreachProgress(DateTimeOffset? EscalatedAtUtc, DateTimeOffset? NotifiedAtUtc);

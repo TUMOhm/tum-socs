@@ -806,6 +806,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 throw new ArgumentException($"LedgerHmacKey must be at least {MinHmacKeyBytes} bytes.", nameof(hmacKey));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
+
             if (string.IsNullOrWhiteSpace(storageDirectory) || !Directory.Exists(storageDirectory))
             {
                 return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.DirectoryMissing, 0);
@@ -830,6 +832,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             // The chain state before the newest file, so a rollback seen only at the pending-tail check is judged like one
             // seen during the scan.
             LedgerScanCursor? newestBefore = null;
+
+            // The verified unterminated tail record, held back until the final length check: an append that starts after
+            // the tail was read can join it to the next record on disk, so it is counted only if the file still ends where
+            // it was captured.
+            LedgerScanCursor? verifiedTail = null;
 
             // Only the newest file can lose bytes legitimately: the writer cuts back a batch whose fsync failed, and the
             // captured length may have included it.
@@ -999,11 +1006,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                             return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, cursor.VerifiedCount);
                         }
 
-                        cursor.ExpectedPrev = tailCursor.ExpectedPrev;
-                        cursor.RollingMerkle = tailCursor.RollingMerkle;
-                        cursor.EntryCount = tailCursor.EntryCount;
-                        cursor.VerifiedCount = tailCursor.VerifiedCount;
-                        cursor.KeyedSeen = tailCursor.KeyedSeen;
+                        verifiedTail = tailCursor;
                     }
                     else
                     {
@@ -1047,12 +1050,30 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 if (postLength > frontier[i].Length)
                 {
                     liveWriterObserved = true;
+                    if (i == frontier.Count - 1)
+                    {
+                        // Appended to after the tail was read: it may have joined that record, so report the complete prefix.
+                        verifiedTail = null;
+                    }
                 }
             }
 
             if (postFiles.Count > frontier.Count)
             {
                 liveWriterObserved = true;
+            }
+
+            // A directory with no ledger files never reaches the checks inside the scan loop. A cancelled run must not
+            // be reported as verified.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (verifiedTail != null)
+            {
+                cursor.ExpectedPrev = verifiedTail.ExpectedPrev;
+                cursor.RollingMerkle = verifiedTail.RollingMerkle;
+                cursor.EntryCount = verifiedTail.EntryCount;
+                cursor.VerifiedCount = verifiedTail.VerifiedCount;
+                cursor.KeyedSeen = verifiedTail.KeyedSeen;
             }
 
             return new OfflineLedgerSnapshotResult(
