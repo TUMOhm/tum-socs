@@ -4,8 +4,48 @@
 
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace Tum.Siem.Domain.Entities.Audit;
+
+/// <summary>
+/// Delivery states of the WORM mirror of one web audit record (see <see cref="WormMirrorDeliveryStatus"/>).
+/// </summary>
+public static class WormMirrorStates
+{
+    /// <summary>The record is not mirrored: its route is not mirrored by policy, or no WORM ledger is configured.</summary>
+    public const string NotApplicable = "NotApplicable";
+
+    /// <summary>The mirror append was handed to the ledger and has not been acknowledged yet.</summary>
+    public const string Pending = "Pending";
+
+    /// <summary>The ledger acknowledged the append: the mirror exists.</summary>
+    public const string Confirmed = "Confirmed";
+
+    /// <summary>The wait for the ledger's acknowledgement expired. The append can still commit (and then becomes <see cref="Confirmed"/>) or fail.</summary>
+    public const string Unconfirmed = "Unconfirmed";
+
+    /// <summary>The ledger refused the append or it was cancelled before being written: no mirror exists.</summary>
+    public const string Failed = "Failed";
+
+    /// <summary>The record is mirror-intended but this process has no delivery history for it (for example it was loaded from disk after a restart).</summary>
+    public const string Unknown = "Unknown";
+}
+
+/// <summary>
+/// Explicit delivery status of the WORM mirror of a web audit record. It is held beside the record, in process memory,
+/// and is never part of the record's integrity hash or its JSONL line (the record is immutable once chained).
+/// <see cref="WebAuditEventRecord.WormMirrored"/> stays the durable statement of mirror intent.
+/// </summary>
+/// <param name="State">One of <see cref="WormMirrorStates"/>.</param>
+/// <param name="AttemptCount">How many times an append to the WORM ledger was attempted for this record.</param>
+/// <param name="LastAttemptUtc">When the latest attempt was started (UTC); null when none was made.</param>
+/// <param name="LastError">Why the latest attempt failed (type and truncated message); null unless it failed.</param>
+public sealed record WormMirrorDeliveryStatus(
+    string State = WormMirrorStates.NotApplicable,
+    int AttemptCount = 0,
+    DateTimeOffset? LastAttemptUtc = null,
+    string? LastError = null);
 
 /// <summary>
 /// Canonical outcome classification for an audited HTTP request/operator action.
@@ -49,7 +89,20 @@ public sealed record WebAuditEventRecord
     public string TraceId { get; set; } = string.Empty;
     public string Outcome { get; set; } = WebAuditOutcomes.Success;
     public string? ExceptionType { get; init; }
+
+    /// <summary>
+    /// Durable mirror intent: the WORM mirror was requested for this record. It does not say the mirror exists; see
+    /// <see cref="WormMirror"/> for the delivery outcome.
+    /// </summary>
     public bool WormMirrored { get; init; }
+
+    /// <summary>
+    /// Delivery status of the mirror, attached to query and export results (never written to the JSONL line or hashed).
+    /// Omitted from the JSON of a record that has none attached.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WormMirrorDeliveryStatus? WormMirror { get; init; }
+
     public int HashVersion { get; set; } = 1;
     public string PreviousHashSha256 { get; set; } = string.Empty;
     public string IntegrityHashSha256 { get; set; } = string.Empty;
@@ -95,7 +148,14 @@ public sealed record WebAuditSummaryStats
     public int ErrorCount { get; init; }
     public int UniqueUsersCount { get; init; }
     public int UniqueIpsCount { get; init; }
+    /// <summary>Records whose WORM mirror was requested (intent), whether or not the ledger acknowledged it.</summary>
     public int WormMirroredCount { get; init; }
+
+    /// <summary>Records whose WORM mirror the ledger acknowledged in this process.</summary>
+    public int WormMirrorConfirmedCount { get; init; }
+
+    /// <summary>Records whose WORM mirror was requested but is unconfirmed or failed in this process.</summary>
+    public int WormMirrorUndeliveredCount { get; init; }
     public int HighSeverityCount { get; init; }
     public int PollingFilteredCount { get; init; }
     public bool HashChainValid { get; set; } = true;

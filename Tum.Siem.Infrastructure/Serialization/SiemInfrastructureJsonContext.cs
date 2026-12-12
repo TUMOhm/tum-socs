@@ -32,6 +32,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 // Audit
 [JsonSerializable(typeof(ReceiptLedgerEntry))]
 [JsonSerializable(typeof(WebAuditEventRecord))]
+[JsonSerializable(typeof(WormMirrorDeliveryStatus))]
 [JsonSerializable(typeof(List<WebAuditEventRecord>))]
 // Detection
 [JsonSerializable(typeof(AlertDeduplicationService.PersistedTenantState))]

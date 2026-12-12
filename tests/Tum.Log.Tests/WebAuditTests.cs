@@ -11,6 +11,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -560,6 +561,212 @@ public sealed class WebAuditTests
             Assert.True(stalled.AppendStarted.IsCompletedSuccessfully);
             Assert.Equal("bob", record.Username);
             Assert.Equal(1, svc.Query(new WebAuditQueryFilter { Limit = 10 }).TotalMatched);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    /// <summary>A mirror target whose acknowledgement (or failure) the test decides.</summary>
+    private sealed class ControlledWormStorage : ITamperProofLogStorage
+    {
+        private readonly TaskCompletionSource<TamperProofReceipt> _ack = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Acknowledge() => _ack.TrySetResult(new TamperProofReceipt());
+        public void Fail(Exception ex) => _ack.TrySetException(ex);
+
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default) => _ack.Task;
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TumLogEntry>>(Array.Empty<TumLogEntry>());
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.Empty);
+    }
+
+    private static WebAuditEventRecord MirroredMutation(string path = "/api/users") => new()
+    {
+        EventType = "WEB_API_MUTATION",
+        Username = "bob",
+        HttpMethod = "POST",
+        RequestPath = path,
+        StatusCode = 200,
+        ClientIp = "10.0.0.5",
+        Outcome = WebAuditOutcomes.Success,
+        ActionSummary = $"POST {path} -> HTTP 200"
+    };
+
+    private static WebAuditService MirrorService(string dir, ITamperProofLogStorage? worm, int waitMs = 200)
+        => new(Options.Create(new SiemServerOptions { StorageDirectory = dir }), NullLogger<WebAuditService>.Instance, worm,
+            wormMirrorWaitLimit: TimeSpan.FromMilliseconds(waitMs));
+
+    private static async Task<WormMirrorDeliveryStatus?> WaitForStateAsync(WebAuditService svc, string eventId, string state)
+    {
+        for (int i = 0; i < 400; i++)
+        {
+            var current = svc.Query(new WebAuditQueryFilter { Limit = 50 }).Events.Single(e => e.EventId == eventId).WormMirror;
+            if (current?.State == state)
+            {
+                return current;
+            }
+
+            await Task.Delay(25);
+        }
+
+        return svc.Query(new WebAuditQueryFilter { Limit = 50 }).Events.Single(e => e.EventId == eventId).WormMirror;
+    }
+
+    [Fact]
+    public async Task Mirror_Delivery_Status_Is_Confirmed_Only_After_The_Ledger_Acknowledges()
+    {
+        string dir = CreateTempDir("web_audit_mirror_confirmed");
+        try
+        {
+            var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir });
+            var svc = MirrorService(dir, worm, waitMs: 5000);
+
+            var record = await svc.RecordAsync(MirroredMutation());
+
+            Assert.True(record.WormMirrored); // intent, as before
+            Assert.NotNull(record.WormMirror);
+            Assert.Equal(WormMirrorStates.Confirmed, record.WormMirror!.State);
+            Assert.Equal(1, record.WormMirror.AttemptCount);
+            Assert.NotNull(record.WormMirror.LastAttemptUtc);
+            Assert.Null(record.WormMirror.LastError);
+
+            var query = svc.Query(new WebAuditQueryFilter { Limit = 10 });
+            Assert.Equal(WormMirrorStates.Confirmed, Assert.Single(query.Events).WormMirror!.State);
+            Assert.Equal(1, query.Summary.WormMirroredCount);
+            Assert.Equal(1, query.Summary.WormMirrorConfirmedCount);
+            Assert.Equal(0, query.Summary.WormMirrorUndeliveredCount);
+            Assert.Contains("\"state\": \"Confirmed\"", Encoding.UTF8.GetString(svc.Export(new WebAuditQueryFilter(), "json")));
+            Assert.EndsWith(",\"Confirmed\"", Encoding.UTF8.GetString(svc.Export(new WebAuditQueryFilter(), "csv")).TrimEnd().Split('\n')[1]);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task Mirror_Delivery_Status_Is_Not_Applicable_When_Nothing_Is_Mirrored()
+    {
+        string dir = CreateTempDir("web_audit_mirror_na");
+        try
+        {
+            var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir });
+            var svc = MirrorService(dir, worm, waitMs: 5000);
+            var read = MirroredMutation("/api/alerts") with { HttpMethod = "GET", EventType = "WEB_API_REQUEST", ActionSummary = "GET /api/alerts -> HTTP 200" };
+            var noLedger = MirrorService(CreateTempDir("web_audit_mirror_na_noledger"), worm: null);
+
+            var plain = await svc.RecordAsync(read);
+            var withoutLedger = await noLedger.RecordAsync(MirroredMutation());
+
+            Assert.False(plain.WormMirrored);
+            Assert.Null(plain.WormMirror); // nothing tracked at record time ...
+            Assert.Equal(WormMirrorStates.NotApplicable, svc.Query(new WebAuditQueryFilter()).Events.Single().WormMirror!.State); // ... reported explicitly
+            Assert.False(withoutLedger.WormMirrored);
+            var reported = noLedger.Query(new WebAuditQueryFilter()).Events.Single().WormMirror!;
+            Assert.Equal(WormMirrorStates.NotApplicable, reported.State);
+            Assert.Equal(0, reported.AttemptCount);
+            Assert.Null(reported.LastAttemptUtc);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task A_Mirror_The_Ledger_Never_Acknowledged_Is_Unconfirmed_And_Becomes_Confirmed_When_It_Commits()
+    {
+        string dir = CreateTempDir("web_audit_mirror_unconfirmed");
+        try
+        {
+            var controlled = new ControlledWormStorage();
+            var svc = MirrorService(dir, controlled);
+
+            var record = await svc.RecordAsync(MirroredMutation());
+
+            // The durable intent is true, but the delivery is explicitly not confirmed.
+            Assert.True(record.WormMirrored);
+            Assert.Equal(WormMirrorStates.Unconfirmed, record.WormMirror!.State);
+            var query = svc.Query(new WebAuditQueryFilter());
+            Assert.Equal(1, query.Summary.WormMirroredCount);
+            Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
+            Assert.Equal(1, query.Summary.WormMirrorUndeliveredCount);
+
+            // The append later commits: the eventual outcome replaces Unconfirmed.
+            controlled.Acknowledge();
+            var confirmed = await WaitForStateAsync(svc, record.EventId, WormMirrorStates.Confirmed);
+            Assert.Equal(WormMirrorStates.Confirmed, confirmed!.State);
+            Assert.Equal(1, svc.Query(new WebAuditQueryFilter()).Summary.WormMirrorConfirmedCount);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task A_Mirror_The_Ledger_Refused_Is_Failed_With_The_Error_Attempt_And_Time()
+    {
+        string dir = CreateTempDir("web_audit_mirror_failed");
+        try
+        {
+            var controlled = new ControlledWormStorage();
+            controlled.Fail(new IOException("disk full\nsecond line"));
+            var svc = MirrorService(dir, controlled, waitMs: 5000);
+
+            var record = await svc.RecordAsync(MirroredMutation());
+
+            Assert.True(record.WormMirrored);
+            Assert.Equal(WormMirrorStates.Failed, record.WormMirror!.State);
+            Assert.Equal(1, record.WormMirror.AttemptCount);
+            Assert.NotNull(record.WormMirror.LastAttemptUtc);
+            Assert.StartsWith("IOException: disk full", record.WormMirror.LastError);
+            Assert.DoesNotContain('\n', record.WormMirror.LastError!);
+            Assert.True(record.WormMirror.LastError!.Length <= 256);
+
+            var query = svc.Query(new WebAuditQueryFilter());
+            Assert.Equal(1, query.Summary.WormMirroredCount);
+            Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
+            Assert.Equal(1, query.Summary.WormMirrorUndeliveredCount);
+            Assert.Equal(WormMirrorStates.Failed, query.Events.Single().WormMirror!.State);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task The_Delivery_Status_Never_Enters_The_Persisted_Line_Or_The_Hash_And_Is_Unknown_After_A_Restart()
+    {
+        string dir = CreateTempDir("web_audit_mirror_persist");
+        try
+        {
+            var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir });
+            var svc = MirrorService(dir, worm, waitMs: 5000);
+            var record = await svc.RecordAsync(MirroredMutation());
+            Assert.Equal(WormMirrorStates.Confirmed, record.WormMirror!.State);
+
+            // The JSONL line keeps its original shape: the intent flag, no delivery object.
+            string line = (await File.ReadAllLinesAsync(Path.Combine(dir, "web_audit_logs.jsonl"))).Single(l => !string.IsNullOrWhiteSpace(l));
+            Assert.Contains("\"wormMirrored\":true", line);
+            Assert.DoesNotContain("\"wormMirror\":", line, StringComparison.Ordinal);
+
+            // After a restart the chain still verifies and the record, whose delivery history is gone, is Unknown (not Confirmed).
+            var reloaded = MirrorService(dir, worm, waitMs: 5000);
+            var query = reloaded.Query(new WebAuditQueryFilter());
+            Assert.True(query.Summary.HashChainValid);
+            var restored = Assert.Single(query.Events);
+            Assert.True(restored.WormMirrored);
+            Assert.Equal(record.IntegrityHashSha256, restored.IntegrityHashSha256);
+            Assert.Equal(WormMirrorStates.Unknown, restored.WormMirror!.State);
+            Assert.Equal(0, query.Summary.WormMirrorConfirmedCount);
         }
         finally
         {

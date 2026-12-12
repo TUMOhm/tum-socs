@@ -174,6 +174,14 @@ public sealed class WebAuditService : IWebAuditService
 
         if (shouldMirrorToWorm && _wormStorage != null)
         {
+            DateTimeOffset attemptedAt = _timeProvider.GetUtcNow();
+            SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+            {
+                State = WormMirrorStates.Pending,
+                AttemptCount = 1,
+                LastAttemptUtc = attemptedAt
+            });
+
             try
             {
                 string severity = chained.StatusCode is 401 or 403 ? "Warning" : "Information";
@@ -203,10 +211,21 @@ public sealed class WebAuditService : IWebAuditService
                 // eventual outcome is observed, never abandoned as an unobserved fault.
                 var mirrorDeadline = new CancellationTokenSource(_mirrorWaitLimit);
                 Task mirror = Task.Run(() => _wormStorage.AppendEntryAsync(wormEntry, mirrorDeadline.Token), CancellationToken.None);
+                string mirroredEventId = chained.EventId;
                 _ = mirror.ContinueWith(
-                    static (t, state) =>
+                    (t, state) =>
                     {
                         ((CancellationTokenSource)state!).Dispose();
+                        // The eventual outcome always wins, including over an Unconfirmed set when the wait expired.
+                        SetMirrorStatus(mirroredEventId, t.IsCompletedSuccessfully
+                            ? new WormMirrorDeliveryStatus { State = WormMirrorStates.Confirmed, AttemptCount = 1, LastAttemptUtc = attemptedAt }
+                            : new WormMirrorDeliveryStatus
+                            {
+                                State = WormMirrorStates.Failed,
+                                AttemptCount = 1,
+                                LastAttemptUtc = attemptedAt,
+                                LastError = DescribeMirrorFailure(t)
+                            });
                         _ = t.Exception;
                     },
                     mirrorDeadline,
@@ -220,15 +239,102 @@ public sealed class WebAuditService : IWebAuditService
             catch (TimeoutException ex)
             {
                 _logger.LogWarning(ex, "WORM mirror of web audit event '{EventId}' was not confirmed in time; it may still be recorded.", chained.EventId);
+                SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+                {
+                    State = WormMirrorStates.Unconfirmed,
+                    AttemptCount = 1,
+                    LastAttemptUtc = attemptedAt
+                }, onlyIfPending: true);
             }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed mirroring critical web audit event '{EventId}' into WORM ledger.", chained.EventId);
+                SetMirrorStatus(chained.EventId, new WormMirrorDeliveryStatus
+                {
+                    State = WormMirrorStates.Failed,
+                    AttemptCount = 1,
+                    LastAttemptUtc = attemptedAt,
+                    LastError = DescribeMirrorFailure(ex)
+                });
             }
+
+            chained = AttachTrackedMirrorStatus(chained);
         }
 
         return chained;
     }
+
+    private const int MaxMirrorErrorLength = 256;
+
+    private static string DescribeMirrorFailure(Task failed)
+        => DescribeMirrorFailure(failed.Exception?.GetBaseException() ?? (Exception?)new OperationCanceledException("The mirror append was cancelled before it was written."));
+
+    private static string DescribeMirrorFailure(Exception? ex)
+    {
+        string text = ex == null
+            ? "unknown failure"
+            : $"{ex.GetType().Name}: {AuditTextSanitizer.StripControlChars(ex.Message)}";
+        return text.Length <= MaxMirrorErrorLength ? text : text[..MaxMirrorErrorLength];
+    }
+
+    /// <summary>
+    /// Records a mirror delivery status on the in-memory copy of the record (newest first: the record was just
+    /// written). The persisted line and the integrity hash are untouched. A record that already left the in-memory
+    /// window has nothing to update.
+    /// </summary>
+    private void SetMirrorStatus(string eventId, WormMirrorDeliveryStatus status, bool onlyIfPending = false)
+    {
+        lock (_lock)
+        {
+            for (int i = _records.Count - 1; i >= 0; i--)
+            {
+                if (!string.Equals(_records[i].EventId, eventId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (onlyIfPending && _records[i].WormMirror?.State != WormMirrorStates.Pending)
+                {
+                    return;
+                }
+
+                _records[i] = _records[i] with { WormMirror = status };
+                return;
+            }
+        }
+    }
+
+    /// <summary>The record as <see cref="RecordAsync"/> returns it: with the delivery status tracked for it so far.</summary>
+    private WebAuditEventRecord AttachTrackedMirrorStatus(WebAuditEventRecord record)
+    {
+        lock (_lock)
+        {
+            for (int i = _records.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_records[i].EventId, record.EventId, StringComparison.Ordinal) && _records[i].WormMirror != null)
+                {
+                    return record with { WormMirror = _records[i].WormMirror };
+                }
+            }
+        }
+
+        return record;
+    }
+
+    /// <summary>
+    /// The record as query and export report it: a record without a tracked status is <c>NotApplicable</c> when no
+    /// mirror was requested and <c>Unknown</c> when one was (this process has no delivery history for it).
+    /// </summary>
+    private static WebAuditEventRecord WithReportedMirrorStatus(WebAuditEventRecord record)
+        => record.WormMirror != null
+            ? record
+            : record with
+            {
+                WormMirror = new WormMirrorDeliveryStatus
+                {
+                    State = record.WormMirrored ? WormMirrorStates.Unknown : WormMirrorStates.NotApplicable
+                }
+            };
 
     public WebAuditQueryResponse Query(WebAuditQueryFilter filter)
     {
@@ -257,6 +363,8 @@ public sealed class WebAuditService : IWebAuditService
             UniqueUsersCount = snapshot.Select(r => r.Username).Where(u => !string.IsNullOrWhiteSpace(u)).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
             UniqueIpsCount = snapshot.Select(r => r.ClientIp).Where(ip => !string.IsNullOrWhiteSpace(ip) && ip != "unknown").Distinct(StringComparer.OrdinalIgnoreCase).Count(),
             WormMirroredCount = snapshot.Count(r => r.WormMirrored),
+            WormMirrorConfirmedCount = snapshot.Count(r => r.WormMirror?.State == WormMirrorStates.Confirmed),
+            WormMirrorUndeliveredCount = snapshot.Count(r => r.WormMirror?.State is WormMirrorStates.Pending or WormMirrorStates.Unconfirmed or WormMirrorStates.Failed),
             HighSeverityCount = snapshot.Count(r => string.Equals(r.EventSeverity, "High", StringComparison.OrdinalIgnoreCase) || string.Equals(r.EventSeverity, "Critical", StringComparison.OrdinalIgnoreCase)),
             PollingFilteredCount = snapshot.Count(r => r.IsNoisePolling),
             HashChainValid = chainValid,
@@ -287,7 +395,7 @@ public sealed class WebAuditService : IWebAuditService
             Limit = limit,
             Offset = offset,
             Summary = summary,
-            Events = ordered.Skip(offset).Take(limit).ToList()
+            Events = ordered.Skip(offset).Take(limit).Select(WithReportedMirrorStatus).ToList()
         };
     }
 
@@ -305,6 +413,7 @@ public sealed class WebAuditService : IWebAuditService
         var rows = ApplyFilter(snapshot, filter)
             .OrderByDescending(r => r.TimestampUtc)
             .Take(cap)
+            .Select(WithReportedMirrorStatus)
             .ToList();
 
         if (string.Equals(format?.Trim(), "json", StringComparison.OrdinalIgnoreCase))
@@ -313,7 +422,7 @@ public sealed class WebAuditService : IWebAuditService
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("timestampUtc,eventId,eventType,eventSeverity,username,userRole,authScheme,sessionId,httpMethod,requestPath,targetResource,actionDescription,actionCategory,statusCode,outcome,durationMs,clientIp,isNoisePolling,wormMirrored,integrityHashSha256");
+        sb.AppendLine("timestampUtc,eventId,eventType,eventSeverity,username,userRole,authScheme,sessionId,httpMethod,requestPath,targetResource,actionDescription,actionCategory,statusCode,outcome,durationMs,clientIp,isNoisePolling,wormMirrored,integrityHashSha256,wormMirrorState");
         foreach (var r in rows)
         {
             sb.Append(CsvCell(r.TimestampUtc.ToString("O", CultureInfo.InvariantCulture))).Append(',');
@@ -335,7 +444,8 @@ public sealed class WebAuditService : IWebAuditService
             sb.Append(CsvCell(r.ClientIp)).Append(',');
             sb.Append(r.IsNoisePolling ? "true" : "false").Append(',');
             sb.Append(r.WormMirrored ? "true" : "false").Append(',');
-            sb.AppendLine(CsvCell(r.IntegrityHashSha256));
+            sb.Append(CsvCell(r.IntegrityHashSha256)).Append(',');
+            sb.AppendLine(CsvCell(r.WormMirror?.State ?? string.Empty));
         }
 
         return Encoding.UTF8.GetBytes(sb.ToString());
