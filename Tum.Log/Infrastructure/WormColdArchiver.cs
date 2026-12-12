@@ -234,7 +234,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             string[] parts = remainder.Split(
-                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
                 StringSplitOptions.RemoveEmptyEntries);
 
             string current = root;

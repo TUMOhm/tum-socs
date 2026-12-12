@@ -417,7 +417,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 // 'near' is also a legal selector name; the sandbox compile below rejects any misuse of such a selector.
                 bool usesNearOperator = cond
-                    .Split([' ', '\t', '\r', '\n', '(', ')'], StringSplitOptions.RemoveEmptyEntries)
+                    .Split(new[] { ' ', '\t', '\r', '\n', '(', ')' }, StringSplitOptions.RemoveEmptyEntries)
                     .Any(t => string.Equals(t, "near", StringComparison.OrdinalIgnoreCase)
                         && !rule.Selections.Keys.Contains(t, StringComparer.OrdinalIgnoreCase));
                 if (usesNearOperator ||
