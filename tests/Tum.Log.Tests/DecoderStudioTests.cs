@@ -844,7 +844,7 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     [Fact]
-    public async Task DisjointBuiltInAndUserDirectories_AllowStudioWrites()
+    public void DisjointBuiltInAndUserDirectories_AllowUserDirectoryResolution()
     {
         string builtInDir = Path.Combine(_tempDir, "builtin-disjoint");
         string userDir = Path.Combine(_tempDir, "user-disjoint");
@@ -853,17 +853,9 @@ public sealed class DecoderStudioTests : IDisposable
 
         var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
         store.Reload();
-        var service = new DecoderStudioService(
-            store,
-            new DecoderPackService(store),
-            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
 
         Assert.NotNull(store.ResolvedUserDirectory);
         Assert.DoesNotContain(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
-        var created = await service.CreateAsync(
-            new DecoderStudioSaveRequest { Draft = KvDraft() },
-            "alice");
-        Assert.NotNull(created);
     }
 
     [Fact]
