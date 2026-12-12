@@ -281,7 +281,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             _options = options ?? throw new ArgumentNullException(nameof(options));
             _logger = logger ?? NullLogger<SigmaRuleEngine>.Instance;
             _routingLimits = SigmaLogsourceRoutingLimits.FromOptions(_options);
-            _correlations.IsBaseRuleEnabled = IsBaseRuleEnabledUnderLock;
+            _correlations.EnabledBaseRuleLookupFactory = BuildEnabledBaseRuleLookupUnderLock;
             var initialRuntimeMode = SigmaEngineRuntimeMode.FromOptions(_options);
             var initialRouting = SigmaLogsourceRoutingConfig.Create(
                 _options.LogsourceAliases,
@@ -1279,18 +1279,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
         private static string SanitizeForLog(string? input) => SigmaLogText.Sanitize(input);
 
-        // Called by the correlation engine while this engine holds _lock.
-        private bool IsBaseRuleEnabledUnderLock(string ruleId)
+        // Called by the correlation engine, once per refresh, while this engine holds _lock.
+        private Func<string, bool> BuildEnabledBaseRuleLookupUnderLock()
         {
+            var enabled = new HashSet<string>(_rules.Count, StringComparer.OrdinalIgnoreCase);
             foreach (var compiled in _rules)
             {
-                if (string.Equals(compiled.Rule.Id, ruleId, StringComparison.OrdinalIgnoreCase))
+                if (compiled.Rule.Enabled)
                 {
-                    return compiled.Rule.Enabled;
+                    enabled.Add(compiled.Rule.Id);
                 }
             }
 
-            return false;
+            return enabled.Contains;
         }
 
         /// <summary>

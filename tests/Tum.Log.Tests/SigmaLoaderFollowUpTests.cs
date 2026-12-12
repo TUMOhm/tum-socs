@@ -428,6 +428,47 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         Assert.True(Fires(engine, Fail(now.AddSeconds(-10))));
     }
 
+    [Fact]
+    public void SuppressionRefresh_BuildsTheEnabledInputLookupOncePerRefresh_NotPerTemporalReference()
+    {
+        var corr = new SigmaCorrelationEngine();
+        var alias = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["in-a"] = "in-a", ["in-b"] = "in-b" };
+        for (int i = 0; i < 50; i++)
+        {
+            corr.Register(
+                new SigmaRule
+                {
+                    Id = $"tmp-{i}",
+                    Title = "t",
+                    Correlation = new SigmaCorrelation
+                    {
+                        Type = SigmaCorrelationType.Temporal,
+                        Rules = { "in-a", "in-b" },
+                        Timespan = TimeSpan.FromMinutes(1),
+                        Condition = new SigmaCorrelationCondition { Gte = 1 }
+                    }
+                },
+                alias);
+        }
+
+        int builds = 0;
+        int lookups = 0;
+        corr.EnabledBaseRuleLookupFactory = () =>
+        {
+            builds++;
+            return id =>
+            {
+                lookups++;
+                return id == "in-a";    // in-b is disabled: no temporal correlation may suppress its inputs
+            };
+        };
+
+        _ = corr.RefreshSuppression(alias);
+
+        Assert.Equal(1, builds);
+        Assert.True(lookups >= 50);     // every reference is still checked, against the lookup built once
+    }
+
     private sealed class HookedEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         public int ReplaceCount { get; private set; }

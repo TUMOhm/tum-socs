@@ -3066,7 +3066,13 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 SigmaRuleParser.ParseYaml(DetectionYaml("swap-extra", "swap-extra-marker")),
                 SigmaRuleParser.ParseYaml(CorrelationYaml("swap-corr", "event_count", "  condition:\n    gte: 2", "swap-base"))
             ]));
-            Assert.False(swap.Wait(TimeSpan.FromMilliseconds(300)), "a catalog swap must wait for the replay");
+            // The swap is compiled and then waits for the write side of the replay gate: prove it is queued there (not
+            // still starting or compiling) before asserting that the old catalog is still the published one.
+            var gate = (ReaderWriterLockSlim)typeof(SigmaRuleEngine)
+                .GetField("_replayGate", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .GetValue(engine)!;
+            Assert.True(SpinWait.SpinUntil(() => gate.WaitingWriteCount > 0, TimeSpan.FromSeconds(30)), "the swap never reached the replay gate");
+            Assert.False(swap.IsCompleted, "a catalog swap must wait for the replay");
             Assert.DoesNotContain(engine.GetRules(), r => r.Id == "swap-extra");
             yield return Marker("swap-marker");
         }

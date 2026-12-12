@@ -88,10 +88,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private readonly Dictionary<string, CorrelationState> _states = new(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
-        /// Reports whether a resolved base detection id is enabled; called while the owning engine holds its lock.
-        /// A temporal correlation with a disabled input can never complete, so it must not suppress its other inputs.
+        /// Builds, once per suppression refresh, a lookup that reports whether a resolved base detection id is enabled;
+        /// called while the owning engine holds its lock. A temporal correlation with a disabled input can never
+        /// complete, so it must not suppress its other inputs. Built once per refresh so the work does not grow with
+        /// the number of temporal references times the number of detections.
         /// </summary>
-        internal Func<string, bool>? IsBaseRuleEnabled { get; set; }
+        internal Func<Func<string, bool>>? EnabledBaseRuleLookupFactory { get; set; }
 
         public IReadOnlyList<SigmaRule> Rules
         {
@@ -269,11 +271,19 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 && correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered)
                 && !correlation.Rules.Any(aliasToCanonicalId.ContainsKey);
 
-        private bool HasDisabledTemporalInput(SigmaCorrelation correlation, IReadOnlyDictionary<string, string>? aliasToCanonicalId)
+        private static bool HasDisabledTemporalInput(
+            SigmaCorrelation correlation,
+            IReadOnlyDictionary<string, string>? aliasToCanonicalId,
+            Lazy<Func<string, bool>?> enabledLookup)
         {
-            var isEnabled = IsBaseRuleEnabled;
-            if (isEnabled == null || aliasToCanonicalId == null ||
+            if (aliasToCanonicalId == null ||
                 correlation.Type is not (SigmaCorrelationType.Temporal or SigmaCorrelationType.TemporalOrdered))
+            {
+                return false;
+            }
+
+            var isEnabled = enabledLookup.Value;
+            if (isEnabled == null)
             {
                 return false;
             }
@@ -438,13 +448,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var suppressedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var generatedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var activeStates = new List<CorrelationState>();
+            var enabledLookup = new Lazy<Func<string, bool>?>(() => EnabledBaseRuleLookupFactory?.Invoke());
 
             foreach (var state in _states.Values)
             {
                 bool hasDup = HasDuplicateResolvedReferences(state.Correlation, aliasToCanonicalId);
                 state.HasDuplicateReferences = hasDup;
                 if (state.Rule.Enabled && !hasDup && !HasUnresolvedTemporalReferences(state.Correlation, aliasToCanonicalId) &&
-                    !HasDisabledTemporalInput(state.Correlation, aliasToCanonicalId))
+                    !HasDisabledTemporalInput(state.Correlation, aliasToCanonicalId, enabledLookup))
                 {
                     activeStates.Add(state);
                 }
