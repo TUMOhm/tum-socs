@@ -36,7 +36,7 @@ mappings:
   user_id: [event.UserName, event.UserPrincipal]
   application_name: [event.FileName, event.ProcessName]
   action: [event.PatternDispositionDescription, event.Disposition, event.Action]
-  severity: [event.SeverityName, event.Severity]
+  severity: event.SeverityName
   event_name: [event.DetectName, event.Name, metadata.eventType]
   message: [event.DetectDescription, event.Description, event.DetectName]
   attributes:
@@ -51,3 +51,4 @@ mappings:
     process_id: event.ProcessId
     parent_process_id: event.ParentProcessId
     event_type: metadata.eventType
+    severity_value: event.Severity

@@ -402,7 +402,14 @@ namespace Tum.Log.Infrastructure.Decoders
             return null;
         }
 
-        internal static DateTimeOffset? ParseBsdTimestamp(string month, string day, string time)
+        internal static DateTimeOffset? ParseBsdTimestamp(string month, string day, string time) =>
+            ParseBsdTimestamp(month, day, time, TimeSpan.Zero);
+
+        /// <summary>
+        /// Parses a yearless BSD syslog header time, reading the wall-clock fields in the fixed
+        /// <paramref name="sourceOffset"/> the sender logs in, and returns it as UTC.
+        /// </summary>
+        internal static DateTimeOffset? ParseBsdTimestamp(string month, string day, string time, TimeSpan sourceOffset)
         {
             int year = DateTimeOffset.UtcNow.Year;
             string combined = $"{year} {month} {day} {time}";
@@ -413,6 +420,13 @@ namespace Tum.Log.Infrastructure.Decoders
                     DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
                     out var parsed))
             {
+                if (sourceOffset != TimeSpan.Zero)
+                {
+                    // The fields were read as UTC; reinterpret the same wall clock in the sender's offset.
+                    parsed = new DateTimeOffset(DateTime.SpecifyKind(parsed.DateTime, DateTimeKind.Unspecified), sourceOffset)
+                        .ToUniversalTime();
+                }
+
                 if (parsed > DateTimeOffset.UtcNow.AddDays(1))
                 {
                     parsed = parsed.AddYears(-1);
