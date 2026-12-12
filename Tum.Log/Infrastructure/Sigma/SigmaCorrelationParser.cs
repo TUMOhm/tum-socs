@@ -306,7 +306,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             foreach (string field in correlation.GroupBy)
             {
-                if (!SigmaFieldMap.TryResolve(field, out _))
+                if (!SigmaFieldMap.TryResolveStatic(field, out _))
                     return $"correlation.group-by field '{field}' is not a known log field";
             }
 
