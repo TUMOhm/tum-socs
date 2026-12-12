@@ -1227,6 +1227,43 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     [Fact]
+    public void ResolveLinkedPath_RootRelativeTarget_ResolvesOnTheVolumeOfTheLinkParent()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // A rooted path without a volume only exists on Windows.
+        }
+
+        // The link lives on D:\ and names \builtin: that is D:\builtin, not a path on whichever volume the process started on.
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\r\L"] = @"\builtin",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"D:\r\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"D:\builtin\child", resolved, ignoreCase: true);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_RootRelativeTargetThroughDotDot_StaysOnTheParentVolume()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\r\L"] = @"\a\..\builtin",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"D:\r\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"D:\builtin\child", resolved, ignoreCase: true);
+    }
+
+    [Fact]
     public void ResolveLinkedPath_DoublingLinkChain_StopsWithinTheHopBudget()
     {
         // A0 -> real and Ai -> A(i-1)/../A(i-1): every level resolves the previous one twice, so unbounded work is 2^n.

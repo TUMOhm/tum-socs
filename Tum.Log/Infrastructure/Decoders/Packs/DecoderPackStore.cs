@@ -301,7 +301,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     // Walk the raw target (it may be relative and contain '..') against the resolved parent, one hop at a
                     // time: the recursion resolves each component of it, including a link that a '..' steps out of.
                     current = ResolveLinkedPath(
-                        Path.IsPathRooted(linkTarget) ? linkTarget : Path.Combine(parent, linkTarget),
+                        QualifyLinkTarget(parent, linkTarget),
                         readLinkTarget,
                         depth + 1,
                         budget);
@@ -309,6 +309,24 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             return current;
+        }
+
+        private static string QualifyLinkTarget(string parent, string linkTarget)
+        {
+            if (!Path.IsPathRooted(linkTarget))
+            {
+                return Path.Combine(parent, linkTarget);
+            }
+
+            if (Path.IsPathFullyQualified(linkTarget) || (Path.GetPathRoot(linkTarget)?.Length ?? 0) != 1)
+            {
+                return linkTarget;
+            }
+
+            // A root-relative target (Windows '\builtin': rooted, no volume) is relative to the volume of the link's
+            // parent, not to whichever volume the process happens to be on.
+            string volume = Path.GetPathRoot(parent) ?? string.Empty;
+            return volume + linkTarget.TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
 
         private static string WithSingleTrailingSeparator(string path)
