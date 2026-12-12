@@ -28,11 +28,14 @@ public sealed class SigmaConditionQuantifierExpanderTests
     }
 
     [Fact]
-    public void TryExpand_RejectsCountGreaterThanOneAndUnmatchedWildcard()
+    public void TryExpand_ExpandsNOfAndRejectsInvalidQuantifiers()
     {
-        var selections = new[] { "selection_a", "selection_b" };
+        var selections = new[] { "selection_a", "selection_b", "selection_c" };
 
-        Assert.False(SigmaConditionQuantifierExpander.TryExpand("2 of selection_*", selections, out _));
+        Assert.True(SigmaConditionQuantifierExpander.TryExpand("2 of selection_*", selections, out string twoOf));
+        Assert.Equal("((selection_a and selection_b) or (selection_a and selection_c) or (selection_b and selection_c))", twoOf);
+
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand("4 of selection_*", selections, out _));
         Assert.False(SigmaConditionQuantifierExpander.TryExpand("1 of missing_*", selections, out _));
         Assert.False(SigmaConditionQuantifierExpander.TryExpand("", selections, out _));
     }

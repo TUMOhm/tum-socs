@@ -15,11 +15,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
     /// </summary>
     internal static partial class SigmaConditionQuantifierExpander
     {
-        [GeneratedRegex(@"\b(1|all)\s+of\s+([A-Za-z0-9_.*?-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
+        [GeneratedRegex(@"\b(all|\d+)\s+of\s+([A-Za-z0-9_.*?-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
         private static partial Regex QuantifierPattern();
-
-        [GeneratedRegex(@"\b\d+\s+of\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 100)]
-        private static partial Regex AnyCountOfPattern();
 
         public static bool TryExpand(
             string condition,
@@ -62,9 +59,37 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     return match.Value;
                 }
 
-                return matched.Count == 1
-                    ? matched[0]
-                    : "(" + string.Join(joinOp, matched) + ")";
+                if (string.Equals(quantifier, "all", StringComparison.OrdinalIgnoreCase))
+                {
+                    return matched.Count == 1 ? matched[0] : "(" + string.Join(" and ", matched) + ")";
+                }
+
+                if (!int.TryParse(quantifier, out int requiredCount) || requiredCount < 1 || requiredCount > matched.Count)
+                {
+                    failed = true;
+                    return match.Value;
+                }
+
+                if (requiredCount == 1)
+                {
+                    return matched.Count == 1 ? matched[0] : "(" + string.Join(" or ", matched) + ")";
+                }
+
+                if (requiredCount == matched.Count)
+                {
+                    return "(" + string.Join(" and ", matched) + ")";
+                }
+
+                // Cap combinatorial expansion to avoid exponential expression trees.
+                if (matched.Count > 12)
+                {
+                    failed = true;
+                    return match.Value;
+                }
+
+                var combos = BuildCombinations(matched, requiredCount)
+                    .Select(c => "(" + string.Join(" and ", c) + ")");
+                return "(" + string.Join(" or ", combos) + ")";
             });
 
             if (failed)
@@ -72,14 +97,33 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 return false;
             }
 
-            // Reject remaining N-of-M quantifiers (e.g. "2 of selection_*") that were not expanded.
-            if (AnyCountOfPattern().IsMatch(result))
-            {
-                return false;
-            }
-
             expanded = result;
             return true;
+        }
+
+        private static IEnumerable<List<string>> BuildCombinations(IReadOnlyList<string> items, int k)
+        {
+            var current = new List<string>(k);
+            IEnumerable<List<string>> Recurse(int start)
+            {
+                if (current.Count == k)
+                {
+                    yield return new List<string>(current);
+                    yield break;
+                }
+
+                for (int i = start; i <= items.Count - (k - current.Count); i++)
+                {
+                    current.Add(items[i]);
+                    foreach (var combo in Recurse(i + 1))
+                    {
+                        yield return combo;
+                    }
+                    current.RemoveAt(current.Count - 1);
+                }
+            }
+
+            return Recurse(0);
         }
     }
 }
