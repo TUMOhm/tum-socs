@@ -1330,7 +1330,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);
                     }
 
-                    if (!SigmaModifiers.TryParse(parts.Skip(1), out var modifiers, out string? modifierError))
+                    IEnumerable<string> modTokens = string.IsNullOrEmpty(fieldName) && !parts.Skip(1).Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr")
+                        ? parts.Skip(1).Prepend("contains")
+                        : parts.Skip(1);
+                    if (!SigmaModifiers.TryParse(modTokens, out var modifiers, out string? modifierError))
                     {
                         _logger.LogWarning("Rejected Sigma rule '{Title}' ({Id}): {Problem}.", SanitizeForLog(rule.Title), SanitizeForLog(rule.Id), SanitizeForLog(modifierError));
                         return (null, 0UL, 0, SigmaPreFilterFormula.Unconstrained);

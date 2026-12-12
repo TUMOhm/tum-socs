@@ -202,22 +202,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             }
             else
             {
-                // Validate keyword-only selectors
-                if (metadata.KeywordOnlySelectors.Count > 0)
-                {
-                    return Skipped(
-                        safeSource,
-                        rule.Id,
-                        rule.Title,
-                        rule,
-                        "UnsupportedFeature",
-                        $"Keyword-only (fieldless) detection selector(s) not supported: {string.Join(", ", metadata.KeywordOnlySelectors)}.",
-                        bucketKey,
-                        normProd,
-                        normSvc,
-                        normCat,
-                        warnings);
-                }
+                // Keyword-only selectors (e.g. 'keywords:') map to PayloadSanitized|contains via SigmaFieldMap.
 
                 // Validate selections, fields, modifiers, values, and regex safety
                 foreach (var (selectorName, fields) in rule.Selections)
@@ -260,7 +245,10 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         string fieldName = parts[0].Trim();
 
                         // Check modifiers first so unsupported modifiers report clearly even if paired with any field.
-                        if (!SigmaModifiers.TryParse(parts.Skip(1), out var modifiers, out string? modifierError))
+                        var modParts = string.IsNullOrEmpty(fieldName) && !parts.Skip(1).Any(m => m is "contains" or "startswith" or "endswith" or "re" or "cidr")
+                            ? parts.Skip(1).Prepend("contains")
+                            : parts.Skip(1);
+                        if (!SigmaModifiers.TryParse(modParts, out var modifiers, out string? modifierError))
                         {
                             return Skipped(
                                 safeSource,
