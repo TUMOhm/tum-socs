@@ -51,8 +51,13 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
     // incomplete scan reserves them so an imported rule cannot replace a configured rule it never saw.
     private HashSet<string> _configuredExternalRuleIds = new(StringComparer.OrdinalIgnoreCase);
 
+    // File paths compare the way the filesystem does: A.yml and a.yml are two files on a case-sensitive filesystem, so
+    // their rule ownership must not share a key. Rule IDs always compare case-insensitively.
+    private static readonly StringComparer FilePathComparer =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     // Rule IDs each configured file contributed to the last published catalog, so a transient read failure keeps them.
-    private Dictionary<string, string[]> _configuredExternalRuleIdsByFile = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, string[]> _configuredExternalRuleIdsByFile = new(FilePathComparer);
 
     public SigmaRuleLoaderService(
         ISigmaRuleEngine sigmaEngine,
@@ -394,12 +399,12 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         public static readonly PathRuleIdKeyComparer Instance = new();
 
         public bool Equals((string FullPath, string RuleId) x, (string FullPath, string RuleId) y)
-            => string.Equals(x.FullPath, y.FullPath, StringComparison.OrdinalIgnoreCase)
+            => FilePathComparer.Equals(x.FullPath, y.FullPath)
             && string.Equals(x.RuleId, y.RuleId, StringComparison.OrdinalIgnoreCase);
 
         public int GetHashCode((string FullPath, string RuleId) obj)
             => HashCode.Combine(
-                StringComparer.OrdinalIgnoreCase.GetHashCode(obj.FullPath),
+                FilePathComparer.GetHashCode(obj.FullPath),
                 StringComparer.OrdinalIgnoreCase.GetHashCode(obj.RuleId));
     }
 
@@ -570,7 +575,7 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
         var acceptedExternalTracking = new List<(int ReportIndex, string NormalizedFullPath, SigmaRule Rule)>();
         var routing = _sigmaEngine.GetLogsourceRouting();
         var configuredAcceptedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var configuredIdsByFile = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var configuredIdsByFile = new Dictionary<string, string[]>(FilePathComparer);
         int sourceIndex = 0;
 
         // External rules held back by a same-ID custom rule, restored below if that custom rule cannot load.

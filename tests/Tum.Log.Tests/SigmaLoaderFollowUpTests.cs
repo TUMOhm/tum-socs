@@ -469,6 +469,36 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         Assert.True(lookups >= 50);     // every reference is still checked, against the lookup built once
     }
 
+    [Fact]
+    public void CaseVariantConfiguredFiles_KeepSeparateOwnership_WhenTheFilesystemTellsThemApart()
+    {
+        string extDir = Path.Combine(_tempRoot, "ext_case");
+        Directory.CreateDirectory(extDir);
+        string upper = Path.Combine(extDir, "A.yml");
+        string lower = Path.Combine(extDir, "a.yml");
+        File.WriteAllText(upper, DetectionYaml("case-upper", "case-upper-marker"));
+        if (File.Exists(lower))
+        {
+            return; // case-insensitive filesystem: A.yml and a.yml are one file, so there is nothing to distinguish
+        }
+
+        File.WriteAllText(lower, DetectionYaml("case-lower", "case-lower-marker"));
+        var engine = new SigmaRuleEngine();
+        var loader = CreateLoader(engine, "case", extDir);
+        loader.LoadAllRules();
+        Assert.Equal(2, engine.GetRules().Count);
+
+        using (new FileStream(upper, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var report = loader.ReloadExternalRules();
+
+            // A.yml cannot be read: the rule it provided stays active and a.yml's own rule is untouched.
+            Assert.Single(report.Rules, r => r.SkipCode == "FileUnreadable");
+            Assert.Contains(engine.GetRules(), r => r.Id == "case-upper");
+            Assert.Contains(engine.GetRules(), r => r.Id == "case-lower");
+        }
+    }
+
     private sealed class HookedEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         public int ReplaceCount { get; private set; }
