@@ -12,6 +12,19 @@ using Tum.Log.Core.Models.Decoders;
 
 namespace Tum.Log.Infrastructure.Decoders.Packs
 {
+    /// <summary>Result of one reload attempt, captured together with its snapshot.</summary>
+    public enum DecoderPackReloadOutcome
+    {
+        /// <summary>The reload ran and published a new snapshot.</summary>
+        Completed,
+
+        /// <summary>An open mutation scope deferred the reload; the previous snapshot is returned.</summary>
+        Deferred,
+
+        /// <summary>Reloads are blocked after quarantine; the previous snapshot is returned.</summary>
+        Blocked
+    }
+
     /// <summary>
     /// Loads, validates, and atomically hot-reloads declarative YAML/JSON decoder packs from a configured directory.
     /// Enforces path traversal protection, symlink rejection, file size caps, and skip-invalid-load-rest semantics.
@@ -32,6 +45,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private volatile bool _reloadsBlocked;
         private volatile DecoderPackSnapshot _current = DecoderPackSnapshot.Empty;
         private volatile IReadOnlyList<CompiledDecoderPack> _builtInPacks = Array.Empty<CompiledDecoderPack>();
+
+        // Origin travels with the compiled instance, so a retained instance keeps its origin across later reloads.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledDecoderPack, object> _userPacks = new();
 
         /// <param name="configuredDirectory">Built-in pack directory (never written by this store).</param>
         /// <param name="baseDirectory">Base directory for relative paths.</param>
@@ -61,20 +77,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public bool IsUserPack(CompiledDecoderPack pack)
         {
             ArgumentNullException.ThrowIfNull(pack);
-            if (!pack.Source.StartsWith(UserSourcePrefix, StringComparison.Ordinal))
-            {
-                return false;
-            }
-
-            foreach (CompiledDecoderPack builtIn in _builtInPacks)
-            {
-                if (ReferenceEquals(builtIn, pack))
-                {
-                    return false;
-                }
-            }
-
-            return true;
+            return _userPacks.TryGetValue(pack, out _);
         }
 
         /// <summary>
@@ -291,20 +294,30 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// A valid user pack whose id equals a built-in pack replaces that built-in pack in the snapshot; the built-in
         /// file itself is never modified.
         /// </summary>
-        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true);
+        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true, out _);
 
-        private DecoderPackSnapshot ReloadCore(bool honorSuspension)
+        /// <summary>
+        /// Reloads like <see cref="Reload()"/> and reports, for this very call, whether the reload completed, was deferred
+        /// by an open mutation scope, or was refused after quarantine. The outcome and snapshot are captured together.
+        /// </summary>
+        public DecoderPackSnapshot Reload(out DecoderPackReloadOutcome outcome) => ReloadCore(honorSuspension: true, out outcome);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension) => ReloadCore(honorSuspension, out _);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension, out DecoderPackReloadOutcome outcome)
         {
             lock (_reloadLock)
             {
                 if (_reloadsBlocked)
                 {
+                    outcome = DecoderPackReloadOutcome.Blocked;
                     return _current;
                 }
 
                 if (honorSuspension && _mutationDepth > 0)
                 {
                     _reloadDeferred = true;
+                    outcome = DecoderPackReloadOutcome.Deferred;
                     return _current;
                 }
 
@@ -334,6 +347,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 _builtInPacks = Array.AsReadOnly(builtInSnapshot);
                 Interlocked.Exchange(ref _current, snapshot);
+                outcome = DecoderPackReloadOutcome.Completed;
                 return snapshot;
             }
         }
@@ -397,6 +411,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             foreach (CompiledDecoderPack user in userPacks)
             {
+                _userPacks.AddOrUpdate(user, user);
                 int existing = merged.FindIndex(p => string.Equals(p.Id, user.Id, StringComparison.OrdinalIgnoreCase));
                 if (existing >= 0)
                 {

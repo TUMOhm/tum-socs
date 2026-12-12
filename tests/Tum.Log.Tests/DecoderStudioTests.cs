@@ -1343,6 +1343,56 @@ public sealed class DecoderStudioTests : IDisposable
     }
 
     [Fact]
+    public void Reload_ReportsItsOwnOutcomeTogetherWithTheSnapshot()
+    {
+        StudioFixture fx = new(_tempDir);
+
+        DecoderPackSnapshot completed = fx.Store.Reload(out DecoderPackReloadOutcome first);
+        Assert.Equal(DecoderPackReloadOutcome.Completed, first);
+
+        using (fx.Store.BeginMutation())
+        {
+            DecoderPackSnapshot deferred = fx.Store.Reload(out DecoderPackReloadOutcome second);
+            Assert.Equal(DecoderPackReloadOutcome.Deferred, second);
+            Assert.Equal(completed.Generation, deferred.Generation);
+        }
+
+        // The scope end ran the deferred reload; this attempt is Completed even though no flag is set any more.
+        DecoderPackSnapshot after = fx.Store.Reload(out DecoderPackReloadOutcome third);
+        Assert.Equal(DecoderPackReloadOutcome.Completed, third);
+        Assert.True(after.Generation > completed.Generation);
+
+        fx.Store.BlockReloads();
+        DecoderPackSnapshot blocked = fx.Store.Reload(out DecoderPackReloadOutcome fourth);
+        Assert.Equal(DecoderPackReloadOutcome.Blocked, fourth);
+        Assert.Equal(after.Generation, blocked.Generation);
+    }
+
+    [Fact]
+    public void IsUserPack_KeepsTheOriginOfARetainedInstanceAcrossReload()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin-retain");
+        string userDir = Path.Combine(_tempDir, "userpacks-retain");
+        Directory.CreateDirectory(Path.Combine(builtInDir, "user"));
+        Directory.CreateDirectory(userDir);
+        File.WriteAllText(Path.Combine(builtInDir, "user", "nested.yml"), KvPackYaml("nested-retained", "BUILTIN="));
+        File.WriteAllText(Path.Combine(userDir, "mine.yml"), KvPackYaml("mine-retained", "USER="));
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, userDir);
+        store.Reload();
+
+        CompiledDecoderPack builtIn = Assert.Single(store.BuiltInPacks);
+        CompiledDecoderPack user = Assert.Single(store.CurrentSnapshot.Packs, p => p.Id == "mine-retained");
+        Assert.StartsWith("user/", builtIn.Source);
+        Assert.False(store.IsUserPack(builtIn));
+        Assert.True(store.IsUserPack(user));
+
+        store.Reload();
+
+        Assert.False(store.IsUserPack(builtIn));
+        Assert.True(store.IsUserPack(user));
+    }
+
+    [Fact]
     public async Task Reload_AfterQuarantine_IsReportedAsRecoveryRequired()
     {
         StudioFixture fx = new(_tempDir);

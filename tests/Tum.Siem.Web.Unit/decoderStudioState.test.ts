@@ -334,6 +334,18 @@ test('regexCaptureTokens ignores group-like text inside character classes, escap
   assert.deepEqual(regexCaptureTokens('[(?<unterminated>x'), []);
 });
 
+test('regexCaptureTokens treats a literal "[" inside a class as a member and keeps long capture names', () => {
+  assert.deepEqual(regexCaptureTokens('^[[](?<src>.+)$').map((t) => t.key), ['src']);
+  assert.deepEqual(regexCaptureTokens('[a[b](?<after>x)').map((t) => t.key), ['after']);
+  assert.deepEqual(regexCaptureTokens(String.raw`[a\-[b](?<esc>x)`).map((t) => t.key), ['esc']);
+  assert.deepEqual(regexCaptureTokens('[a-z-[[]](?<sub>x)').map((t) => t.key), ['sub']);
+  const long77 = 'N'.repeat(77);
+  const long200 = 'M'.repeat(200);
+  assert.deepEqual(regexCaptureTokens(`(?<${long77}>x)`).map((t) => t.key), [long77]);
+  assert.deepEqual(regexCaptureTokens(`(?'${long200}'x)`).map((t) => t.key), [long200]);
+  assert.equal(regexCaptureTokens(Array.from({ length: 200 }, (_, n) => `(?<g${n}>x)`).join('')).length <= 64, true);
+});
+
 test('a token without a usable value cannot feed a logsource tag and never clears an existing one', () => {
   const synthetic = { key: 'src', value: '' };
   assert.equal(canAssignToLogsource(synthetic), false);

@@ -35,14 +35,14 @@ public sealed class DecoderPackService : IDecoderPackService
     public DecoderPackInventoryResult Reload()
     {
         // A refused or deferred reload keeps the previous snapshot; report that instead of presenting it as a completed reload.
-        if (_store.ReloadsBlocked)
+        DecoderPackSnapshot snapshot = _store.Reload(out DecoderPackReloadOutcome outcome);
+        if (outcome == DecoderPackReloadOutcome.Blocked)
         {
             throw new DecoderStudioRecoveryRequiredException(
                 "Decoder pack reloads are blocked after a failed Decoder Studio rollback; restore the pack directory and restart the service.");
         }
 
-        DecoderPackSnapshot snapshot = _store.Reload();
-        if (_store.ReloadDeferred)
+        if (outcome == DecoderPackReloadOutcome.Deferred)
         {
             throw new DecoderStudioConflictException(
                 "A Decoder Studio change is being audited; the reload was deferred and runs when it completes.");

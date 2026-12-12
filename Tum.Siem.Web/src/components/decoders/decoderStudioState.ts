@@ -250,27 +250,39 @@ export function buildDraftFromCandidate(
 export function regexCaptureTokens(pattern: string | null | undefined): DecoderStudioToken[] {
   if (!pattern) return [];
   const names = new Set<string>();
+  const groupName = /\(\?(?:<([A-Za-z_][A-Za-z0-9_]*)>|'([A-Za-z_][A-Za-z0-9_]*)')/y;
   let classDepth = 0;
+  let afterDash = false;
   for (let i = 0; i < pattern.length && names.size < MAX_MAPPED_FIELDS; i++) {
     const ch = pattern[i];
     if (ch === '\\') {
       i += 1;
+      afterDash = false;
       continue;
     }
     if (classDepth > 0) {
-      if (ch === '[') classDepth += 1;
-      else if (ch === ']') classDepth -= 1;
+      if (ch === '[' && afterDash) {
+        // Only "-[" inside a class opens a nested class (subtraction); any other "[" is a literal member.
+        classDepth += 1;
+        if (pattern[i + 1] === '^') i += 1;
+        if (pattern[i + 1] === ']') i += 1;
+      } else if (ch === ']') {
+        classDepth -= 1;
+      }
+      afterDash = ch === '-';
       continue;
     }
     if (ch === '[') {
       classDepth = 1;
+      afterDash = false;
       // A leading "]" (optionally after "^") is a literal member of the class.
       if (pattern[i + 1] === '^') i += 1;
       if (pattern[i + 1] === ']') i += 1;
       continue;
     }
     if (ch === '(' && pattern[i + 1] === '?') {
-      const named = /^\(\?(?:<([A-Za-z_][A-Za-z0-9_]*)>|'([A-Za-z_][A-Za-z0-9_]*)')/.exec(pattern.slice(i, i + 80));
+      groupName.lastIndex = i;
+      const named = groupName.exec(pattern);
       const name = named?.[1] ?? named?.[2];
       if (name) names.add(name);
     }
