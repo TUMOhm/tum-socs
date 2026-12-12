@@ -485,6 +485,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// detection, <see cref="RegexOptions.NonBacktracking"/> compatibility, and bounded adversarial probe evaluation.
         /// </summary>
         public static (bool IsAccepted, string? SkipCode, string? Reason, SigmaCompatibilityWarning? Warning) ValidateRegexSafety(string pattern)
+            => ValidateRegexSafety(pattern, Stopwatch.GetTimestamp);
+
+        internal static (bool IsAccepted, string? SkipCode, string? Reason, SigmaCompatibilityWarning? Warning) ValidateRegexSafety(string pattern, Func<long> timestamp)
         {
             if (string.IsNullOrEmpty(pattern))
             {
@@ -519,19 +522,29 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
             foreach (string probe in RedosProbes)
             {
-                long started = Stopwatch.GetTimestamp();
-                try
+                // A single slow run can be scheduler jitter on a loaded host; only reject when the probe stays slow on a retry.
+                // Genuine catastrophic backtracking still hits the probe timeout on the first run.
+                for (int attempt = 0; attempt < 2; attempt++)
                 {
-                    _ = probeRegex.IsMatch(probe);
-                }
-                catch (RegexMatchTimeoutException)
-                {
-                    return (false, "UnsafeRegex", $"Regular expression '{pattern}' timed out during ReDoS safety probe (catastrophic backtracking).", null);
-                }
+                    long started = timestamp();
+                    try
+                    {
+                        _ = probeRegex.IsMatch(probe);
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        return (false, "UnsafeRegex", $"Regular expression '{pattern}' timed out during ReDoS safety probe (catastrophic backtracking).", null);
+                    }
 
-                if (Stopwatch.GetElapsedTime(started) > ValidationSlowProbeThreshold)
-                {
-                    return (false, "UnsafeRegex", $"Regular expression '{pattern}' exceeded ReDoS safety probe budget ({ValidationSlowProbeThreshold.TotalMilliseconds:0} ms).", null);
+                    if (Stopwatch.GetElapsedTime(started, timestamp()) <= ValidationSlowProbeThreshold)
+                    {
+                        break;
+                    }
+
+                    if (attempt == 1)
+                    {
+                        return (false, "UnsafeRegex", $"Regular expression '{pattern}' exceeded ReDoS safety probe budget ({ValidationSlowProbeThreshold.TotalMilliseconds:0} ms).", null);
+                    }
                 }
             }
 

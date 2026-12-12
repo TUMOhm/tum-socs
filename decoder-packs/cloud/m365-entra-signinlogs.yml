@@ -16,10 +16,15 @@ logsource:
   category: authentication
 
 match:
+  # Keyed on the diagnostic category property, not the bare word, so an alert that merely
+  # mentions SignInLogs in a text field is not taken as an Entra record.
   literals:
-    - "\"SignInLogs\""
-    - "\"NonInteractiveUserSignInLogs\""
-    - "\"ServicePrincipalSignInLogs\""
+    - "\"category\":\"SignInLogs\""
+    - "\"category\": \"SignInLogs\""
+    - "\"category\":\"NonInteractiveUserSignInLogs\""
+    - "\"category\": \"NonInteractiveUserSignInLogs\""
+    - "\"category\":\"ServicePrincipalSignInLogs\""
+    - "\"category\": \"ServicePrincipalSignInLogs\""
   condition: any
 
 parse:

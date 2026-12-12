@@ -106,6 +106,9 @@ public sealed class DecoderStudioDraft
     public string? EventName { get; set; }
     public string? Category { get; set; }
     public string? Severity { get; set; }
+
+    /// <summary>Fixed UTC offset for zone-less BSD syslog header timestamps (<c>UTC</c> or <c>+07:00</c>); unset means UTC.</summary>
+    public string? Timezone { get; set; }
     public DecoderStudioLogSourceDraft LogSource { get; set; } = new();
     public DecoderStudioMatchDraft Match { get; set; } = new();
     public DecoderStudioParseDraft Parse { get; set; } = new();

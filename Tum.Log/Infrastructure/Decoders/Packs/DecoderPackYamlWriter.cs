@@ -45,6 +45,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             AppendOptionalScalar(sb, 0, "event_name", definition.EventName);
             AppendOptionalScalar(sb, 0, "category", definition.Category);
             AppendOptionalScalar(sb, 0, "severity", definition.Severity);
+            AppendOptionalScalar(sb, 0, "timezone", definition.Timezone);
 
             sb.Append('\n').Append("logsource:\n");
             AppendOptionalScalar(sb, 2, "product", definition.LogSourceProduct);
