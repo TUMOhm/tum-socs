@@ -802,8 +802,7 @@ public sealed class DecoderStudioTests : IDisposable
         var service = new DecoderStudioService(
             store,
             new DecoderPackService(store),
-            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }),
-            NullLogger<DecoderStudioService>.Instance);
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
 
         Assert.Null(store.ResolvedUserDirectory);
         Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
@@ -836,8 +835,7 @@ public sealed class DecoderStudioTests : IDisposable
         var service = new DecoderStudioService(
             store,
             new DecoderPackService(store),
-            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }),
-            NullLogger<DecoderStudioService>.Instance);
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
 
         Assert.Null(store.ResolvedUserDirectory);
         Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
@@ -858,8 +856,7 @@ public sealed class DecoderStudioTests : IDisposable
         var service = new DecoderStudioService(
             store,
             new DecoderPackService(store),
-            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }),
-            NullLogger<DecoderStudioService>.Instance);
+            new SigmaRuleEngine(new SigmaEngineOptions { Mode = SigmaEvaluationMode.Indexed, HybridLinearThreshold = 0 }));
 
         Assert.NotNull(store.ResolvedUserDirectory);
         Assert.DoesNotContain(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
