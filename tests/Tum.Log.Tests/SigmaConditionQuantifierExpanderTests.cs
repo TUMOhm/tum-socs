@@ -39,4 +39,27 @@ public sealed class SigmaConditionQuantifierExpanderTests
         Assert.False(SigmaConditionQuantifierExpander.TryExpand("1 of missing_*", selections, out _));
         Assert.False(SigmaConditionQuantifierExpander.TryExpand("", selections, out _));
     }
+
+    [Fact]
+    public void TryExpand_EnforcesSafeSelectorNamesAndCombinationCaps()
+    {
+        // Reserved operator name or whitespace in selector name is excluded
+        var unsafeSelections = new[] { "and", "bad selector", "selection_ok" };
+        Assert.True(SigmaConditionQuantifierExpander.TryExpand("1 of them", unsafeSelections, out string safeOnly));
+        Assert.Equal("selection_ok", safeOnly);
+
+        // requiredCount == matched.Count expands to AND
+        var two = new[] { "s1", "s2" };
+        Assert.True(SigmaConditionQuantifierExpander.TryExpand("2 of s*", two, out string both));
+        Assert.Equal("(s1 and s2)", both);
+
+        // > 12 selections with N >= 2 is rejected by combinatorial cap
+        var thirteen = Enumerable.Range(1, 13).Select(i => $"sel_{i}").ToArray();
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand("2 of sel_*", thirteen, out _));
+
+        // > 128 total terms across repeated quantifiers is rejected by cumulative budget
+        var ten = Enumerable.Range(1, 10).Select(i => $"sel_{i}").ToArray();
+        string repeated = string.Join(" or ", Enumerable.Repeat("1 of sel_*", 14));
+        Assert.False(SigmaConditionQuantifierExpander.TryExpand(repeated, ten, out _));
+    }
 }
