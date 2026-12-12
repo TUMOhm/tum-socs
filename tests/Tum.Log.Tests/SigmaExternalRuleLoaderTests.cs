@@ -1575,7 +1575,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 - 'mimikatz'
               condition: keywords
             """);
-        Assert.Equal("UnsupportedFeature", kwOnly.SkipCode);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, kwOnly.Status);
 
         // 8. Empty selector and empty field values
         var emptySel = SigmaRuleCompatibilityValidator.ValidateYaml("emptysel.yml", """
@@ -1676,7 +1676,7 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
                 PayloadSanitized|contains: 'abc'
               condition: 1 of selection*
             """);
-        Assert.Equal("UnsupportedFeature", oneOf.SkipCode);
+        Assert.Equal(SigmaRuleCompatibilityStatus.LoadedWithWarnings, oneOf.Status);
 
         var badSandbox = SigmaRuleCompatibilityValidator.ValidateYaml("badsb.yml", """
             title: Undefined Selector

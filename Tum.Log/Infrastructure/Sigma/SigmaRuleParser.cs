@@ -282,7 +282,12 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                             }
                             else if (string.IsNullOrEmpty(currentField))
                             {
-                                keywordOnlySelectors.Add(currentSelector);
+                                if (!rule.Selections[currentSelector].TryGetValue(string.Empty, out var kwList))
+                                {
+                                    kwList = new List<string>();
+                                    rule.Selections[currentSelector][string.Empty] = kwList;
+                                }
+                                kwList.Add(listItem);
                             }
                         }
                         else if (colonIdx > 0)
