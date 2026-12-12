@@ -151,6 +151,9 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         private volatile ReplayHandover? _replayHandover;
         private static readonly TimeSpan ReplayHandoverWindow = TimeSpan.FromSeconds(30);
         private const int MaxReplayHandoverIds = 250_000;
+        // Total correlation matches kept for the hand-over (the id cap alone does not bound them: one event can complete
+        // several correlations). Matches beyond it are dropped; their ids still count as replayed.
+        private const int MaxReplayHandoverMatches = 10_000;
 
         private readonly ILogger<SigmaRuleEngine> _logger;
         private readonly SigmaEngineOptions _options;
@@ -762,6 +765,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     _rules.Clear();
                     _rules.AddRange(newCompiledList);
                     _displacedIds = newDisplacedIds;
+                    // The hand-over describes the windows the replay filled; a new correlation set starts fresh ones.
+                    _replayHandover = null;
                     var corrSnapshot = _correlations.ReplaceAll(
                         validCorrelations,
                         previousBaseRules,
@@ -847,6 +852,7 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                     // The restored windows are copies, so the snapshot must be rebuilt over them: the captured one still
                     // points at the windows that were live at capture time.
+                    _replayHandover = null;
                     var restoredCorrelations = _correlations.RestoreStates(captured.States, captured.Snapshot.AliasMap);
                     _displacedIds = new HashSet<string>(captured.DisplacedIds, StringComparer.OrdinalIgnoreCase);
                     _snapshot = NewSnapshot(
@@ -920,6 +926,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             var replayedIds = new HashSet<string>(StringComparer.Ordinal);
             var replayedMatches = new System.Collections.Concurrent.ConcurrentDictionary<string, List<SigmaMatchResult>>(StringComparer.Ordinal);
             var idHorizon = SigmaCorrelationEngine.SafeSubtractWindow(nowUtc, timespans.Max());
+            int storedMatches = 0;
+            bool matchesDropped = false;
             _replayGate.EnterWriteLock();
             try
             {
@@ -948,7 +956,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                         replayedIds.Add(entry.LogId);
                         if (_replayLastCorrelated is { Count: > 0 } produced)
                         {
-                            replayedMatches[entry.LogId] = produced;
+                            if (storedMatches + produced.Count <= MaxReplayHandoverMatches)
+                            {
+                                replayedMatches[entry.LogId] = produced;
+                                storedMatches += produced.Count;
+                            }
+                            else
+                            {
+                                matchesDropped = true;
+                            }
                         }
                     }
                 }
@@ -964,6 +980,11 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 _replayCapturing = false;
                 _replayLastCorrelated = null;
                 _replayGate.ExitWriteLock();
+            }
+
+            if (matchesDropped)
+            {
+                _logger.LogWarning("Correlation replay hand-over kept {Max} matches; further matches of replayed events were dropped.", MaxReplayHandoverMatches);
             }
 
             _logger.LogInformation("Replayed {Count} ledger entries to restore Sigma correlation windows.", replayed);

@@ -231,6 +231,63 @@ public sealed class SigmaCorrelationWarmupTests : IDisposable
         Assert.True(Fires(engine, Fail(now)));   // 2 replayed + 1 live, not 4
     }
 
+    private static SigmaRule BurstRule(int gte) => new()
+    {
+        Id = "burst",
+        Title = "Burst",
+        Correlation = new SigmaCorrelation
+        {
+            Type = SigmaCorrelationType.EventCount,
+            Rules = { "auth-fail" },
+            GroupBy = { "ClientIp" },
+            Timespan = TimeSpan.FromMinutes(5),
+            Condition = new SigmaCorrelationCondition { Gte = gte },
+            Generate = true
+        }
+    };
+
+    private static SigmaRule AuthFailRule() => new()
+    {
+        Id = "auth-fail",
+        Title = "Auth failure",
+        Selections = { ["selection"] = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["EventName"] = new() { "AUTH.FAILED" } } },
+        Condition = "selection"
+    };
+
+    [Fact]
+    public void Replay_Handover_Is_Dropped_When_The_Correlation_Set_Is_Replaced()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(new[] { AuthFailRule(), BurstRule(1) });
+        var e = Fail(now.AddSeconds(-1));
+        Assert.Equal(1, engine.WarmUpCorrelations(new[] { e }, now));   // completes gte 1 during the replay
+
+        engine.ReplaceRules(new[] { AuthFailRule(), BurstRule(2) });   // fresh windows
+
+        var live = engine.Evaluate(e);
+        Assert.DoesNotContain(live, m => m.IsCorrelation);   // the retired completion is not returned
+        Assert.Contains(live, m => m.RuleId == "auth-fail");
+        Assert.True(Fires(engine, Fail(now)));               // e counted in the new window: 2 events complete it
+    }
+
+    [Fact]
+    public void Replay_Handover_Stores_At_Most_The_Match_Budget()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(new[] { AuthFailRule(), BurstRule(1) });
+        const int budget = 10_000;
+        var events = Enumerable.Range(0, budget + 1).Select(i => Fail(now.AddSeconds(-1))).ToArray();
+        Assert.Equal(budget + 1, engine.WarmUpCorrelations(events, now));
+
+        Assert.Single(engine.Evaluate(events[0]), m => m.IsCorrelation);          // within the budget: handed over
+        Assert.Single(engine.Evaluate(events[budget - 1]), m => m.IsCorrelation);  // last stored one
+        var dropped = engine.Evaluate(events[budget]);                             // over budget: dropped, still not re-observed
+        Assert.DoesNotContain(dropped, m => m.IsCorrelation);
+        Assert.Contains(dropped, m => m.RuleId == "auth-fail");
+    }
+
     [Fact]
     public async Task Capture_Takes_Every_Correlation_At_The_Same_Event_Prefix_Under_Live_Evaluation()
     {
