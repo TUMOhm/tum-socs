@@ -24,6 +24,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private readonly string? _defaultEventName;
         private readonly LogCategory? _defaultCategory;
         private readonly string? _defaultSeverity;
+        private readonly TimeSpan _headerOffset;
         private readonly uint _allLiteralsMask;
 
         private CompiledDecoderPack(
@@ -46,7 +47,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             bool keepUnmapped,
             string? defaultEventName,
             LogCategory? defaultCategory,
-            string? defaultSeverity)
+            string? defaultSeverity,
+            TimeSpan headerOffset)
         {
             Id = id;
             Version = version;
@@ -68,6 +70,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             _defaultEventName = defaultEventName;
             _defaultCategory = defaultCategory;
             _defaultSeverity = defaultSeverity;
+            _headerOffset = headerOffset;
             _allLiteralsMask = literals.Length == 32 ? uint.MaxValue : ((1u << literals.Length) - 1u);
             DecoderName = $"Pack:{id}";
         }
@@ -468,6 +471,16 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 }
             }
 
+            TimeSpan headerOffset = TimeSpan.Zero;
+            if (!string.IsNullOrWhiteSpace(def.Timezone) && !TryParseUtcOffset(def.Timezone.Trim(), out headerOffset))
+            {
+                errors.Add(new DecoderPackValidationError(
+                    source,
+                    packId,
+                    "INVALID_TIMEZONE",
+                    $"Pack 'timezone' '{def.Timezone}' must be UTC, GMT, Z or a fixed offset between -14:00 and +14:00 such as '+07:00'."));
+            }
+
             // 2. LogSource validation (mandatory, canonical lowercase)
             DecoderPackLogSource? logSource = ValidateLogSource(def, source, packId, errors);
 
@@ -591,6 +604,19 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     string[] group = cleanSources.ToArray();
                     normalizedMap[targetKey.ToLowerInvariant()] = group;
                     priorityJsonPathGroups.Add(group);
+
+                    // A composite timestamp source (date+time+timezone) is joined from its component fields, which
+                    // must be extracted ahead of the field budget like any other mapped source path.
+                    if (targetKey.Equals("timestamp", StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (string composite in cleanSources.Where(c => c.Contains('+', StringComparison.Ordinal)))
+                        {
+                            foreach (string part in composite.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Take(3))
+                            {
+                                priorityJsonPathGroups.Add(new[] { part });
+                            }
+                        }
+                    }
                 }
             }
 
@@ -677,7 +703,8 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 keepUnmapped: def.Mappings.KeepUnmapped,
                 defaultEventName: string.IsNullOrWhiteSpace(def.EventName) ? null : def.EventName.Trim(),
                 defaultCategory: defaultCategory,
-                defaultSeverity: string.IsNullOrWhiteSpace(def.Severity) ? null : def.Severity.Trim());
+                defaultSeverity: string.IsNullOrWhiteSpace(def.Severity) ? null : def.Severity.Trim(),
+                headerOffset: headerOffset);
 
             return true;
         }
@@ -978,13 +1005,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             foreach (string key in sourceKeys)
             {
                 DateTimeOffset? parsed;
-                if (key.Contains('+', StringComparison.Ordinal))
+                string? literal = GetFirstValue(rawFields, resolved, new[] { key });
+                if (literal is null && key.Contains('+', StringComparison.Ordinal))
                 {
+                    // No field is literally named like the source (for example "event+time"): join its components.
                     parsed = ResolveCompositeTimestamp(rawFields, resolved, key);
                 }
                 else
                 {
-                    parsed = ParseTimestamp(GetFirstValue(rawFields, resolved, new[] { key }));
+                    parsed = ParseTimestamp(literal, _headerOffset);
                 }
 
                 if (parsed.HasValue)
@@ -1027,7 +1056,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     DateTimeStyles.None,
                     out DateTime local) && local.Kind == DateTimeKind.Unspecified)
             {
-                return new DateTimeOffset(local, offset).ToUniversalTime();
+                try
+                {
+                    return new DateTimeOffset(local, offset).ToUniversalTime();
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // Offset or UTC conversion outside the DateTimeOffset range: fall back to the other sources.
+                    return null;
+                }
             }
 
             return null;
@@ -1061,7 +1098,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             int hours = int.Parse(digits.AsSpan(0, 2), CultureInfo.InvariantCulture);
             int minutes = digits.Length == 4 ? int.Parse(digits.AsSpan(2, 2), CultureInfo.InvariantCulture) : 0;
-            if (hours > 14 || minutes > 59)
+            if (hours > 14 || minutes > 59 || (hours == 14 && minutes > 0))
             {
                 return false;
             }
@@ -1114,7 +1151,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 : null;
         }
 
-        private static DateTimeOffset? ParseTimestamp(string? raw)
+        private static DateTimeOffset? ParseTimestamp(string? raw, TimeSpan headerOffset)
         {
             if (string.IsNullOrWhiteSpace(raw)) return null;
             string trimmed = raw.Trim();
@@ -1123,7 +1160,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             string[] bsd = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (bsd.Length == 3 && bsd[0].Length == 3 && char.IsAsciiLetter(bsd[0][0]))
             {
-                DateTimeOffset? bsdParsed = OpenSshAuthLogDecoder.ParseBsdTimestamp(bsd[0], bsd[1], bsd[2]);
+                DateTimeOffset? bsdParsed = OpenSshAuthLogDecoder.ParseBsdTimestamp(bsd[0], bsd[1], bsd[2], headerOffset);
                 if (bsdParsed.HasValue)
                 {
                     return bsdParsed;

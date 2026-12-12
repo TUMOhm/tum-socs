@@ -26,8 +26,11 @@ namespace Tum.Log.Infrastructure.Decoders
         private static readonly string[] Formats = ["Syslog-RFC5424", "Syslog-RFC3164"];
 
         // RFC 5424: <PRI>VERSION SP TIMESTAMP SP HOSTNAME SP APP-NAME SP PROCID SP MSGID SP STRUCTURED-DATA [SP MSG]
+        // A structured-data element ends at the first "]" that is not inside a quoted PARAM-VALUE. Inside a quoted value
+        // a backslash escapes the next character (RFC 5424 section 6.3.3: \", \\ and \]); outside quotes a backslash is a
+        // literal character, so "[abc\]" is still a complete element. The branches start on disjoint characters, so matching is linear.
         [GeneratedRegex(
-            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<sd>-|(?:\[[^\]]*\])+)(?:\s+(?<msg>.*))?$",
+            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<sd>-|(?:\[(?:[^\]""]|""(?:[^""\\]|\\.)*"")*\])+)(?:\s+(?<msg>.*))?$",
             RegexOptions.CultureInvariant,
             matchTimeoutMilliseconds: 100)]
         private static partial Regex Rfc5424Regex();

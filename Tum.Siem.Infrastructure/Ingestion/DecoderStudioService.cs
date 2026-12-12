@@ -971,6 +971,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
             EventName = draft.EventName,
             Category = draft.Category,
             Severity = draft.Severity,
+            Timezone = draft.Timezone,
             HasLogSourceBlock = true,
             LogSourceProduct = draft.LogSource?.Product,
             LogSourceService = draft.LogSource?.Service,
@@ -1038,6 +1039,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
         EventName = def.EventName,
         Category = def.Category,
         Severity = def.Severity,
+        Timezone = def.Timezone,
         LogSource = new DecoderStudioLogSourceDraft
         {
             Product = def.LogSourceProduct,

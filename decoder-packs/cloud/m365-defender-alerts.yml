@@ -24,11 +24,17 @@ match:
     - "microsoftDefenderForCloudApps"
     - "MicrosoftDefenderATP"
     - "microsoft365Defender"
+  # Entra diagnostic records are recognised by their category property, not by the bare word,
+  # so a Defender alert whose title or description says SignInLogs keeps this pack.
   exclude_literals:
-    - "\"AuditLogs\""
-    - "\"SignInLogs\""
-    - "\"NonInteractiveUserSignInLogs\""
-    - "\"ServicePrincipalSignInLogs\""
+    - "\"category\":\"AuditLogs\""
+    - "\"category\": \"AuditLogs\""
+    - "\"category\":\"SignInLogs\""
+    - "\"category\": \"SignInLogs\""
+    - "\"category\":\"NonInteractiveUserSignInLogs\""
+    - "\"category\": \"NonInteractiveUserSignInLogs\""
+    - "\"category\":\"ServicePrincipalSignInLogs\""
+    - "\"category\": \"ServicePrincipalSignInLogs\""
   condition: any
   ignore_case: true
 

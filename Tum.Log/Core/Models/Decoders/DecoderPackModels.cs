@@ -168,6 +168,12 @@ namespace Tum.Log.Core.Models.Decoders
         public string? EventName { get; set; }
         public string? Category { get; set; }
         public string? Severity { get; set; }
+
+        /// <summary>
+        /// Optional fixed UTC offset (<c>UTC</c>, <c>Z</c>, <c>+07:00</c>) applied to zone-less BSD syslog header
+        /// timestamps. Unset means UTC.
+        /// </summary>
+        public string? Timezone { get; set; }
         public string? LogSourceProduct { get; set; }
         public string? LogSourceService { get; set; }
         public string? LogSourceCategory { get; set; }
