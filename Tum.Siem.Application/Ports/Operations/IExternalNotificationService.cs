@@ -16,7 +16,20 @@ namespace Tum.Siem.Application.Ports.Operations;
 /// </summary>
 public interface IExternalNotificationService
 {
+    /// <summary>Delivers the alert to every matching channel; returns how many accepted it.</summary>
     Task<int> DispatchAsync(string tenantId, AlertNotification alert, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Delivers the alert to every matching channel except those in <paramref name="skipChannelIds"/> (channels that
+    /// already accepted it) and reports each attempted channel's outcome, so a caller can retry only the failed ones.
+    /// A channel whose delivery was cut off by cancellation has no outcome. Throws when cancelled before any channel
+    /// accepted the alert.
+    /// </summary>
+    Task<IReadOnlyList<ChannelDispatchOutcome>> DispatchToChannelsAsync(
+        string tenantId,
+        AlertNotification alert,
+        IReadOnlySet<string> skipChannelIds,
+        CancellationToken cancellationToken = default);
 
     IReadOnlyList<NotificationDeliveryAuditRecord> GetRecentDeliveries(string tenantId, int limit = 100);
 }

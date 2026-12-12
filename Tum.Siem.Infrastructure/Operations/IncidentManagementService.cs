@@ -1412,6 +1412,8 @@ public sealed class IncidentManagementService : IIncidentManagementService
         {
             return await _slaNotifier(new AlertNotification
             {
+                // Stable per breach, so a channel's idempotency key and the per-channel delivery record survive a retry.
+                AlertId = $"sla-breach-{record.IncidentId}",
                 Title = $"Incident SLA breached ({breachKinds}): {record.IncidentId}",
                 Description = $"Incident '{LogText.Sanitize(record.Title)}' ({record.Severity}) breached its {breachKinds} SLA target (response due {sla.ResponseDueUtc:u}, resolution due {sla.ResolutionDueUtc:u}).",
                 SeverityBand = MapSeverityToBand(record.Severity),
