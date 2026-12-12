@@ -12,6 +12,19 @@ using Tum.Log.Core.Models.Decoders;
 
 namespace Tum.Log.Infrastructure.Decoders.Packs
 {
+    /// <summary>Result of one reload attempt, captured together with its snapshot.</summary>
+    public enum DecoderPackReloadOutcome
+    {
+        /// <summary>The reload ran and published a new snapshot.</summary>
+        Completed,
+
+        /// <summary>An open mutation scope deferred the reload; the previous snapshot is returned.</summary>
+        Deferred,
+
+        /// <summary>Reloads are blocked after quarantine; the previous snapshot is returned.</summary>
+        Blocked
+    }
+
     /// <summary>
     /// Loads, validates, and atomically hot-reloads declarative YAML/JSON decoder packs from a configured directory.
     /// Enforces path traversal protection, symlink rejection, file size caps, and skip-invalid-load-rest semantics.
@@ -32,6 +45,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         private volatile bool _reloadsBlocked;
         private volatile DecoderPackSnapshot _current = DecoderPackSnapshot.Empty;
         private volatile IReadOnlyList<CompiledDecoderPack> _builtInPacks = Array.Empty<CompiledDecoderPack>();
+
+        // Origin travels with the compiled instance, so a retained instance keeps its origin across later reloads.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledDecoderPack, object> _userPacks = new();
 
         /// <param name="configuredDirectory">Built-in pack directory (never written by this store).</param>
         /// <param name="baseDirectory">Base directory for relative paths.</param>
@@ -54,6 +70,17 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         public IReadOnlyList<CompiledDecoderPack> BuiltInPacks => _builtInPacks;
 
         /// <summary>
+        /// <c>true</c> when <paramref name="pack"/> was loaded from the local user-pack directory. Origin is decided by
+        /// the loaded instance, not by the display path: a built-in pack that merely lives in a sub-directory named
+        /// <c>user</c> keeps a <see cref="UserSourcePrefix"/>-looking source but is still built-in.
+        /// </summary>
+        public bool IsUserPack(CompiledDecoderPack pack)
+        {
+            ArgumentNullException.ThrowIfNull(pack);
+            return _userPacks.TryGetValue(pack, out _);
+        }
+
+        /// <summary>
         /// Gets the resolved canonical user-pack directory path if configured and safe, otherwise <c>null</c>.
         /// </summary>
         /// <remarks>
@@ -70,6 +97,21 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// <c>true</c> after <see cref="BlockReloads"/> was called; every reload is then refused and the active snapshot is kept.
         /// </summary>
         public bool ReloadsBlocked => _reloadsBlocked;
+
+        /// <summary>
+        /// <c>true</c> while a reload requested during an open mutation scope is waiting to run; the active snapshot is
+        /// then older than the files on disk.
+        /// </summary>
+        public bool ReloadDeferred
+        {
+            get
+            {
+                lock (_reloadLock)
+                {
+                    return _reloadDeferred;
+                }
+            }
+        }
 
         /// <summary>
         /// Refuses all further reloads (fail closed) because an unaudited on-disk change could not be rolled back.
@@ -137,10 +179,68 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 return false;
             }
 
+            // Compare the real locations: a symlink or junction in either path must not hide an overlap. When the
+            // links cannot be resolved the overlap cannot be ruled out, so fail closed (the user directory is disabled).
+            // Bind mounts are not visible to the filesystem API and are out of scope here.
+            string realUser;
+            string realBuiltIn;
+            try
+            {
+                realUser = ResolveLinkedPath(resolvedUserDir, 0);
+                realBuiltIn = ResolveLinkedPath(builtIn, 0);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return true;
+            }
+
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string a = WithSingleTrailingSeparator(resolvedUserDir);
-            string b = WithSingleTrailingSeparator(builtIn);
+            string a = WithSingleTrailingSeparator(realUser);
+            string b = WithSingleTrailingSeparator(realBuiltIn);
             return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
+        }
+
+        private const int MaxLinkResolutionDepth = 16;
+
+        /// <summary>
+        /// Canonicalises an absolute path by replacing every symlink or junction component with its final target,
+        /// component by component. Throws <see cref="IOException"/> when the link chain is too deep (for example a cycle).
+        /// </summary>
+        private static string ResolveLinkedPath(string fullPath, int depth)
+        {
+            if (depth > MaxLinkResolutionDepth)
+            {
+                throw new IOException("Too many nested symbolic links while resolving the decoder pack directory.");
+            }
+
+            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            string current = root;
+            string[] parts = fullPath[root.Length..].Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries);
+
+            foreach (string part in parts)
+            {
+                current = Path.Combine(current, part);
+                FileSystemInfo? target;
+                try
+                {
+                    target = new DirectoryInfo(current).ResolveLinkTarget(returnFinalTarget: true);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    // A component that does not exist yet (for example a user directory created on first save) is not a link.
+                    target = null;
+                }
+
+                if (target is not null)
+                {
+                    // The target may itself sit below another link, so canonicalise it again.
+                    current = ResolveLinkedPath(Path.GetFullPath(target.FullName), depth + 1);
+                }
+            }
+
+            return current;
         }
 
         private static string WithSingleTrailingSeparator(string path)
@@ -194,20 +294,30 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
         /// A valid user pack whose id equals a built-in pack replaces that built-in pack in the snapshot; the built-in
         /// file itself is never modified.
         /// </summary>
-        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true);
+        public DecoderPackSnapshot Reload() => ReloadCore(honorSuspension: true, out _);
 
-        private DecoderPackSnapshot ReloadCore(bool honorSuspension)
+        /// <summary>
+        /// Reloads like <see cref="Reload()"/> and reports, for this very call, whether the reload completed, was deferred
+        /// by an open mutation scope, or was refused after quarantine. The outcome and snapshot are captured together.
+        /// </summary>
+        public DecoderPackSnapshot Reload(out DecoderPackReloadOutcome outcome) => ReloadCore(honorSuspension: true, out outcome);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension) => ReloadCore(honorSuspension, out _);
+
+        private DecoderPackSnapshot ReloadCore(bool honorSuspension, out DecoderPackReloadOutcome outcome)
         {
             lock (_reloadLock)
             {
                 if (_reloadsBlocked)
                 {
+                    outcome = DecoderPackReloadOutcome.Blocked;
                     return _current;
                 }
 
                 if (honorSuspension && _mutationDepth > 0)
                 {
                     _reloadDeferred = true;
+                    outcome = DecoderPackReloadOutcome.Deferred;
                     return _current;
                 }
 
@@ -237,6 +347,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
                 _builtInPacks = Array.AsReadOnly(builtInSnapshot);
                 Interlocked.Exchange(ref _current, snapshot);
+                outcome = DecoderPackReloadOutcome.Completed;
                 return snapshot;
             }
         }
@@ -300,6 +411,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             foreach (CompiledDecoderPack user in userPacks)
             {
+                _userPacks.AddOrUpdate(user, user);
                 int existing = merged.FindIndex(p => string.Equals(p.Id, user.Id, StringComparison.OrdinalIgnoreCase));
                 if (existing >= 0)
                 {
@@ -443,7 +555,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             fullPath = null;
             relativeName = pack.Source ?? string.Empty;
 
-            bool isUser = relativeName.StartsWith(UserSourcePrefix, StringComparison.Ordinal);
+            bool isUser = IsUserPack(pack);
             string? root = isUser ? ResolvedUserDirectory : ResolvedDirectory;
             string relative = isUser ? relativeName[UserSourcePrefix.Length..] : relativeName;
             if (root is null || string.IsNullOrWhiteSpace(relative) || relative.Contains('\0'))

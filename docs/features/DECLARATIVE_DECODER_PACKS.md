@@ -134,7 +134,7 @@ Configure pack directory loading under `Siem:DecoderPacks` in `appsettings.json`
 | :--- | :--- | :--- |
 | `GET /api/decoders/packs` | `decoders:read` | Returns loaded pack summaries, snapshot generation, directory status, and any validation errors (relative filenames only). |
 | `POST /api/decoders/packs/validate` | `settings:manage` | Validates inline YAML/JSON `packText` (max 64 KB) in isolation and optionally tests a `sampleLine` (max 32 KB) with PII-sanitized preview output. Never mutates live pipeline state or writes to WORM. |
-| `POST /api/decoders/packs/reload` | `settings:manage` | Triggers an immediate atomic snapshot reload from the configured directory. |
+| `POST /api/decoders/packs/reload` | `settings:manage` | Triggers an immediate atomic snapshot reload from the configured directory. Answers `409` while a Decoder Studio change awaits its audit entry (the reload attempt is deferred behind that change and may not take effect if the change rolls back, so a `409` is not a promise of activation; check the inventory) and `503` after a failed Studio rollback has blocked reloads; the previous inventory is never returned as a completed reload. |
 
 The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only inventory of loaded packs, snapshot status, and validation errors. Packs are authored in the [Decoder Studio](#8-decoder-studio-single-node).
 
@@ -238,7 +238,7 @@ The Decoder Studio is an administrator-only authoring surface for decoder packs 
 - A structured draft (`DecoderStudioDraft`) is converted to canonical YAML by `DecoderPackYamlWriter`, which single-quotes every scalar so operator text cannot inject YAML structure. The writer output is re-parsed and must re-serialize identically, or the save is rejected. JSON imports are stored as the same canonical YAML.
 - Pack ids are the stored file names: `[A-Za-z0-9][A-Za-z0-9._-]{0,63}`, no `..`, no trailing dot, no Windows reserved device names. Routes never use the id as a path; the store looks it up in the loaded snapshot.
 - At most 128 local packs (overrides included). Each save is one file, written through a temporary file and an atomic move; symbolic links are refused.
-- A user directory that equals, contains, or lies inside the built-in directory (compared after resolving to absolute paths) disables studio writes and is reported as `DIRECTORY_OVERLAP`. A new pack never overwrites an existing file that holds a different pack id, and a replacement is refused (`409`) when the stored file no longer holds the requested id.
+- A user directory that equals, contains, or lies inside the built-in directory (compared after resolving to absolute paths and following symbolic links and junctions; if a link cannot be resolved the overlap cannot be ruled out, so the user directory is disabled; bind mounts are not detected) disables studio writes and is reported as `DIRECTORY_OVERLAP`. A new pack never overwrites an existing file that holds a different pack id, and a replacement is refused (`409`) when the stored file no longer holds the requested id.
 
 ### 8.2 REST Endpoints (`DecoderStudioController`)
 

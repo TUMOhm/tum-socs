@@ -32,7 +32,24 @@ public sealed class DecoderPackService : IDecoderPackService
 
     public DecoderPackInventoryResult GetInventory() => ToInventory(_store.CurrentSnapshot);
 
-    public DecoderPackInventoryResult Reload() => ToInventory(_store.Reload());
+    public DecoderPackInventoryResult Reload()
+    {
+        // A refused or deferred reload keeps the previous snapshot; report that instead of presenting it as a completed reload.
+        DecoderPackSnapshot snapshot = _store.Reload(out DecoderPackReloadOutcome outcome);
+        if (outcome == DecoderPackReloadOutcome.Blocked)
+        {
+            throw new DecoderStudioRecoveryRequiredException(
+                "Decoder pack reloads are blocked after a failed Decoder Studio rollback; restore the pack directory and restart the service.");
+        }
+
+        if (outcome == DecoderPackReloadOutcome.Deferred)
+        {
+            throw new DecoderStudioConflictException(
+                "A Decoder Studio change is in progress; this reload attempt was deferred behind it and may not take effect if that change rolls back. Check the pack inventory to confirm what is active.");
+        }
+
+        return ToInventory(snapshot);
+    }
 
     public ValidateDecoderPackResult ValidateAndTest(string packText, string? sampleLine = null, string? sourceHint = null)
     {

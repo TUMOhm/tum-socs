@@ -96,6 +96,12 @@ public sealed class DecoderStudioService : IDecoderStudioService
     private readonly SemaphoreSlim _gate = new(1, 1);
     private volatile bool _recoveryRequired;
 
+    /// <summary>
+    /// Existence check used to confirm a rolled-back create is really gone. Defaults to <see cref="IsConfirmedAbsent"/>;
+    /// tests replace it to exercise the unconfirmed-rollback (quarantine) path.
+    /// </summary>
+    internal Func<string, bool> ConfirmedAbsentProbe { get; set; } = IsConfirmedAbsent;
+
     public DecoderStudioService(
         DecoderPackStore store,
         IDecoderPackService packService,
@@ -283,30 +289,36 @@ public sealed class DecoderStudioService : IDecoderStudioService
     private (CompiledDecoderPack Pack, string Text) LoadPackText(string id, bool builtInOriginal)
     {
         string trimmed = (id ?? string.Empty).Trim();
-        CompiledDecoderPack? pack = builtInOriginal
-            ? _store.BuiltInPacks.FirstOrDefault(p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase))
-            : _store.CurrentSnapshot.Packs.FirstOrDefault(p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
-
-        if (pack is null)
-        {
-            throw new KeyNotFoundException($"No {(builtInOriginal ? "built-in " : string.Empty)}decoder pack with id '{LogText.Sanitize(trimmed)}' is loaded.");
-        }
-
+        CompiledDecoderPack? pack;
         string? text;
         bool read;
         if (builtInOriginal)
         {
+            // Built-in files are never written by Studio, so no gate is needed; the built-in list is the trusted origin.
+            pack = _store.BuiltInPacks.FirstOrDefault(p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+            if (pack is null)
+            {
+                throw NotLoaded(trimmed, builtInOriginal);
+            }
+
             read = _store.TryReadPackSourceText(pack, out text);
         }
         else
         {
             // User pack files are replaced before the audit append completes. Waiting for the mutation gate means a read
             // only ever sees committed bytes: the new file after success, the restored file after rollback, and a refusal
-            // when the rollback failed and the on-disk state is unaudited.
+            // when the rollback failed and the on-disk state is unaudited. The effective pack is chosen after the wait
+            // so a replacement or deletion that committed meanwhile is never read through stale metadata.
             _gate.Wait();
             try
             {
                 EnsureNotQuarantined();
+                pack = _store.CurrentSnapshot.Packs.FirstOrDefault(p => string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
+                if (pack is null)
+                {
+                    throw NotLoaded(trimmed, builtInOriginal);
+                }
+
                 read = _store.TryReadPackSourceText(pack, out text);
             }
             finally
@@ -322,6 +334,9 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
         return (pack, text);
     }
+
+    private static KeyNotFoundException NotLoaded(string trimmedId, bool builtInOriginal)
+        => new($"No {(builtInOriginal ? "built-in " : string.Empty)}decoder pack with id '{LogText.Sanitize(trimmedId)}' is loaded.");
 
     // ------------------------------------------------------------------------------------------------
     // Mutations (audited, fail closed)
@@ -416,7 +431,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
             EnsureNotQuarantined();
             DecoderPackSnapshot snapshot = _store.CurrentSnapshot;
             CompiledDecoderPack? existingUser = snapshot.Packs.FirstOrDefault(p =>
-                p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
+                _store.IsUserPack(p) &&
                 string.Equals(p.Id, packId, StringComparison.OrdinalIgnoreCase));
             bool builtInExists = _store.BuiltInPacks.Any(p => string.Equals(p.Id, packId, StringComparison.OrdinalIgnoreCase));
 
@@ -441,7 +456,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
                     $"The id '{LogText.Sanitize(packId)}' belongs to a built-in pack; set overrideBuiltIn to store a local override.");
             }
 
-            int userCount = snapshot.Packs.Count(p => p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal));
+            int userCount = snapshot.Packs.Count(p => _store.IsUserPack(p));
             if (existingUser is null && userCount >= MaxUserPacks)
             {
                 throw new DecoderStudioConflictException($"The local user-pack limit of {MaxUserPacks} packs has been reached.");
@@ -490,12 +505,12 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
             DecoderPackSnapshot reloaded = _store.ReloadForMutation();
             CompiledDecoderPack? loaded = reloaded.Packs.FirstOrDefault(p =>
-                p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
+                _store.IsUserPack(p) &&
                 string.Equals(p.Id, packId, StringComparison.OrdinalIgnoreCase));
             if (loaded is null)
             {
                 _logger.LogError("Decoder Studio wrote pack '{PackId}' but it did not load after reload.", LogText.Sanitize(packId));
-                throw new IOException("The pack was stored but did not load; review the pack inventory errors.");
+                throw new DecoderStudioStoredNotActiveException("The pack was stored but did not load; review the pack inventory errors.");
             }
 
             _logger.LogInformation("Decoder Studio {Event} pack '{PackId}' by {Actor}.", auditEvent, LogText.Sanitize(packId), LogText.Sanitize(safeActor));
@@ -535,7 +550,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
             EnsureNotQuarantined();
             DecoderPackSnapshot snapshot = _store.CurrentSnapshot;
             CompiledDecoderPack? existingUser = snapshot.Packs.FirstOrDefault(p =>
-                p.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal) &&
+                _store.IsUserPack(p) &&
                 string.Equals(p.Id, trimmed, StringComparison.OrdinalIgnoreCase));
 
             if (existingUser is null)
@@ -880,7 +895,7 @@ public sealed class DecoderStudioService : IDecoderStudioService
             if (previousBytes is null)
             {
                 File.Delete(destination);
-                if (!IsConfirmedAbsent(destination))
+                if (!ConfirmedAbsentProbe(destination))
                 {
                     return false;
                 }
@@ -892,8 +907,10 @@ public sealed class DecoderStudioService : IDecoderStudioService
 
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            // Any failure to restore or to confirm removal leaves unaudited bytes possible: never let it escape and
+            // mask the quarantine.
             _logger.LogError(ex, "Decoder Studio could not roll back a pack file after a failed audit append.");
             return false;
         }
@@ -916,9 +933,9 @@ public sealed class DecoderStudioService : IDecoderStudioService
         }
     }
 
-    private static DecoderStudioPackEntry ToEntry(CompiledDecoderPack pack, HashSet<string> builtInIds)
+    private DecoderStudioPackEntry ToEntry(CompiledDecoderPack pack, HashSet<string> builtInIds)
     {
-        bool isUser = pack.Source.StartsWith(DecoderPackStore.UserSourcePrefix, StringComparison.Ordinal);
+        bool isUser = _store.IsUserPack(pack);
         string origin = !isUser ? "builtin" : builtInIds.Contains(pack.Id) ? "override" : "user";
         return new DecoderStudioPackEntry
         {

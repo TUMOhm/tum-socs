@@ -7,11 +7,13 @@ import assert from 'node:assert/strict';
 import {
   CORE_TARGETS,
   EXTENDED_TARGETS,
+  REGEX_FALLBACK_CANDIDATE,
   NORMALIZED_TARGETS,
   applyHintToDraft,
   assignToken,
   autoMapTokens,
   buildDraftFromCandidate,
+  canAssignToLogsource,
   clearToken,
   decoderStudioViewKey,
   emptyDraft,
@@ -304,4 +306,77 @@ test('parseLiteralLines and exportFileName are safe', () => {
   assert.equal(exportFileName('acme-fw'), 'acme-fw.yml');
   assert.equal(exportFileName('../../etc/passwd'), '.._.._etc_passwd.yml');
   assert.equal(exportFileName(''), 'decoder-pack.yml');
+});
+
+test('switching to a delimited candidate keeps mappings whose source differs from the new header only by case', () => {
+  const loaded = emptyDraft();
+  loaded.parse = { primitive: 'delimited', delimiter: ',', headers: ['COL_1', 'COL_2'] };
+  loaded.mappings.normalized.client_ip = ['COL_1'];
+  loaded.mappings.normalized.hostname = ['gone'];
+  const csv: DecoderStudioCandidate = {
+    primitive: 'delimited',
+    label: 'csv',
+    detected: true,
+    parse: { primitive: 'delimited', delimiter: ',', headers: ['col_1', 'col_2'] },
+    tokens: [{ key: 'col_1', value: 'a' }],
+  };
+  const next = buildDraftFromCandidate(csv, 'a,b', loaded);
+  assert.deepEqual(next.mappings.normalized.client_ip, ['COL_1'], 'case-only difference is kept');
+  assert.equal(next.mappings.normalized.hostname, undefined, 'a source the new parser cannot produce is dropped');
+});
+
+test('regexCaptureTokens ignores group-like text inside character classes, escapes and lookbehinds', () => {
+  assert.deepEqual(regexCaptureTokens('[(?<ghost>)](?<real>x)').map((t) => t.key), ['real']);
+  assert.deepEqual(regexCaptureTokens(String.raw`\(?<escaped>x)(?<real>y)`).map((t) => t.key), ['real']);
+  assert.deepEqual(regexCaptureTokens(String.raw`[^]](?<a>x)[a-z-[(?<b>)]](?<c>y)`).map((t) => t.key), ['a', 'c']);
+  assert.deepEqual(regexCaptureTokens('(?<=x)(?<!y)(?<ok>z)').map((t) => t.key), ['ok']);
+  assert.deepEqual(regexCaptureTokens("(?'quoted'x)").map((t) => t.key), ['quoted']);
+  assert.deepEqual(regexCaptureTokens('[(?<unterminated>x'), []);
+});
+
+test('regexCaptureTokens treats a literal "[" inside a class as a member and keeps long capture names', () => {
+  assert.deepEqual(regexCaptureTokens('^[[](?<src>.+)$').map((t) => t.key), ['src']);
+  assert.deepEqual(regexCaptureTokens('[a[b](?<after>x)').map((t) => t.key), ['after']);
+  assert.deepEqual(regexCaptureTokens(String.raw`[a\-[b](?<esc>x)`).map((t) => t.key), ['esc']);
+  assert.deepEqual(regexCaptureTokens('[a-z-[[]](?<sub>x)').map((t) => t.key), ['sub']);
+  const long77 = 'N'.repeat(77);
+  const long200 = 'M'.repeat(200);
+  assert.deepEqual(regexCaptureTokens(`(?<${long77}>x)`).map((t) => t.key), [long77]);
+  assert.deepEqual(regexCaptureTokens(`(?'${long200}'x)`).map((t) => t.key), [long200]);
+  assert.equal(regexCaptureTokens(Array.from({ length: 200 }, (_, n) => `(?<g${n}>x)`).join('')).length <= 64, true);
+});
+
+test('regexCaptureTokens skips inline comments so a bracket inside one cannot hide later groups', () => {
+  assert.deepEqual(regexCaptureTokens('(?# [)(?<src>x)').map((t) => t.key), ['src']);
+  assert.deepEqual(regexCaptureTokens('(?# (?<ghost>x) )(?<real>y)').map((t) => t.key), ['real']);
+  assert.deepEqual(regexCaptureTokens('(?#)(?<a>x)').map((t) => t.key), ['a']);
+  assert.deepEqual(regexCaptureTokens('(?# never closed (?<ghost>x)').map((t) => t.key), []);
+  // Inside a class "(?#" is literal text, and an escaped paren does not start a comment.
+  assert.deepEqual(regexCaptureTokens('[(?#](?<in>x)').map((t) => t.key), ['in']);
+  assert.deepEqual(regexCaptureTokens(String.raw`\(?# [)(?<esc>x)`).map((t) => t.key), []);
+});
+
+test('a token without a usable value cannot feed a logsource tag and never clears an existing one', () => {
+  const synthetic = { key: 'src', value: '' };
+  assert.equal(canAssignToLogsource(synthetic), false);
+  assert.equal(canAssignToLogsource({ key: 'k', value: '   ' }), false);
+  assert.equal(canAssignToLogsource({ key: 'k', value: '!!!' }), false);
+  assert.equal(canAssignToLogsource({ key: 'k', value: 'Acme FW' }), true);
+
+  const draft = emptyDraft();
+  draft.logSource = { product: 'acme', service: 'fw', category: '' };
+  const after = assignToken(draft, synthetic, { kind: 'logsource', key: 'product' });
+  assert.equal(after.logSource.product, 'acme');
+  const mapped = assignToken(draft, synthetic, { kind: 'normalized', key: 'client_ip' });
+  assert.deepEqual(mapped.mappings.normalized.client_ip, ['src'], 'normalized mapping stays available');
+});
+
+test('the regex fallback candidate switches a retained parser to regex and resets mappings', () => {
+  const loaded = emptyDraft();
+  loaded.parse = { primitive: 'delimited', delimiter: ',', headers: ['a', 'b'] };
+  loaded.mappings.normalized.client_ip = ['a'];
+  const next = buildDraftFromCandidate(REGEX_FALLBACK_CANDIDATE, 'unstructured message', loaded);
+  assert.equal(next.parse.primitive, 'regex');
+  assert.deepEqual(next.mappings.normalized, {});
+  assert.deepEqual(next.match.literals, []);
 });

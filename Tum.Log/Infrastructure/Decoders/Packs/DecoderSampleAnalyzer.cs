@@ -202,17 +202,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 Mappings = new DecoderPackMappingsDefinition { KeepUnmapped = true }
             };
 
-            string yaml;
-            try
-            {
-                yaml = DecoderPackYamlWriter.Write(definition);
-            }
-            catch (ArgumentException)
-            {
-                return new DecoderSampleCandidate(primitive, label, false, parse, Array.Empty<DecoderSampleField>(), "Probe could not be built.");
-            }
-
-            if (!CompiledDecoderPack.TryCompile(yaml, "<analyze>", out CompiledDecoderPack? pack, out _) || pack is null)
+            // Compile the definition directly (no YAML round trip) so every delimiter the production compiler accepts,
+            // including control characters the YAML writer refuses, is probed exactly as production would decode it.
+            if (!CompiledDecoderPack.TryCompileDefinition(definition, "<analyze>", out CompiledDecoderPack? pack, new List<DecoderPackValidationError>()) || pack is null)
             {
                 return new DecoderSampleCandidate(primitive, label, false, parse, Array.Empty<DecoderSampleField>(), "Probe pack did not compile.");
             }
