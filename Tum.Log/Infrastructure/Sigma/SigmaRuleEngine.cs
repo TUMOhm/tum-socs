@@ -139,7 +139,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         // Ids the last correlation replay fed into the windows, kept briefly. Ingestion seals an event before it evaluates
         // it, so the replay can read an event that is still on its way to a live Evaluate: counting it there too would
         // put one event in a window twice. Replaced (or dropped) by every replay; set before the replay gate is released.
-        private sealed record ReplayHandover(HashSet<string> LogIds, long ExpiresAtTimestamp);
+        // Correlation matches the replay produced for those ids are kept with them, so the live Evaluate that follows
+        // can hand them to its caller once (instead of the event being observed a second time to get them).
+        private sealed record ReplayHandover(
+            HashSet<string> LogIds,
+            System.Collections.Concurrent.ConcurrentDictionary<string, List<SigmaMatchResult>> Matches,
+            long ExpiresAtTimestamp);
+        // Correlation matches the event just evaluated by a replay produced; only touched while the replay holds the gate.
+        private List<SigmaMatchResult>? _replayLastCorrelated;
+        private bool _replayCapturing;
         private volatile ReplayHandover? _replayHandover;
         private static readonly TimeSpan ReplayHandoverWindow = TimeSpan.FromSeconds(30);
         private const int MaxReplayHandoverIds = 250_000;
@@ -783,16 +791,26 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
         /// <inheritdoc />
         public object? CaptureCatalogState()
         {
-            lock (_lock)
+            // Live evaluation holds the read side of the gate without the engine lock, so the capture takes the write
+            // side first (same order as every other writer) and every correlation window is copied at one event prefix.
+            _replayGate.EnterWriteLock();
+            try
             {
-                return new CatalogState(
-                    _rules.ToArray(),
-                    _snapshot,
-                    _correlations.CaptureStates(),
-                    new HashSet<string>(_displacedIds, StringComparer.OrdinalIgnoreCase),
-                    _rules.Select(r => r.Enabled).ToArray(),
-                    _rules.Select(r => r.Rule.Enabled).ToArray(),
-                    _correlations.Rules.Select(r => (r, r.Enabled)).ToArray());
+                lock (_lock)
+                {
+                    return new CatalogState(
+                        _rules.ToArray(),
+                        _snapshot,
+                        _correlations.CaptureStates(),
+                        new HashSet<string>(_displacedIds, StringComparer.OrdinalIgnoreCase),
+                        _rules.Select(r => r.Enabled).ToArray(),
+                        _rules.Select(r => r.Rule.Enabled).ToArray(),
+                        _correlations.Rules.Select(r => (r, r.Enabled)).ToArray());
+                }
+            }
+            finally
+            {
+                _replayGate.ExitWriteLock();
             }
         }
 
@@ -900,11 +918,13 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // Live events wait at the gate until the replay finishes, then see the restored windows.
             int replayed = 0;
             var replayedIds = new HashSet<string>(StringComparer.Ordinal);
+            var replayedMatches = new System.Collections.Concurrent.ConcurrentDictionary<string, List<SigmaMatchResult>>(StringComparer.Ordinal);
             var idHorizon = SigmaCorrelationEngine.SafeSubtractWindow(nowUtc, timespans.Max());
             _replayGate.EnterWriteLock();
             try
             {
                 _replayHandover = null;
+                _replayCapturing = true;
                 lock (_lock)
                 {
                     // Evaluate() reads the published snapshot, so the fresh windows must be published before replaying.
@@ -920,20 +940,29 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
 
                 foreach (var entry in history.Where(e => e.TimestampUtc <= nowUtc))
                 {
+                    _replayLastCorrelated = null;
                     _ = Evaluate(entry);
                     replayed++;
                     if (!string.IsNullOrEmpty(entry.LogId) && entry.TimestampUtc >= idHorizon && replayedIds.Count < MaxReplayHandoverIds)
                     {
                         replayedIds.Add(entry.LogId);
+                        if (_replayLastCorrelated is { Count: > 0 } produced)
+                        {
+                            replayedMatches[entry.LogId] = produced;
+                        }
                     }
                 }
 
+                _replayLastCorrelated = null;
                 _replayHandover = new ReplayHandover(
                     replayedIds,
+                    replayedMatches,
                     Stopwatch.GetTimestamp() + (long)(ReplayHandoverWindow.TotalSeconds * Stopwatch.Frequency));
             }
             finally
             {
+                _replayCapturing = false;
+                _replayLastCorrelated = null;
                 _replayGate.ExitWriteLock();
             }
 
@@ -1104,6 +1133,17 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 entry,
                 alreadyReplayed ? Array.Empty<string>() : (ICollection<string>)matchedIdentifiers!,
                 out var suppressedSnapshot);
+            if (_replayCapturing && correlated.Count > 0)
+            {
+                _replayLastCorrelated = new List<SigmaMatchResult>(correlated);
+            }
+
+            // The replay already observed this event: hand over what it completed, once, without observing it again.
+            if (alreadyReplayed && handover!.Matches.TryRemove(entry.LogId, out var storedMatches))
+            {
+                correlated.AddRange(storedMatches);
+            }
+
             if (correlated.Count == 0 && suppressedSnapshot.Ids.Count == 0 && suppressedSnapshot.Aliases.Count == 0)
             {
                 return matchedEntries.Select(x => x.Match).ToList();
