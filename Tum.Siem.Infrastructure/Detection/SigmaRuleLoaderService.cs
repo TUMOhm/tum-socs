@@ -269,6 +269,14 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
 
                     throw;
                 }
+                finally
+                {
+                    // The capture only serves this import's rollback; let the engine drop it on success and on failure.
+                    if (priorState != null)
+                    {
+                        _sigmaEngine.ReleaseCatalogState(priorState);
+                    }
+                }
 
                 // Reconcile each uploaded item against its actual rebuild outcome (by exact persisted file path + rule ID,
                 // never by ID presence alone, so an upload shadowed by a configured rule or rejected by the live catalog is skipped).

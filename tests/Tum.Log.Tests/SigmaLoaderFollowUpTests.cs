@@ -302,12 +302,65 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         public void Dispose() => undo();
     }
 
+    [Fact]
+    public void Import_ReleasesTheRollbackCaptureOnSuccessAndOnFailure()
+    {
+        var inner = new SigmaRuleEngine();
+        var engine = new HookedEngine(inner);
+        var loader = CreateLoader(engine, "release");
+        loader.LoadAllRules();
+
+        using (var ok = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("release-ok", "release-ok-marker"))))
+        {
+            loader.ImportExternalRules([("ok.yml", ok)]);
+        }
+
+        Assert.Single(engine.Released);
+
+        engine.AfterCapture = () => engine.OnRoutingRead = () => throw new IOException("injected failure");
+        using (var failing = new MemoryStream(Encoding.UTF8.GetBytes(DetectionYaml("release-bad", "release-bad-marker"))))
+        {
+            Assert.Throws<IOException>(() => loader.ImportExternalRules([("bad.yml", failing)]));
+        }
+
+        Assert.Equal(2, engine.Released.Count);
+    }
+
+    [Fact]
+    public void TenantEngine_StopsCapturingLateEnginesOnceTheCaptureIsReleased()
+    {
+        var tenantCtx = new MutableTenant();
+        var late = new HookedEngine(new SigmaRuleEngine());
+        int lateCaptures = 0;
+        late.AfterCapture = () => lateCaptures++;
+        var engine = new Tum.Siem.Infrastructure.Tenancy.TenantSigmaRuleEngine(new SigmaRuleEngine(), () => late, tenantCtx);
+
+        object released = engine.CaptureCatalogState()!;
+        tenantCtx.TenantId = "tenant-late";
+        engine.Evaluate(Marker("anything"));            // materializes the tenant engine after the capture
+        engine.ReleaseCatalogState(released);
+        engine.ReplaceRules([SigmaRuleParser.ParseYaml(DetectionYaml("tr-rule", "tr-marker"))]);
+        Assert.Equal(0, lateCaptures);                  // released: nothing is retained for a rollback that cannot come
+
+        object kept = engine.CaptureCatalogState()!;
+        Assert.Equal(1, lateCaptures);                  // a fresh capture still captures every engine
+        engine.ReplaceRules([SigmaRuleParser.ParseYaml(DetectionYaml("tr-rule-2", "tr-marker-2"))]);
+        engine.RestoreCatalogState(kept);               // and still restores
+        Assert.Contains(late.GetRules(), r => r.Id == "tr-rule");
+    }
+
+    private sealed class MutableTenant : Tum.Siem.Application.Ports.Identity.ITenantContext
+    {
+        public string TenantId { get; set; } = "default";
+    }
+
     private sealed class HookedEngine(ISigmaRuleEngine inner) : ISigmaRuleEngine
     {
         public int ReplaceCount { get; private set; }
         public Action? BeforeNextReplace { get; set; }
         public Action? AfterCapture { get; set; }
         public Action? OnRoutingRead { get; set; }
+        public List<object> Released { get; } = [];
 
         public int ActiveRuleCount => inner.ActiveRuleCount;
         public IReadOnlyList<SigmaRule> GetRules() => inner.GetRules();
@@ -327,6 +380,12 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
 
         public void RestoreCatalogState(object state) => inner.RestoreCatalogState(state);
 
+        public void ReleaseCatalogState(object state)
+        {
+            Released.Add(state);
+            inner.ReleaseCatalogState(state);
+        }
+
         public bool SupportsLogsourceRoutingUpdates => inner.SupportsLogsourceRoutingUpdates;
 
         public SigmaLogsourceRoutingConfig GetLogsourceRouting()
@@ -338,6 +397,8 @@ public sealed class SigmaLoaderFollowUpTests : IDisposable
         }
 
         public void UpdateLogsourceRouting(SigmaLogsourceRoutingConfig config) => inner.UpdateLogsourceRouting(config);
+        public SigmaEngineRuntimeMode GetEvaluationSettings() => inner.GetEvaluationSettings();
+        public void UpdateEvaluationSettings(SigmaEngineRuntimeMode settings) => inner.UpdateEvaluationSettings(settings);
 
         public void ReplaceRules(IEnumerable<SigmaRule> rules)
         {
