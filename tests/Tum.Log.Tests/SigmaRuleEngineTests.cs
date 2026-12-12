@@ -250,14 +250,14 @@ detection:
         }
 
         [Fact]
-        public void SigmaRuleEngine_RejectsUnmappedField_FailClosed()
+        public void SigmaRuleEngine_ResolvesDynamicAttributeField_AndMatchesWhenPresent()
         {
             var engine = new SigmaRuleEngine();
 
-            var unmappedRule = new SigmaRule
+            var dynamicRule = new SigmaRule
             {
-                Id = "rule-unmapped-field",
-                Title = "Rule With Unknown Field",
+                Id = "rule-dynamic-attr-field",
+                Title = "Rule With Dynamic Attribute Field",
                 Level = SigmaRuleLevel.High,
                 Selections = new Dictionary<string, Dictionary<string, List<string>>>
                 {
@@ -269,33 +269,23 @@ detection:
                 Condition = "selection"
             };
 
-            var negatedUnmappedRule = new SigmaRule
-            {
-                Id = "rule-unmapped-field-not",
-                Title = "Negated Rule With Unknown Field",
-                Level = SigmaRuleLevel.High,
-                Selections = new Dictionary<string, Dictionary<string, List<string>>>
-                {
-                    ["selection"] = new Dictionary<string, List<string>>
-                    {
-                        ["NonExistentKernelField"] = new List<string> { "something" }
-                    }
-                },
-                Condition = "not selection"
-            };
+            engine.RegisterRule(dynamicRule);
+            Assert.Equal(1, engine.ActiveRuleCount);
 
-            engine.RegisterRule(unmappedRule);
-            engine.RegisterRule(negatedUnmappedRule);
-
-            Assert.Equal(0, engine.ActiveRuleCount);
-
-            var anyLog = new TumLogEntry
+            var withoutAttr = new TumLogEntry
             {
                 EventName = "SYSTEM.PING",
                 PayloadSanitized = "Normal log message"
             };
+            Assert.Empty(engine.Evaluate(withoutAttr));
 
-            Assert.Empty(engine.Evaluate(anyLog));
+            var withAttr = new TumLogEntry
+            {
+                EventName = "SYSTEM.PING",
+                PayloadSanitized = "Normal log message",
+                Attributes = new Dictionary<string, string> { ["NonExistentKernelField"] = "hello something world" }
+            };
+            Assert.Single(engine.Evaluate(withAttr));
         }
 
         [Fact]
