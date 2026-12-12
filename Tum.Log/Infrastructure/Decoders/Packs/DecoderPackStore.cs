@@ -138,23 +138,52 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             }
 
             StringComparison cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-            string a = WithSingleTrailingSeparator(ResolveCanonicalDirectoryPath(resolvedUserDir));
-            string b = WithSingleTrailingSeparator(ResolveCanonicalDirectoryPath(builtIn));
+            if (PathsOverlap(resolvedUserDir, builtIn, cmp))
+            {
+                return true;
+            }
+
+            string canonicalUser = ResolveCanonicalDirectoryPath(resolvedUserDir);
+            string canonicalBuiltIn = ResolveCanonicalDirectoryPath(builtIn);
+            return PathsOverlap(canonicalUser, canonicalBuiltIn, cmp);
+        }
+
+        private static bool PathsOverlap(string pathA, string pathB, StringComparison cmp)
+        {
+            string a = WithSingleTrailingSeparator(pathA);
+            string b = WithSingleTrailingSeparator(pathB);
             return a.StartsWith(b, cmp) || b.StartsWith(a, cmp);
         }
 
         private static string ResolveCanonicalDirectoryPath(string path)
         {
+            string fullPath = Path.GetFullPath(path);
             try
             {
-                var info = new DirectoryInfo(path);
-                if (info.Exists)
+                var trailing = new Stack<string>();
+                string? current = Path.TrimEndingDirectorySeparator(fullPath);
+                while (!string.IsNullOrEmpty(current))
                 {
-                    FileSystemInfo? target = info.ResolveLinkTarget(returnFinalTarget: true);
-                    if (target is not null)
+                    var info = new DirectoryInfo(current);
+                    if (info.Exists)
                     {
-                        return Path.GetFullPath(target.FullName);
+                        FileSystemInfo? target = info.ResolveLinkTarget(returnFinalTarget: true);
+                        string resolvedBase = Path.GetFullPath(target?.FullName ?? info.FullName);
+                        while (trailing.Count > 0)
+                        {
+                            resolvedBase = Path.Combine(resolvedBase, trailing.Pop());
+                        }
+                        return Path.GetFullPath(resolvedBase);
                     }
+
+                    string? parent = Path.GetDirectoryName(current);
+                    if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+
+                    trailing.Push(Path.GetFileName(current));
+                    current = parent;
                 }
             }
             catch
@@ -162,7 +191,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                 // Fall back to the normalized path if link resolution is denied or unsupported.
             }
 
-            return Path.GetFullPath(path);
+            return fullPath;
         }
 
         private static string WithSingleTrailingSeparator(string path)
