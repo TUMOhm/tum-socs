@@ -38,6 +38,29 @@ Supported status filters validated fail-closed via `IncidentTaxonomy.TryNormaliz
 
 ---
 
+### SLA breach alerts and notification delivery (`IMPLEMENTED`)
+
+A breached SLA target is recorded once in the WORM ledger and then sent through the tenant's alert channels (`IncidentSlaChannelNotifier` over `ExternalNotificationService`). Both steps are retried until they succeed; the contract below is enforced in code (`NotificationRetryPolicy`) and covered by `NotificationRetryContractTests`.
+
+**Retry contract (one alert to one channel):**
+
+| Aspect | Behavior |
+| :--- | :--- |
+| Attempts | `Notification:MaxRetries` is the **total** number of attempts, first try included, clamped to 1-5 (a value outside the range is clamped, not rejected) |
+| Retried | HTTP 429 and 5xx; an attempt that times out (`Notification:TimeoutSeconds`, clamped to 1-60 s); a transport failure; temporary SMTP statuses (service unavailable, mailbox busy, insufficient storage, local error, general failure), resending only the recipients that failed temporarily |
+| Not retried | a destination refused by the SSRF or HTTPS checks; an incomplete SMTP configuration; any other HTTP status (4xx including 408, and 3xx); a permanent SMTP status; cancellation by the caller |
+| Backoff | the wait before attempt n+1 is `Notification:InitialBackoffMs` (clamped to 0-10000) doubled n-1 times, no jitter, no wait after the last attempt: at most 10 s, 20 s, 40 s, 80 s. `Retry-After` is not honored |
+| Idempotency | every HTTP attempt carries `Idempotency-Key: {alertId}.{channelId}` (signed or not), the same on every attempt and on every later redelivery of the same alert to the same channel, so a receiver can drop a repeat; `X-Tum-Delivery` is the per-delivery audit id. Email has no such key: it is at-least-once |
+| Exhausted | the channel is reported failed and audited (`NOTIFICATION_DELIVERY`); the caller decides whether to try later |
+
+**Per-channel delivery state.** The breach alert is delivered only when every eligible channel has accepted it. A retry (after a five-minute pause) goes only to the channels that have not accepted it yet, so one channel succeeding neither hides another one failing nor makes the retry resend to it. A channel deleted or disabled in the meantime is no longer owed the alert. A channel that keeps failing is retried every five minutes until it is fixed or removed.
+
+**Replicas and restarts (operator implications).**
+
+- Shared in the PostgreSQL store (`security_incidents`): the claim that keeps replicas from double-emitting, and the escalated / notified marks. A replica that loses the claim, or is about to retry a notification, first reads the stored marks, so it takes over what another replica finished and does not send for a case another replica deleted.
+- Held in each process only: which channels have already accepted an alert, the five-minute retry timer, the breach details of a breach whose notification is still pending, and the incident list snapshot (loaded once; cases created by another replica appear after a restart). After a restart, or when another replica takes over a breach whose notification is only partly delivered, the record of accepting channels is empty: a channel that already accepted the alert may receive it once more. HTTP receivers can drop it by its `Idempotency-Key`; email recipients may see a duplicate. A breach whose notification is still pending across a restart is described from the current SLA policy again (its recorded details are not persisted), so a policy change between the failed send and the retry can change its wording.
+- Not stored in PostgreSQL on purpose: no schema change was made for the accepting-channel record. Running more than one replica therefore gives exactly-once recording and at-least-once delivery, not exactly-once delivery.
+
 ## 3. SOAR Containment Playbooks (`IMPLEMENTED`; multi-tenant case isolation and a playbook editor UI `PLANNED`)
 
 `SoarPlaybookService` runs containment playbooks against live alerts (every alert passes through `SoarTriggerDispatcher` after the alert-storm shield):
