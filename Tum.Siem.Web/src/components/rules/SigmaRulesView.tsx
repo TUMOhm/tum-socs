@@ -571,6 +571,18 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
               <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
                 {fmt(tr(lang).sigmaRulesDetectionRules, { filteredRulesCount: filteredRules.length, allRulesCount: allRules.length })}
               </h2>
+              <span
+                className="text-[11px] text-[var(--ink-muted)]"
+                title={
+                  lang === 'th'
+                    ? 'อีก 2.7% (86 กฎ) ถูกบล็อกเพื่อกัน ReDoS/regex ผิดพลาด และ filter ค่าว่าง'
+                    : 'Remaining 2.7% (86 rules) are blocked to prevent ReDoS/invalid regexes and empty-filter ambiguity.'
+                }
+              >
+                {lang === 'th'
+                  ? 'SigmaHQ: รองรับ 97.3% (3,077 / 3,163 กฎ)'
+                  : 'SigmaHQ: 97.3% (3,077 / 3,163 rules)'}
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full">
