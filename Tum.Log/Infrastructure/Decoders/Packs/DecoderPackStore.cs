@@ -216,7 +216,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
             string root = Path.GetPathRoot(fullPath) ?? string.Empty;
             string current = root;
             string[] parts = fullPath[root.Length..].Split(
-                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
                 StringSplitOptions.RemoveEmptyEntries);
 
             foreach (string part in parts)
@@ -613,7 +613,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             // Block any relative path containing '..' traversal segments; operators needing an external path
             // must configure an explicit rooted path.
-            string[] segments = configuredDirectory.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+            string[] segments = configuredDirectory.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
             if (!Path.IsPathRooted(configuredDirectory))
             {
                 for (int i = 0; i < segments.Length; i++)
