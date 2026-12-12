@@ -53,6 +53,20 @@ namespace Tum.Siem.Infrastructure;
 /// </summary>
 public static class DependencyInjection
 {
+    /// <summary>
+    /// Registers the named client the diagnostics CRL check downloads with: SSRF-protected transport, and no request logging.
+    /// A signed CRL URL carries its signature in the query string, and the default HttpClient logging handlers write the
+    /// full request URI at Information, so this client's handler categories are silenced (Microsoft.Extensions.Http 8.0
+    /// has no per-client opt-out); the checker reports its own sanitized outcome.
+    /// </summary>
+    internal static IHttpClientBuilder AddDiagnosticsCrlHttpClient(this IServiceCollection services)
+    {
+        services.AddLogging(logging => logging.AddFilter(
+            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
+        return services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+    }
+
     public static IServiceCollection AddSiemInfrastructureLayer(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -740,13 +754,7 @@ public static class DependencyInjection
         services.Configure<DiagnosticsOptions>(configuration.GetSection(DiagnosticsOptions.SectionName));
         services.TryAddSingleton<CachedLedgerIntegrityVerifier>();
         services.AddHttpClient(ApplianceDiagnosticsService.ClickHouseHttpClientName);
-        services.AddHttpClient(ApplianceDiagnosticsService.CrlHttpClientName)
-            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
-        // A signed CRL URL carries its signature in the query string, and the default HttpClient logging handlers write the
-        // full request URI at Information. Silence this client's handler categories (Microsoft.Extensions.Http 8.0 has no
-        // per-client opt-out); the checker reports its own sanitized outcome.
-        services.AddLogging(logging => logging.AddFilter(
-            "System.Net.Http.HttpClient." + ApplianceDiagnosticsService.CrlHttpClientName, LogLevel.None));
+        services.AddDiagnosticsCrlHttpClient();
         // Defer ITamperProofLogStorage resolution via factory so offline CLI diagnostics never construct
         // TamperProofLogChain (which would create a missing storage directory before checking it).
         services.AddSingleton<IApplianceDiagnosticsService>(sp =>

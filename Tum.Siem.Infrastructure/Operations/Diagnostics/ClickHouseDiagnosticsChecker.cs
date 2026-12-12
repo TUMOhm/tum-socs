@@ -268,7 +268,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
             DiskRow worst = disks[0];
             foreach (var d in disks)
             {
-                if (d.UsedFraction > worst.UsedFraction)
+                if (d.UsedPercentExact > worst.UsedPercentExact)
                 {
                     worst = d;
                 }
