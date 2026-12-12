@@ -661,6 +661,93 @@ public sealed class WebAuditTests
         }
     }
 
+    /// <summary>A mirror target that hands each append its own acknowledgement, in call order.</summary>
+    private sealed class PerAppendWormStorage : ITamperProofLogStorage
+    {
+        private readonly List<TaskCompletionSource<TamperProofReceipt>> _appends = new();
+
+        public TaskCompletionSource<TamperProofReceipt> Append(int index)
+        {
+            lock (_appends)
+            {
+                return _appends[index];
+            }
+        }
+
+        public Task<TamperProofReceipt> AppendEntryAsync(TumLogEntry entry, CancellationToken cancellationToken = default)
+        {
+            var tcs = new TaskCompletionSource<TamperProofReceipt>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_appends)
+            {
+                _appends.Add(tcs);
+            }
+
+            return tcs.Task;
+        }
+
+        public Task<bool> VerifyChainIntegrityAsync(CancellationToken cancellationToken = default) => Task.FromResult(true);
+
+        public Task<IReadOnlyList<TumLogEntry>> GetRecentEntriesAsync(int count = 100, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<TumLogEntry>>(Array.Empty<TumLogEntry>());
+
+        public Task<string> ExportComplianceAuditLogAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default)
+            => Task.FromResult(string.Empty);
+    }
+
+    [Fact]
+    public async Task A_Late_Mirror_Outcome_Lands_On_Its_Own_Record_When_Two_Records_Share_An_EventId()
+    {
+        string dir = CreateTempDir("web_audit_mirror_dup_eventid");
+        try
+        {
+            var worm = new PerAppendWormStorage();
+            var svc = MirrorService(dir, worm, waitMs: 100);
+
+            // First record: its append is never acknowledged within the wait, so it is returned Unconfirmed.
+            var first = await svc.RecordAsync(MirroredMutation() with { EventId = "dup" });
+            Assert.Equal(WormMirrorStates.Unconfirmed, first.WormMirror!.State);
+
+            // Second record, same EventId: acknowledged.
+            var secondTask = svc.RecordAsync(MirroredMutation() with { EventId = "dup" });
+            for (int i = 0; i < 400; i++)
+            {
+                try { worm.Append(1).TrySetResult(new TamperProofReceipt()); break; }
+                catch (ArgumentOutOfRangeException) { await Task.Delay(25); }
+            }
+
+            var second = await secondTask;
+            Assert.Equal(WormMirrorStates.Confirmed, second.WormMirror!.State);
+            Assert.NotEqual(first.IntegrityHashSha256, second.IntegrityHashSha256);
+
+            // The first append now faults late: its outcome belongs to the first record only.
+            worm.Append(0).TrySetException(new IOException("late fault"));
+
+            WormMirrorDeliveryStatus? firstStatus = null;
+            WormMirrorDeliveryStatus? secondStatus = null;
+            for (int i = 0; i < 400; i++)
+            {
+                var events = svc.Query(new WebAuditQueryFilter { Limit = 50 }).Events;
+                firstStatus = events.Single(e => e.IntegrityHashSha256 == first.IntegrityHashSha256).WormMirror;
+                secondStatus = events.Single(e => e.IntegrityHashSha256 == second.IntegrityHashSha256).WormMirror;
+                if (firstStatus?.LastError == "mirror_append_failed")
+                {
+                    break;
+                }
+
+                await Task.Delay(25);
+            }
+
+            Assert.Equal(WormMirrorStates.Unconfirmed, firstStatus!.State);
+            Assert.Equal("mirror_append_failed", firstStatus.LastError);
+            Assert.Equal(WormMirrorStates.Confirmed, secondStatus!.State);
+            Assert.Null(secondStatus.LastError);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
     [Fact]
     public async Task Mirror_Delivery_Status_Is_Confirmed_Only_After_The_Ledger_Acknowledges()
     {

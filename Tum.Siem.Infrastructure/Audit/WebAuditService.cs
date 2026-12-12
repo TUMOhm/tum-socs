@@ -187,7 +187,7 @@ public sealed class WebAuditService : IWebAuditService
                 AttemptCount = 1,
                 LastAttemptUtc = attemptedAt
             };
-            SetMirrorStatus(chained.EventId, returnedStatus);
+            SetMirrorStatus(chained.IntegrityHashSha256, returnedStatus);
 
             try
             {
@@ -218,6 +218,7 @@ public sealed class WebAuditService : IWebAuditService
                 // eventual outcome is observed, never abandoned as an unobserved fault.
                 var mirrorDeadline = new CancellationTokenSource(_mirrorWaitLimit);
                 string mirroredEventId = chained.EventId;
+                string mirroredHash = chained.IntegrityHashSha256;
                 // The task awaited below is the one that publishes the terminal status, so a completed task always means
                 // a published status (no separate callback to race with). It never faults: every outcome is recorded.
                 Task<WormMirrorDeliveryStatus> mirror = Task.Run(async () =>
@@ -238,7 +239,7 @@ public sealed class WebAuditService : IWebAuditService
                     }
 
                     // The eventual outcome always wins, including over an Unconfirmed set when the wait expired.
-                    SetMirrorStatus(mirroredEventId, outcome);
+                    SetMirrorStatus(mirroredHash, outcome);
                     return outcome;
                 }, CancellationToken.None);
                 // Explicitly not the caller's token: the record is already durable and mirrored, a client that disconnects
@@ -254,7 +255,7 @@ public sealed class WebAuditService : IWebAuditService
                     AttemptCount = 1,
                     LastAttemptUtc = attemptedAt
                 };
-                SetMirrorStatus(chained.EventId, returnedStatus, onlyIfPending: true);
+                SetMirrorStatus(chained.IntegrityHashSha256, returnedStatus, onlyIfPending: true);
             }
             catch (Exception ex)
             {
@@ -267,7 +268,7 @@ public sealed class WebAuditService : IWebAuditService
                     LastAttemptUtc = attemptedAt,
                     LastError = MirrorFailedReason
                 };
-                SetMirrorStatus(chained.EventId, returnedStatus);
+                SetMirrorStatus(chained.IntegrityHashSha256, returnedStatus);
             }
 
             chained = chained with { WormMirror = returnedStatus };
@@ -303,15 +304,16 @@ public sealed class WebAuditService : IWebAuditService
     /// <summary>
     /// Records a mirror delivery status on the in-memory copy of the record (newest first: the record was just
     /// written). The persisted line and the integrity hash are untouched. A record that already left the in-memory
-    /// window has nothing to update.
+    /// window has nothing to update. The record is matched by its integrity hash, unique per chained record, never by
+    /// <c>EventId</c>, which a caller can repeat: a status must not land on another record that shares the id.
     /// </summary>
-    private void SetMirrorStatus(string eventId, WormMirrorDeliveryStatus status, bool onlyIfPending = false)
+    private void SetMirrorStatus(string integrityHash, WormMirrorDeliveryStatus status, bool onlyIfPending = false)
     {
         lock (_lock)
         {
             for (int i = _records.Count - 1; i >= 0; i--)
             {
-                if (!string.Equals(_records[i].EventId, eventId, StringComparison.Ordinal))
+                if (!string.Equals(_records[i].IntegrityHashSha256, integrityHash, StringComparison.Ordinal))
                 {
                     continue;
                 }
