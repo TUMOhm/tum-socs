@@ -1181,6 +1181,194 @@ public sealed class DecoderStudioTests : IDisposable
         Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
     }
 
+    [DirectorySymlinkFact]
+    public void RelativeLinkTargetWithDotDotThroughAnotherLink_ResolvesAgainstTheRealDirectory_AndOverlaps()
+    {
+        // L -> S/../builtin and S -> elsewhere/deep: the OS resolves L to elsewhere/builtin, not to <root>/builtin.
+        string root = Path.Combine(_tempDir, "r");
+        string builtInDir = Path.Combine(root, "elsewhere", "builtin");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(Path.Combine(root, "elsewhere", "deep"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "S"), Path.Combine(root, "elsewhere", "deep"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "L"), Path.Combine("S", "..", "builtin"));
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, Path.Combine(root, "L", "child"));
+        store.Reload();
+
+        Assert.Null(store.ResolvedUserDirectory);
+        Assert.Contains(store.CurrentSnapshot.Errors, e => e.Code == "DIRECTORY_OVERLAP");
+    }
+
+    private static Func<string, string?> FakeLinks(Dictionary<string, string> links, Action? onLookup = null) =>
+        path =>
+        {
+            onLookup?.Invoke();
+            return links.TryGetValue(path, out string? target) ? target : null;
+        };
+
+    [Fact]
+    public void ResolveLinkedPath_DotDotAtAVolumeRoot_StaysOnThatVolume()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // Drive letters only exist on Windows; a single-rooted filesystem cannot show the wrong-volume fallback.
+        }
+
+        // L -> S\..\builtin and S -> D:\ : '..' at D:\ is D:\ itself, so L\child is D:\builtin\child, not C:\builtin\child.
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"C:\r\L"] = @"S\..\builtin",
+            [@"C:\r\S"] = @"D:\",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"C:\r\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"D:\builtin\child", resolved, ignoreCase: true);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_RootRelativeTarget_ResolvesOnTheVolumeOfTheLinkParent()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return; // A rooted path without a volume only exists on Windows.
+        }
+
+        // The link lives on D:\ and names \builtin: that is D:\builtin, not a path on whichever volume the process started on.
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\r\L"] = @"\builtin",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"D:\r\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"D:\builtin\child", resolved, ignoreCase: true);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_RootRelativeTargetThroughDotDot_StaysOnTheParentVolume()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var links = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [@"D:\r\L"] = @"\a\..\builtin",
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(@"D:\r\L\child", FakeLinks(links), 16);
+
+        Assert.Equal(@"D:\builtin\child", resolved, ignoreCase: true);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_DoublingLinkChain_StopsWithinTheHopBudget()
+    {
+        // A0 -> real and Ai -> A(i-1)/../A(i-1): every level resolves the previous one twice, so unbounded work is 2^n.
+        string root = Path.Combine(Path.GetTempPath(), "chain-root");
+        var links = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Path.Combine(root, "A0")] = "real",
+        };
+        for (int i = 1; i <= 14; i++)
+        {
+            links[Path.Combine(root, "A" + i)] = Path.Combine("A" + (i - 1), "..", "A" + (i - 1));
+        }
+
+        int lookups = 0;
+        Func<string, string?> lookup = FakeLinks(links, () => lookups++);
+
+        Assert.Throws<IOException>(() => DecoderPackStore.ResolveLinkedPath(Path.Combine(root, "A14"), lookup, 64));
+        Assert.True(lookups < 1000, $"link resolution did {lookups} lookups; the budget must bound the work");
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_ShortChainWithinTheHopBudget_Resolves()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "chain-root");
+        var links = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [Path.Combine(root, "A0")] = "real",
+            [Path.Combine(root, "A1")] = Path.Combine("A0", "..", "A0"),
+            [Path.Combine(root, "A2")] = Path.Combine("A1", "..", "A1"),
+        };
+
+        string resolved = DecoderPackStore.ResolveLinkedPath(Path.Combine(root, "A2"), FakeLinks(links), 64);
+
+        Assert.Equal(Path.Combine(root, "real"), resolved);
+    }
+
+    [Fact]
+    public void ResolveLinkedPath_ComponentThatCannotBeInspected_PropagatesInsteadOfBeingTreatedAsNotALink()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "chain-root");
+        string locked = Path.Combine(root, "locked");
+        Func<string, string?> lookup = path =>
+            path == locked ? throw new UnauthorizedAccessException("denied") : null;
+
+        Assert.Throws<UnauthorizedAccessException>(() =>
+            DecoderPackStore.ResolveLinkedPath(Path.Combine(locked, "alias"), lookup, 16));
+    }
+
+    [Fact]
+    public void ReadLinkTarget_MissingDirectoryAndPlainDirectoryAndFile_AreNotLinks()
+    {
+        string dir = Path.Combine(_tempDir, "plain");
+        Directory.CreateDirectory(dir);
+        string file = Path.Combine(dir, "f.txt");
+        File.WriteAllText(file, "x");
+
+        Assert.Null(DecoderPackStore.ReadLinkTarget(Path.Combine(_tempDir, "missing", "deeper")));
+        Assert.Null(DecoderPackStore.ReadLinkTarget(dir));
+        Assert.Null(DecoderPackStore.ReadLinkTarget(file));
+    }
+
+    [Fact]
+    public void ReadLinkTarget_UnreadableParentOnUnix_FailsInsteadOfReportingNotALink()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            return; // Needs POSIX permissions and a non-root user.
+        }
+
+        string locked = Path.Combine(_tempDir, "locked");
+        Directory.CreateDirectory(Path.Combine(locked, "inner"));
+        File.SetUnixFileMode(locked, UnixFileMode.None);
+        try
+        {
+            Assert.ThrowsAny<Exception>(() => DecoderPackStore.ReadLinkTarget(Path.Combine(locked, "inner")));
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [DirectorySymlinkFact]
+    public void UserDirectoryBehindADoublingLinkChain_FailsClosedQuickly()
+    {
+        string builtInDir = Path.Combine(_tempDir, "builtin");
+        string root = Path.Combine(_tempDir, "chain");
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(Path.Combine(root, "real"));
+        Directory.CreateSymbolicLink(Path.Combine(root, "A0"), "real");
+        for (int i = 1; i <= 14; i++)
+        {
+            Directory.CreateSymbolicLink(Path.Combine(root, "A" + i), Path.Combine("A" + (i - 1), "..", "A" + (i - 1)));
+        }
+
+        var store = new DecoderPackStore(builtInDir, AppContext.BaseDirectory, Path.Combine(root, "A14"));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        store.Reload();
+        string? resolved = store.ResolvedUserDirectory;
+        watch.Stop();
+
+        Assert.Null(resolved);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"resolution took {watch.Elapsed}");
+    }
+
     [Fact]
     public void SiblingDirectoriesSharingANamePrefix_DoNotOverlap()
     {
