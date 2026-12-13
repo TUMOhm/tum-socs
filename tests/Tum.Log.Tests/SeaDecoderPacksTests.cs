@@ -708,6 +708,14 @@ public sealed class SeaDecoderPacksTests
             ["sentinelone-cef"] = "CEF:0|SentinelOne|Mgmt|truncated",
             ["sentinelone-json"] = "{\"threatInfo\":{\"threatName\":\"x\"},\"agentRealtimeInfo\":{",
             ["sangfor-ngaf-syslog"] = "sangfor: dev_name=\"NGAF-BKK-01\" msg=\"unterminated",
+            ["suricata-eve-alert-informational"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Unknown Traffic\",\"severity\":",
+            ["suricata-eve-alert-high"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":1",
+            ["suricata-eve-alert-low"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":3",
+            ["suricata-eve-alert"] = "{\"event_type\":\"alert\",\"src_ip\":",
+            ["suricata-eve-dns"] = "{\"event_type\":\"dns\",\"dns\":{",
+            ["suricata-eve-http"] = "{\"event_type\":\"http\",\"http\":{",
+            ["suricata-eve-tls"] = "{\"event_type\":\"tls\",\"tls\":{",
+            ["suricata-eve-flow"] = "{\"event_type\":\"flow\",\"flow\":{",
         };
 
         Assert.Equal(ExpectedBuiltInPackCount, malformedByPack.Count);
