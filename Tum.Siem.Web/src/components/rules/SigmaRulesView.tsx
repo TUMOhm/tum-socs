@@ -21,7 +21,7 @@ import {
   Power,
 } from 'lucide-react';
 import { siemApi } from '../../api/siemApi';
-import { operationsApi, type SigmaRuleTestResult } from '../../api/operationsApi';
+import { operationsApi, type SigmaRuleGroupSummary, type SigmaRuleTestResult } from '../../api/operationsApi';
 import type { SigmaRuleItem, SigmaRulesSummary, UploadSigmaRulesResult } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, type Language } from '../../i18n/translations';
@@ -221,15 +221,34 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
   const [sandboxError, setSandboxError] = useState<string | null>(null);
   const [sandboxResult, setSandboxResult] = useState<SigmaRuleTestResult | null>(null);
 
+  const [ruleGroups, setRuleGroups] = useState<SigmaRuleGroupSummary[]>([]);
+  const [togglingGroup, setTogglingGroup] = useState<string | null>(null);
+
   const loadRulesSummary = useCallback(async () => {
     try {
-      const data = await siemApi.getSigmaRulesSummary();
+      const [data, groups] = await Promise.all([
+        siemApi.getSigmaRulesSummary(),
+        operationsApi.getSigmaRuleGroups().catch(() => [] as SigmaRuleGroupSummary[]),
+      ]);
       setRulesSummary(data);
+      setRuleGroups(groups);
       setSummaryError(null);
     } catch (err) {
       setSummaryError(err instanceof Error ? err.message : 'Unable to fetch detection rules summary');
     }
   }, []);
+
+  const handleToggleGroup = async (group: string, enabled: boolean) => {
+    setTogglingGroup(group);
+    try {
+      await operationsApi.toggleSigmaRuleGroup(group, enabled);
+      await loadRulesSummary();
+    } catch (err) {
+      setSummaryError(err instanceof Error ? err.message : `Failed to toggle ${group} group`);
+    } finally {
+      setTogglingGroup(null);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -584,6 +603,29 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                   : 'SigmaHQ: 97.3% (3,077 / 3,163 rules)'}
               </span>
             </div>
+
+            {ruleGroups.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ruleGroups.map((g) => {
+                  const allEnabled = g.totalRules > 0 && g.enabledRules === g.totalRules;
+                  return (
+                    <button
+                      key={g.group}
+                      type="button"
+                      disabled={g.totalRules === 0 || togglingGroup === g.group}
+                      onClick={() => void handleToggleGroup(g.group, !allEnabled)}
+                      className={`px-2 py-0.5 rounded-[3px] border text-[11px] font-medium transition cursor-pointer disabled:opacity-40 ${
+                        allEnabled
+                          ? 'bg-[var(--accent-dispatch)]/15 border-[var(--accent-dispatch)] text-[var(--ink-primary)]'
+                          : 'bg-[var(--bg-well)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+                      }`}
+                    >
+                      {g.group.toUpperCase()} ({g.enabledRules}/{g.totalRules})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-1 bg-[var(--bg-well)] p-0.5 rounded-[3px] border border-[var(--border-hairline)] max-w-full">
               {(['all', 'critical', 'high', 'medium', 'low'] as const).map((lvl) => (

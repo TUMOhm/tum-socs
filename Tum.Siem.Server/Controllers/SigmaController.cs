@@ -620,4 +620,112 @@ public sealed class SigmaController : ControllerBase
             ActiveRuleCount = _sigmaEngine.ActiveRuleCount
         });
     }
+
+    /// <summary>
+    /// Lists rule counts grouped by ecosystem/platform (windows, linux, network, web, cloud, other).
+    /// </summary>
+    [HttpGet("groups")]
+    [Authorize(Policy = SiemPermissions.RulesRead)]
+    [ProducesResponseType(typeof(IReadOnlyList<SigmaRuleGroupSummary>), StatusCodes.Status200OK)]
+    public IActionResult GetRuleGroups()
+    {
+        var rules = _sigmaEngine.GetRules();
+        string[] orderedGroups = ["windows", "linux", "network", "web", "cloud", "other"];
+        var grouped = rules
+            .GroupBy(ResolveRuleGroup, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+        var summaries = orderedGroups
+            .Select(group =>
+            {
+                grouped.TryGetValue(group, out var list);
+                int total = list?.Count ?? 0;
+                int enabled = list?.Count(r => r.Enabled) ?? 0;
+                return new SigmaRuleGroupSummary(group, total, enabled);
+            })
+            .ToList();
+
+        return Ok(summaries);
+    }
+
+    /// <summary>
+    /// Enables or disables all Sigma rules belonging to a given ecosystem/platform group.
+    /// </summary>
+    [HttpPatch("groups/{group}/toggle")]
+    [Authorize(Policy = SiemPermissions.RulesWrite)]
+    [ProducesResponseType(typeof(ToggleSigmaRuleGroupResponse), StatusCodes.Status200OK)]
+    public IActionResult ToggleRuleGroup(string group, [FromBody] ToggleSigmaRuleRequest? request)
+    {
+        if (string.IsNullOrWhiteSpace(group))
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Group",
+                Detail = "A group path parameter is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        if (request == null)
+        {
+            return BadRequest(new ProblemDetails
+            {
+                Title = "Invalid Toggle Request",
+                Detail = "Request body with 'enabled' boolean is required.",
+                Status = StatusCodes.Status400BadRequest
+            });
+        }
+
+        string normalizedGroup = group.Trim().ToLowerInvariant();
+        var targets = _sigmaEngine.GetRules()
+            .Where(r => string.Equals(ResolveRuleGroup(r), normalizedGroup, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        bool hasPurpleOperate = User.HasClaim(c =>
+            c.Type == "perm" && string.Equals(c.Value, SiemPermissions.PurpleOperate, StringComparison.OrdinalIgnoreCase));
+
+        int updatedCount = 0;
+        foreach (var rule in targets)
+        {
+            if (request.Enabled
+                && !hasPurpleOperate
+                && (rule.Tags.Contains("ai-suggested", StringComparer.OrdinalIgnoreCase)
+                    || rule.Tags.Contains("purple-synthesized", StringComparer.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            if (_ruleLoader.SetRuleEnabled(rule.Id, request.Enabled))
+            {
+                updatedCount++;
+            }
+        }
+
+        return Ok(new ToggleSigmaRuleGroupResponse(
+            normalizedGroup,
+            request.Enabled,
+            updatedCount,
+            _sigmaEngine.ActiveRuleCount,
+            _sigmaEngine.GetRules().Count));
+    }
+
+    private static string ResolveRuleGroup(SigmaRule rule)
+    {
+        string product = (rule.LogSource?.Product ?? string.Empty).Trim().ToLowerInvariant();
+        string category = (rule.LogSource?.Category ?? string.Empty).Trim().ToLowerInvariant();
+
+        if (product == "windows") return "windows";
+        if (product == "linux") return "linux";
+        if (product is "aws" or "azure" or "gcp" or "m365" or "okta" or "github") return "cloud";
+        if (product is "apache" or "nginx" or "iis" || category == "webserver") return "web";
+        if (product is "zeek" or "suricata" or "snort" or "cisco" or "paloalto" or "fortinet" or "mikrotik" or "huawei"
+            || category is "firewall" or "network_connection" or "dns" or "proxy")
+        {
+            return "network";
+        }
+        return "other";
+    }
 }
+
+public sealed record SigmaRuleGroupSummary(string Group, int TotalRules, int EnabledRules);
+public sealed record ToggleSigmaRuleGroupResponse(string Group, bool Enabled, int UpdatedCount, int ActiveRuleCount, int TotalRuleCount);

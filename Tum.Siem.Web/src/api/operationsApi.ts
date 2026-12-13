@@ -235,6 +235,20 @@ export interface ToggleSigmaRuleResult {
   message?: string;
 }
 
+export interface SigmaRuleGroupSummary {
+  group: string;
+  totalRules: number;
+  enabledRules: number;
+}
+
+export interface ToggleSigmaRuleGroupResult {
+  group: string;
+  enabled: boolean;
+  updatedCount: number;
+  activeRuleCount: number;
+  totalRuleCount: number;
+}
+
 export interface SigmaRuleTestRequest {
   rawLog?: string;
   eventName?: string;
@@ -935,6 +949,22 @@ export const operationsApi = {
       body: JSON.stringify({ enabled }),
     });
     return handleResponse<ToggleSigmaRuleResult>(res);
+  },
+
+  async getSigmaRuleGroups(): Promise<SigmaRuleGroupSummary[]> {
+    const res = await authorizedFetch(`${API_BASE}/sigma/groups`, {
+      headers: { ...getAuthHeader() },
+    });
+    return handleResponse<SigmaRuleGroupSummary[]>(res);
+  },
+
+  async toggleSigmaRuleGroup(group: string, enabled: boolean): Promise<ToggleSigmaRuleGroupResult> {
+    const res = await authorizedFetch(`${API_BASE}/sigma/groups/${encodeURIComponent(group)}/toggle`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify({ enabled }),
+    });
+    return handleResponse<ToggleSigmaRuleGroupResult>(res);
   },
 
   async testSigmaRules(req: SigmaRuleTestRequest): Promise<SigmaRuleTestResult> {
