@@ -310,17 +310,93 @@ public sealed class DecoderPacksFollowUpTests
         Assert.Equal(expectedMessage, res.Message);
     }
 
-    [Fact]
-    public void SyslogRfc5424_ManyBackslashesAndQuotes_StaysLinear()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SyslogRfc5424_ManyBackslashesAndQuotes_StaysLinear(bool terminated)
     {
         var decoder = new SyslogRfcDecoder();
-        string line = "<134>1 2026-04-15T10:30:00Z host app 1 ID1 [ex@1 a=\"" + string.Concat(Enumerable.Repeat("\\\"", 20000)) + " tail";
+        string value = string.Concat(Enumerable.Repeat("\\\"", 15000));
+        string line = "<134>1 2026-04-15T10:30:00Z host app 1 ID1 [ex@1 a=\"" + value + (terminated ? "\"] tail" : " tail");
+
+        // Stay below the decoder length limit so the regular expression is actually evaluated.
+        Assert.True(line.Length < SyslogRfcDecoder.MaxRawLogLength, line.Length.ToString());
+        Assert.True(decoder.CanDecode(line));
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        _ = decoder.TryDecode(line, out _);
+        bool ok = decoder.TryDecode(line, out DecodedLogResult? res);
         watch.Stop();
 
+        Assert.True(ok);
+        Assert.Equal(terminated, res!.ExtractedFields.ContainsKey("structured_data"));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), watch.Elapsed.ToString());
+    }
+
+    [Theory]
+    [InlineData("\\\n")]
+    [InlineData("\\x")]
+    [InlineData("\\\r\n")]
+    public void SyslogRfc5424_AnyEscapedCharacterInsideQuotes_KeepsTheStructuredDataVerbatim(string escape)
+    {
+        var decoder = new SyslogRfcDecoder();
+        string sd = "[ex@1 a=\"p" + escape + "q\"]";
+
+        Assert.True(decoder.TryDecode("<134>1 2026-04-15T10:30:00Z host app 1 ID1 " + sd + " after", out DecodedLogResult? res));
+
+        Assert.Equal("Syslog-RFC5424", res!.Format);
+        Assert.Equal(sd, res.ExtractedFields["structured_data"]);
+        Assert.Equal("after", res.Message);
+    }
+
+    [Fact]
+    public void SyslogRfc5424_UnbalancedQuoteInStructuredData_KeepsTheEnvelope()
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<35>1 2026-04-15T10:30:00Z host1 sshd 42 ID7 [ex@1 a=\"broken] failed login", out DecodedLogResult? res));
+
+        Assert.Equal("Syslog-RFC5424", res!.Format);
+        Assert.Equal("host1", res.Hostname);
+        Assert.Equal("sshd", res.ApplicationName);
+        Assert.Equal(new DateTimeOffset(2026, 4, 15, 10, 30, 0, TimeSpan.Zero), res.TimestampUtc);
+        Assert.Equal("4", res.ExtractedFields["syslog_facility"]);
+        Assert.Equal("3", res.ExtractedFields["syslog_severity"]);
+        Assert.Equal("42", res.ExtractedFields["proc_id"]);
+        Assert.Equal("ID7", res.ExtractedFields["msg_id"]);
+        Assert.False(res.ExtractedFields.ContainsKey("structured_data"));
+        Assert.Equal("[ex@1 a=\"broken] failed login", res.Message);
+    }
+
+    [Fact]
+    public void SyslogRfc5424_UnbalancedQuoteWithInternalLineFeed_KeepsTheEnvelope()
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<35>1 2026-04-15T10:30:00Z host1 sshd 42 ID7 [ex@1 a=\"broken] failed\nsecond line", out DecodedLogResult? res));
+
+        Assert.Equal("Syslog-RFC5424", res!.Format);
+        Assert.Equal("host1", res.Hostname);
+        Assert.Equal("sshd", res.ApplicationName);
+        Assert.Equal(new DateTimeOffset(2026, 4, 15, 10, 30, 0, TimeSpan.Zero), res.TimestampUtc);
+        Assert.Equal("4", res.ExtractedFields["syslog_facility"]);
+        Assert.Equal("3", res.ExtractedFields["syslog_severity"]);
+        Assert.Equal("42", res.ExtractedFields["proc_id"]);
+        Assert.Equal("ID7", res.ExtractedFields["msg_id"]);
+        Assert.False(res.ExtractedFields.ContainsKey("structured_data"));
+        Assert.StartsWith("[", res.Message, StringComparison.Ordinal);
+        Assert.Contains('\n', res.Message);
+    }
+
+    [Fact]
+    public void SyslogRfc5424_BalancedStructuredDataWithMultilineMessage_KeepsTheStructuredData()
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<134>1 2026-04-15T10:30:00Z host app 1 ID1 [ex@1 a=\"b\"] first\nsecond", out DecodedLogResult? res));
+
+        Assert.Equal("[ex@1 a=\"b\"]", res!.ExtractedFields["structured_data"]);
+        Assert.Contains('\n', res.Message);
+        Assert.StartsWith("first", res.Message, StringComparison.Ordinal);
     }
 
     // ---- BSD header year inference in the sender's offset ----
@@ -555,6 +631,33 @@ public sealed class DecoderPacksFollowUpTests
         Assert.True(pack.TryDecode(sb.ToString(), out DecodedLogResult? res));
 
         Assert.Equal(new DateTimeOffset(2026, 4, 15, 10, 0, 0, TimeSpan.Zero), res!.TimestampUtc);
+    }
+
+    [Fact]
+    public void CompositeTimestamp_UnusedFallback_DoesNotStarveRealMappings()
+    {
+        var yaml = new StringBuilder(CompositePack.Replace("          client_ip: ip\n", string.Empty, StringComparison.Ordinal).TrimEnd());
+        yaml.Append("\n  attributes:\n");
+        var json = new StringBuilder("{\"marker\":\"REC\",\"event+time\":\"2026-04-15T10:00:00Z\"");
+        // The timestamp mapping counts as two mappings (two sources), so 62 attributes fill all 64 mapping slots.
+        for (int i = 0; i < DecoderPackLimits.MaxMappedFields - 2; i++)
+        {
+            string key = "a" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            yaml.Append("    ").Append(key).Append(": ").Append(key).Append('\n');
+            json.Append(",\"").Append(key).Append("\":\"v").Append(i.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('"');
+        }
+
+        json.Append(",\"date\":\"2026-04-15\",\"time\":\"10:00:00\",\"timezone\":\"Z\"}");
+        CompiledDecoderPack pack = Compile(yaml.ToString());
+
+        Assert.True(pack.TryDecode(json.ToString(), out DecodedLogResult? res));
+
+        Assert.Equal(new DateTimeOffset(2026, 4, 15, 10, 0, 0, TimeSpan.Zero), res!.TimestampUtc);
+        for (int i = 0; i < DecoderPackLimits.MaxMappedFields - 2; i++)
+        {
+            string key = "a" + i.ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(res.ExtractedFields.ContainsKey(key), key);
+        }
     }
 
     [Theory]
