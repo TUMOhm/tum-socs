@@ -1790,6 +1790,47 @@ public sealed class IncidentCaseWorkflowTests
     }
 
     [Fact]
+    public async Task SlaBreach_NotificationOnlyProgressFromAnotherReplicaKeepsTheLedgerRecordPending()
+    {
+        string dir = CreateTempDir("inc_sla_notified_only");
+        try
+        {
+            var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+            var notifier = new RecordingNotifier { Delivers = false };
+            var ledger = new RefusableLedger(Path.Combine(dir, "ledger")) { Refuse = true };
+            var store = new InMemoryIncidentStoreHarness();
+            var svc = BreachService(dir, clock, notifier, ledger, store);
+            string id = CreateCritical(svc, "Notified elsewhere, never recorded");
+            clock.Advance(TimeSpan.FromMinutes(16));
+
+            // Both steps fail here: the ledger record stays pending.
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.Single(notifier.Dispatched);
+
+            // Another replica holds the claim and stores the notification only; the case then closes.
+            store.Claim = null;
+            svc.TransitionIncident(id, new TransitionIncidentRequest { TargetStatus = "investigating" }, "admin");
+            svc.TransitionIncident(id, new TransitionIncidentRequest { TargetStatus = "resolved", ResolutionReasonCode = "remediated" }, "admin");
+            store.ChangeBehindTheCache(id, row => row with { SlaBreachNotifiedAtUtc = clock.GetUtcNow() });
+            Assert.Equal(0, await svc.EvaluateSlaBreachesAsync());
+            Assert.True(svc.PendingBreachStateCount > 0);   // the unconfirmed ledger record is still owed
+
+            // The other replica is gone and the ledger recovers: this one records it, without alerting again.
+            store.Claim = new(false, true);
+            ledger.Refuse = false;
+            Assert.Equal(1, await svc.EvaluateSlaBreachesAsync());
+            Assert.Equal(1, ledger.Count(Breached));
+            Assert.Single(notifier.Dispatched);
+            Assert.True(svc.GetIncident(id)!.Sla!.BreachEscalated);
+            Assert.Equal(0, svc.PendingBreachStateCount);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task SlaBreach_ANotificationRetryIsNotSentForACaseAnotherReplicaDeleted()
     {
         string dir = CreateTempDir("inc_sla_retry_deleted");

@@ -1072,6 +1072,14 @@ public sealed class IncidentManagementService : IIncidentManagementService
                     continue;
                 }
 
+                // An alert was sent but the ledger record is not confirmed (a restart or another replica's progress
+                // can leave only the notified mark): the record is still owed, whatever the case looks like now.
+                if (record.SlaBreachNotifiedAtUtc != null && !record.SlaBreachEscalated)
+                {
+                    candidates.Add(record.IncidentId);
+                    continue;
+                }
+
                 // A breach already being delivered stays pending even if the case is closed in the meantime. A closed
                 // case is a breach only by its recorded completion times; without them its outcome is unknown.
                 if (record.SlaBreachEscalated || _breachPending.Contains(record.IncidentId) ||
@@ -1318,9 +1326,16 @@ public sealed class IncidentManagementService : IIncidentManagementService
                 }
 
                 _incidents[_incidents.IndexOf(current)] = updated;
-                if (stored.NotifiedAtUtc != null)
+                if (stored.NotifiedAtUtc != null && updated.SlaBreachEscalated)
                 {
                     ForgetBreachNoLock(incidentId);
+                }
+                else if (stored.NotifiedAtUtc != null)
+                {
+                    // Notification alone does not prove the escalation reached the ledger: keep that record pending
+                    // (and its memo) so it is retried, but never send the alert again.
+                    _notifyRetryAfter.Remove(incidentId);
+                    _deliveredUnstored.Remove(incidentId);
                 }
                 else if (escalated)
                 {
