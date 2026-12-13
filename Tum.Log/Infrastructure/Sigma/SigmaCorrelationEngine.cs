@@ -52,6 +52,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                 _suppressedAliases = suppressedAliases;
             }
 
+            /// <summary>True while a correlation with this id is enabled and able to fire in this published snapshot.</summary>
+            internal bool IsActive(string ruleId)
+            {
+                foreach (var state in _activeStates)
+                {
+                    if (string.Equals(state.Rule.Id, ruleId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+
             public List<SigmaMatchResult> Process(
                 TumLogEntry entry,
                 ICollection<string> matchedRuleIdentifiers,

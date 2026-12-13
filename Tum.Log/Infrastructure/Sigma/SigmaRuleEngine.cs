@@ -1162,7 +1162,8 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             // The replay already observed this event: hand over what it completed, once, without observing it again.
             if (alreadyReplayed && handover!.Matches.TryRemove(entry.LogId, out var storedMatches))
             {
-                correlated.AddRange(storedMatches);
+                // A correlation disabled in place (same id, no catalog replacement) since the replay must not report it.
+                correlated.AddRange(storedMatches.Where(m => snapshot.Correlations.IsActive(m.RuleId)));
             }
 
             if (correlated.Count == 0 && suppressedSnapshot.Ids.Count == 0 && suppressedSnapshot.Aliases.Count == 0)
