@@ -367,6 +367,38 @@ public sealed class DecoderPacksFollowUpTests
         Assert.Equal("[ex@1 a=\"broken] failed login", res.Message);
     }
 
+    [Fact]
+    public void SyslogRfc5424_UnbalancedQuoteWithInternalLineFeed_KeepsTheEnvelope()
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<35>1 2026-04-15T10:30:00Z host1 sshd 42 ID7 [ex@1 a=\"broken] failed\nsecond line", out DecodedLogResult? res));
+
+        Assert.Equal("Syslog-RFC5424", res!.Format);
+        Assert.Equal("host1", res.Hostname);
+        Assert.Equal("sshd", res.ApplicationName);
+        Assert.Equal(new DateTimeOffset(2026, 4, 15, 10, 30, 0, TimeSpan.Zero), res.TimestampUtc);
+        Assert.Equal("4", res.ExtractedFields["syslog_facility"]);
+        Assert.Equal("3", res.ExtractedFields["syslog_severity"]);
+        Assert.Equal("42", res.ExtractedFields["proc_id"]);
+        Assert.Equal("ID7", res.ExtractedFields["msg_id"]);
+        Assert.False(res.ExtractedFields.ContainsKey("structured_data"));
+        Assert.StartsWith("[", res.Message, StringComparison.Ordinal);
+        Assert.Contains('\n', res.Message);
+    }
+
+    [Fact]
+    public void SyslogRfc5424_BalancedStructuredDataWithMultilineMessage_KeepsTheStructuredData()
+    {
+        var decoder = new SyslogRfcDecoder();
+
+        Assert.True(decoder.TryDecode("<134>1 2026-04-15T10:30:00Z host app 1 ID1 [ex@1 a=\"b\"] first\nsecond", out DecodedLogResult? res));
+
+        Assert.Equal("[ex@1 a=\"b\"]", res!.ExtractedFields["structured_data"]);
+        Assert.Contains('\n', res.Message);
+        Assert.StartsWith("first", res.Message, StringComparison.Ordinal);
+    }
+
     // ---- BSD header year inference in the sender's offset ----
 
     [Theory]

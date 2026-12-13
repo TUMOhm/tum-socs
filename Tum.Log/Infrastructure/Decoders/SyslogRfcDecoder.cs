@@ -31,7 +31,7 @@ namespace Tum.Log.Infrastructure.Decoders
         // literal character, so "[abc\]" is still a complete element. Any character (including a line feed) may follow a backslash
         // inside quotes; an escape that RFC 5424 does not define is kept verbatim. The branches start on disjoint characters, so matching is linear.
         [GeneratedRegex(
-            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<sd>-|(?:\[(?:[^\]""]|""(?:[^""\\]|\\[\s\S])*"")*\])+)(?:\s+(?<msg>.*))?$",
+            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<sd>-|(?:\[(?:[^\]""]|""(?:[^""\\]|\\[\s\S])*"")*\])+)(?:\s+(?<msg>[\s\S]*))?$",
             RegexOptions.CultureInvariant,
             matchTimeoutMilliseconds: 100)]
         private static partial Regex Rfc5424Regex();
@@ -39,7 +39,7 @@ namespace Tum.Log.Infrastructure.Decoders
         // Same envelope when the structured data cannot be parsed (for example an unbalanced quote): the header fields are kept
         // and everything from the opening "[" onwards is treated as message text.
         [GeneratedRegex(
-            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<msg>\[.*)$",
+            @"^<(?<pri>\d{1,3})>(?<ver>[1-9]\d{0,2})\s+(?<ts>\S+)\s+(?<host>\S+)\s+(?<app>\S+)\s+(?<proc>\S+)\s+(?<msgid>\S+)\s+(?<msg>\[[\s\S]*)$",
             RegexOptions.CultureInvariant,
             matchTimeoutMilliseconds: 100)]
         private static partial Regex Rfc5424UnparsedSdRegex();
