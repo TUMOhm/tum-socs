@@ -1,0 +1,49 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: suricata-eve-tls
+version: "1.0.0"
+vendor: OISF
+name: Suricata EVE TLS
+description: Decodes Suricata EVE JSON tls handshake metadata records. Metadata only: no payload is inspected.
+priority: 32
+format: Suricata-EVE-JSON
+event_name: IDS.TLS
+category: AuditTrail
+severity: Information
+
+logsource:
+  product: suricata
+  service: eve
+  category: tls
+
+match:
+  literals:
+    - '"event_type":"tls"'
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: timestamp
+  hostname: host
+  client_ip: src_ip
+  destination_ip: dest_ip
+  source_port: src_port
+  destination_port: dest_port
+  protocol: proto
+  application_name: app_proto
+  message: tls.sni
+  attributes:
+    tls_sni: tls.sni
+    tls_version: tls.version
+    tls_subject: tls.subject
+    tls_issuer: tls.issuerdn
+    ja3: tls.ja3.hash
+    ja3s: tls.ja3s.hash
+    ja4: tls.ja4
+    community_id: community_id
+    flow_id: flow_id
+    in_interface: in_iface

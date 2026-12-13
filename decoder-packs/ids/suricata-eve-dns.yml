@@ -1,0 +1,47 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: suricata-eve-dns
+version: "1.0.0"
+vendor: OISF
+name: Suricata EVE DNS
+description: Decodes Suricata EVE JSON dns records (queries and answers).
+priority: 32
+format: Suricata-EVE-JSON
+event_name: IDS.DNS
+category: AuditTrail
+severity: Information
+
+logsource:
+  product: suricata
+  service: eve
+  category: dns
+
+match:
+  literals:
+    - '"event_type":"dns"'
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: timestamp
+  hostname: host
+  client_ip: src_ip
+  destination_ip: dest_ip
+  source_port: src_port
+  destination_port: dest_port
+  protocol: proto
+  application_name: app_proto
+  message: dns.rrname
+  attributes:
+    dns_query: dns.rrname
+    dns_type: dns.rrtype
+    dns_rcode: dns.rcode
+    dns_kind: dns.type
+    dns_answer: [dns.answers.0.rdata, dns.answers.0.rrname]
+    community_id: community_id
+    flow_id: flow_id
+    in_interface: in_iface
