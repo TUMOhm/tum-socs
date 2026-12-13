@@ -272,6 +272,35 @@ public sealed class SigmaCorrelationWarmupTests : IDisposable
     }
 
     [Fact]
+    public void Replay_Handover_Skips_A_Correlation_Disabled_In_Place_Before_The_Live_Evaluation()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(new[] { AuthFailRule(), BurstRule(1) });
+        var e = Fail(now.AddSeconds(-1));
+        Assert.Equal(1, engine.WarmUpCorrelations(new[] { e }, now));   // completes gte 1 during the replay
+
+        Assert.True(engine.SetRuleEnabled("burst", false));
+
+        var live = engine.Evaluate(e);
+        Assert.DoesNotContain(live, m => m.IsCorrelation);   // disabled before its live pass: not returned
+        Assert.Contains(live, m => m.RuleId == "auth-fail");
+    }
+
+    [Fact]
+    public void Replay_Handover_Still_Delivers_A_Correlation_That_Stays_Enabled()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var engine = new SigmaRuleEngine();
+        engine.ReplaceRules(new[] { AuthFailRule(), BurstRule(1) });
+        var e = Fail(now.AddSeconds(-1));
+        engine.WarmUpCorrelations(new[] { e }, now);
+
+        Assert.True(engine.SetRuleEnabled("auth-fail", true));   // unrelated toggle keeps the correlation active
+        Assert.Single(engine.Evaluate(e), m => m.IsCorrelation);
+    }
+
+    [Fact]
     public void Replay_Handover_Stores_At_Most_The_Match_Budget()
     {
         var now = DateTimeOffset.UtcNow;

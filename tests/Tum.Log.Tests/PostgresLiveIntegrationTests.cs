@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Tum.Siem.Application.Contracts.Identity;
 using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Domain.Entities.Identity;
@@ -255,6 +256,106 @@ public sealed class PostgresLiveIntegrationTests : IAsyncLifetime
         Assert.True(_store.DeleteIncident(id));
         Assert.False(_store.MarkIncidentSlaBreachProgress(id, at, at, at));
         Assert.DoesNotContain(_store.LoadIncidents(), i => i.IncidentId == id);
+    }
+
+    [Fact]
+    public void Incident_Sla_Breach_Progress_Read_Round_Trips_Each_Step_And_Reports_A_Missing_Case()
+    {
+        if (!Enabled) return;
+        string id = "it-sla-read-" + _suffix;
+        var at = Now;
+        Assert.Null(_store!.ReadIncidentSlaBreachProgress(id));   // no such case
+
+        _store.UpsertIncident(new ControlPlaneIncidentRecord { IncidentId = id, Title = "SLA read", Severity = "High", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at });
+        var fresh = _store.ReadIncidentSlaBreachProgress(id);
+        Assert.NotNull(fresh);
+        Assert.Null(fresh.EscalatedAtUtc);
+        Assert.Null(fresh.NotifiedAtUtc);
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, at.AddMinutes(1), null, at.AddMinutes(1)));
+        var escalated = _store.ReadIncidentSlaBreachProgress(id);
+        Assert.Equal(at.AddMinutes(1), escalated!.EscalatedAtUtc);
+        Assert.Null(escalated.NotifiedAtUtc);
+
+        Assert.True(_store.MarkIncidentSlaBreachProgress(id, null, at.AddMinutes(2), at.AddMinutes(2)));
+        var done = _store.ReadIncidentSlaBreachProgress(id);
+        Assert.Equal(at.AddMinutes(1), done!.EscalatedAtUtc);   // an earlier step is never rewritten
+        Assert.Equal(at.AddMinutes(2), done.NotifiedAtUtc);
+
+        // An escalation flag without a stored time still reads as escalated.
+        string flagOnly = "it-sla-flag-" + _suffix;
+        _store.UpsertIncident(new ControlPlaneIncidentRecord { IncidentId = flagOnly, Title = "Flag only", Severity = "High", Status = "open", CreatedAtUtc = at, UpdatedAtUtc = at, SlaBreachEscalated = true });
+        Assert.NotNull(_store.ReadIncidentSlaBreachProgress(flagOnly)!.EscalatedAtUtc);
+
+        Assert.True(_store.DeleteIncident(id));
+        Assert.True(_store.DeleteIncident(flagOnly));
+        Assert.Null(_store.ReadIncidentSlaBreachProgress(id));
+    }
+
+    [Fact]
+    public async Task Resolved_By_Column_Is_Widened_From_Varchar_To_Text_Without_Losing_Data_And_Is_Idempotent()
+    {
+        if (!Enabled) return;
+        string tenant = "it" + _suffix + "w";
+        string schema = Tum.Siem.Infrastructure.Tenancy.TenantStores.SchemaName(tenant);
+        await using (var first = new PostgresControlPlaneStore(Connection!, schema: schema))
+        {
+            await first.EnsureSchemaAsync();
+        }
+
+        async Task<string> ResolvedByTypeAsync()
+        {
+            await using var conn = new NpgsqlConnection(Connection!);
+            await conn.OpenAsync();
+            await using var cmd = new NpgsqlCommand(
+                "SELECT data_type FROM information_schema.columns WHERE table_schema = @s AND table_name = 'security_incidents' AND column_name = 'resolved_by';", conn);
+            cmd.Parameters.AddWithValue("s", schema);
+            return (string)(await cmd.ExecuteScalarAsync())!;
+        }
+
+        Assert.Equal("text", await ResolvedByTypeAsync());
+
+        // An installation created before the widening: the column is VARCHAR(64) and already holds a resolver.
+        string id = "it-widen-" + _suffix;
+        var at = Now;
+        await using (var seed = new PostgresControlPlaneStore(Connection!, schema: schema))
+        {
+            await seed.EnsureSchemaAsync();
+            seed.UpsertIncident(new ControlPlaneIncidentRecord
+            {
+                IncidentId = id, Title = "Widen", Severity = "High", Status = "resolved", CreatedAtUtc = at, UpdatedAtUtc = at,
+                ResolvedAtUtc = at, ResolvedBy = "analyst1"
+            });
+        }
+
+        await using (var conn = new NpgsqlConnection(Connection!))
+        {
+            await conn.OpenAsync();
+            await using var narrow = new NpgsqlCommand($"ALTER TABLE \"{schema}\".security_incidents ALTER COLUMN resolved_by TYPE VARCHAR(64);", conn);
+            await narrow.ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal("character varying", await ResolvedByTypeAsync());
+
+        // Start-up runs the migration; a second start-up changes nothing.
+        for (int run = 0; run < 2; run++)
+        {
+            await using var upgraded = new PostgresControlPlaneStore(Connection!, schema: schema);
+            await upgraded.EnsureSchemaAsync();
+            Assert.Equal("text", await ResolvedByTypeAsync());
+            Assert.Equal("analyst1", upgraded.LoadIncidents().Single(i => i.IncidentId == id).ResolvedBy);
+        }
+
+        // The widened column now takes an identity longer than the old limit.
+        string longResolver = new('r', 200);
+        await using var writer = new PostgresControlPlaneStore(Connection!, schema: schema);
+        writer.UpsertIncident(new ControlPlaneIncidentRecord
+        {
+            IncidentId = id, Title = "Widen", Severity = "High", Status = "resolved", CreatedAtUtc = at, UpdatedAtUtc = at,
+            ResolvedAtUtc = at, ResolvedBy = longResolver
+        });
+        Assert.Equal(longResolver, writer.LoadIncidents().Single(i => i.IncidentId == id).ResolvedBy);
+        Assert.True(writer.DeleteIncident(id));
     }
 
     [Fact]
