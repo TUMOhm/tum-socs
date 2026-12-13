@@ -143,7 +143,7 @@ The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only
 
 ## 6. Built-In Vendor Packs
 
-22 packs ship in [`decoder-packs/`](../../decoder-packs/) and load by default. They are copied next to the server binaries at build and publish time and into the container image.
+30 packs ship in [`decoder-packs/`](../../decoder-packs/) and load by default. They are copied next to the server binaries at build and publish time and into the container image.
 
 - **Override:** set `Siem:DecoderPacks:Directory` to your own directory. It replaces the built-in set, so copy over any built-in packs you still want.
 - **Disable:** set it to an empty string.
@@ -175,6 +175,7 @@ The Web Console (`DecodersView` -> **Decoder Packs** tab) displays the read-only
 | `sentinelone-cef` | `cef_leef` | `sentinelone` / `mgmt` / `edr` | `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `hostname`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `file_name`, `sha256`, `classification`, `confidence`, `cef_product` |
 | `sentinelone-json` | `json` | `sentinelone` / `threats` / `edr` | `timestamp`, `hostname`, `client_ip`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `threat_id`, `rule_name`, `classification`, `confidence`, `mitigation_status`, `file_path`, `sha256`, `agent_uuid`, `site_name` |
 | `sangfor-ngaf-syslog` | `kv` | `sangfor` / `ngaf` / `firewall` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `user_id`, `application_name`, `action`, `severity`, `event_name`, `message` | `rule_name`, `rule_id`, `log_type`, `src_zone`, `dst_zone`, `attack_type` |
+| `suricata-eve-alert-informational`, `suricata-eve-alert-high`, `suricata-eve-alert-low`, `suricata-eve-alert`, `suricata-eve-dns`, `suricata-eve-http`, `suricata-eve-tls`, `suricata-eve-flow` | `json` | `suricata` / `eve` / `ids`, `dns`, `http`, `tls`, `network_connection` | `timestamp`, `hostname`, `client_ip`, `destination_ip`, `source_port`, `destination_port`, `protocol`, `application_name`, `action`, `severity`, `event_name`, `message`, `http_method`, `request_path`, `status_code` | `rule_name`, `signature_id`, `alert_category`, `alert_severity`, `community_id`, `flow_id`, `dns_query`, `http_host`, `tls_sni`, `tls_version`, `ja3`, `ja3s`, `ja4`, `bytes_sent`, `BytesReceived`, `packets_sent`, `packets_received` (see [SURICATA_EVE_PACKS.md](SURICATA_EVE_PACKS.md)) |
 
 A target or attribute is filled only when the source line carries it, with one exception: `severity` is always set. When the line carries none, it is the pack's declared default `severity` if there is one, otherwise `Information`, so an `Information` result does not prove the source line said so. Unmapped keys are kept in the decoded fields.
 
@@ -189,6 +190,7 @@ A target or attribute is filled only when the source line carries it, with one e
 - **CrowdStrike Falcon:** `severity` comes from `SeverityName` only. The numeric `Severity` is not mapped because its scale is not the shared 1-10 one (the sample detection event uses a 1-5 style value, and CrowdStrike is reported to use 0-100 for `EppDetectionSummaryEvent`, which this repository has not verified), so that mapping would misclassify it; the number is kept in `severity_value` and a record without `SeverityName` reports `Information`.
 - **Check Point Log Exporter:** the native `[key:"value"; ...]` layout has not been verified against Check Point's own documentation, and its samples are synthetic; treat it as unverified. The RFC 5424 envelope ends the structured-data element at the first `]` that is not backslash-escaped (`\]`, `\"`, `\\`) and not inside a quoted value, so `]` inside a value no longer cuts the record short; a stray unbalanced `"` inside the element drops `structured_data` but keeps the envelope fields, with everything from the opening `[` onwards as the message. The message may span several lines in both cases.
 - **Check Point, SentinelOne:** CEF, key-value (`key=value`, the Generic export) and for Check Point the native Log Exporter syslog layout (`[key:"value"; ...]`, pack `checkpoint-syslog-native`) or JSON forms only; LEEF is not covered.
+- **Suricata EVE:** the level of an alert comes from which pack matches its raw text, not from a field mapping, because the numeric `alert.severity` has no value translation in the pack format. See [SURICATA_EVE_PACKS.md](SURICATA_EVE_PACKS.md) for the routing rules and limits.
 - **Huawei USG, Sangfor NGAF:** formats vary between firmware releases; the packs cover the key-value layouts shown in the samples.
 
 ### Engine Behaviour the Packs Rely On
