@@ -46,7 +46,7 @@ Everything is off by default: the feature (`Siem:Ioc:Enabled`) and each feed (`E
 | `Url` | Absolute `http`/`https` URL. A feed with an invalid definition is skipped with a warning. |
 | `Enabled` | Default `false`. |
 | `IntervalMinutes` | Default `60`, clamped to 5 to 10080. The first sync runs at start-up. |
-| `ApiKey` | MISP only; sent as the `Authorization` header. Supply it from an environment variable or secret (`Siem__Ioc__Feeds__2__ApiKey`), never commit it. It is not logged, put in errors, or returned by the API. |
+| `ApiKey` | MISP only; sent as the `Authorization` header, and only when `Url` is `https` (otherwise the sync fails with `lastError` and no request is sent; other formats never send it). Supply it from an environment variable or secret (`Siem__Ioc__Feeds__2__ApiKey`), never commit it. It is not logged, put in errors, or returned by the API. |
 
 ## 3. Feed formats
 
@@ -58,7 +58,7 @@ Everything is off by default: the feature (`Siem:Ioc:Enabled`) and each feed (`E
 | `ThreatFoxCsv` | abuse.ch ThreatFox export | `GET` | Quoted CSV; columns found from the `# "first_seen_utc", ..., "ioc_value", "ioc_type"` header comment (default columns 3 and 4). `ip:port` (port stripped), `domain`, `md5_hash`, `sha1_hash`, `sha256_hash`; `url` and others are unsupported. |
 | `MalwareBazaarSha256` | abuse.ch MalwareBazaar | `GET` | One SHA256 per line; `#` comments. |
 
-Parsers never throw. A malformed line or attribute is skipped and counted (logged per sync as `malformed`; valid records of an unused kind are `unsupported`). A body that is unusable as a whole (for example HTML where JSON was expected) is a sync failure.
+Parsers never throw. A malformed line or attribute is skipped and counted (logged per sync as `malformed`; valid records of an unused kind are `unsupported`). A body that is unusable as a whole (for example HTML where JSON was expected, or a body whose every record is malformed) is a sync failure; an empty export or one with only valid but unused records still succeeds.
 
 ## 4. Limits and failure semantics
 

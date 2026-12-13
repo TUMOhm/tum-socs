@@ -45,7 +45,19 @@ public static class IocFeedParser
             }
         }
 
-        return new IocParseResult(builder.Build(), malformed, unsupported);
+        return Result(builder, malformed, unsupported);
+    }
+
+    /// <summary>
+    /// A body whose every record is malformed (an HTML login page, a truncated or foreign export) is unusable as a
+    /// whole. An empty export, or one holding only valid records the matcher does not use, still succeeds.
+    /// </summary>
+    private static IocParseResult Result(IocSnapshot.Builder builder, int malformed, int unsupported)
+    {
+        var snapshot = builder.Build();
+        return snapshot.IsEmpty && malformed > 0 && unsupported == 0
+            ? new IocParseResult(IocSnapshot.Empty, malformed, 0, "No valid indicator found in the feed body (not the expected format).")
+            : new IocParseResult(snapshot, malformed, unsupported);
     }
 
     /// <summary>Trimmed non-blank lines that are not <c>#</c> comments.</summary>
@@ -107,7 +119,7 @@ public static class IocFeedParser
             return new IocParseResult(IocSnapshot.Empty, 0, 0, "Not valid JSON: " + ex.Message);
         }
 
-        return new IocParseResult(builder.Build(), malformed, unsupported);
+        return Result(builder, malformed, unsupported);
     }
 
     private static LineResult AddMispAttribute(IocSnapshot.Builder b, string type, string value)
@@ -212,7 +224,7 @@ public static class IocFeedParser
             }
         }
 
-        return new IocParseResult(builder.Build(), malformed, unsupported);
+        return Result(builder, malformed, unsupported);
     }
 
     /// <summary><c>1.2.3.4:443</c> and <c>[::1]:443</c> to the address; a value without a port is returned as is.</summary>

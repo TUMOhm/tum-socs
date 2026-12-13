@@ -11,6 +11,8 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Application.Contracts.Detection;
@@ -134,7 +136,7 @@ public sealed class IocFeedTests
 
         var r = IocFeedParser.Parse(format, garbage);
 
-        Assert.Null(r.Error);
+        Assert.NotNull(r.Error);   // garbage with no valid record is an unusable body, not an empty export
         Assert.True(r.Snapshot.IsEmpty);
     }
 
@@ -358,6 +360,137 @@ public sealed class IocFeedTests
 
         Assert.Equal(4, svc.GetStatus()[0].IndicatorCounts["ip"]);
         Assert.Contains("JSON", svc.GetStatus()[0].LastError);
+    }
+
+    [Theory]
+    [InlineData(IocFeedFormat.FeodoIpBlocklist)]
+    [InlineData(IocFeedFormat.UrlhausHostfile)]
+    [InlineData(IocFeedFormat.MalwareBazaarSha256)]
+    [InlineData(IocFeedFormat.ThreatFoxCsv)]
+    public async Task A_Login_Page_Is_A_Failed_Sync_For_Every_Text_Format(IocFeedFormat format)
+    {
+        string body = format switch
+        {
+            IocFeedFormat.FeodoIpBlocklist => Fixture("feodo-ipblocklist.txt"),
+            IocFeedFormat.UrlhausHostfile => Fixture("urlhaus-hostfile.txt"),
+            IocFeedFormat.MalwareBazaarSha256 => Fixture("malwarebazaar-sha256.txt"),
+            _ => "\"2026-01-01\", \"1\", \"203.0.113.7:443\", \"ip:port\", \"botnet_cc\"\n"
+        };
+        var handler = new StubHandler(_ => Ok(body));
+        var feed = Feed("f", format);
+        var svc = Service(handler, feed);
+        Assert.True(await svc.SyncAsync(feed));
+        var goodSync = svc.GetStatus()[0].LastSyncUtc;
+        int before = svc.GetStatus()[0].IndicatorCounts.Values.Sum();
+        Assert.True(before > 0);
+
+        body = "<html>login</html>";
+        Assert.False(await svc.SyncAsync(feed));
+
+        var status = svc.GetStatus()[0];
+        Assert.Equal(before, status.IndicatorCounts.Values.Sum());
+        Assert.Equal(goodSync, status.LastSyncUtc);
+        Assert.NotNull(status.LastError);
+    }
+
+    [Theory]
+    [InlineData(IocFeedFormat.FeodoIpBlocklist, "# header only\n\n")]
+    [InlineData(IocFeedFormat.ThreatFoxCsv, "# \"first_seen_utc\", \"ioc_id\", \"ioc_value\", \"ioc_type\"\n")]
+    [InlineData(IocFeedFormat.ThreatFoxCsv, "\"2026-01-01\", \"1\", \"http://x.test/a\", \"url\"\n")]
+    [InlineData(IocFeedFormat.MispJson, "{\"response\":{\"Attribute\":[]}}")]
+    [InlineData(IocFeedFormat.MispJson, "{\"response\":{\"Attribute\":[{\"type\":\"url\",\"value\":\"http://x.test/a\"}]}}")]
+    public async Task A_Valid_Export_With_No_Usable_Indicators_Still_Succeeds(IocFeedFormat format, string body)
+    {
+        var feed = Feed("f", format);
+        var svc = Service(new StubHandler(_ => Ok(body)), feed);
+
+        Assert.True(await svc.SyncAsync(feed));
+
+        Assert.Null(svc.GetStatus()[0].LastError);
+        Assert.NotNull(svc.GetStatus()[0].LastSyncUtc);
+    }
+
+    [Fact]
+    public async Task A_Misp_Response_Of_Only_Malformed_Attributes_Is_A_Failed_Sync()
+    {
+        var feed = Feed("misp", IocFeedFormat.MispJson);
+        var svc = Service(new StubHandler(_ => Ok("{\"response\":{\"Attribute\":[{\"type\":\"ip-dst\",\"value\":\"not an ip\"}]}}")), feed);
+
+        Assert.False(await svc.SyncAsync(feed));
+
+        Assert.NotNull(svc.GetStatus()[0].LastError);
+        Assert.Null(svc.GetStatus()[0].LastSyncUtc);
+    }
+
+    [Theory]
+    [InlineData("http://misp.internal.test/events/restSearch", false)]
+    [InlineData("https://misp.internal.test/events/restSearch", true)]
+    public async Task A_Misp_Api_Key_Is_Only_Sent_Over_Https(string url, bool sent)
+    {
+        var handler = new StubHandler(_ => Ok(Fixture("misp-restsearch.json")));
+        var feed = new IocFeedOptions { Name = "misp", Format = IocFeedFormat.MispJson, Url = url, Enabled = true, ApiKey = "secret-misp-key" };
+        var svc = Service(handler, feed);
+
+        Assert.Equal(sent, await svc.SyncAsync(feed));
+
+        Assert.Equal(sent ? 1 : 0, handler.Requests.Count);
+        if (!sent)
+        {
+            Assert.Contains("https", svc.GetStatus()[0].LastError);
+            Assert.DoesNotContain("secret-misp-key", svc.GetStatus()[0].LastError);
+        }
+    }
+
+    [Fact]
+    public async Task A_Non_Misp_Feed_Never_Sends_The_Api_Key()
+    {
+        var handler = new StubHandler(_ => Ok(Fixture("feodo-ipblocklist.txt")));
+        var feed = Feed("feodo", IocFeedFormat.FeodoIpBlocklist, apiKey: "k-123");
+        var svc = Service(handler, feed);
+
+        Assert.True(await svc.SyncAsync(feed));
+
+        Assert.False(handler.Requests[0].Headers.Contains("Authorization"));
+    }
+
+    [Fact]
+    public void Ioc_Http_Client_Request_Uris_And_Headers_Are_Not_Logged()
+    {
+        var sink = new CapturingLoggerProvider();
+        var services = new Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        services.AddLogging(b => b.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace).AddProvider(sink));
+        int requests = 0;
+        Tum.Siem.Infrastructure.DependencyInjection.AddIocFeedHttpClient(services)
+            .ConfigurePrimaryHttpMessageHandler(() => new StubHandler(_ =>
+            {
+                Interlocked.Increment(ref requests);
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            }));
+        using var provider = Microsoft.Extensions.DependencyInjection.ServiceCollectionContainerBuilderExtensions.BuildServiceProvider(services);
+
+        using var client = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions.GetRequiredService<IHttpClientFactory>(provider)
+            .CreateClient(IocFeedService.HttpClientName);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "https://feeds.example.test/f?Auth-Key=SECRET");
+        request.Headers.TryAddWithoutValidation("Authorization", "SECRETHEADER");
+        client.SendAsync(request).GetAwaiter().GetResult().Dispose();
+
+        Assert.Equal(1, requests);
+        Assert.DoesNotContain(sink.Messages, m => m.Contains("SECRET", StringComparison.Ordinal));
+    }
+
+    private sealed class CapturingLoggerProvider : Microsoft.Extensions.Logging.ILoggerProvider
+    {
+        public System.Collections.Concurrent.ConcurrentBag<string> Messages { get; } = new();
+        public Microsoft.Extensions.Logging.ILogger CreateLogger(string categoryName) => new Capture(Messages);
+        public void Dispose() { }
+
+        private sealed class Capture(System.Collections.Concurrent.ConcurrentBag<string> sink) : Microsoft.Extensions.Logging.ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+            public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+            public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+                => sink.Add(formatter(state, exception));
+        }
     }
 
     [Fact]

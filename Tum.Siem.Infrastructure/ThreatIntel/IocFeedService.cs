@@ -85,6 +85,12 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
         IocParseResult? parsed = null;
         try
         {
+            if (feed.Format == IocFeedFormat.MispJson && !string.IsNullOrEmpty(feed.ApiKey)
+                && !feed.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidDataException("A feed with an ApiKey must use an https Url; no request was sent.");
+            }
+
             string body = await DownloadAsync(feed, cancellationToken).ConfigureAwait(false);
             parsed = IocFeedParser.Parse(feed.Format, body);
             error = parsed.Error;
@@ -126,7 +132,7 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         }
 
-        if (!string.IsNullOrEmpty(feed.ApiKey))
+        if (misp && !string.IsNullOrEmpty(feed.ApiKey))
         {
             // Sent as a header only; the key is not part of any log line or error text.
             request.Headers.TryAddWithoutValidation("Authorization", feed.ApiKey);
