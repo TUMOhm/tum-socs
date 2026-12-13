@@ -22,6 +22,8 @@ public sealed class AgentOptions
     public const int DefaultLogTailMaxLinesPerPoll = 200;
     public const int DefaultHttpTimeoutSeconds = 15;
     public const int DefaultMaxRetryAttempts = 3;
+    public const long DefaultYaraMaxFileSizeBytes = 16L * 1024 * 1024;
+    public const int DefaultYaraScanTimeoutSeconds = 30;
 
     public string ServerUrl { get; set; } = "http://localhost:5000";
     public string AgentId { get; set; } = string.Empty;
@@ -39,6 +41,21 @@ public sealed class AgentOptions
 
     /// <summary>Web roots searched for those directories; empty means the platform defaults.</summary>
     public List<string> FimWebRoots { get; set; } = new();
+
+    /// <summary>Scan files FIM reports as created or modified with the external <c>yara</c> tool (off by default).</summary>
+    public bool YaraEnabled { get; set; }
+
+    /// <summary>The yara executable: a name on PATH or a full path.</summary>
+    public string YaraBinaryPath { get; set; } = "yara";
+
+    /// <summary>Rules file for yara: source rules, or precompiled rules when the name ends in <c>.yarc</c>.</summary>
+    public string YaraRulesPath { get; set; } = string.Empty;
+
+    /// <summary>Files larger than this are not scanned.</summary>
+    public long YaraMaxFileSizeBytes { get; set; } = DefaultYaraMaxFileSizeBytes;
+
+    /// <summary>A scan still running after this many seconds is killed.</summary>
+    public int YaraScanTimeoutSeconds { get; set; } = DefaultYaraScanTimeoutSeconds;
     public List<string> LogFiles { get; set; } = new();
     public int LogTailMaxLinesPerPoll { get; set; } = DefaultLogTailMaxLinesPerPoll;
     public bool EnableWindowsEventLog { get; set; } = true;
@@ -297,6 +314,10 @@ public sealed class AgentOptions
         options.LogTailMaxLinesPerPoll = Math.Clamp(options.LogTailMaxLinesPerPoll <= 0 ? DefaultLogTailMaxLinesPerPoll : options.LogTailMaxLinesPerPoll, 1, 2000);
         options.HttpTimeoutSeconds = Math.Clamp(options.HttpTimeoutSeconds <= 0 ? DefaultHttpTimeoutSeconds : options.HttpTimeoutSeconds, 1, 120);
         options.MaxRetryAttempts = Math.Clamp(options.MaxRetryAttempts, 0, 10);
+        options.YaraBinaryPath = string.IsNullOrWhiteSpace(options.YaraBinaryPath) ? "yara" : options.YaraBinaryPath.Trim();
+        options.YaraRulesPath = (options.YaraRulesPath ?? string.Empty).Trim();
+        options.YaraMaxFileSizeBytes = options.YaraMaxFileSizeBytes <= 0 ? DefaultYaraMaxFileSizeBytes : options.YaraMaxFileSizeBytes;
+        options.YaraScanTimeoutSeconds = Math.Clamp(options.YaraScanTimeoutSeconds <= 0 ? DefaultYaraScanTimeoutSeconds : options.YaraScanTimeoutSeconds, 1, 600);
         options.FimPaths ??= new List<string>();
         options.LogFiles ??= new List<string>();
         options.FimWebRoots ??= new List<string>();

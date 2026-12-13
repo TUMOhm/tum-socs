@@ -203,6 +203,13 @@ public static class Program
             options.FimIncludeSubdirectories);
 
         int baselined = fim.BuildBaseline();
+        using YaraFimScanner? yara = YaraFimScanner.Create(options, msg => Console.WriteLine($"[TUM-AGENT] {msg}"));
+        if (yara is not null)
+        {
+            fim.ChangeDetected += change => yara.Offer(change);
+            yara.Start();
+        }
+
         fim.Start();
 
         var tailer = new LogFileTailer(options.LogFiles, startAtEndOnFirstSeen: true);
@@ -265,7 +272,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -280,7 +287,7 @@ public static class Program
             try
             {
                 using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
             }
             catch
             {
@@ -312,7 +319,8 @@ public static class Program
         SystemdJournaldReader? journaldReader,
         SiemServerClient client,
         AgentOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        YaraFimScanner? yara = null)
     {
         var pending = new List<AgentEventDto>();
 
@@ -320,6 +328,11 @@ public static class Program
         foreach (FimChangeEvent fimEvent in fimEvents)
         {
             pending.Add(fimEvent.ToAgentEvent());
+        }
+
+        if (yara is not null)
+        {
+            pending.AddRange(yara.DrainEvents(options.MaxBatchSize));
         }
 
         IReadOnlyList<TailedLogLine> logLines = tailer.PollNewLines(options.LogTailMaxLinesPerPoll);

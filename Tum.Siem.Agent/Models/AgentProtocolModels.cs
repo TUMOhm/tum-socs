@@ -47,6 +47,12 @@ public sealed record AgentEventDto
     public string? FileHashAfter { get; init; }
     public string Category { get; init; } = "AuditTrail";
     public DateTimeOffset TimestampUtc { get; init; } = DateTimeOffset.UtcNow;
+
+    /// <summary>YARA rule names that matched <see cref="SourcePath"/> (FIM.YARA_MATCH events only).</summary>
+    public IReadOnlyList<string>? YaraRules { get; init; }
+
+    /// <summary>Tags of the matched YARA rules (FIM.YARA_MATCH events only).</summary>
+    public IReadOnlyList<string>? YaraTags { get; init; }
 }
 
 /// <summary>

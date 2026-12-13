@@ -57,3 +57,33 @@
 - **Malformed & Record-Bounded Parsing:** `NetFlowParser` rejects truncated headers/sets, unsupported versions, invalid IPFIX/FlowSet lengths, v9 variable-length markers (`65535`), or packets exceeding `MaxRecordsPerPacket` (`512` default) and increments `MalformedPackets` without crashing the consumer.
 - **Template Cache (`NetFlowTemplateCache`):** NetFlow v9 and IPFIX templates are keyed by `(ExporterIp, Version, DomainId, TemplateId)` plus the exporter UDP port for IPFIX (one cache per listener; with IPv4-mapped IPv6 addresses normalized to IPv4), bounded to `MaxTemplateCacheEntries` (`4,096` default) with expired-first then LRU eviction, `MaxTemplateFields` (`64` default) per template, and `TemplateTimeoutSeconds` (`1,800` default) TTL from template definition or refresh. Data sets referencing an unknown or expired template are skipped without failing the packet; UDP template withdrawals are ignored. New definitions become visible to other datagrams only after the entire datagram is accepted.
 - **Shutdown Drain & Failure Accounting:** On host shutdown, the UDP receiver stops first, the channel writer completes, and the consumer drains already-queued datagrams under a `5s` timeout (`ShutdownDrainTimeout`). If the deadline elapses, `_drainCts` requests cancellation and the supervisor stops waiting for the consumer (requesting cancellation does not guarantee that in-flight I/O stops; an already-admitted ledger append may still complete), and remaining queued items are drained and counted in `AbortedOnShutdown`. Post-seal evaluation failures invoke `IEventIngestionPipeline.ResumeSealedAsync` without re-appending to the WORM ledger; sealed records awaiting recovery are counted in `UnprocessedSealedMessages`. The consumer retries the earliest unfinished record before proceeding, so a persistent failure backpressures the bounded queue. Shutdown leaves unfinished records sealed; the in-memory retry state is not persisted. Pre-seal failures increment `FailedSeals`.
+
+---
+
+## 6. Agent YARA Scan on FIM Changes (`IMPLEMENTED`, opt-in)
+
+The endpoint agent can run the external [`yara`](https://virustotal.github.io/yara/) command line tool on files that File Integrity Monitoring reports as created or modified. No YARA library is linked; the agent starts `yara` as a child process with an argument list (no shell): `yara -w -g <rules> <file>` (`-C` is added when the rules file ends in `.yarc`, i.e. precompiled rules).
+
+```json
+{
+  "yaraEnabled": true,
+  "yaraBinaryPath": "yara",
+  "yaraRulesPath": "/etc/tum/yara/rules.yar",
+  "yaraMaxFileSizeBytes": 16777216,
+  "yaraScanTimeoutSeconds": 30
+}
+```
+
+| Option | Default | Meaning |
+| :--- | :--- | :--- |
+| `yaraEnabled` | `false` | Master switch. Off means no process is ever started. |
+| `yaraBinaryPath` | `yara` | Executable name on `PATH` or a full path. Install it from your package manager (`apt install yara`, `dnf install yara`, `brew install yara`) or from the [YARA releases](https://github.com/VirusTotal/yara/releases). |
+| `yaraRulesPath` | empty | One rules file. Source rules (`.yar`) or compiled rules made with `yarac` (`.yarc`). To use several rule sets, `include` them from one `.yar` file. |
+| `yaraMaxFileSizeBytes` | `16777216` | Larger files are skipped and counted. |
+| `yaraScanTimeoutSeconds` | `30` | A scan still running after this is killed (1 to 600). |
+
+Rules are not shipped with the agent. Obtain a maintained set such as [Yara-Rules](https://github.com/Yara-Rules/rules) or [Neo23x0/signature-base](https://github.com/Neo23x0/signature-base), review it, and point `yaraRulesPath` at it. Rules that need yara externals or modules your build lacks make every scan fail, which the agent counts and logs once.
+
+- **Guardrails:** one scan runs at a time from a queue of 64; when the queue is full the file is dropped and counted. A `(path, sha256)` pair that was already queued is not scanned again. A missing binary or rules file is logged once and switches YARA scanning off for the run; FIM carries on unchanged. A non-zero yara exit (for example an unreadable file) is counted and the first one is logged.
+- **Event:** each match becomes one `FIM.YARA_MATCH` event (`Critical`, `SecurityThreat`) with `sourcePath`, `fileHashAfter` (sha256), `yaraRules` and `yaraTags`. The server stores it through the normal agent ingest, so it appears in the FIM events view (as a modification); rule names and tags are kept in the stored payload as `yaraRules=` and `yaraTags=` (at most 32 rules and 64 tags per event).
+- **Limits:** only created and modified files are scanned (not renames), a file is scanned after FIM has hashed it, and the FIM web view shows the match under the generic modified type; it has no dedicated YARA column.
