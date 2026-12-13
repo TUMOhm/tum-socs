@@ -128,6 +128,7 @@ public sealed class FalcoAlertReaderTests : IDisposable
     [InlineData("{\"rule\":\"x\",\"priority\":\"Loud\"}")]
     [InlineData("{\"rule\":\"x\",\"priority\":\"Warning\",\"tags\":\"T1059\"}")]
     [InlineData("{\"rule\":\"x\",\"priority\":\"Warning\"")]
+    [InlineData("{\"rule\":\"x\",\"priority\":\"Warning\",\"output_fields\":{\"proc.name\":\"\\uD800\"}}")]
     public void MalformedLines_AreSkippedAndCounted_AndTheNextAlertStillArrives(string bad)
     {
         FalcoAlertReader reader = NewReader();

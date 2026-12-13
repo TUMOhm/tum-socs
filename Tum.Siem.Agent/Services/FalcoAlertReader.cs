@@ -181,6 +181,20 @@ public sealed class FalcoAlertReader
 
     private static AgentEventDto? ParseAlert(string line, string sourcePath, out int rank)
     {
+        try
+        {
+            return ParseAlertCore(line, sourcePath, out rank);
+        }
+        catch (InvalidOperationException)
+        {
+            // A string that deserialized as a JsonElement can still fail to decode later (e.g. a lone surrogate).
+            rank = -1;
+            return null;
+        }
+    }
+
+    private static AgentEventDto? ParseAlertCore(string line, string sourcePath, out int rank)
+    {
         rank = -1;
         FalcoAlert? alert;
         try
