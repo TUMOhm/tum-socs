@@ -5,6 +5,7 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Threading.Channels;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
@@ -159,7 +160,8 @@ public sealed class YaraFimScanner : IDisposable
     private readonly Channel<FimChangeEvent> _queue =
         Channel.CreateBounded<FimChangeEvent>(new BoundedChannelOptions(QueueCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
     private readonly ConcurrentDictionary<string, byte> _scanned = new(PathComparer);
-    private readonly ConcurrentQueue<AgentEventDto> _events = new();
+    private readonly LinkedList<AgentEventDto> _events = new();
+    private readonly object _eventsLock = new();
     private readonly CancellationTokenSource _cts = new();
     private Task? _loop;
     private volatile bool _disabled;
@@ -171,6 +173,7 @@ public sealed class YaraFimScanner : IDisposable
     private long _dropped;
     private long _timeouts;
     private long _errors;
+    private long _eventsDropped;
 
     public YaraFimScanner(
         string binaryPath,
@@ -210,6 +213,9 @@ public sealed class YaraFimScanner : IDisposable
     public long Dropped => Interlocked.Read(ref _dropped);
     public long Timeouts => Interlocked.Read(ref _timeouts);
     public long Errors => Interlocked.Read(ref _errors);
+
+    /// <summary>Pending match events discarded (oldest first) because the in-memory buffer was full.</summary>
+    public long EventsDropped => Interlocked.Read(ref _eventsDropped);
 
     /// <summary>True once the binary or rules file was found missing; no further scans are attempted.</summary>
     public bool IsDisabled => _disabled;
@@ -260,12 +266,56 @@ public sealed class YaraFimScanner : IDisposable
     public IReadOnlyList<AgentEventDto> DrainEvents(int maxCount = 100)
     {
         var drained = new List<AgentEventDto>();
-        while (drained.Count < Math.Max(1, maxCount) && _events.TryDequeue(out AgentEventDto? item))
+        lock (_eventsLock)
         {
-            drained.Add(item);
+            while (drained.Count < Math.Max(1, maxCount) && _events.First is { } first)
+            {
+                drained.Add(first.Value);
+                _events.RemoveFirst();
+            }
         }
 
         return drained;
+    }
+
+    /// <summary>
+    /// Puts events whose delivery failed back at the front of the buffer for the next flush. Each event keeps its
+    /// <c>EventId</c>, so a retry of a partially accepted batch stays idempotent. The buffer stays bounded: the oldest
+    /// events are dropped (and counted) when it is over capacity.
+    /// </summary>
+    public void RestoreEvents(IReadOnlyList<AgentEventDto> events)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        if (events.Count == 0)
+        {
+            return;
+        }
+
+        lock (_eventsLock)
+        {
+            for (int i = events.Count - 1; i >= 0; i--)
+            {
+                _events.AddFirst(events[i]);
+            }
+
+            TrimEventsLocked();
+        }
+    }
+
+    private void TrimEventsLocked()
+    {
+        int dropped = 0;
+        while (_events.Count > MaxPendingEvents)
+        {
+            _events.RemoveFirst();
+            dropped++;
+        }
+
+        if (dropped > 0)
+        {
+            Interlocked.Add(ref _eventsDropped, dropped);
+            _log($"YARA match buffer is full ({MaxPendingEvents}); dropped the {dropped} oldest undelivered event(s).");
+        }
     }
 
     /// <summary>Stops accepting files, finishes what is queued, and waits for the scan loop to end.</summary>
@@ -276,6 +326,37 @@ public sealed class YaraFimScanner : IDisposable
         {
             await _loop.ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Like <see cref="DrainAndStopAsync()"/> but bounded: when queued and in-flight scans have not finished within
+    /// <paramref name="timeout"/> the scan loop is cancelled (killing the running yara process). Returns true when everything drained.
+    /// </summary>
+    public async Task<bool> DrainAndStopAsync(TimeSpan timeout)
+    {
+        _queue.Writer.TryComplete();
+        if (_loop is null)
+        {
+            return true;
+        }
+
+        if (await Task.WhenAny(_loop, Task.Delay(timeout)).ConfigureAwait(false) == _loop)
+        {
+            await _loop.ConfigureAwait(false);
+            return true;
+        }
+
+        _cts.Cancel();
+        try
+        {
+            await _loop.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
+        {
+            // The loop did not stop in time; Dispose cancels again.
+        }
+
+        return false;
     }
 
     public async Task ScanAsync(FimChangeEvent change, CancellationToken cancellationToken)
@@ -291,6 +372,83 @@ public sealed class YaraFimScanner : IDisposable
             return;
         }
 
+        // Scan and hash one private copy so the reported sha256 describes exactly the bytes yara read.
+        string snapshotPath = Path.Combine(Path.GetTempPath(), "tum-yara-" + Guid.NewGuid().ToString("N") + ".bin");
+        try
+        {
+            string? snapshotHash = await SnapshotAsync(change.FilePath, snapshotPath, cancellationToken).ConfigureAwait(false);
+            if (snapshotHash is null)
+            {
+                return;
+            }
+
+            if (!string.Equals(snapshotHash, change.NewHash, StringComparison.OrdinalIgnoreCase) &&
+                !_scanned.TryAdd(change.FilePath + "\n" + snapshotHash, 0))
+            {
+                Interlocked.Increment(ref _skippedDuplicate);   // these exact bytes were already queued or scanned
+                return;
+            }
+
+            await ScanSnapshotAsync(change, snapshotPath, snapshotHash, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(snapshotPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best effort; the snapshot is private and in the temp directory.
+            }
+        }
+    }
+
+    private async Task<string?> SnapshotAsync(string filePath, string snapshotPath, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
+            var destOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 81920, Options = FileOptions.Asynchronous };
+            if (!OperatingSystem.IsWindows())
+            {
+                destOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using var dest = new FileStream(snapshotPath, destOptions);
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await source.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > _maxFileSizeBytes)
+                {
+                    Interlocked.Increment(ref _skippedTooLarge);   // grew past the cap after FIM measured it
+                    return null;
+                }
+
+                sha.AppendData(buffer, 0, read);
+                await dest.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            }
+
+            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Interlocked.Increment(ref _errors);   // vanished or unreadable between the FIM event and the scan
+            if (Interlocked.Exchange(ref _loggedScanError, 1) == 0)
+            {
+                _log($"YARA could not snapshot '{filePath}': {ex.Message}. Further scan errors are counted, not logged.");
+            }
+
+            return null;
+        }
+    }
+
+    private async Task ScanSnapshotAsync(FimChangeEvent change, string snapshotPath, string snapshotHash, CancellationToken cancellationToken)
+    {
         var arguments = new List<string> { "-w", "-g" };
         if (_rulesPath.EndsWith(".yarc", StringComparison.OrdinalIgnoreCase))
         {
@@ -298,7 +456,7 @@ public sealed class YaraFimScanner : IDisposable
         }
 
         arguments.Add(_rulesPath);
-        arguments.Add(change.FilePath);
+        arguments.Add(snapshotPath);
 
         Interlocked.Increment(ref _scans);
         YaraRunResult result = await _runner.RunAsync(_binaryPath, arguments, _scanTimeout, cancellationToken).ConfigureAwait(false);
@@ -335,15 +493,14 @@ public sealed class YaraFimScanner : IDisposable
         }
 
         Interlocked.Increment(ref _matches);
-        if (_events.Count >= MaxPendingEvents)
+        lock (_eventsLock)
         {
-            _events.TryDequeue(out _);
+            _events.AddLast(BuildEvent(change, snapshotHash, matches));
+            TrimEventsLocked();
         }
-
-        _events.Enqueue(BuildEvent(change, matches));
     }
 
-    private static AgentEventDto BuildEvent(FimChangeEvent change, IReadOnlyList<YaraMatch> matches)
+    private static AgentEventDto BuildEvent(FimChangeEvent change, string sha256, IReadOnlyList<YaraMatch> matches)
     {
         string[] rules = matches.Select(m => m.Rule).Distinct(StringComparer.Ordinal).ToArray();
         string[] tags = matches.SelectMany(m => m.Tags).Distinct(StringComparer.Ordinal).ToArray();
@@ -353,9 +510,9 @@ public sealed class YaraFimScanner : IDisposable
             Severity = "Critical",
             Category = "SecurityThreat",
             Message = $"YARA matched rule(s) {string.Join(", ", rules)} in '{change.FilePath}' " +
-                      $"(sha256={change.NewHash}, tags={(tags.Length > 0 ? string.Join(",", tags) : "none")}).",
+                      $"(sha256={sha256}, tags={(tags.Length > 0 ? string.Join(",", tags) : "none")}).",
             SourcePath = change.FilePath,
-            FileHashAfter = change.NewHash,
+            FileHashAfter = sha256,
             YaraRules = rules,
             YaraTags = tags,
             TimestampUtc = DateTimeOffset.UtcNow

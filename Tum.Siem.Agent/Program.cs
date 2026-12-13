@@ -283,21 +283,49 @@ public static class Program
         }
         finally
         {
-            fim.Stop();
-            try
-            {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best-effort final flush on exit
-            }
+            await ShutdownAsync(fim, tailer, winEvtReader, journaldReader, client, options, yara).ConfigureAwait(false);
 
             Console.WriteLine("[TUM-AGENT] Stopped cleanly.");
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Ordered daemon shutdown: stop FIM intake, give the YARA scanner a bounded drain and stop its worker, then do the
+    /// bounded final event flush, so a scan that finishes during shutdown is still delivered.
+    /// </summary>
+    public static async Task ShutdownAsync(
+        FileIntegrityMonitor fim,
+        LogFileTailer tailer,
+        WindowsEventLogReader? winEvtReader,
+        SystemdJournaldReader? journaldReader,
+        SiemServerClient client,
+        AgentOptions options,
+        YaraFimScanner? yara)
+    {
+        fim.Stop();
+        if (yara is not null)
+        {
+            try
+            {
+                await yara.DrainAndStopAsync(TimeSpan.FromSeconds(Math.Min(options.YaraScanTimeoutSeconds, 10))).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort drain on exit
+            }
+        }
+
+        try
+        {
+            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort final flush on exit
+        }
     }
 
     public static (WindowsEventLogReader? WindowsReader, SystemdJournaldReader? JournaldReader) CreateNativeReaders(AgentOptions options)
@@ -330,10 +358,8 @@ public static class Program
             pending.Add(fimEvent.ToAgentEvent());
         }
 
-        if (yara is not null)
-        {
-            pending.AddRange(yara.DrainEvents(options.MaxBatchSize));
-        }
+        IReadOnlyList<AgentEventDto> yaraEvents = yara is not null ? yara.DrainEvents(options.MaxBatchSize) : [];
+        pending.AddRange(yaraEvents);
 
         IReadOnlyList<TailedLogLine> logLines = tailer.PollNewLines(options.LogTailMaxLinesPerPoll);
         foreach (TailedLogLine line in logLines)
@@ -353,7 +379,20 @@ public static class Program
 
         if (pending.Count > 0)
         {
-            bool sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            bool sentOk = false;
+            try
+            {
+                sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!sentOk)
+                {
+                    // Keep undelivered YARA matches (same EventIds) for the next flush.
+                    yara?.RestoreEvents(yaraEvents);
+                }
+            }
+
             if (sentOk)
             {
                 winEvtReader?.CommitCheckpoints();

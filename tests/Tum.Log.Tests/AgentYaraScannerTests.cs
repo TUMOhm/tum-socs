@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+using System.Net;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Tum.Siem.Agent.Configuration;
@@ -70,6 +71,17 @@ public sealed class AgentYaraScannerTests : IDisposable
     private static FimChangeEvent Change(string path, string sha = "aa", long size = 10, FimChangeType type = FimChangeType.Created) =>
         new() { ChangeType = type, FilePath = path, NewHash = sha, SizeBytes = size };
 
+    /// <summary>Creates a real file in the test dir (the scanner snapshots the file before running yara).</summary>
+    private string Real(string name, string content = "payload")
+    {
+        string path = Path.Combine(_dir, name);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    private static string Sha256Hex(string content) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+
     private static YaraRunResult Out(string stdout) => new(true, 0, stdout, string.Empty, false);
 
     // ---- parser ----
@@ -122,19 +134,24 @@ public sealed class AgentYaraScannerTests : IDisposable
     {
         var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [a,b] /srv/up/x.php\nR2 [b] /srv/up/x.php\n")) };
         using var scanner = NewScanner(runner);
-        await scanner.ScanAsync(Change("/srv/up/x.php", "deadbeef"), CancellationToken.None);
+        string file = Real("x.php", "evil");
+        string hash = Sha256Hex("evil");
+        await scanner.ScanAsync(Change(file, hash), CancellationToken.None);
 
         AgentEventDto ev = Assert.Single(scanner.DrainEvents());
         Assert.Equal("FIM.YARA_MATCH", ev.EventName);
-        Assert.Equal("/srv/up/x.php", ev.SourcePath);
-        Assert.Equal("deadbeef", ev.FileHashAfter);
+        Assert.Equal(file, ev.SourcePath);
+        Assert.Equal(hash, ev.FileHashAfter);
         Assert.Equal(["R1", "R2"], ev.YaraRules);
         Assert.Equal(["a", "b"], ev.YaraTags);
-        Assert.Contains("'/srv/up/x.php'", ev.Message);
-        Assert.Contains("sha256=deadbeef", ev.Message);
+        Assert.Contains($"'{file}'", ev.Message);
+        Assert.Contains($"sha256={hash}", ev.Message);
 
-        // yara is invoked with an argument list: -w -g <rules> <file>
-        Assert.Equal(["-w", "-g", _rules, "/srv/up/x.php"], runner.Calls.Single());
+        // yara is invoked with an argument list: -w -g <rules> <private snapshot of the file>
+        IReadOnlyList<string> args = runner.Calls.Single();
+        Assert.Equal(["-w", "-g", _rules], args.Take(3));
+        Assert.Equal(4, args.Count);
+        Assert.NotEqual(file, args[3]);
     }
 
     [Fact]
@@ -144,15 +161,15 @@ public sealed class AgentYaraScannerTests : IDisposable
         File.WriteAllText(compiled, "x");
         var runner = new FakeRunner();
         using var scanner = NewScanner(runner, rules: compiled);
-        await scanner.ScanAsync(Change("/a"), CancellationToken.None);
-        Assert.Equal(["-w", "-g", "-C", compiled, "/a"], runner.Calls.Single());
+        await scanner.ScanAsync(Change(Real("a")), CancellationToken.None);
+        Assert.Equal(["-w", "-g", "-C", compiled], runner.Calls.Single().Take(4));
     }
 
     [Fact]
     public async Task NoMatch_ProducesNoEvent()
     {
         using var scanner = NewScanner(new FakeRunner());
-        await scanner.ScanAsync(Change("/a"), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("a")), CancellationToken.None);
         Assert.Empty(scanner.DrainEvents());
         Assert.Equal(0, scanner.MatchedFiles);
     }
@@ -162,8 +179,8 @@ public sealed class AgentYaraScannerTests : IDisposable
     {
         var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(new YaraRunResult(true, 1, "R [] /a\n", "error scanning /a: could not open file\n", false)) };
         using var scanner = NewScanner(runner);
-        await scanner.ScanAsync(Change("/a"), CancellationToken.None);
-        await scanner.ScanAsync(Change("/b"), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("a")), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("b", "other")), CancellationToken.None);
 
         Assert.Empty(scanner.DrainEvents());
         Assert.Equal(2, scanner.Errors);
@@ -178,12 +195,12 @@ public sealed class AgentYaraScannerTests : IDisposable
         var runner = new FakeRunner();
         using var scanner = NewScanner(runner, maxSize: 100);
         scanner.Start();
-        Assert.False(scanner.Offer(Change("/big", "h1", size: 101)));
-        Assert.True(scanner.Offer(Change("/edge", "h2", size: 100)));
+        Assert.False(scanner.Offer(Change(Real("big"), "h1", size: 101)));
+        Assert.True(scanner.Offer(Change(Real("edge"), "h2", size: 100)));
         await scanner.DrainAndStopAsync();
 
         Assert.Equal(1, scanner.SkippedTooLarge);
-        Assert.Equal(["-w", "-g", _rules, "/edge"], runner.Calls.Single());
+        Assert.Single(runner.Calls);
     }
 
     [Fact]
@@ -198,18 +215,21 @@ public sealed class AgentYaraScannerTests : IDisposable
     }
 
     [Fact]
-    public async Task Offer_SkipsSamePathAndHash_ButRescansWhenHashChanges()
+    public async Task Offer_SkipsSamePathAndHash_ButRescansWhenContentChanges()
     {
         var runner = new FakeRunner();
         using var scanner = NewScanner(runner);
         scanner.Start();
-        Assert.True(scanner.Offer(Change("/a", "h1")));
-        Assert.False(scanner.Offer(Change("/a", "h1", type: FimChangeType.Modified)));
-        Assert.True(scanner.Offer(Change("/a", "h2", type: FimChangeType.Modified)));
+        string a = Real("a");
+        Assert.True(scanner.Offer(Change(a, "h1")));
+        Assert.False(scanner.Offer(Change(a, "h1", type: FimChangeType.Modified)));
         await scanner.DrainAndStopAsync();
-
-        Assert.Equal(2, runner.Calls.Count);
+        Assert.Single(runner.Calls);
         Assert.Equal(1, scanner.SkippedDuplicate);
+
+        File.WriteAllText(a, "changed content");
+        await scanner.ScanAsync(Change(a, "h2", type: FimChangeType.Modified), CancellationToken.None);
+        Assert.Equal(2, runner.Calls.Count);
     }
 
     [Fact]
@@ -217,7 +237,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     {
         var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(new YaraRunResult(true, -1, string.Empty, string.Empty, true)) };
         using var scanner = NewScanner(runner);
-        await scanner.ScanAsync(Change("/a"), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("a")), CancellationToken.None);
         Assert.Equal(1, scanner.Timeouts);
         Assert.Empty(scanner.DrainEvents());
         Assert.False(scanner.IsDisabled);
@@ -229,13 +249,13 @@ public sealed class AgentYaraScannerTests : IDisposable
         var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(new YaraRunResult(false, -1, string.Empty, "not found", false)) };
         using var scanner = NewScanner(runner);
         scanner.Start();
-        Assert.True(scanner.Offer(Change("/a", "h1")));
+        Assert.True(scanner.Offer(Change(Real("a"), "h1")));
         await scanner.DrainAndStopAsync();
 
         Assert.True(scanner.IsDisabled);
         Assert.Single(_logs);
         Assert.Contains("could not be started", _logs[0]);
-        Assert.False(scanner.Offer(Change("/b", "h2")));   // FIM keeps working, nothing more is queued
+        Assert.False(scanner.Offer(Change(Real("b"), "h2")));   // FIM keeps working, nothing more is queued
         Assert.Single(runner.Calls);
     }
 
@@ -244,8 +264,8 @@ public sealed class AgentYaraScannerTests : IDisposable
     {
         var runner = new FakeRunner();
         using var scanner = NewScanner(runner, rules: Path.Combine(_dir, "nope.yar"));
-        await scanner.ScanAsync(Change("/a"), CancellationToken.None);
-        await scanner.ScanAsync(Change("/b"), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("a")), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("b")), CancellationToken.None);
 
         Assert.Single(_logs);
         Assert.Contains("rules file not found", _logs[0]);
@@ -269,13 +289,13 @@ public sealed class AgentYaraScannerTests : IDisposable
         };
         using var scanner = NewScanner(runner);
         scanner.Start();
-        Assert.True(scanner.Offer(Change("/first", "h0")));
+        Assert.True(scanner.Offer(Change(Real("first"), "h0")));
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10));   // the loop holds /first, the queue is empty
 
         int accepted = 0;
         for (int i = 0; i < YaraFimScanner.QueueCapacity + 5; i++)
         {
-            if (scanner.Offer(Change("/f" + i, "h" + (i + 1))))
+            if (scanner.Offer(Change(Real("f" + i, "c" + i), "h" + (i + 1))))
             {
                 accepted++;
             }
@@ -298,17 +318,224 @@ public sealed class AgentYaraScannerTests : IDisposable
         var runner = new FakeRunner { Handler = async (_, _) => { started.TrySetResult(); await gate.Task; return Out(string.Empty); } };
         using var scanner = NewScanner(runner);
         scanner.Start();
-        scanner.Offer(Change("/first", "h0"));
+        scanner.Offer(Change(Real("first"), "h0"));
         await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
         for (int i = 0; i < YaraFimScanner.QueueCapacity; i++)
         {
-            scanner.Offer(Change("/f" + i, "h" + i));
+            scanner.Offer(Change(Real("f" + i, "c" + i), "h" + i));
         }
 
-        Assert.False(scanner.Offer(Change("/late", "hx")));
+        Assert.False(scanner.Offer(Change(Real("late", "cl"), "hx")));
         Assert.Equal(1, scanner.Dropped);
         gate.SetResult();
         await scanner.DrainAndStopAsync();
+    }
+
+    // ---- review fixes: shutdown order, retained events, snapshot hash ----
+
+    private sealed class CaptureHandler : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = new();
+        public Queue<HttpStatusCode> Statuses { get; } = new();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            lock (Bodies)
+            {
+                Bodies.Add(body);
+            }
+
+            HttpStatusCode status = Statuses.Count > 0 ? Statuses.Dequeue() : HttpStatusCode.OK;
+            return new HttpResponseMessage(status)
+            {
+                Content = new StringContent("{\"agentId\":\"a\",\"hostname\":\"h\",\"ingestedCount\":1,\"logIds\":[\"1\"]}", System.Text.Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private static AgentOptions Options() => new()
+    {
+        ServerUrl = "http://127.0.0.1:59999",
+        AgentId = "agent-test",
+        AgentToken = "tok-test",
+        AllowInsecureTransport = true,
+        MaxRetryAttempts = 0,
+        HttpTimeoutSeconds = 5
+    };
+
+    private static string[] EventIds(string body) =>
+        System.Text.RegularExpressions.Regex.Matches(body, "\"eventId\"\\s*:\\s*\"([^\"]+)\"").Select(m => m.Groups[1].Value).ToArray();
+
+    [Fact]
+    public async Task Shutdown_WaitsForInFlightScan_ThenSendsItsMatchInTheFinalFlush()
+    {
+        var gate = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        var runner = new FakeRunner
+        {
+            Handler = async (_, _) =>
+            {
+                started.TrySetResult();
+                await gate.Task;
+                return Out("R1 [t] x");
+            }
+        };
+        using var scanner = NewScanner(runner);
+        scanner.Start();
+        string file = Real("late.bin", "late");
+        Assert.True(scanner.Offer(Change(file, Sha256Hex("late"))));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var handler = new CaptureHandler();
+        AgentOptions opts = Options();
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, handler);
+
+        Task shutdown = Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, scanner);
+        await Task.Delay(300);        // the scan is still running while shutdown is in progress
+        gate.SetResult();             // it finishes inside the shutdown window
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(20));
+
+        string body = Assert.Single(handler.Bodies);
+        Assert.Contains("FIM.YARA_MATCH", body);
+    }
+
+    [Fact]
+    public async Task Shutdown_IsBounded_WhenAScanNeverFinishes()
+    {
+        var runner = new FakeRunner { Handler = async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return Out(string.Empty); } };
+        var started = new TaskCompletionSource();
+        var inner = runner.Handler;
+        runner.Handler = (a, ct) => { started.TrySetResult(); return inner(a, ct); };
+        using var scanner = NewScanner(runner);
+        scanner.Start();
+        Assert.True(scanner.Offer(Change(Real("hang"), "h")));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        AgentOptions opts = Options();
+        opts.YaraScanTimeoutSeconds = 1;
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, new CaptureHandler());
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, scanner)
+            .WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
+    [Fact]
+    public async Task Flush_KeepsYaraEventsWhenDeliveryFails_AndResendsThemWithTheSameEventId()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("m.bin", "m"), Sha256Hex("m")), CancellationToken.None);
+
+        var handler = new CaptureHandler();
+        handler.Statuses.Enqueue(HttpStatusCode.ServiceUnavailable);
+        AgentOptions opts = Options();
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, handler);
+        var tailer = new LogFileTailer([]);
+
+        await Tum.Siem.Agent.Program.FlushPendingEventsAsync(fim, tailer, null, null, client, opts, CancellationToken.None, scanner);
+        await Tum.Siem.Agent.Program.FlushPendingEventsAsync(fim, tailer, null, null, client, opts, CancellationToken.None, scanner);
+        await Tum.Siem.Agent.Program.FlushPendingEventsAsync(fim, tailer, null, null, client, opts, CancellationToken.None, scanner);
+
+        Assert.Equal(2, handler.Bodies.Count);   // failed send, retried send; nothing left for the third flush
+        string first = Assert.Single(EventIds(handler.Bodies[0]));
+        string second = Assert.Single(EventIds(handler.Bodies[1]));
+        Assert.Equal(first, second);
+        Assert.Contains("FIM.YARA_MATCH", handler.Bodies[1]);
+    }
+
+    [Fact]
+    public async Task RestoredEvents_AreBounded_DroppingTheOldest()
+    {
+        using var scanner = NewScanner(new FakeRunner());
+        var events = Enumerable.Range(0, 1_005).Select(i => new AgentEventDto { EventId = "e" + i, EventName = "FIM.YARA_MATCH" }).ToList();
+        scanner.RestoreEvents(events);
+
+        Assert.Equal(5, scanner.EventsDropped);
+        IReadOnlyList<AgentEventDto> all = scanner.DrainEvents(5_000);
+        Assert.Equal(1_000, all.Count);
+        Assert.Equal("e5", all[0].EventId);       // oldest were dropped, order kept
+        Assert.Equal("e1004", all[^1].EventId);
+        await Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task RestoredEvents_GoBeforeNewerOnes()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [] x")) };
+        using var scanner = NewScanner(runner);
+        scanner.RestoreEvents([new AgentEventDto { EventId = "old" }]);
+        await scanner.ScanAsync(Change(Real("n.bin", "n"), Sha256Hex("n")), CancellationToken.None);
+
+        IReadOnlyList<AgentEventDto> all = scanner.DrainEvents();
+        Assert.Equal(2, all.Count);
+        Assert.Equal("old", all[0].EventId);
+    }
+
+    [Fact]
+    public async Task Scan_ReportsTheHashOfTheBytesYaraScanned_NotTheEarlierFimHash()
+    {
+        string file = Real("swap.bin", "content A");
+        string? seenArg = null;
+        string? seenContent = null;
+        var runner = new FakeRunner
+        {
+            Handler = (args, _) =>
+            {
+                seenArg = args[^1];
+                seenContent = File.ReadAllText(seenArg);
+                File.WriteAllText(file, "content B");   // the live file changes while yara runs
+                return Task.FromResult(Out("R1 [] x"));
+            }
+        };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(file, "stale-fim-hash"), CancellationToken.None);
+
+        AgentEventDto ev = Assert.Single(scanner.DrainEvents());
+        Assert.Equal("content A", seenContent);                  // yara read a private snapshot of A
+        Assert.NotEqual(file, seenArg);
+        Assert.False(File.Exists(seenArg));                      // snapshot removed afterwards
+        Assert.Equal(Sha256Hex("content A"), ev.FileHashAfter);  // hash of the scanned bytes, not "stale-fim-hash"
+        Assert.Contains($"sha256={Sha256Hex("content A")}", ev.Message);
+        Assert.Equal(file, ev.SourcePath);                       // reported path stays the original
+    }
+
+    [Fact]
+    public async Task Scan_DedupesOnTheSnapshotHash()
+    {
+        string file = Real("same.bin", "same bytes");
+        var runner = new FakeRunner();
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(file, "stale-1"), CancellationToken.None);
+        await scanner.ScanAsync(Change(file, "stale-2"), CancellationToken.None);
+
+        Assert.Single(runner.Calls);
+        Assert.Equal(1, scanner.SkippedDuplicate);
+    }
+
+    [Fact]
+    public async Task Scan_SkipsAFileThatGrewPastTheCapAfterFimMeasuredIt()
+    {
+        string file = Real("grown.bin", new string('x', 200));
+        var runner = new FakeRunner();
+        using var scanner = NewScanner(runner, maxSize: 100);
+        await scanner.ScanAsync(Change(file, "h", size: 10), CancellationToken.None);
+
+        Assert.Empty(runner.Calls);
+        Assert.Equal(1, scanner.SkippedTooLarge);
+    }
+
+    [Fact]
+    public async Task Scan_CountsAFileThatVanishedBeforeTheSnapshot()
+    {
+        var runner = new FakeRunner();
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Path.Combine(_dir, "gone.bin"), "h"), CancellationToken.None);
+
+        Assert.Empty(runner.Calls);
+        Assert.Equal(1, scanner.Errors);
     }
 
     [Fact]
