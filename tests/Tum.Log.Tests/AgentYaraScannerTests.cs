@@ -465,6 +465,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     }
 
     [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public async Task Snapshot_IsRestrictedToTheCurrentUserOnWindows()
     {
         if (!OperatingSystem.IsWindows())

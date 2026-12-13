@@ -358,16 +358,16 @@ public sealed class YaraFimScanner : IDisposable
             return true;
         }
 
-        if (await Task.WhenAny(_loop, Task.Delay(timeout)).ConfigureAwait(false) == _loop)
+        if (await Task.WhenAny(_loop, Task.Delay(timeout, CancellationToken.None)).ConfigureAwait(false) == _loop)
         {
             await _loop.ConfigureAwait(false);
             return true;
         }
 
-        _cts.Cancel();
+        await _cts.CancelAsync().ConfigureAwait(false);
         try
         {
-            await _loop.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            await _loop.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException)
         {
@@ -485,7 +485,8 @@ public sealed class YaraFimScanner : IDisposable
     [SupportedOSPlatform("windows")]
     private static FileStream CreateWindowsPrivateSnapshot(string snapshotPath)
     {
-        SecurityIdentifier user = WindowsIdentity.GetCurrent().User
+        using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+        SecurityIdentifier user = identity.User
             ?? throw new IOException("The current Windows user has no SID.");
         var security = new FileSecurity();
         security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);   // drop entries inherited from the temp directory
