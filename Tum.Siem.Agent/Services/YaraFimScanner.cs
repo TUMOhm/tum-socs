@@ -5,7 +5,10 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Threading.Channels;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
@@ -159,6 +162,9 @@ public sealed class YaraFimScanner : IDisposable
     private readonly Action<string> _log;
     private readonly Channel<FimChangeEvent> _queue =
         Channel.CreateBounded<FimChangeEvent>(new BoundedChannelOptions(QueueCapacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    // "path\nsha256" keys. _pending: requests reserved by Offer (queue dedupe only, released once the request is handled).
+    // _scanned: snapshot hashes that yara actually scanned to completion; only this set may suppress a scan.
+    private readonly ConcurrentDictionary<string, byte> _pending = new(PathComparer);
     private readonly ConcurrentDictionary<string, byte> _scanned = new(PathComparer);
     private readonly LinkedList<AgentEventDto> _events = new();
     private readonly object _eventsLock = new();
@@ -246,7 +252,7 @@ public sealed class YaraFimScanner : IDisposable
         }
 
         string key = change.FilePath + "\n" + change.NewHash;
-        if (!_scanned.TryAdd(key, 0))
+        if (_scanned.ContainsKey(key) || !_pending.TryAdd(key, 0))
         {
             Interlocked.Increment(ref _skippedDuplicate);
             return false;
@@ -257,9 +263,21 @@ public sealed class YaraFimScanner : IDisposable
             return true;
         }
 
-        _scanned.TryRemove(key, out _);
+        _pending.TryRemove(key, out _);
         Interlocked.Increment(ref _dropped);
         return false;
+    }
+
+    /// <summary>Number of match events waiting to be sent.</summary>
+    public int PendingEventCount
+    {
+        get
+        {
+            lock (_eventsLock)
+            {
+                return _events.Count;
+            }
+        }
     }
 
     /// <summary>Moves up to <paramref name="maxCount"/> pending match events out for sending.</summary>
@@ -382,17 +400,21 @@ public sealed class YaraFimScanner : IDisposable
                 return;
             }
 
-            if (!string.Equals(snapshotHash, change.NewHash, StringComparison.OrdinalIgnoreCase) &&
-                !_scanned.TryAdd(change.FilePath + "\n" + snapshotHash, 0))
+            string scannedKey = change.FilePath + "\n" + snapshotHash;
+            if (_scanned.ContainsKey(scannedKey))
             {
-                Interlocked.Increment(ref _skippedDuplicate);   // these exact bytes were already queued or scanned
+                Interlocked.Increment(ref _skippedDuplicate);   // yara already scanned these exact bytes
                 return;
             }
 
-            await ScanSnapshotAsync(change, snapshotPath, snapshotHash, cancellationToken).ConfigureAwait(false);
+            if (await ScanSnapshotAsync(change, snapshotPath, snapshotHash, cancellationToken).ConfigureAwait(false))
+            {
+                _scanned[scannedKey] = 0;
+            }
         }
         finally
         {
+            _pending.TryRemove(change.FilePath + "\n" + change.NewHash, out _);
             try
             {
                 File.Delete(snapshotPath);
@@ -409,13 +431,7 @@ public sealed class YaraFimScanner : IDisposable
         try
         {
             using var source = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 81920, useAsync: true);
-            var destOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None, BufferSize = 81920, Options = FileOptions.Asynchronous };
-            if (!OperatingSystem.IsWindows())
-            {
-                destOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            }
-
-            using var dest = new FileStream(snapshotPath, destOptions);
+            using FileStream dest = CreatePrivateSnapshot(snapshotPath);
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             byte[] buffer = new byte[81920];
             long total = 0;
@@ -447,7 +463,37 @@ public sealed class YaraFimScanner : IDisposable
         }
     }
 
-    private async Task ScanSnapshotAsync(FimChangeEvent change, string snapshotPath, string snapshotHash, CancellationToken cancellationToken)
+    /// <summary>Creates the snapshot file readable and writable by the current user only (mode 0600; on Windows a protected ACL with a single entry).</summary>
+    private static FileStream CreatePrivateSnapshot(string snapshotPath)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return CreateWindowsPrivateSnapshot(snapshotPath);
+        }
+
+        return new FileStream(snapshotPath, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew,
+            Access = FileAccess.Write,
+            Share = FileShare.None,
+            BufferSize = 81920,
+            Options = FileOptions.Asynchronous,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
+        });
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static FileStream CreateWindowsPrivateSnapshot(string snapshotPath)
+    {
+        SecurityIdentifier user = WindowsIdentity.GetCurrent().User
+            ?? throw new IOException("The current Windows user has no SID.");
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);   // drop entries inherited from the temp directory
+        security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+        return new FileInfo(snapshotPath).Create(FileMode.CreateNew, FileSystemRights.Write | FileSystemRights.Delete, FileShare.None, 81920, FileOptions.Asynchronous, security);
+    }
+
+    private async Task<bool> ScanSnapshotAsync(FimChangeEvent change, string snapshotPath, string snapshotHash, CancellationToken cancellationToken)
     {
         var arguments = new List<string> { "-w", "-g" };
         if (_rulesPath.EndsWith(".yarc", StringComparison.OrdinalIgnoreCase))
@@ -464,14 +510,14 @@ public sealed class YaraFimScanner : IDisposable
         if (!result.Started)
         {
             Disable($"YARA binary '{_binaryPath}' could not be started ({result.Stderr}); YARA scanning is off, FIM is unaffected.");
-            return;
+            return false;
         }
 
         if (result.TimedOut)
         {
             Interlocked.Increment(ref _timeouts);
             _log($"YARA scan of '{change.FilePath}' exceeded {_scanTimeout.TotalSeconds:0}s and was stopped.");
-            return;
+            return false;
         }
 
         if (result.ExitCode != 0)
@@ -483,13 +529,13 @@ public sealed class YaraFimScanner : IDisposable
                 _log($"YARA scan failed (exit {result.ExitCode}): {firstLine}. Further scan errors are counted, not logged.");
             }
 
-            return;
+            return false;
         }
 
         IReadOnlyList<YaraMatch> matches = YaraOutputParser.Parse(result.Stdout);
         if (matches.Count == 0)
         {
-            return;
+            return true;
         }
 
         Interlocked.Increment(ref _matches);
@@ -498,6 +544,8 @@ public sealed class YaraFimScanner : IDisposable
             _events.AddLast(BuildEvent(change, snapshotHash, matches));
             TrimEventsLocked();
         }
+
+        return true;
     }
 
     private static AgentEventDto BuildEvent(FimChangeEvent change, string sha256, IReadOnlyList<YaraMatch> matches)

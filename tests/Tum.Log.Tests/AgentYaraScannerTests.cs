@@ -219,10 +219,10 @@ public sealed class AgentYaraScannerTests : IDisposable
     {
         var runner = new FakeRunner();
         using var scanner = NewScanner(runner);
-        scanner.Start();
         string a = Real("a");
         Assert.True(scanner.Offer(Change(a, "h1")));
         Assert.False(scanner.Offer(Change(a, "h1", type: FimChangeType.Modified)));
+        scanner.Start();
         await scanner.DrainAndStopAsync();
         Assert.Single(runner.Calls);
         Assert.Equal(1, scanner.SkippedDuplicate);
@@ -422,6 +422,82 @@ public sealed class AgentYaraScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task Shutdown_FinalFlushSendsEveryBufferedMatch_NotOnlyOneBatch()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("m1.bin", "m1"), Sha256Hex("m1")), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("m2.bin", "m2"), Sha256Hex("m2")), CancellationToken.None);
+
+        var handler = new CaptureHandler();
+        AgentOptions opts = Options();
+        opts.MaxBatchSize = 1;
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, handler);
+
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, scanner);
+
+        string[] ids = handler.Bodies.SelectMany(EventIds).ToArray();
+        Assert.Equal(2, ids.Length);
+        Assert.Equal(2, ids.Distinct().Count());
+        Assert.Empty(scanner.DrainEvents());
+    }
+
+    [Fact]
+    public async Task Shutdown_StopsDrainingWhenDeliveryFails_AndKeepsTheRest()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("f1.bin", "f1"), Sha256Hex("f1")), CancellationToken.None);
+        await scanner.ScanAsync(Change(Real("f2.bin", "f2"), Sha256Hex("f2")), CancellationToken.None);
+
+        var handler = new CaptureHandler();
+        handler.Statuses.Enqueue(HttpStatusCode.ServiceUnavailable);
+        AgentOptions opts = Options();
+        opts.MaxBatchSize = 1;
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, handler);
+
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, scanner);
+
+        Assert.Single(handler.Bodies);                       // one failed attempt, no retry storm
+        Assert.Equal(2, scanner.DrainEvents().Count);        // both matches are still buffered (lost only when the process exits)
+    }
+
+    [Fact]
+    public async Task Snapshot_IsRestrictedToTheCurrentUserOnWindows()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            await Task.CompletedTask;
+            return;
+        }
+
+        bool? protectedAcl = null;
+        int allowRules = -1;
+        bool onlyCurrentUser = false;
+        var runner = new FakeRunner
+        {
+            Handler = (args, _) =>
+            {
+                var security = new FileInfo(args[^1]).GetAccessControl();
+                protectedAcl = security.AreAccessRulesProtected;
+                var rules = security.GetAccessRules(true, true, typeof(System.Security.Principal.SecurityIdentifier))
+                    .Cast<System.Security.AccessControl.FileSystemAccessRule>().ToList();
+                allowRules = rules.Count;
+                onlyCurrentUser = rules.All(r => r.IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User));
+                return Task.FromResult(Out(string.Empty));
+            }
+        };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("acl.bin", "acl"), Sha256Hex("acl")), CancellationToken.None);
+
+        Assert.True(protectedAcl);          // no inherited entries from the temp directory
+        Assert.Equal(1, allowRules);
+        Assert.True(onlyCurrentUser);
+    }
+
+    [Fact]
     public async Task Flush_KeepsYaraEventsWhenDeliveryFails_AndResendsThemWithTheSameEventId()
     {
         var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
@@ -513,6 +589,40 @@ public sealed class AgentYaraScannerTests : IDisposable
 
         Assert.Single(runner.Calls);
         Assert.Equal(1, scanner.SkippedDuplicate);
+    }
+
+    [Fact]
+    public async Task Scan_QueuedReservationsDoNotSuppressSnapshotsYaraNeverScanned()
+    {
+        string file = Real("flip.bin", "bytes B");
+        string hashA = Sha256Hex("bytes A");
+        string hashB = Sha256Hex("bytes B");
+        var seen = new List<string>();
+        var runner = new FakeRunner { Handler = (args, _) => { seen.Add(File.ReadAllText(args[^1])); return Task.FromResult(Out(string.Empty)); } };
+        using var scanner = NewScanner(runner);
+
+        // FIM queued the path with hash A and then hash B (both reserved), but the file is B now and later reverts to A.
+        Assert.True(scanner.Offer(Change(file, hashA)));
+        Assert.True(scanner.Offer(Change(file, hashB, type: FimChangeType.Modified)));
+        await scanner.ScanAsync(Change(file, hashA), CancellationToken.None);   // request A snapshots B
+        File.WriteAllText(file, "bytes A");
+        await scanner.ScanAsync(Change(file, hashB), CancellationToken.None);   // request B snapshots A
+
+        Assert.Equal(["bytes B", "bytes A"], seen);
+        Assert.Equal(0, scanner.SkippedDuplicate);
+    }
+
+    [Fact]
+    public async Task Offer_AfterAMismatchedScan_AcceptsTheFimHashThatWasNeverScanned()
+    {
+        string file = Real("mismatch.bin", "bytes B");
+        string hashA = Sha256Hex("bytes A");
+        var runner = new FakeRunner();
+        using var scanner = NewScanner(runner);
+
+        await scanner.ScanAsync(Change(file, hashA), CancellationToken.None);   // FIM said A, the snapshot is B
+        Assert.True(scanner.Offer(Change(file, hashA)));                          // A itself was never scanned
+        Assert.False(scanner.Offer(Change(file, hashA)));                         // but a queued request is still deduplicated
     }
 
     [Fact]

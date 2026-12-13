@@ -320,7 +320,13 @@ public static class Program
         try
         {
             using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+            bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+
+            // One flush sends at most MaxBatchSize YARA matches; keep going until the buffer is empty, the deadline passes or a send fails.
+            while (delivered && yara is not null && yara.PendingEventCount > 0)
+            {
+                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+            }
         }
         catch
         {
@@ -340,7 +346,8 @@ public static class Program
         return (win, jnl);
     }
 
-    public static async Task FlushPendingEventsAsync(
+    /// <summary>Drains and sends one round of pending events. Returns false when a send failed (YARA matches are kept for the next flush).</summary>
+    public static async Task<bool> FlushPendingEventsAsync(
         FileIntegrityMonitor fim,
         LogFileTailer tailer,
         WindowsEventLogReader? winEvtReader,
@@ -403,7 +410,11 @@ public static class Program
                 winEvtReader?.ResetPendingCheckpoints();
                 journaldReader?.ResetPendingCheckpoints();
             }
+
+            return sentOk;
         }
+
+        return true;
     }
 
     private static async Task<bool> SendInBatchesAsync(
