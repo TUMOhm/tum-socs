@@ -50,8 +50,8 @@ public sealed class YaraProcessRunner : IYaraProcessRunner
             return new YaraRunResult(false, -1, string.Empty, ex.Message, false);
         }
 
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
-        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None); // ends when the process exits or is killed
+        Task<string> stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
         try
@@ -216,7 +216,7 @@ public sealed class YaraFimScanner : IDisposable
 
     public void Start()
     {
-        _loop ??= Task.Run(() => RunLoopAsync(_cts.Token));
+        _loop ??= Task.Run(() => RunLoopAsync(_cts.Token), _cts.Token);
     }
 
     /// <summary>Queues a created or modified file for scanning. Never blocks and never throws, so FIM is unaffected.</summary>
@@ -404,7 +404,7 @@ public sealed class YaraFimScanner : IDisposable
         _cts.Cancel();
         try
         {
-            _loop?.Wait(TimeSpan.FromSeconds(5));
+            _loop?.Wait(TimeSpan.FromSeconds(5), CancellationToken.None); // _cts is already cancelled here
         }
         catch (AggregateException)
         {
