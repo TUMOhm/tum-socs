@@ -388,6 +388,15 @@ public static class DependencyInjection
         services.AddSingleton<IPersonaReportService, PersonaReportService>();
         services.AddHostedService<KevSyncBackgroundService>();
 
+        // Threat-intel IOC feeds (MISP, abuse.ch): off unless Siem:Ioc:Enabled and the feed's own Enabled are set.
+        services.Configure<IocOptions>(configuration.GetSection(IocOptions.SectionName));
+        services.AddHttpClient(Tum.Siem.Infrastructure.ThreatIntel.IocFeedService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+        services.AddSingleton<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>();
+        services.AddSingleton<IIocMatcher>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>());
+        services.AddSingleton<IIocFeedStatusView>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>());
+        services.AddHostedService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedSyncBackgroundService>();
+
         // Kernel eBPF file and packet probes: off unless Siem:Ebpf:KernelProbes:Enabled (needs Linux + bpftrace + CAP_BPF).
         if (bool.TryParse(configuration["Siem:Ebpf:KernelProbes:Enabled"], out bool kernelProbes) && kernelProbes)
         {
