@@ -587,6 +587,7 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
 
             var normalizedMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
             var priorityJsonPathGroups = new List<string[]>();
+            var timestampComponentGroups = new List<string[]>();
             foreach (var (targetKey, sources) in def.Mappings.Normalized)
             {
                 var cleanSources = new List<string>();
@@ -605,15 +606,15 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     normalizedMap[targetKey.ToLowerInvariant()] = group;
                     priorityJsonPathGroups.Add(group);
 
-                    // A composite timestamp source (date+time+timezone) is joined from its component fields, which
-                    // must be extracted ahead of the field budget like any other mapped source path.
+                    // A composite timestamp source (date+time+timezone) is joined from its component fields; they are
+                    // queued here and extracted after every real mapping so an unused fallback never takes a budget slot.
                     if (targetKey.Equals("timestamp", StringComparison.OrdinalIgnoreCase))
                     {
                         foreach (string composite in cleanSources.Where(c => c.Contains('+', StringComparison.Ordinal)))
                         {
                             foreach (string part in composite.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Take(3))
                             {
-                                priorityJsonPathGroups.Add(new[] { part });
+                                timestampComponentGroups.Add(new[] { part });
                             }
                         }
                     }
@@ -671,6 +672,9 @@ namespace Tum.Log.Infrastructure.Decoders.Packs
                     priorityJsonPathGroups.Add(group);
                 }
             }
+
+            // Components only fill whatever budget the real mappings left over.
+            priorityJsonPathGroups.AddRange(timestampComponentGroups);
 
             // 5. Primitive compilation & validation
             IDecoderPackPrimitive? primitive = CompilePrimitive(def.Parse, priorityJsonPathGroups.ToArray(), source, packId, errors);
