@@ -1250,7 +1250,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 {/* Create User Modal (with Role Preset + Collapsible Permission Matrix) */}
                 {showCreateUserModal && (
                   <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-                    <section className="w-full max-w-4xl max-h-[90vh] overflow-y-auto dispatch-surface shadow-2xl min-w-0">
+                    <section className="w-full max-w-[95vw] xl:max-w-6xl max-h-[90vh] overflow-y-auto dispatch-surface shadow-2xl min-w-0">
                       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
                         <div className="flex items-center gap-2">
                           <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
