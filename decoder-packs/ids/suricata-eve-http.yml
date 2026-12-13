@@ -1,0 +1,49 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: suricata-eve-http
+version: "1.0.0"
+vendor: OISF
+name: Suricata EVE HTTP
+description: Decodes Suricata EVE JSON http transaction records.
+priority: 32
+format: Suricata-EVE-JSON
+event_name: IDS.HTTP
+category: AuditTrail
+severity: Information
+
+logsource:
+  product: suricata
+  service: eve
+  category: http
+
+match:
+  literals:
+    - '"event_type":"http"'
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: timestamp
+  hostname: host
+  client_ip: src_ip
+  destination_ip: dest_ip
+  source_port: src_port
+  destination_port: dest_port
+  protocol: proto
+  application_name: app_proto
+  http_method: http.http_method
+  request_path: http.url
+  status_code: http.status
+  message: http.url
+  attributes:
+    http_host: http.hostname
+    user_agent: http.http_user_agent
+    http_content_type: http.http_content_type
+    http_length: http.length
+    community_id: community_id
+    flow_id: flow_id
+    in_interface: in_iface

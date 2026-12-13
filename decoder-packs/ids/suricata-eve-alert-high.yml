@@ -1,0 +1,54 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: suricata-eve-alert-high
+version: "1.0.0"
+vendor: OISF
+name: Suricata EVE Alerts (severity 1, high)
+description: Suricata EVE alert records with alert.severity 1 (rule priority 1), reported at Error level.
+priority: 29
+format: Suricata-EVE-JSON
+event_name: IDS.ALERT
+category: SecurityThreat
+severity: high
+
+logsource:
+  product: suricata
+  service: eve
+  category: ids
+
+match:
+  literals:
+    - '"event_type":"alert"'
+    - '"severity":1'
+  condition: all
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: timestamp
+  hostname: host
+  client_ip: src_ip
+  destination_ip: dest_ip
+  source_port: src_port
+  destination_port: dest_port
+  protocol: proto
+  application_name: app_proto
+  action: alert.action
+  message: alert.signature
+  http_method: http.http_method
+  request_path: http.url
+  status_code: http.status
+  attributes:
+    rule_name: alert.signature
+    signature_id: alert.signature_id
+    alert_category: alert.category
+    alert_severity: alert.severity
+    community_id: community_id
+    flow_id: flow_id
+    in_interface: in_iface
+    http_host: http.hostname
+    tls_sni: tls.sni
+    dns_query: dns.rrname

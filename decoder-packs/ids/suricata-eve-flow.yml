@@ -1,0 +1,48 @@
+# Copyright (c) 2026 TUM Trust Security. All rights reserved.
+# Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
+# Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
+
+id: suricata-eve-flow
+version: "1.0.0"
+vendor: OISF
+name: Suricata EVE Flow
+description: Decodes Suricata EVE JSON flow summary records (bytes, packets, state).
+priority: 32
+format: Suricata-EVE-JSON
+event_name: IDS.FLOW
+category: AuditTrail
+severity: Information
+
+logsource:
+  product: suricata
+  service: eve
+  category: network_connection
+
+match:
+  literals:
+    - '"event_type":"flow"'
+  condition: any
+
+parse:
+  primitive: json
+
+mappings:
+  timestamp: timestamp
+  hostname: host
+  client_ip: src_ip
+  destination_ip: dest_ip
+  source_port: src_port
+  destination_port: dest_port
+  protocol: proto
+  application_name: app_proto
+  attributes:
+    bytes_sent: flow.bytes_toserver
+    BytesReceived: flow.bytes_toclient
+    packets_sent: flow.pkts_toserver
+    packets_received: flow.pkts_toclient
+    flow_state: flow.state
+    flow_reason: flow.reason
+    flow_age: flow.age
+    community_id: community_id
+    flow_id: flow_id
+    in_interface: in_iface
