@@ -28,7 +28,7 @@ public sealed partial class ClickHouseDiagnosticsChecker
 
     private static readonly Regex IdentifierRegex = new(
         @"^[A-Za-z_][A-Za-z0-9_]{0,127}$",
-        RegexOptions.Compiled,
+        RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
 
     /// <summary>
@@ -39,25 +39,25 @@ public sealed partial class ClickHouseDiagnosticsChecker
     /// </summary>
     private static readonly Regex DayDeleteRuleRegex = new(
         @"^(?:`?(?-i:timestamp)`?|toDateTime\(\s*`?(?-i:timestamp)`?\s*\))\s*\+\s*(?:INTERVAL\s+(\d{1,6})\s+DAY|toIntervalDay\(\s*(\d{1,6})\s*\))(?:\s+DELETE)?$",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(200));
 
     /// <summary>Rules that move or recompress rows and never delete them. Matched on the action part only, literals masked.</summary>
     private static readonly Regex NonDeletingRuleRegex = new(
         @"\s(?:TO\s+(?:DISK|VOLUME)\s+'|RECOMPRESS\s+CODEC\b)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
     /// <summary>A quoted literal or identifier, so keywords inside one are not read as the rule's action.</summary>
     private static readonly Regex QuotedRegex = new(
         @"'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|""(?:[^""\\]|\\.)*""",
-        RegexOptions.Compiled,
+        RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
 
     /// <summary>Where a rule's condition starts; anything after it is not the action.</summary>
     private static readonly Regex RuleConditionRegex = new(
         @"(?:WHERE|GROUP\s+BY)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase,
+        RegexOptions.NonBacktracking | RegexOptions.IgnoreCase,
         TimeSpan.FromMilliseconds(100));
 
     private readonly ClickHouseStorageOptions _options;
@@ -483,27 +483,40 @@ public sealed partial class ClickHouseDiagnosticsChecker
     /// rows but its interval or condition cannot be verified; <paramref name="days"/> is <c>null</c> when no rule deletes.
     /// </summary>
     public static bool TryParseDeleteTtlDays(string? createTableQuery, out int? days)
+        => TryParseDeleteTtlDays(createTableQuery, out days, null);
+
+    /// <summary>Parse core; <paramref name="beforeRule"/> is a test seam run before each rule is inspected. A regex timeout is "unverifiable", never an exception.</summary>
+    internal static bool TryParseDeleteTtlDays(string? createTableQuery, out int? days, Action<string>? beforeRule)
     {
         days = null;
-        foreach (string rule in TableTtlRules(createTableQuery ?? string.Empty))
+        try
         {
-            if (IsNonDeletingRule(rule))
+            foreach (string rule in TableTtlRules(createTableQuery ?? string.Empty))
             {
-                continue;
+                beforeRule?.Invoke(rule);
+                if (IsNonDeletingRule(rule))
+                {
+                    continue;
+                }
+
+                Match match = DayDeleteRuleRegex.Match(rule);
+                if (!match.Success || days.HasValue)
+                {
+                    days = null;
+                    return false;
+                }
+
+                string raw = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+                days = int.Parse(raw, NumberStyles.None, CultureInfo.InvariantCulture);
             }
 
-            Match match = DayDeleteRuleRegex.Match(rule);
-            if (!match.Success || days.HasValue)
-            {
-                days = null;
-                return false;
-            }
-
-            string raw = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-            days = int.Parse(raw, NumberStyles.None, CultureInfo.InvariantCulture);
+            return true;
         }
-
-        return true;
+        catch (RegexMatchTimeoutException)
+        {
+            days = null;
+            return false;
+        }
     }
 
     /// <summary>True only when the rule's own action moves or recompresses rows; a keyword in a literal or condition does not count.</summary>

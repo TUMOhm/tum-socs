@@ -15,6 +15,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -2739,6 +2740,43 @@ public sealed class ApplianceDiagnosticsTests : IDisposable
     {
         Assert.Equal(verifiable, ClickHouseDiagnosticsChecker.TryParseDeleteTtlDays("CREATE TABLE d.x " + tail, out int? actual));
         Assert.Equal(days, actual);
+    }
+
+    [Fact]
+    public void Deletion_Ttl_Parse_Of_Adversarial_Inputs_Is_Fast_And_Never_Throws()
+    {
+        string longQuoted = new string('x', 200_000);
+        string escapes = string.Concat(Enumerable.Repeat("\\'a", 50_000));
+        string[] tails =
+        {
+            $"ORDER BY t TTL t + toIntervalDay(90) DELETE WHERE severity = '{longQuoted}'",
+            $"ORDER BY t TTL t + toIntervalDay(90) DELETE WHERE severity = '{longQuoted} RECOMPRESS CODEC",
+            $"ORDER BY t TTL t + toIntervalDay(90) DELETE WHERE s = '{escapes}'",
+            "ORDER BY t TTL " + new string(' ', 100_000) + "t + toIntervalDay(90)",
+            "ORDER BY t TTL " + string.Concat(Enumerable.Repeat("toDateTime(", 20_000)),
+            "ORDER BY t TTL t + toIntervalDay(90) WHERE " + string.Concat(Enumerable.Repeat("'a' ", 50_000)),
+        };
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        foreach (string tail in tails)
+        {
+            bool verifiable = ClickHouseDiagnosticsChecker.TryParseDeleteTtlDays("CREATE TABLE d.x " + tail, out int? days);
+            Assert.False(verifiable && days.HasValue);
+        }
+
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5), $"adversarial TTL parse took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public void Deletion_Ttl_Regex_Timeout_Is_Unverifiable_Not_An_Exception()
+    {
+        bool verifiable = ClickHouseDiagnosticsChecker.TryParseDeleteTtlDays(
+            "CREATE TABLE d.x ORDER BY t TTL timestamp + toIntervalDay(90)",
+            out int? days,
+            _ => throw new RegexMatchTimeoutException());
+
+        Assert.False(verifiable);
+        Assert.Null(days);
     }
 
     [Theory]
