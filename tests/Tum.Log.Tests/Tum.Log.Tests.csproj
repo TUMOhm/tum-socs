@@ -65,6 +65,7 @@
 
   <ItemGroup>
     <Content Include="Fixtures\DecoderPacks\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Fixtures\ThreatIntel\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
