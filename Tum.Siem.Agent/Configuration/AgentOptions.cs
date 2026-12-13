@@ -22,6 +22,9 @@ public sealed class AgentOptions
     public const int DefaultLogTailMaxLinesPerPoll = 200;
     public const int DefaultHttpTimeoutSeconds = 15;
     public const int DefaultMaxRetryAttempts = 3;
+    public const int DefaultFalcoMaxLineBytes = 16 * 1024;
+    public const int MaxFalcoLineBytes = 64 * 1024;
+    public const int DefaultFalcoMaxEventsPerSecond = 100;
 
     public string ServerUrl { get; set; } = "http://localhost:5000";
     public string AgentId { get; set; } = string.Empty;
@@ -57,6 +60,21 @@ public sealed class AgentOptions
     /// range such as <c>err..warning</c>. Unset means every priority.
     /// </summary>
     public string? JournaldPriority { get; set; }
+
+    /// <summary>Ingest Falco alerts (Linux only, off by default). Falco itself does the eBPF; the agent only reads its JSON output.</summary>
+    public bool FalcoEnabled { get; set; }
+
+    /// <summary>File Falco writes alerts to (<c>json_output: true</c> plus <c>file_output</c>).</summary>
+    public string? FalcoAlertFilePath { get; set; }
+
+    /// <summary>Alerts less severe than this Falco priority (Emergency, Alert, Critical, Error, Warning, Notice, Informational, Debug) are dropped.</summary>
+    public string FalcoMinimumPriority { get; set; } = "Notice";
+
+    /// <summary>Alert lines longer than this many UTF-8 bytes are skipped and counted.</summary>
+    public int FalcoMaxLineBytes { get; set; } = DefaultFalcoMaxLineBytes;
+
+    /// <summary>Alerts beyond this many per second are dropped and counted.</summary>
+    public int FalcoMaxEventsPerSecond { get; set; } = DefaultFalcoMaxEventsPerSecond;
     public string? CursorStateDirectory { get; set; }
     public int HttpTimeoutSeconds { get; set; } = DefaultHttpTimeoutSeconds;
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
@@ -284,6 +302,19 @@ public sealed class AgentOptions
             errors.Add("MaxFimFileSizeBytes must be > 0.");
         }
 
+        if (FalcoEnabled)
+        {
+            if (string.IsNullOrWhiteSpace(FalcoAlertFilePath))
+            {
+                errors.Add("FalcoAlertFilePath is required when FalcoEnabled is true.");
+            }
+
+            if (!Services.FalcoAlertReader.IsValidPriority(FalcoMinimumPriority))
+            {
+                errors.Add("FalcoMinimumPriority must be Emergency, Alert, Critical, Error, Warning, Notice, Informational or Debug.");
+            }
+        }
+
         return errors;
     }
 
@@ -308,6 +339,8 @@ public sealed class AgentOptions
             "Microsoft-Windows-Sysmon/Operational",
         };
         options.JournaldUnits ??= new List<string>();
+        options.FalcoMaxLineBytes = Math.Clamp(options.FalcoMaxLineBytes <= 0 ? DefaultFalcoMaxLineBytes : options.FalcoMaxLineBytes, 1024, MaxFalcoLineBytes);
+        options.FalcoMaxEventsPerSecond = Math.Clamp(options.FalcoMaxEventsPerSecond <= 0 ? DefaultFalcoMaxEventsPerSecond : options.FalcoMaxEventsPerSecond, 1, 10_000);
         if (discoverWebUploads)
         {
             ApplyWebUploadPolicy(options);
