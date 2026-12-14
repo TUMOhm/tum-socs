@@ -203,6 +203,13 @@ public static class Program
             options.FimIncludeSubdirectories);
 
         int baselined = fim.BuildBaseline();
+        using YaraFimScanner? yara = YaraFimScanner.Create(options, msg => Console.WriteLine($"[TUM-AGENT] {msg}"));
+        if (yara is not null)
+        {
+            fim.ChangeDetected += change => yara.Offer(change);
+            yara.Start();
+        }
+
         fim.Start();
 
         var tailer = new LogFileTailer(options.LogFiles, startAtEndOnFirstSeen: true);
@@ -268,7 +275,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, falcoReader).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -279,21 +286,56 @@ public static class Program
         }
         finally
         {
-            fim.Stop();
-            try
-            {
-                using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, falcoReader).ConfigureAwait(false);
-            }
-            catch
-            {
-                // Best-effort final flush on exit
-            }
+            await ShutdownAsync(fim, tailer, winEvtReader, journaldReader, client, options, yara, falcoReader).ConfigureAwait(false);
 
             Console.WriteLine("[TUM-AGENT] Stopped cleanly.");
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// Ordered daemon shutdown: stop FIM intake, give the YARA scanner a bounded drain and stop its worker, then do the
+    /// bounded final event flush, so a scan that finishes during shutdown is still delivered.
+    /// </summary>
+    public static async Task ShutdownAsync(
+        FileIntegrityMonitor fim,
+        LogFileTailer tailer,
+        WindowsEventLogReader? winEvtReader,
+        SystemdJournaldReader? journaldReader,
+        SiemServerClient client,
+        AgentOptions options,
+        YaraFimScanner? yara,
+        FalcoAlertReader? falcoReader = null)
+    {
+        fim.Stop();
+        if (yara is not null)
+        {
+            try
+            {
+                await yara.DrainAndStopAsync(TimeSpan.FromSeconds(Math.Min(options.YaraScanTimeoutSeconds, 10))).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Best-effort drain on exit
+            }
+        }
+
+        try
+        {
+            using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
+
+            // One flush sends at most MaxBatchSize YARA matches; keep going until the buffer is empty, the deadline passes or a send fails.
+            while (delivered && yara is not null && yara.PendingEventCount > 0)
+            {
+                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            // Best-effort final flush on exit
+        }
     }
 
     public static (WindowsEventLogReader? WindowsReader, SystemdJournaldReader? JournaldReader) CreateNativeReaders(AgentOptions options)
@@ -308,7 +350,8 @@ public static class Program
         return (win, jnl);
     }
 
-    public static async Task FlushPendingEventsAsync(
+    /// <summary>Drains and sends one round of pending events. Returns false when a send failed (YARA matches are kept for the next flush).</summary>
+    public static async Task<bool> FlushPendingEventsAsync(
         FileIntegrityMonitor fim,
         LogFileTailer tailer,
         WindowsEventLogReader? winEvtReader,
@@ -316,6 +359,7 @@ public static class Program
         SiemServerClient client,
         AgentOptions options,
         CancellationToken cancellationToken,
+        YaraFimScanner? yara = null,
         FalcoAlertReader? falcoReader = null)
     {
         var pending = new List<AgentEventDto>();
@@ -325,6 +369,9 @@ public static class Program
         {
             pending.Add(fimEvent.ToAgentEvent());
         }
+
+        IReadOnlyList<AgentEventDto> yaraEvents = yara is not null ? yara.DrainEvents(options.MaxBatchSize) : [];
+        pending.AddRange(yaraEvents);
 
         IReadOnlyList<TailedLogLine> logLines = tailer.PollNewLines(options.LogTailMaxLinesPerPoll);
         foreach (TailedLogLine line in logLines)
@@ -353,7 +400,20 @@ public static class Program
 
         if (pending.Count > 0)
         {
-            bool sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            bool sentOk = false;
+            try
+            {
+                sentOk = await SendInBatchesAsync(client, pending, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (!sentOk)
+                {
+                    // Keep undelivered YARA matches (same EventIds) for the next flush.
+                    yara?.RestoreEvents(yaraEvents);
+                }
+            }
+
             if (sentOk)
             {
                 winEvtReader?.CommitCheckpoints();
@@ -364,7 +424,11 @@ public static class Program
                 winEvtReader?.ResetPendingCheckpoints();
                 journaldReader?.ResetPendingCheckpoints();
             }
+
+            return sentOk;
         }
+
+        return true;
     }
 
     private static async Task<bool> SendInBatchesAsync(

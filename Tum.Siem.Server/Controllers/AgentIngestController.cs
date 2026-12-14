@@ -39,6 +39,10 @@ public sealed record AgentSubmittedEventDto
     public string? FileHashAfter { get; init; }
     public string? Category { get; init; }
     public DateTimeOffset? TimestampUtc { get; init; }
+
+    /// <summary>YARA rule names and tags the agent matched against <see cref="SourcePath"/> (FIM.YARA_MATCH events).</summary>
+    public IReadOnlyList<string>? YaraRules { get; init; }
+    public IReadOnlyList<string>? YaraTags { get; init; }
 }
 
 /// <summary>
@@ -381,6 +385,8 @@ public sealed class AgentIngestController : ControllerBase
         AppendMetadataField(payloadBuilder, "sourcePath", submitted.SourcePath);
         AppendMetadataField(payloadBuilder, "fileHashBefore", submitted.FileHashBefore);
         AppendMetadataField(payloadBuilder, "fileHashAfter", submitted.FileHashAfter);
+        AppendMetadataField(payloadBuilder, "yaraRules", JoinBounded(submitted.YaraRules, MaxYaraRules));
+        AppendMetadataField(payloadBuilder, "yaraTags", JoinBounded(submitted.YaraTags, MaxYaraTags));
 
         var nativeAttributes = BuildNativeLogSourceAttributes(eventName, submitted.SourcePath, isFimEvent);
 
@@ -463,6 +469,23 @@ public sealed class AgentIngestController : ControllerBase
         }
 
         return TumLogAttributes.Normalize(attrs);
+    }
+
+    public const int MaxYaraRules = 32;
+    public const int MaxYaraTags = 64;
+    private const int MaxYaraNameLength = 128;
+
+    private static string? JoinBounded(IReadOnlyList<string>? values, int maxCount)
+    {
+        if (values is null || values.Count == 0)
+        {
+            return null;
+        }
+
+        return string.Join(",", values
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Select(v => v.Trim().Length > MaxYaraNameLength ? v.Trim()[..MaxYaraNameLength] : v.Trim())
+            .Take(maxCount));
     }
 
     private static void AppendMetadataField(StringBuilder sb, string key, string? value)
