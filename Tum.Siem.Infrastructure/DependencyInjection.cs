@@ -67,6 +67,19 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
     }
 
+    /// <summary>
+    /// Registers the named client the IOC feed sync downloads with: SSRF-protected transport, and no request logging.
+    /// An abuse.ch Auth-Key can sit in the feed URL and the MISP key travels in the Authorization header, which the default
+    /// HttpClient logging handlers write (URI at Information, headers at Trace), so this client's categories are silenced.
+    /// </summary>
+    internal static IHttpClientBuilder AddIocFeedHttpClient(this IServiceCollection services)
+    {
+        services.AddLogging(logging => logging.AddFilter(
+            "System.Net.Http.HttpClient." + Tum.Siem.Infrastructure.ThreatIntel.IocFeedService.HttpClientName, LogLevel.None));
+        return services.AddHttpClient(Tum.Siem.Infrastructure.ThreatIntel.IocFeedService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+    }
+
     public static IServiceCollection AddSiemInfrastructureLayer(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -387,6 +400,14 @@ public static class DependencyInjection
         services.AddSingleton<IKevPrioritizerService, KevPrioritizerService>();
         services.AddSingleton<IPersonaReportService, PersonaReportService>();
         services.AddHostedService<KevSyncBackgroundService>();
+
+        // Threat-intel IOC feeds (MISP, abuse.ch): off unless Siem:Ioc:Enabled and the feed's own Enabled are set.
+        services.Configure<IocOptions>(configuration.GetSection(IocOptions.SectionName));
+        services.AddIocFeedHttpClient();
+        services.AddSingleton<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>();
+        services.AddSingleton<IIocMatcher>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>());
+        services.AddSingleton<IIocFeedStatusView>(sp => sp.GetRequiredService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedService>());
+        services.AddHostedService<Tum.Siem.Infrastructure.ThreatIntel.IocFeedSyncBackgroundService>();
 
         // Kernel eBPF file and packet probes: off unless Siem:Ebpf:KernelProbes:Enabled (needs Linux + bpftrace + CAP_BPF).
         if (bool.TryParse(configuration["Siem:Ebpf:KernelProbes:Enabled"], out bool kernelProbes) && kernelProbes)
