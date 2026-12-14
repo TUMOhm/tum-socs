@@ -220,6 +220,9 @@ public static class Program
         winEvtReader?.SeedAtEnd();
         journaldReader?.SeedAtEnd();
 
+        FalcoAlertReader? falcoReader = FalcoAlertReader.TryCreate(options);
+        falcoReader?.SeedAtEnd();
+
         using var client = new SiemServerClient(options);
 
         Console.WriteLine(
@@ -272,7 +275,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -283,7 +286,7 @@ public static class Program
         }
         finally
         {
-            await ShutdownAsync(fim, tailer, winEvtReader, journaldReader, client, options, yara).ConfigureAwait(false);
+            await ShutdownAsync(fim, tailer, winEvtReader, journaldReader, client, options, yara, falcoReader).ConfigureAwait(false);
 
             Console.WriteLine("[TUM-AGENT] Stopped cleanly.");
         }
@@ -302,7 +305,8 @@ public static class Program
         SystemdJournaldReader? journaldReader,
         SiemServerClient client,
         AgentOptions options,
-        YaraFimScanner? yara)
+        YaraFimScanner? yara,
+        FalcoAlertReader? falcoReader = null)
     {
         fim.Stop();
         if (yara is not null)
@@ -320,12 +324,12 @@ public static class Program
         try
         {
             using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+            bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
 
             // One flush sends at most MaxBatchSize YARA matches; keep going until the buffer is empty, the deadline passes or a send fails.
             while (delivered && yara is not null && yara.PendingEventCount > 0)
             {
-                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara).ConfigureAwait(false);
+                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
             }
         }
         catch
@@ -355,7 +359,8 @@ public static class Program
         SiemServerClient client,
         AgentOptions options,
         CancellationToken cancellationToken,
-        YaraFimScanner? yara = null)
+        YaraFimScanner? yara = null,
+        FalcoAlertReader? falcoReader = null)
     {
         var pending = new List<AgentEventDto>();
 
@@ -382,6 +387,15 @@ public static class Program
         if (journaldReader is not null)
         {
             pending.AddRange(journaldReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+        }
+
+        if (falcoReader is not null)
+        {
+            pending.AddRange(falcoReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+            if (falcoReader.TakeDropReport() is { } dropReport)
+            {
+                await Console.Error.WriteLineAsync(dropReport).ConfigureAwait(false);
+            }
         }
 
         if (pending.Count > 0)

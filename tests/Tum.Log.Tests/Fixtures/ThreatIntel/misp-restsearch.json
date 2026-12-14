@@ -1,0 +1,17 @@
+{"response":{"Attribute":[
+ {"type":"ip-dst","value":"203.0.113.7"},
+ {"type":"ip-src","value":"2001:DB8:0:0:0:0:0:1"},
+ {"type":"ip-dst|port","value":"198.51.100.9|443"},
+ {"type":"domain","value":"Evil.Example.COM."},
+ {"type":"hostname","value":"c2.bad.test"},
+ {"type":"domain|ip","value":"dual.bad.test|192.0.2.50"},
+ {"type":"md5","value":"D41D8CD98F00B204E9800998ECF8427E"},
+ {"type":"sha1","value":"da39a3ee5e6b4b0d3255bfef95601890afd80709"},
+ {"type":"sha256","value":"E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"},
+ {"type":"filename|sha256","value":"dropper.exe|2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"},
+ {"type":"url","value":"http://bad.test/payload"},
+ {"type":"ip-dst","value":"not-an-ip"},
+ {"type":"sha256","value":"abc123"},
+ {"type":"ip-dst"},
+ "garbage"
+]}}

@@ -41,6 +41,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
     private readonly OtActuationLock? _otLock;
     private readonly Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? _pii;
     private readonly ILogSourceActivityTracker? _sourceTracker;
+    private readonly IIocMatcher? _ioc;
 
     public EventIngestionPipeline(
         ITumLogEngine engine,
@@ -59,8 +60,10 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         Tum.Trust.Security.Core.Interfaces.Logging.ITumPiiSanitizer? piiSanitizer = null,
         Tum.Siem.Application.Ports.Identity.ITenantContext? tenants = null,
         OtActuationLock? otLock = null,
-        ILogSourceActivityTracker? sourceTracker = null)
+        ILogSourceActivityTracker? sourceTracker = null,
+        IIocMatcher? ioc = null)
     {
+        _ioc = ioc;
         _tenants = tenants;
         _otLock = otLock;
         _sourceTracker = sourceTracker;
@@ -106,6 +109,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             await _canaries!.ReportTriggerAsync(canary, "telemetry", processed.ClientIp, $"event {processed.LogId} {processed.EventName}", cancellationToken);
         }
 
+        ObserveIoc(processed);
         return WithBehavior(processed, EvaluateSealed(processed));
     }
 
@@ -229,6 +233,7 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
             await _canaries!.ReportTriggerAsync(canary, "telemetry", sealedEntry.ClientIp, $"event {sealedEntry.LogId} {sealedEntry.EventName}", cancellationToken).ConfigureAwait(false);
         }
 
+        ObserveIoc(sealedEntry);
         return WithBehavior(sealedEntry, EvaluateSealed(sealedEntry));
     }
 
@@ -272,6 +277,47 @@ public sealed class EventIngestionPipeline : IEventIngestionPipeline
         }
 
         return response with { BehavioralFindings = findings };
+    }
+
+    /// <summary>
+    /// Threat-intelligence matching on every sealed event (before sampling could hide it): one alert per matched
+    /// indicator, carrying the feed, indicator type and value, dispatched in the event's tenant.
+    /// </summary>
+    private void ObserveIoc(TumLogEntry entry)
+    {
+        var matches = _ioc?.Match(entry);
+        if (matches is not { Count: > 0 })
+        {
+            return;
+        }
+
+        foreach (var match in matches)
+        {
+            string type = match.Type.ToString().ToLowerInvariant();
+            var alert = new AlertNotification
+            {
+                Title = $"Threat intel match: {type} {match.Value} ({match.Feed})",
+                Description = $"Event field {match.Field} matched {type} indicator {match.Value} from feed {match.Feed}.",
+                RiskScore = 80,
+                SeverityBand = RiskSeverityBand.High,
+                ClientIp = entry.ClientIp,
+                Environment = entry.Environment,
+                StandardAction = "THREAT_INTEL_IOC_MATCH",
+                TimestampUtc = entry.TimestampUtc,
+                LogEntry = entry
+            };
+            _ = InCallerTenant(async () =>
+            {
+                try
+                {
+                    await _alertDispatcher.DispatchAlertAsync(alert);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Failed to dispatch IOC alert for EventId: {EventId}", LogText.Sanitize(entry.LogId));
+                }
+            });
+        }
     }
 
     /// <summary>OT drift and hygiene: alerts for unauthorized writes, off-shift setpoints and baseline drift.</summary>

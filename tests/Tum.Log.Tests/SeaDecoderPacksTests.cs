@@ -34,13 +34,13 @@ using Xunit;
 namespace Tum.Log.Tests;
 
 /// <summary>
-/// Verification suite for the 22 built-in Thai/SEA enterprise declarative YAML decoder packs
+/// Verification suite for the built-in Thai/SEA enterprise declarative YAML decoder packs
 /// (Wave 1: FortiGate, Palo Alto PAN-OS, Sophos Firewall, MikroTik RouterOS, Microsoft 365 / Entra ID;
 /// Wave 2: Cisco ASA/FTD, Check Point, Huawei USG, CrowdStrike Falcon, SentinelOne, Sangfor NGAF).
 /// </summary>
 public sealed class SeaDecoderPacksTests
 {
-    public const int ExpectedBuiltInPackCount = 22;
+    public const int ExpectedBuiltInPackCount = 30;
 
     private static readonly (string PackId, string FixtureFile, string Product, string Service, string Category)[] PackExpectations =
     [
@@ -101,7 +101,7 @@ public sealed class SeaDecoderPacksTests
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void BuiltInPacksDirectory_LoadsAll22Packs_WithZeroValidationErrors()
+    public void BuiltInPacksDirectory_LoadsAllBuiltInPacks_WithZeroValidationErrors()
     {
         DecoderPackStore store = CreateBuiltInStore();
         DecoderPackSnapshot snap = store.CurrentSnapshot;
@@ -122,7 +122,7 @@ public sealed class SeaDecoderPacksTests
     }
 
     [Fact]
-    public void Router_WithAll22PacksLoaded_PicksExactPackAndExactLogSourceForEveryGoldenSample()
+    public void Router_WithAllPacksLoaded_PicksExactPackAndExactLogSourceForEveryGoldenSample()
     {
         LogDecoderPipeline pipeline = CreateBuiltInPipeline(out _);
 
@@ -708,6 +708,14 @@ public sealed class SeaDecoderPacksTests
             ["sentinelone-cef"] = "CEF:0|SentinelOne|Mgmt|truncated",
             ["sentinelone-json"] = "{\"threatInfo\":{\"threatName\":\"x\"},\"agentRealtimeInfo\":{",
             ["sangfor-ngaf-syslog"] = "sangfor: dev_name=\"NGAF-BKK-01\" msg=\"unterminated",
+            ["suricata-eve-alert-informational"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Unknown Traffic\",\"severity\":",
+            ["suricata-eve-alert-high"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":1",
+            ["suricata-eve-alert-low"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":3",
+            ["suricata-eve-alert"] = "{\"event_type\":\"alert\",\"src_ip\":",
+            ["suricata-eve-dns"] = "{\"event_type\":\"dns\",\"dns\":{",
+            ["suricata-eve-http"] = "{\"event_type\":\"http\",\"http\":{",
+            ["suricata-eve-tls"] = "{\"event_type\":\"tls\",\"tls\":{",
+            ["suricata-eve-flow"] = "{\"event_type\":\"flow\",\"flow\":{",
         };
 
         Assert.Equal(ExpectedBuiltInPackCount, malformedByPack.Count);
