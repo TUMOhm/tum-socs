@@ -213,6 +213,9 @@ public static class Program
         winEvtReader?.SeedAtEnd();
         journaldReader?.SeedAtEnd();
 
+        FalcoAlertReader? falcoReader = FalcoAlertReader.TryCreate(options);
+        falcoReader?.SeedAtEnd();
+
         using var client = new SiemServerClient(options);
 
         Console.WriteLine(
@@ -265,7 +268,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, falcoReader).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -280,7 +283,7 @@ public static class Program
             try
             {
                 using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, falcoReader).ConfigureAwait(false);
             }
             catch
             {
@@ -312,7 +315,8 @@ public static class Program
         SystemdJournaldReader? journaldReader,
         SiemServerClient client,
         AgentOptions options,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        FalcoAlertReader? falcoReader = null)
     {
         var pending = new List<AgentEventDto>();
 
@@ -336,6 +340,15 @@ public static class Program
         if (journaldReader is not null)
         {
             pending.AddRange(journaldReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+        }
+
+        if (falcoReader is not null)
+        {
+            pending.AddRange(falcoReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
+            if (falcoReader.TakeDropReport() is { } dropReport)
+            {
+                await Console.Error.WriteLineAsync(dropReport).ConfigureAwait(false);
+            }
         }
 
         if (pending.Count > 0)
