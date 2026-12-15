@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Tum.Trust.Security.Core.Interfaces.Logging;
@@ -139,6 +140,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 QueryField.ApplicationName => e => e.ApplicationName,
                 QueryField.Environment => e => e.Environment,
                 QueryField.LogId => e => e.LogId,
+                QueryField.CorrelationId => e => e.CorrelationId,
                 QueryField.Payload => e => e.PayloadSanitized,
                 QueryField.StatusCode => _ => null,
                 QueryField.ParentImage => e => TumLogAttributes.Get(e, TumLogAttributes.ParentImage),
@@ -150,6 +152,15 @@ namespace Tum.Trust.Security.Infrastructure.Query
             };
 
             string value = node.Value;
+            if (node.Field == QueryField.ClientIp
+                && value.Contains('/', StringComparison.Ordinal)
+                && IPNetwork.TryParse(value, out var cidr))
+            {
+                return e => !string.IsNullOrEmpty(e.ClientIp)
+                    && IPAddress.TryParse(e.ClientIp, out var ip)
+                    && cidr.Contains(ip);
+            }
+
             switch (EventQueryParser.MatchKindOf(node.Field))
             {
                 case MatchKind.Integer:

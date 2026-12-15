@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Text;
 using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Application.Ports.Operations;
+using Tum.Trust.Security.Infrastructure.Adapters.ClickHouse;
 
 namespace Tum.Siem.Infrastructure.Operations;
 
@@ -223,33 +224,10 @@ TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
         });
 
         // 3. init-clickhouse.sql
-        string sql = @"-- TUM-OpenSIEM Core Telemetry Table DDL (ReplacingMergeTree)
+        string sql = $@"-- TUM-OpenSIEM Core Telemetry Table DDL (ReplacingMergeTree)
 CREATE DATABASE IF NOT EXISTS tum_siem;
 
-CREATE TABLE IF NOT EXISTS tum_siem.tum_events (
-    log_id UUID,
-    timestamp DateTime64(3, 'UTC'),
-    event_name LowCardinality(String),
-    category LowCardinality(String),
-    severity LowCardinality(String),
-    application_name LowCardinality(String),
-    environment LowCardinality(String),
-    user_id Nullable(String),
-    client_ip IPv4,
-    request_path String,
-    http_method LowCardinality(String),
-    status_code Nullable(UInt16),
-    execution_duration_ms Float32,
-    risk_score Float32,
-    tamper_proof_hash FixedString(64),
-    merkle_root FixedString(64),
-    pii_redacted_count UInt32,
-    matched_rules Array(String),
-    raw_payload String
-) ENGINE = ReplacingMergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (category, timestamp, log_id)
-SETTINGS index_granularity = 8192;
+{ClickHouseSinkAdapter.BuildSchemaDefinitionSql("tum_siem", "tum_events", c.WormRetentionDays, settingsClause: "SETTINGS index_granularity = 8192")}
 ";
         files.Add(new DeploymentFileDto
         {
@@ -547,32 +525,9 @@ vm.max_map_count = 262144
         });
 
         // ClickHouse table
-        string sql = @"CREATE DATABASE IF NOT EXISTS tum_siem;
+        string sql = $@"CREATE DATABASE IF NOT EXISTS tum_siem;
 
-CREATE TABLE IF NOT EXISTS tum_siem.tum_events (
-    log_id UUID,
-    timestamp DateTime64(3, 'UTC'),
-    event_name LowCardinality(String),
-    category LowCardinality(String),
-    severity LowCardinality(String),
-    application_name LowCardinality(String),
-    environment LowCardinality(String),
-    user_id Nullable(String),
-    client_ip IPv4,
-    request_path String,
-    http_method LowCardinality(String),
-    status_code Nullable(UInt16),
-    execution_duration_ms Float32,
-    risk_score Float32,
-    tamper_proof_hash FixedString(64),
-    merkle_root FixedString(64),
-    pii_redacted_count UInt32,
-    matched_rules Array(String),
-    raw_payload String
-) ENGINE = ReplacingMergeTree()
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (category, timestamp, log_id)
-SETTINGS index_granularity = 8192;
+{ClickHouseSinkAdapter.BuildSchemaDefinitionSql("tum_siem", "tum_events", c.WormRetentionDays, settingsClause: "SETTINGS index_granularity = 8192")}
 ";
         files.Add(new DeploymentFileDto
         {
@@ -810,36 +765,19 @@ spec:
         });
 
         // 4. clickhouse-cluster.sql
-        string chCluster = @"-- ClickHouse Distributed Cluster DDL with ReplicatedReplacingMergeTree
-CREATE DATABASE IF NOT EXISTS tum_siem ON CLUSTER '{cluster}';
+        string chCluster = $@"-- ClickHouse Distributed Cluster DDL with ReplicatedReplacingMergeTree
+CREATE DATABASE IF NOT EXISTS tum_siem ON CLUSTER '{{cluster}}';
 
-CREATE TABLE IF NOT EXISTS tum_siem.tum_events_local ON CLUSTER '{cluster}' (
-    log_id UUID,
-    timestamp DateTime64(3, 'UTC'),
-    event_name LowCardinality(String),
-    category LowCardinality(String),
-    severity LowCardinality(String),
-    application_name LowCardinality(String),
-    environment LowCardinality(String),
-    user_id Nullable(String),
-    client_ip IPv4,
-    request_path String,
-    http_method LowCardinality(String),
-    status_code Nullable(UInt16),
-    execution_duration_ms Float32,
-    risk_score Float32,
-    tamper_proof_hash FixedString(64),
-    merkle_root FixedString(64),
-    pii_redacted_count UInt32,
-    matched_rules Array(String),
-    raw_payload String
-) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/tum_events', '{replica}')
-PARTITION BY toYYYYMM(timestamp)
-ORDER BY (category, timestamp, log_id)
-SETTINGS index_granularity = 8192;
+{ClickHouseSinkAdapter.BuildSchemaDefinitionSql(
+    "tum_siem",
+    "tum_events_local",
+    c.WormRetentionDays,
+    onClusterClause: "ON CLUSTER '{cluster}'",
+    engineClause: "ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/tum_events', '{replica}')",
+    settingsClause: "SETTINGS index_granularity = 8192")}
 
-CREATE TABLE IF NOT EXISTS tum_siem.tum_events ON CLUSTER '{cluster}' AS tum_siem.tum_events_local
-ENGINE = Distributed('{cluster}', tum_siem, tum_events_local, rand());
+CREATE TABLE IF NOT EXISTS tum_siem.tum_events ON CLUSTER '{{cluster}}' AS tum_siem.tum_events_local
+ENGINE = Distributed('{{cluster}}', tum_siem, tum_events_local, rand());
 ";
         files.Add(new DeploymentFileDto
         {
