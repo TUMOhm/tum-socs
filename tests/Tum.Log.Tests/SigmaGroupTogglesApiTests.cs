@@ -7,7 +7,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Http;
 using System.Net.Http.Json;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Tum.Siem.Domain.Entities.Identity;
@@ -53,14 +55,16 @@ public sealed partial class SigmaLogsourceRoutingTests
             var groups = await engineer.GetFromJsonAsync<List<SigmaRuleGroupSummary>>("/api/sigma/groups");
             Assert.NotNull(groups);
             Assert.Equal(6, groups!.Count);
-            Assert.True(groups.Any(g => g.Group == "windows" && g.TotalRules >= 2));
-            Assert.True(groups.Any(g => g.Group == "linux" && g.TotalRules >= 1));
-            Assert.True(groups.Any(g => g.Group == "cloud" && g.TotalRules >= 1));
-            Assert.True(groups.Any(g => g.Group == "web" && g.TotalRules >= 1));
-            Assert.True(groups.Any(g => g.Group == "network" && g.TotalRules >= 1));
-            Assert.True(groups.Any(g => g.Group == "other" && g.TotalRules >= 1));
+            Assert.Contains(groups, g => g.Group == "windows" && g.TotalRules >= 2);
+            Assert.Contains(groups, g => g.Group == "linux" && g.TotalRules >= 1);
+            Assert.Contains(groups, g => g.Group == "cloud" && g.TotalRules >= 1);
+            Assert.Contains(groups, g => g.Group == "web" && g.TotalRules >= 1);
+            Assert.Contains(groups, g => g.Group == "network" && g.TotalRules >= 1);
+            Assert.Contains(groups, g => g.Group == "other" && g.TotalRules >= 1);
 
             Assert.Equal(HttpStatusCode.BadRequest, (await host.Admin.PatchAsJsonAsync("/api/sigma/groups/%20/toggle", new { enabled = false })).StatusCode);
+            using var nullBody = new StringContent("null", Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.BadRequest, (await host.Admin.PatchAsync("/api/sigma/groups/windows/toggle", nullBody)).StatusCode);
 
             var disableRes = await engineer.PatchAsJsonAsync("/api/sigma/groups/windows/toggle", new { enabled = false });
             Assert.Equal(HttpStatusCode.OK, disableRes.StatusCode);
@@ -72,6 +76,13 @@ public sealed partial class SigmaLogsourceRoutingTests
             Assert.NotNull(noPurpleBody);
             Assert.Equal("windows", noPurpleBody!.Group);
             Assert.True(noPurpleBody.Enabled);
+
+            // Admin with PurpleOperate can re-enable ai-suggested rule too
+            var enableAdmin = await host.Admin.PatchAsJsonAsync("/api/sigma/groups/windows/toggle", new { enabled = true });
+            Assert.Equal(HttpStatusCode.OK, enableAdmin.StatusCode);
+            var adminBody = await enableAdmin.Content.ReadFromJsonAsync<ToggleSigmaRuleGroupResponse>();
+            Assert.NotNull(adminBody);
+            Assert.True(adminBody!.UpdatedCount >= 1);
         }
         finally
         {
