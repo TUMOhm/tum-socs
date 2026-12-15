@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PencilRuler, RefreshCw, Trash2, Download, Upload, Wand2 } from 'lucide-react';
+import { PencilRuler, Plus, RefreshCw, RotateCcw, Trash2, Download, Upload, Wand2, X } from 'lucide-react';
 import {
   decoderStudioApi,
   type DecoderStudioAnalyzeResponse,
@@ -52,6 +52,8 @@ const inputClass =
   'w-full p-2 bg-[var(--bg-well)] border border-[var(--border-strong)] rounded-[3px] font-tabular text-xs text-[var(--ink-primary)]';
 const buttonClass =
   'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--border-strong)] text-xs font-medium text-[var(--ink-primary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+const primaryButtonClass =
+  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[2px] border border-[var(--accent-dispatch)] bg-[var(--accent-dispatch)] text-[var(--accent-dispatch-ink)] text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 const panelClass = 'dispatch-surface border border-[var(--border-hairline)] rounded-[3px] p-4 space-y-3 min-w-0';
 const labelClass = 'block text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-semibold mb-1';
 
@@ -112,9 +114,17 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const [importReplace, setImportReplace] = useState(false);
   const [importOverride, setImportOverride] = useState(false);
 
+  const [authorModalOpen, setAuthorModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [packQuery, setPackQuery] = useState('');
+  const [originFilter, setOriginFilter] = useState<'all' | 'local' | 'builtin'>('all');
+
   const previewSeq = useRef(0);
   // Bumped whenever the draft is replaced so an analysis that started earlier cannot apply to the new draft.
   const analysisSeq = useRef(0);
+  const authorDialogRef = useRef<HTMLDivElement | null>(null);
+  const importDialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const candidate = analysis && candidateIndex >= 0 ? (analysis.candidates[candidateIndex] ?? null) : null;
   const isRegexDraft = draft.parse.primitive === 'regex';
@@ -140,6 +150,56 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
     const timer = setTimeout(() => void loadInventory(), 0);
     return () => clearTimeout(timer);
   }, [allowed, loadInventory]);
+
+  useEffect(() => {
+    const activeDialog = importModalOpen ? importDialogRef.current : authorModalOpen ? authorDialogRef.current : null;
+    if (!activeDialog) return;
+
+    if (!openerRef.current && document.activeElement instanceof HTMLElement) {
+      openerRef.current = document.activeElement;
+    }
+
+    const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const raf = requestAnimationFrame(() => {
+      const first = activeDialog.querySelector<HTMLElement>(focusableSelector);
+      first?.focus();
+    });
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (busy) return;
+        if (importModalOpen) setImportModalOpen(false);
+        else if (authorModalOpen) setAuthorModalOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusables = Array.from(activeDialog.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [authorModalOpen, importModalOpen, busy]);
+
+  useEffect(() => {
+    if (authorModalOpen || importModalOpen) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    opener?.focus();
+  }, [authorModalOpen, importModalOpen]);
 
   // Live preview: debounced, and a response is dropped when a newer request has started since.
   useEffect(() => {
@@ -246,6 +306,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
 
   const startNewDraft = () => {
     analysisSeq.current += 1;
+    setSample('');
     setDraft(emptyDraft());
     setParserLoaded(false);
     setEditingId(null);
@@ -254,6 +315,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
     setSelectedToken(null);
     setNotice(null);
     setError(null);
+    setAuthorModalOpen(true);
   };
 
   const loadPack = (id: string, builtInOriginal: boolean, cloneAsNew: boolean) =>
@@ -268,6 +330,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       setAnalysis(null);
       setCandidateIndex(-1);
       setSelectedToken(null);
+      setAuthorModalOpen(true);
     });
 
   const save = () =>
@@ -280,6 +343,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
           : await decoderStudioApi.create({ draft: normalizedDraft, overrideBuiltIn: existing?.origin === 'builtin' });
       setEditingId(id);
       setNotice(fmt(existing?.origin === 'builtin' ? t.decoderStudioOverridden : t.decoderStudioSaved, { id: result.packId ?? id }));
+      setAuthorModalOpen(false);
       await loadInventory();
     });
 
@@ -300,10 +364,12 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
     });
 
   const removePack = (pack: DecoderStudioPackEntry) => {
-    if (!window.confirm(fmt(t.decoderStudioDeleteConfirm, { id: pack.id }))) return;
+    const isOverride = pack.origin === 'override';
+    const confirmMsg = isOverride ? fmt(t.decoderStudioRevertConfirm, { id: pack.id }) : fmt(t.decoderStudioDeleteConfirm, { id: pack.id });
+    if (!window.confirm(confirmMsg)) return;
     void guard(async () => {
       await decoderStudioApi.remove(pack.id);
-      setNotice(fmt(t.decoderStudioDeleted, { id: pack.id }));
+      setNotice(fmt(isOverride ? t.decoderStudioReverted : t.decoderStudioDeleted, { id: pack.id }));
       if (editingId === pack.id) setEditingId(null);
       await loadInventory();
     });
@@ -318,6 +384,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       });
       setNotice(fmt(t.decoderStudioSaved, { id: result.packId ?? '' }));
       setImportText('');
+      setImportModalOpen(false);
       await loadInventory();
     });
 
@@ -385,6 +452,15 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       ].filter(([, value]) => value !== null && value !== undefined && value !== '') as [string, string | number][]
     : [];
 
+  const normalizedQuery = packQuery.trim().toLowerCase();
+  const filteredPacks = (inventory?.packs ?? []).filter((pack) => {
+    if (originFilter === 'local' && pack.origin === 'builtin') return false;
+    if (originFilter === 'builtin' && pack.origin !== 'builtin') return false;
+    if (!normalizedQuery) return true;
+    const ls = [pack.logSource?.product, pack.logSource?.service, pack.logSource?.category].filter(Boolean).join(' / ').toLowerCase();
+    return pack.id.toLowerCase().includes(normalizedQuery) || pack.vendor.toLowerCase().includes(normalizedQuery) || ls.includes(normalizedQuery);
+  });
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -396,12 +472,19 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
           <p className="text-xs text-[var(--ink-secondary)] mt-1">{t.decoderStudioSubtitle}</p>
           <p className="text-xs text-[var(--ink-muted)] mt-1">{t.decoderStudioLocalOnly}</p>
         </div>
-        <button type="button" className={buttonClass} onClick={startNewDraft}>
-          {t.decoderStudioNewDraft}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" className={buttonClass} disabled={busy} onClick={() => setImportModalOpen(true)}>
+            <Upload className="w-3.5 h-3.5" />
+            {t.decoderStudioImport}
+          </button>
+          <button type="button" className={primaryButtonClass} disabled={busy} onClick={startNewDraft}>
+            <Plus className="w-3.5 h-3.5" />
+            {t.decoderStudioNewDraft}
+          </button>
+        </div>
       </div>
 
-      {error && (
+      {error && !authorModalOpen && !importModalOpen && (
         <div role="alert" className="px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs">
           {error}
         </div>
@@ -412,12 +495,161 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
-        <div className="space-y-5 min-w-0">
-          {/* Step 1: sample */}
-          <section className={panelClass} aria-label={t.decoderStudioStepSample}>
-            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepSample}</h2>
-            <p className="text-xs text-[var(--ink-secondary)]">{t.decoderStudioPrivacyNote}</p>
+      {/* Inventory (Table-First) */}
+      <section className={panelClass} aria-label={t.decoderStudioInventoryTitle}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioInventoryTitle}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            {inventory && (
+              <span className="text-[11px] text-[var(--ink-muted)] font-tabular">
+                {fmt(t.decoderStudioUserPackCount, { count: inventory.userPackCount, max: inventory.maxUserPacks })}
+              </span>
+            )}
+            <button type="button" className={buttonClass} onClick={() => void loadInventory()}>
+              <RefreshCw className="w-3.5 h-3.5" />
+              {t.decoderStudioRefresh}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <input
+            type="search"
+            aria-label={t.decoderStudioSearchPlaceholder}
+            placeholder={t.decoderStudioSearchPlaceholder}
+            value={packQuery}
+            onChange={(e) => setPackQuery(e.target.value)}
+            className={`${inputClass} sm:!w-80`}
+          />
+          <div className="flex items-center gap-1.5">
+            {(['all', 'local', 'builtin'] as const).map((filterKey) => (
+              <button
+                key={filterKey}
+                type="button"
+                aria-pressed={originFilter === filterKey}
+                onClick={() => setOriginFilter(filterKey)}
+                className={`px-2.5 py-1 rounded-[2px] border text-[11px] cursor-pointer ${
+                  originFilter === filterKey
+                    ? 'border-[var(--accent-dispatch)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] font-semibold'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-well)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {filterKey === 'all' ? t.decoderStudioOriginAll : filterKey === 'local' ? `${t.decoderStudioOriginUser} / ${t.decoderStudioOriginOverride}` : t.decoderStudioOriginBuiltin}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {inventory && inventory.errors.length > 0 && (
+          <div className="text-xs text-[var(--state-critical)]">
+            <div className={labelClass}>{t.decoderStudioPackErrors}</div>
+            <ul className="space-y-0.5">
+              {inventory.errors.map((e, i) => (
+                <li key={`${e.source}-${e.code}-${i}`}>
+                  <span className="font-tabular">{e.source}</span> {e.code}: {e.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead>
+              <tr className="text-[var(--ink-muted)] uppercase tracking-wider text-[10px]">
+                <th className="py-1.5 pr-3">{t.decoderStudioColId}</th>
+                <th className="py-1.5 pr-3">{t.decoderStudioColVendor}</th>
+                <th className="py-1.5 pr-3">{t.decoderStudioColPrimitive}</th>
+                <th className="py-1.5 pr-3">{t.decoderStudioColLogsource}</th>
+                <th className="py-1.5 pr-3">{t.decoderStudioColOrigin}</th>
+                <th className="py-1.5">{t.decoderStudioColActions}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredPacks.map((pack) => (
+                <tr key={pack.id} className="border-t border-[var(--border-hairline)] align-top">
+                  <td className="py-1.5 pr-3 font-tabular text-[var(--ink-primary)]">{pack.id}</td>
+                  <td className="py-1.5 pr-3">{pack.vendor}</td>
+                  <td className="py-1.5 pr-3 font-tabular">{pack.primitive}</td>
+                  <td className="py-1.5 pr-3 font-tabular">
+                    {[pack.logSource?.product, pack.logSource?.service, pack.logSource?.category].filter(Boolean).join(' / ')}
+                  </td>
+                  <td className="py-1.5 pr-3">{originLabel(pack.origin)}</td>
+                  <td className="py-1.5">
+                    <div className="flex flex-wrap gap-1.5">
+                      {pack.origin !== 'builtin' && (
+                        <button type="button" className={buttonClass} disabled={busy} onClick={() => void loadPack(pack.id, false, false)}>
+                          {t.decoderStudioEdit}
+                        </button>
+                      )}
+                      {pack.origin === 'builtin' && (
+                        <>
+                          <button type="button" className={buttonClass} disabled={busy || !inventory?.enabled} onClick={() => void overrideBuiltIn(pack)}>
+                            {t.decoderStudioOverrideBuiltIn}
+                          </button>
+                          <button type="button" className={buttonClass} disabled={busy} onClick={() => void loadPack(pack.id, true, true)}>
+                            {t.decoderStudioCloneBuiltIn}
+                          </button>
+                        </>
+                      )}
+                      <button type="button" className={buttonClass} disabled={busy} onClick={() => void exportPack(pack)}>
+                        {t.decoderStudioExport}
+                      </button>
+                      {pack.deletable && (
+                        <button type="button" className={buttonClass} disabled={busy} onClick={() => removePack(pack)}>
+                          {pack.origin === 'override' ? <RotateCcw className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
+                          {pack.origin === 'override' ? t.decoderStudioRevertBuiltIn : t.decoderStudioDelete}
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Wide Authoring Modal (Create / Edit / Clone) */}
+      {authorModalOpen && (
+        <div
+          ref={authorDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingId ? fmt(t.decoderStudioEditingPack, { id: editingId }) : t.decoderStudioEditingNew}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
+        >
+          <div className="w-[95vw] max-w-6xl max-h-[90vh] flex flex-col rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border-hairline)] shrink-0">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-[var(--ink-primary)] m-0">
+                  {editingId ? fmt(t.decoderStudioEditingPack, { id: editingId }) : t.decoderStudioEditingNew}
+                </h2>
+                <p className="text-[11px] text-[var(--ink-muted)] m-0 mt-0.5">{t.decoderStudioSubtitle}</p>
+              </div>
+              <button
+                type="button"
+                aria-label={t.decoderStudioClose}
+                disabled={busy}
+                onClick={() => setAuthorModalOpen(false)}
+                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {error && (
+                <div role="alert" className="px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs">
+                  {error}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+                <fieldset disabled={busy} className="xl:col-span-7 space-y-4 min-w-0 border-0 p-0 m-0">
+                  {/* Step 1: sample */}
+                  <section className={panelClass} aria-label={t.decoderStudioStepSample}>
+                    <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepSample}</h3>
+                    <p className="text-xs text-[var(--ink-secondary)]">{t.decoderStudioPrivacyNote}</p>
             <label className={labelClass} htmlFor="decoder-studio-sample">
               {t.decoderStudioSampleLabel}
             </label>
@@ -663,12 +895,12 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               </ul>
             ) : null}
           </section>
-        </div>
+                </fieldset>
 
-        <div className="space-y-5 min-w-0">
-          {/* Step 5: live preview */}
-          <section className={panelClass} aria-label={t.decoderStudioStepPreview} aria-live="polite">
-            <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepPreview}</h2>
+                <div className="xl:col-span-5 xl:sticky xl:top-0 space-y-4 min-w-0">
+                  {/* Step 5: live preview */}
+                  <section className={panelClass} aria-label={t.decoderStudioStepPreview} aria-live="polite">
+                    <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepPreview}</h3>
             {previewBusy && <p className="text-xs text-[var(--ink-muted)]">{t.decoderStudioPreviewRunning}</p>}
             {previewError && <p className="text-xs text-[var(--state-critical)]">{previewError}</p>}
             {!preview && !previewBusy && !previewError && (
@@ -781,143 +1013,115 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2 border-t border-[var(--border-hairline)] pt-3">
-              <button type="button" className={buttonClass} onClick={() => void save()} disabled={busy || issues.length > 0 || !inventory?.enabled}>
-                {saveLabel}
-              </button>
-              <button type="button" className={buttonClass} onClick={exportDraft} disabled={!preview?.canonicalYaml}>
-                <Download className="w-3.5 h-3.5" />
-                {t.decoderStudioExport}
+                  </section>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] shrink-0">
+              <div className="text-xs text-[var(--ink-muted)]">
+                {inventory && !inventory.enabled ? t.decoderStudioDisabled : ''}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={buttonClass} onClick={exportDraft} disabled={!preview?.canonicalYaml}>
+                  <Download className="w-3.5 h-3.5" />
+                  {t.decoderStudioExport}
+                </button>
+                <button type="button" className={buttonClass} disabled={busy} onClick={() => setAuthorModalOpen(false)}>
+                  {t.decoderStudioCancel}
+                </button>
+                <button
+                  type="button"
+                  className={primaryButtonClass}
+                  onClick={() => void save()}
+                  disabled={busy || issues.length > 0 || !inventory?.enabled}
+                >
+                  {saveLabel}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Import Modal */}
+      {importModalOpen && (
+        <div
+          ref={importDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.decoderStudioImport}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
+        >
+          <div className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border-hairline)] shrink-0">
+              <h2 className="text-sm font-semibold text-[var(--ink-primary)] flex items-center gap-2 m-0">
+                <Upload className="w-4 h-4" />
+                {t.decoderStudioImport}
+              </h2>
+              <button
+                type="button"
+                aria-label={t.decoderStudioClose}
+                disabled={busy}
+                onClick={() => setImportModalOpen(false)}
+                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
-            {inventory && !inventory.enabled && <p className="text-xs text-[var(--ink-muted)]">{t.decoderStudioDisabled}</p>}
-          </section>
-
-          {/* Import */}
-          <section className={panelClass} aria-label={t.decoderStudioImport}>
-            <h2 className="text-sm font-semibold text-[var(--ink-primary)] flex items-center gap-2">
-              <Upload className="w-4 h-4" />
-              {t.decoderStudioImport}
-            </h2>
-            <textarea
-              aria-label={t.decoderStudioImportPlaceholder}
-              rows={4}
-              spellCheck={false}
-              className={inputClass}
-              value={importText}
-              placeholder={t.decoderStudioImportPlaceholder}
-              onChange={(e) => setImportText(e.target.value)}
-            />
-            <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-              <input type="checkbox" checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
-              {t.decoderStudioImportReplace}
-            </label>
-            <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-              <input type="checkbox" checked={importOverride} onChange={(e) => setImportOverride(e.target.checked)} />
-              {t.decoderStudioImportOverride}
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <label className={`${buttonClass} cursor-pointer`}>
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {error && (
+                <div role="alert" className="px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs">
+                  {error}
+                </div>
+              )}
+              <textarea
+                aria-label={t.decoderStudioImportPlaceholder}
+                rows={6}
+                spellCheck={false}
+                disabled={busy}
+                className={inputClass}
+                value={importText}
+                placeholder={t.decoderStudioImportPlaceholder}
+                onChange={(e) => setImportText(e.target.value)}
+              />
+              <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                <input type="checkbox" disabled={busy} checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
+                {t.decoderStudioImportReplace}
+              </label>
+              <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                <input type="checkbox" disabled={busy} checked={importOverride} onChange={(e) => setImportOverride(e.target.checked)} />
+                {t.decoderStudioImportOverride}
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] shrink-0">
+              <label className={`${buttonClass} ${busy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
                 {t.decoderStudioImportFile}
                 <input
                   type="file"
                   accept=".yml,.yaml,.json,text/yaml,application/json"
                   className="sr-only"
+                  disabled={busy}
                   onChange={(e) => void loadImportFile(e.target.files?.[0])}
                 />
               </label>
-              <button type="button" className={buttonClass} disabled={busy || importText.trim() === '' || !inventory?.enabled} onClick={() => void importPack()}>
-                {t.decoderStudioImportRun}
-              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" className={buttonClass} disabled={busy} onClick={() => setImportModalOpen(false)}>
+                  {t.decoderStudioCancel}
+                </button>
+                <button
+                  type="button"
+                  className={primaryButtonClass}
+                  disabled={busy || importText.trim() === '' || !inventory?.enabled}
+                  onClick={() => void importPack()}
+                >
+                  {t.decoderStudioImportRun}
+                </button>
+              </div>
             </div>
-          </section>
-        </div>
-      </div>
-
-      {/* Inventory */}
-      <section className={panelClass} aria-label={t.decoderStudioInventoryTitle}>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioInventoryTitle}</h2>
-          <div className="flex items-center gap-3">
-            {inventory && (
-              <span className="text-[11px] text-[var(--ink-muted)]">
-                {fmt(t.decoderStudioUserPackCount, { count: inventory.userPackCount, max: inventory.maxUserPacks })}
-              </span>
-            )}
-            <button type="button" className={buttonClass} onClick={() => void loadInventory()}>
-              <RefreshCw className="w-3.5 h-3.5" />
-              {t.decoderStudioRefresh}
-            </button>
           </div>
         </div>
-        {inventory && inventory.errors.length > 0 && (
-          <div className="text-xs text-[var(--state-critical)]">
-            <div className={labelClass}>{t.decoderStudioPackErrors}</div>
-            <ul className="space-y-0.5">
-              {inventory.errors.map((e, i) => (
-                <li key={`${e.source}-${e.code}-${i}`}>
-                  <span className="font-tabular">{e.source}</span> {e.code}: {e.message}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs text-left">
-            <thead>
-              <tr className="text-[var(--ink-muted)] uppercase tracking-wider text-[10px]">
-                <th className="py-1.5 pr-3">{t.decoderStudioColId}</th>
-                <th className="py-1.5 pr-3">{t.decoderStudioColVendor}</th>
-                <th className="py-1.5 pr-3">{t.decoderStudioColPrimitive}</th>
-                <th className="py-1.5 pr-3">{t.decoderStudioColLogsource}</th>
-                <th className="py-1.5 pr-3">{t.decoderStudioColOrigin}</th>
-                <th className="py-1.5">{t.decoderStudioColActions}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(inventory?.packs ?? []).map((pack) => (
-                <tr key={pack.id} className="border-t border-[var(--border-hairline)] align-top">
-                  <td className="py-1.5 pr-3 font-tabular text-[var(--ink-primary)]">{pack.id}</td>
-                  <td className="py-1.5 pr-3">{pack.vendor}</td>
-                  <td className="py-1.5 pr-3 font-tabular">{pack.primitive}</td>
-                  <td className="py-1.5 pr-3 font-tabular">
-                    {[pack.logSource?.product, pack.logSource?.service, pack.logSource?.category].filter(Boolean).join(' / ')}
-                  </td>
-                  <td className="py-1.5 pr-3">{originLabel(pack.origin)}</td>
-                  <td className="py-1.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      {pack.origin !== 'builtin' && (
-                        <button type="button" className={buttonClass} disabled={busy} onClick={() => void loadPack(pack.id, false, false)}>
-                          {t.decoderStudioEdit}
-                        </button>
-                      )}
-                      {pack.origin === 'builtin' && (
-                        <>
-                          <button type="button" className={buttonClass} disabled={busy || !inventory?.enabled} onClick={() => void overrideBuiltIn(pack)}>
-                            {t.decoderStudioOverrideBuiltIn}
-                          </button>
-                          <button type="button" className={buttonClass} disabled={busy} onClick={() => void loadPack(pack.id, true, true)}>
-                            {t.decoderStudioCloneBuiltIn}
-                          </button>
-                        </>
-                      )}
-                      <button type="button" className={buttonClass} disabled={busy} onClick={() => void exportPack(pack)}>
-                        {t.decoderStudioExport}
-                      </button>
-                      {pack.deletable && (
-                        <button type="button" className={buttonClass} disabled={busy} onClick={() => removePack(pack)}>
-                          <Trash2 className="w-3.5 h-3.5" />
-                          {t.decoderStudioDelete}
-                        </button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      )}
     </div>
   );
 };
