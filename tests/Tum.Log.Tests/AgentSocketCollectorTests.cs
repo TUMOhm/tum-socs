@@ -383,7 +383,7 @@ public sealed class AgentSocketCollectorTests
             SocketCorrelationSnapshot snap = SocketConnectionCollector.CollectLinuxSnapshot(
                 root,
                 maxConnections: 50,
-                readLinkTarget: path => path.EndsWith("3") ? "socket:[101]" : null);
+                readLinkTarget: path => path.EndsWith('3') ? "socket:[101]" : null);
 
             Assert.Equal(12, snap.Connections.Count);
             Assert.Equal("SYN_SENT", snap.Connections[0].State);
@@ -581,7 +581,7 @@ public sealed class AgentSocketCollectorTests
             SocketCorrelationSnapshot snap = SocketConnectionCollector.CollectLinuxSnapshot(
                 root,
                 maxConnections: 5,
-                readLinkTarget: path => path.EndsWith("3") ? "socket:[555]" : null);
+                readLinkTarget: path => path.EndsWith('3') ? "socket:[555]" : null);
 
             Assert.Equal(5, snap.Connections.Count);
             Assert.Equal("UNKNOWN", snap.Connections[0].State);

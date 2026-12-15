@@ -577,6 +577,80 @@ public sealed partial class SocketConnectionCollector
         };
     }
 
+    private delegate uint WindowsTableQuery(IntPtr pTable, ref uint pdwSize);
+    private delegate AgentSocketConnectionItem WindowsRowParser(ReadOnlySpan<byte> row);
+
+    private static byte[]? TryReadWindowsTableBuffer(
+        string apiName,
+        uint addressFamily,
+        WindowsTableQuery query,
+        List<string> warnings)
+    {
+        uint bufferSize = 0;
+        uint status = query(IntPtr.Zero, ref bufferSize);
+        if (status != ErrorInsufficientBuffer && status != Win32NoError)
+        {
+            warnings.Add($"{apiName}(af={addressFamily}): win32={status}");
+            return null;
+        }
+
+        if (bufferSize < 4 || bufferSize > 32 * 1024 * 1024)
+        {
+            return null;
+        }
+
+        IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
+        try
+        {
+            status = query(buffer, ref bufferSize);
+            if (status != Win32NoError)
+            {
+                warnings.Add($"{apiName}(af={addressFamily}): win32={status}");
+                return null;
+            }
+
+            byte[] managed = new byte[(int)bufferSize];
+            Marshal.Copy(buffer, managed, 0, managed.Length);
+            return managed;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static void ParseWindowsTableRows(
+        ReadOnlySpan<byte> buffer,
+        int rowSize,
+        int maxConnections,
+        List<AgentSocketConnectionItem> items,
+        WindowsRowParser parseRow,
+        CancellationToken cancellationToken)
+    {
+        if (buffer.Length < 4 || items.Count >= maxConnections)
+        {
+            return;
+        }
+
+        int rowCount = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(buffer[..4]);
+        if (rowCount <= 0)
+        {
+            return;
+        }
+
+        for (int i = 0; i < rowCount && items.Count < maxConnections; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            int offset = 4 + (i * rowSize);
+            if (offset + rowSize > buffer.Length)
+            {
+                break;
+            }
+
+            items.Add(parseRow(buffer.Slice(offset, rowSize)));
+        }
+    }
+
     private static void CollectWindowsTcpTable(
         uint addressFamily,
         bool isIpv6,
@@ -591,43 +665,23 @@ public sealed partial class SocketConnectionCollector
             return;
         }
 
-        uint bufferSize = 0;
-        uint status = GetExtendedTcpTable(IntPtr.Zero, ref bufferSize, true, addressFamily, TcpTableOwnerPidAll, 0);
-        if (status != ErrorInsufficientBuffer && status != Win32NoError)
-        {
-            warnings.Add($"GetExtendedTcpTable(af={addressFamily}): win32={status}");
-            return;
-        }
-
-        if (bufferSize < 4 || bufferSize > 32 * 1024 * 1024)
+        byte[]? managed = TryReadWindowsTableBuffer(
+            "GetExtendedTcpTable",
+            addressFamily,
+            (IntPtr ptr, ref uint size) => GetExtendedTcpTable(ptr, ref size, true, addressFamily, TcpTableOwnerPidAll, 0),
+            warnings);
+        if (managed is null)
         {
             return;
         }
 
-        IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
-        try
-        {
-            status = GetExtendedTcpTable(buffer, ref bufferSize, true, addressFamily, TcpTableOwnerPidAll, 0);
-            if (status != Win32NoError)
-            {
-                warnings.Add($"GetExtendedTcpTable(af={addressFamily}): win32={status}");
-                return;
-            }
-
-            byte[] managed = new byte[(int)bufferSize];
-            Marshal.Copy(buffer, managed, 0, managed.Length);
-            ParseWindowsTcpTableBuffer(
-                managed,
-                isIpv6,
-                maxConnections,
-                pid => ResolveWindowsProcess(pid, processCache),
-                items,
-                cancellationToken);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
+        ParseWindowsTcpTableBuffer(
+            managed,
+            isIpv6,
+            maxConnections,
+            pid => ResolveWindowsProcess(pid, processCache),
+            items,
+            cancellationToken);
     }
 
     /// <summary>
@@ -645,28 +699,9 @@ public sealed partial class SocketConnectionCollector
         ArgumentNullException.ThrowIfNull(resolveProcess);
         ArgumentNullException.ThrowIfNull(items);
 
-        if (buffer.Length < 4 || items.Count >= maxConnections)
-        {
-            return;
-        }
-
-        int rowCount = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(buffer[..4]);
         int rowSize = isIpv6 ? 56 : 24;
-        if (rowCount <= 0)
+        ParseWindowsTableRows(buffer, rowSize, maxConnections, items, row =>
         {
-            return;
-        }
-
-        for (int i = 0; i < rowCount && items.Count < maxConnections; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            int offset = 4 + (i * rowSize);
-            if (offset + rowSize > buffer.Length)
-            {
-                break;
-            }
-
-            ReadOnlySpan<byte> row = buffer.Slice(offset, rowSize);
             if (!isIpv6)
             {
                 uint stateCode = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row[..4]);
@@ -676,52 +711,48 @@ public sealed partial class SocketConnectionCollector
                 int remotePort = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(16, 4)));
                 int pid = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(20, 4));
 
-                string localIp = new IPAddress(localAddr).ToString();
-                string remoteIp = new IPAddress(remoteAddr).ToString();
                 bool hasRemote = remotePort > 0 || remoteAddr != 0;
                 (string? procName, string? cmdLine) = resolveProcess(pid);
 
-                items.Add(new AgentSocketConnectionItem
+                return new AgentSocketConnectionItem
                 {
                     Protocol = "TCP",
-                    LocalAddress = localIp,
+                    LocalAddress = new IPAddress(localAddr).ToString(),
                     LocalPort = localPort,
-                    RemoteAddress = hasRemote ? remoteIp : null,
+                    RemoteAddress = hasRemote ? new IPAddress(remoteAddr).ToString() : null,
                     RemotePort = hasRemote ? remotePort : null,
                     State = MapWindowsTcpState(stateCode),
                     Pid = pid > 0 ? pid : null,
                     ProcessName = procName,
                     CommandLine = cmdLine,
                     Inode = null
-                });
+                };
             }
-            else
+
+            var localIp6 = new IPAddress(row[..16]);
+            int localPort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
+            var remoteIp6 = new IPAddress(row.Slice(24, 16));
+            int remotePort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(44, 4)));
+            uint stateCode6 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(48, 4));
+            int pid6 = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(52, 4));
+
+            bool hasRemote6 = remotePort6 > 0 || !remoteIp6.Equals(IPAddress.IPv6Any);
+            (string? procName6, string? cmdLine6) = resolveProcess(pid6);
+
+            return new AgentSocketConnectionItem
             {
-                var localAddr = new IPAddress(row[..16]);
-                int localPort = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
-                var remoteAddr = new IPAddress(row.Slice(24, 16));
-                int remotePort = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(44, 4)));
-                uint stateCode = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(48, 4));
-                int pid = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(52, 4));
-
-                bool hasRemote = remotePort > 0 || !remoteAddr.Equals(IPAddress.IPv6Any);
-                (string? procName, string? cmdLine) = resolveProcess(pid);
-
-                items.Add(new AgentSocketConnectionItem
-                {
-                    Protocol = "TCP6",
-                    LocalAddress = localAddr.ToString(),
-                    LocalPort = localPort,
-                    RemoteAddress = hasRemote ? remoteAddr.ToString() : null,
-                    RemotePort = hasRemote ? remotePort : null,
-                    State = MapWindowsTcpState(stateCode),
-                    Pid = pid > 0 ? pid : null,
-                    ProcessName = procName,
-                    CommandLine = cmdLine,
-                    Inode = null
-                });
-            }
-        }
+                Protocol = "TCP6",
+                LocalAddress = localIp6.ToString(),
+                LocalPort = localPort6,
+                RemoteAddress = hasRemote6 ? remoteIp6.ToString() : null,
+                RemotePort = hasRemote6 ? remotePort6 : null,
+                State = MapWindowsTcpState(stateCode6),
+                Pid = pid6 > 0 ? pid6 : null,
+                ProcessName = procName6,
+                CommandLine = cmdLine6,
+                Inode = null
+            };
+        }, cancellationToken);
     }
 
     private static void CollectWindowsUdpTable(
@@ -738,43 +769,23 @@ public sealed partial class SocketConnectionCollector
             return;
         }
 
-        uint bufferSize = 0;
-        uint status = GetExtendedUdpTable(IntPtr.Zero, ref bufferSize, true, addressFamily, UdpTableOwnerPid, 0);
-        if (status != ErrorInsufficientBuffer && status != Win32NoError)
-        {
-            warnings.Add($"GetExtendedUdpTable(af={addressFamily}): win32={status}");
-            return;
-        }
-
-        if (bufferSize < 4 || bufferSize > 32 * 1024 * 1024)
+        byte[]? managed = TryReadWindowsTableBuffer(
+            "GetExtendedUdpTable",
+            addressFamily,
+            (IntPtr ptr, ref uint size) => GetExtendedUdpTable(ptr, ref size, true, addressFamily, UdpTableOwnerPid, 0),
+            warnings);
+        if (managed is null)
         {
             return;
         }
 
-        IntPtr buffer = Marshal.AllocHGlobal((int)bufferSize);
-        try
-        {
-            status = GetExtendedUdpTable(buffer, ref bufferSize, true, addressFamily, UdpTableOwnerPid, 0);
-            if (status != Win32NoError)
-            {
-                warnings.Add($"GetExtendedUdpTable(af={addressFamily}): win32={status}");
-                return;
-            }
-
-            byte[] managed = new byte[(int)bufferSize];
-            Marshal.Copy(buffer, managed, 0, managed.Length);
-            ParseWindowsUdpTableBuffer(
-                managed,
-                isIpv6,
-                maxConnections,
-                pid => ResolveWindowsProcess(pid, processCache),
-                items,
-                cancellationToken);
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(buffer);
-        }
+        ParseWindowsUdpTableBuffer(
+            managed,
+            isIpv6,
+            maxConnections,
+            pid => ResolveWindowsProcess(pid, processCache),
+            items,
+            cancellationToken);
     }
 
     /// <summary>
@@ -792,28 +803,9 @@ public sealed partial class SocketConnectionCollector
         ArgumentNullException.ThrowIfNull(resolveProcess);
         ArgumentNullException.ThrowIfNull(items);
 
-        if (buffer.Length < 4 || items.Count >= maxConnections)
-        {
-            return;
-        }
-
-        int rowCount = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(buffer[..4]);
         int rowSize = isIpv6 ? 28 : 12;
-        if (rowCount <= 0)
+        ParseWindowsTableRows(buffer, rowSize, maxConnections, items, row =>
         {
-            return;
-        }
-
-        for (int i = 0; i < rowCount && items.Count < maxConnections; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            int offset = 4 + (i * rowSize);
-            if (offset + rowSize > buffer.Length)
-            {
-                break;
-            }
-
-            ReadOnlySpan<byte> row = buffer.Slice(offset, rowSize);
             if (!isIpv6)
             {
                 uint localAddr = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row[..4]);
@@ -821,7 +813,7 @@ public sealed partial class SocketConnectionCollector
                 int pid = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(8, 4));
                 (string? procName, string? cmdLine) = resolveProcess(pid);
 
-                items.Add(new AgentSocketConnectionItem
+                return new AgentSocketConnectionItem
                 {
                     Protocol = "UDP",
                     LocalAddress = new IPAddress(localAddr).ToString(),
@@ -833,30 +825,28 @@ public sealed partial class SocketConnectionCollector
                     ProcessName = procName,
                     CommandLine = cmdLine,
                     Inode = null
-                });
+                };
             }
-            else
-            {
-                var localAddr = new IPAddress(row[..16]);
-                int localPort = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
-                int pid = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(24, 4));
-                (string? procName, string? cmdLine) = resolveProcess(pid);
 
-                items.Add(new AgentSocketConnectionItem
-                {
-                    Protocol = "UDP6",
-                    LocalAddress = localAddr.ToString(),
-                    LocalPort = localPort,
-                    RemoteAddress = null,
-                    RemotePort = null,
-                    State = "BOUND",
-                    Pid = pid > 0 ? pid : null,
-                    ProcessName = procName,
-                    CommandLine = cmdLine,
-                    Inode = null
-                });
-            }
-        }
+            var localIp6 = new IPAddress(row[..16]);
+            int localPort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
+            int pid6 = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(24, 4));
+            (string? procName6, string? cmdLine6) = resolveProcess(pid6);
+
+            return new AgentSocketConnectionItem
+            {
+                Protocol = "UDP6",
+                LocalAddress = localIp6.ToString(),
+                LocalPort = localPort6,
+                RemoteAddress = null,
+                RemotePort = null,
+                State = "BOUND",
+                Pid = pid6 > 0 ? pid6 : null,
+                ProcessName = procName6,
+                CommandLine = cmdLine6,
+                Inode = null
+            };
+        }, cancellationToken);
     }
 
     public static (string? Name, string? CommandLine) ResolveWindowsProcess(
