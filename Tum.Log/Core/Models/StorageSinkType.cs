@@ -25,7 +25,8 @@ namespace Tum.Trust.Security.Core.Models.Logging
         ElasticsearchOpenSearch = 3,
 
         /// <summary>
-        /// Cloud Object Storage with Object Lock (AWS S3, MinIO, Cloudflare R2).
+        /// Cloud Object Storage with Object Lock (AWS S3, MinIO, Cloudflare R2) for per-entry real-time dispatch.
+        /// For sealed daily WORM cold archive bundles, use <c>S3WormArchiveTarget</c> (<c>IWormArchiveTarget</c>).
         /// </summary>
         AwsS3ObjectLock = 4,
 

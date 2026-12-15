@@ -92,7 +92,136 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             _flushDirectory = flushDirectory ?? DirectoryDurability.Flush;
+            StorageClassification = IsNetworkSharePath(_rootDirectory)
+                ? WormArchiveStorageClassification.MutableBackup
+                : WormArchiveStorageClassification.LocalFilesystem;
         }
+
+        public const string MutableBackupLabel = "Mutable Backup";
+        public const string LocalFilesystemLabel = "Local Filesystem";
+
+        /// <summary>
+        /// Durability and immutability classification of this directory target.
+        /// Mounted SMB/CIFS/NFS network shares are explicitly classified as <see cref="WormArchiveStorageClassification.MutableBackup"/>
+        /// per EI-VS Rule 1 because they lack native WORM Object Lock guarantees.
+        /// </summary>
+        public WormArchiveStorageClassification StorageClassification { get; }
+
+        /// <summary>True when the archive root resides on a mounted network share (SMB/CIFS/NFS).</summary>
+        public bool IsNetworkShareMount => StorageClassification == WormArchiveStorageClassification.MutableBackup;
+
+        /// <summary>Explicit EI-VS classification label (<c>Mutable Backup</c> for network shares, <c>Local Filesystem</c> otherwise).</summary>
+        public string StorageClassificationLabel
+            => IsNetworkShareMount ? MutableBackupLabel : LocalFilesystemLabel;
+
+        /// <summary>
+        /// Detects whether <paramref name="path"/> resides on a mounted network share (SMB/CIFS/NFS).
+        /// </summary>
+        internal static bool IsNetworkSharePath(string path, Func<string>? linuxMountsReader = null)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return false;
+            }
+
+            if (linuxMountsReader == null && OperatingSystem.IsWindows())
+            {
+                if (path.StartsWith(@"\\", StringComparison.Ordinal) ||
+                    (Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.IsUnc))
+                {
+                    return true;
+                }
+
+                try
+                {
+                    string? root = Path.GetPathRoot(Path.GetFullPath(path));
+                    if (!string.IsNullOrEmpty(root) && new DriveInfo(root).DriveType == DriveType.Network)
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    // Fall back to false if drive metadata cannot be queried.
+                }
+
+                return false;
+            }
+
+            if (linuxMountsReader == null && !OperatingSystem.IsLinux())
+            {
+                return false;
+            }
+
+            try
+            {
+                string mountsContent = linuxMountsReader != null
+                    ? linuxMountsReader()
+                    : (File.Exists("/proc/mounts") ? File.ReadAllText("/proc/mounts") : string.Empty);
+
+                if (string.IsNullOrEmpty(mountsContent))
+                {
+                    return false;
+                }
+
+                string normalizedPath = Path.TrimEndingDirectorySeparator(path.Replace('\\', '/'));
+                if (string.IsNullOrEmpty(normalizedPath))
+                {
+                    normalizedPath = "/";
+                }
+
+                int bestLength = -1;
+                string? bestFsType = null;
+
+                foreach (string rawLine in mountsContent.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string[] parts = rawLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    string mountPoint = UnescapeLinuxMountField(parts[1]);
+                    string normalizedMount = Path.TrimEndingDirectorySeparator(mountPoint);
+                    if (string.IsNullOrEmpty(normalizedMount))
+                    {
+                        normalizedMount = "/";
+                    }
+
+                    bool matches = normalizedMount == "/"
+                        ? normalizedPath.StartsWith('/')
+                        : string.Equals(normalizedPath, normalizedMount, StringComparison.Ordinal) ||
+                          normalizedPath.StartsWith(normalizedMount + "/", StringComparison.Ordinal);
+
+                    if (matches && normalizedMount.Length > bestLength)
+                    {
+                        bestLength = normalizedMount.Length;
+                        bestFsType = parts[2];
+                    }
+                }
+
+                return bestFsType != null && IsNetworkFilesystemType(bestFsType);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+
+        private static bool IsNetworkFilesystemType(string fsType)
+            => fsType.Equals("cifs", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("smb3", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("smbfs", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("nfs", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("nfs4", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("fuse.sshfs", StringComparison.OrdinalIgnoreCase) ||
+               fsType.Equals("fuse.rclone", StringComparison.OrdinalIgnoreCase);
+
+        private static string UnescapeLinuxMountField(string field)
+            => field.Replace("\\040", " ", StringComparison.Ordinal)
+                    .Replace("\\011", "\t", StringComparison.Ordinal)
+                    .Replace("\\012", "\n", StringComparison.Ordinal)
+                    .Replace("\\134", "\\", StringComparison.Ordinal);
 
         /// <summary>
         /// Creates the archive root (for example a new tenant's <c>tenants/acme</c>) and commits every directory it

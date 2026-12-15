@@ -71,9 +71,11 @@ public sealed class WormArchiveService : IWormArchiveService
         var recent = new List<WormArchiveSummaryDto>();
         int archiveCount = 0;
 
+        string targetKind = _archiveOptions.S3 is { IsConfigured: true } ? "s3" : "directory";
         if (_archiveOptions.IsConfigured)
         {
             var target = CreateTargetForTenant(tenantId);
+            targetKind = target.TargetKind;
             var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
             archiveCount = manifests.Count;
             recent.AddRange(manifests.Take(20).Select(ToSummary));
@@ -84,7 +86,7 @@ public sealed class WormArchiveService : IWormArchiveService
         {
             BackgroundWorkerEnabled = _archiveOptions.Enabled && _archiveOptions.IsConfigured,
             ArchiveTargetConfigured = _archiveOptions.IsConfigured,
-            TargetKind = "directory",
+            TargetKind = targetKind,
             ArchiveAfterDays = _archiveOptions.ArchiveAfterDays,
             WormRetentionDays = _logOptions.WormRetentionDays,
             RequireArchiveBeforePurge = _archiveOptions.RequireArchiveBeforePurge,
@@ -221,6 +223,11 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         var target = CreateTargetForTenant(tenantId);
+        if (string.Equals(target.TargetKind, "s3", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new NotSupportedException("API-triggered DR drill requires a local or mounted directory target; use 'ledger dr-drill' against a downloaded or mirrored S3 bundle.");
+        }
+
         string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(request.ArchiveId, cancellationToken).ConfigureAwait(false);
         string drillRoot = ResolveDrDrillRootDirectory(tenantId);
         Directory.CreateDirectory(drillRoot);
@@ -429,8 +436,18 @@ public sealed class WormArchiveService : IWormArchiveService
             : TenantRoutedLedger.TenantDirectory(baseDir, tenantId);
     }
 
-    private DirectoryWormArchiveTarget CreateTargetForTenant(string tenantId)
+    private IWormArchiveTarget CreateTargetForTenant(string tenantId)
     {
+        if (_archiveOptions.S3 is { IsConfigured: true } s3Options)
+        {
+            return new S3WormArchiveTarget(
+                s3Options,
+                trustedPublicKeysSpki: BuildTrustedManifestPublicKeys(),
+                requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests,
+                tenantId: tenantId,
+                timeProvider: _time);
+        }
+
         string configuredRoot = ResolveConfiguredPath(_archiveOptions.ArchiveDirectory!);
         string tenantRoot = tenantId == TenantIds.Default
             ? configuredRoot

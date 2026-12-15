@@ -12,6 +12,21 @@ using Tum.Trust.Security.Infrastructure.Logging;
 namespace Tum.Trust.Security.Core.Models.Logging
 {
     /// <summary>
+    /// Durability and immutability classification of a WORM archive storage target per EI-VS Rule 1.
+    /// </summary>
+    public enum WormArchiveStorageClassification
+    {
+        /// <summary>Local filesystem directory with POSIX/NTFS directory durability.</summary>
+        LocalFilesystem = 0,
+
+        /// <summary>Mounted network share (SMB/CIFS/NFS) or mutable object storage; labeled as Mutable Backup.</summary>
+        MutableBackup = 1,
+
+        /// <summary>S3-compatible object storage with Object Lock Compliance mode enabled.</summary>
+        ImmutableObjectLock = 2
+    }
+
+    /// <summary>
     /// Per-segment cryptographic inventory recorded inside a <see cref="WormArchiveManifest"/>.
     /// </summary>
     public sealed class WormArchiveSegmentManifest
