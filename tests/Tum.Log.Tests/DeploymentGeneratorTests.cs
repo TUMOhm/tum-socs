@@ -136,4 +136,40 @@ public class DeploymentGeneratorTests
         Assert.Contains("TUM_NTP_SERVER_HOST=0.pool.ntp.org,1.pool.ntp.org", customCompose, StringComparison.Ordinal);
         Assert.Contains("TZ=Europe/Berlin", customCompose, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(ArchitectureTier.SingleNodeLab, "init-clickhouse.sql")]
+    [InlineData(ArchitectureTier.EnterpriseCluster, "init-clickhouse.sql")]
+    [InlineData(ArchitectureTier.NationalFlashCrowd, "clickhouse-cluster.sql")]
+    public void GenerateBundle_ClickHouse_Schema_Matches_ClickHouseSinkAdapter_Canonical_Ddl(ArchitectureTier tier, string sqlPath)
+    {
+        var bundle = _service.GenerateBundle(new DeploymentConfigDto
+        {
+            Tier = tier,
+            WormRetentionDays = 180
+        });
+        var sqlFile = Assert.Single(bundle.Files, f => f.Path == sqlPath);
+        string ddl = sqlFile.Content;
+
+        Assert.Contains("log_id String,", ddl, StringComparison.Ordinal);
+        Assert.Contains("client_ip String,", ddl, StringComparison.Ordinal);
+        Assert.Contains("request_path Nullable(String),", ddl, StringComparison.Ordinal);
+        Assert.Contains("http_method LowCardinality(Nullable(String)),", ddl, StringComparison.Ordinal);
+        Assert.Contains("status_code Nullable(Int32),", ddl, StringComparison.Ordinal);
+        Assert.Contains("execution_duration_ms Float64,", ddl, StringComparison.Ordinal);
+        Assert.Contains("payload_sanitized String,", ddl, StringComparison.Ordinal);
+        Assert.Contains("previous_entry_hash FixedString(64),", ddl, StringComparison.Ordinal);
+        Assert.Contains("correlation_id String,", ddl, StringComparison.Ordinal);
+        Assert.Contains("standard_action LowCardinality(String),", ddl, StringComparison.Ordinal);
+        Assert.Contains("defense_mode LowCardinality(String),", ddl, StringComparison.Ordinal);
+        Assert.Contains("compliance_flags UInt32,", ddl, StringComparison.Ordinal);
+        Assert.Contains("attributes Map(String, String),", ddl, StringComparison.Ordinal);
+        Assert.Contains("INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4", ddl, StringComparison.Ordinal);
+        Assert.Contains("INDEX idx_client_ip lowerUTF8(client_ip) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4", ddl, StringComparison.Ordinal);
+        Assert.Contains("INDEX idx_user_id lowerUTF8(ifNull(user_id, '')) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4", ddl, StringComparison.Ordinal);
+        Assert.Contains("INDEX idx_correlation_id correlation_id TYPE bloom_filter(0.01) GRANULARITY 4", ddl, StringComparison.Ordinal);
+        Assert.Contains("PARTITION BY toYYYYMMDD(timestamp)", ddl, StringComparison.Ordinal);
+        Assert.Contains("ORDER BY (timestamp, log_id)", ddl, StringComparison.Ordinal);
+        Assert.Contains("INTERVAL 180 DAY DELETE", ddl, StringComparison.Ordinal);
+    }
 }

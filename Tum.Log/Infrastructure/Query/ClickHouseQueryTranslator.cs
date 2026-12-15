@@ -5,6 +5,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using System.Text.RegularExpressions;
 using Tum.Trust.Security.Core.Models.Logging;
 
@@ -112,6 +114,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
             QueryField.ApplicationName => "application_name",
             QueryField.Environment => "environment",
             QueryField.LogId => "log_id",
+            QueryField.CorrelationId => "correlation_id",
             QueryField.StatusCode => "status_code",
             QueryField.Payload => "payload_sanitized",
             QueryField.ParentImage => AttributeColumn(TumLogAttributes.ParentImage),
@@ -152,8 +155,47 @@ namespace Tum.Trust.Security.Infrastructure.Query
 
             private string EmitFreeText(string term)
             {
-                string p = Bind("String", "%" + EscapeLike(term) + "%");
-                return $"({PayloadContains(term)} OR ilike(event_name, {p}) OR ilike(ifNull(request_path, ''), {p}) OR ilike(client_ip, {p}))";
+                if (term.Length == 0)
+                {
+                    return "1";
+                }
+
+                if (System.Text.Ascii.IsValid(term))
+                {
+                    // Reuse one bound lowercase pattern across lowerUTF8()-indexed columns so ClickHouse
+                    // can evaluate skip indexes across every OR branch instead of falling back to a full scan.
+                    string p = Bind("String", "%" + EscapeLike(term.ToLowerInvariant()) + "%");
+                    string expr = $"like(lowerUTF8(payload_sanitized), {p}) OR like(lowerUTF8(event_name), {p}) OR like(lowerUTF8(ifNull(request_path, '')), {p})";
+                    if (IsIpSubstringCandidate(term))
+                    {
+                        expr += $" OR like(lowerUTF8(client_ip), {p})";
+                    }
+
+                    return $"({expr})";
+                }
+
+                string raw = Bind("String", "%" + EscapeLike(term) + "%");
+                return $"({PayloadContains(term)} OR ilike(event_name, {raw}) OR ilike(ifNull(request_path, ''), {raw}))";
+            }
+
+            private static bool IsIpSubstringCandidate(string term)
+            {
+                for (int i = 0; i < term.Length; i++)
+                {
+                    char c = term[i];
+                    bool ok = (c >= '0' && c <= '9')
+                        || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F')
+                        || c == '.'
+                        || c == ':'
+                        || c == '%';
+                    if (!ok)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
             }
 
             /// <summary>
@@ -173,6 +215,11 @@ namespace Tum.Trust.Security.Infrastructure.Query
             private string EmitField(FieldNode node)
             {
                 string column = ColumnOf(node.Field);
+                if (node.Field is QueryField.ClientIp or QueryField.UserId)
+                {
+                    return EmitIndexedIdentifierOrIpField(node, column);
+                }
+
                 switch (EventQueryParser.MatchKindOf(node.Field))
                 {
                     case MatchKind.Integer:
@@ -201,6 +248,40 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 string name = _prefix + _parameters.Count.ToString(CultureInfo.InvariantCulture);
                 _parameters.Add(new ClickHouseQueryParameter(name, type, value));
                 return "{" + name + ":" + type + "}";
+            }
+
+            private string EmitIndexedIdentifierOrIpField(FieldNode node, string column)
+            {
+                if (node.Value.Length == 0)
+                {
+                    return $"{column} = {Bind("String", string.Empty)}";
+                }
+
+                if (node.Field == QueryField.ClientIp
+                    && node.Value.Contains('/', StringComparison.Ordinal)
+                    && IPNetwork.TryParse(node.Value, out var network))
+                {
+                    string cidrTypeCheck = network.BaseAddress.AddressFamily == AddressFamily.InterNetwork
+                        ? "isIPv4String(client_ip)"
+                        : "isIPv6String(client_ip)";
+                    return $"({cidrTypeCheck} AND isIPAddressInRange(client_ip, {Bind("String", node.Value)}))";
+                }
+
+                if (!node.Value.Contains('*', StringComparison.Ordinal))
+                {
+                    return System.Text.Ascii.IsValid(node.Value)
+                        ? $"lowerUTF8({column}) = {Bind("String", node.Value.ToLowerInvariant())}"
+                        : $"({column} != '' AND ilike({column}, {Bind("String", EscapeLike(node.Value))}))";
+                }
+
+                if (node.Value.Trim('*').Length == 0)
+                {
+                    return $"{column} != ''";
+                }
+
+                return System.Text.Ascii.IsValid(node.Value)
+                    ? $"({column} != '' AND like(lowerUTF8({column}), {Bind("String", WildcardToLikePattern(node.Value.ToLowerInvariant()))}))"
+                    : $"({column} != '' AND ilike({column}, {Bind("String", WildcardToLikePattern(node.Value))}))";
             }
         }
     }

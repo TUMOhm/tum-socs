@@ -41,6 +41,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
         Environment,
         StatusCode,
         LogId,
+        CorrelationId,
 
         /// <summary>Structured attributes (<c>TumLogEntry.Attributes</c>), matched as text.</summary>
         ParentImage,
@@ -107,7 +108,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 or QueryField.RequestPath or QueryField.StandardAction
                 or QueryField.ParentImage or QueryField.Image or QueryField.DestinationIp => MatchKind.Wildcard,
             QueryField.StatusCode => MatchKind.Integer,
-            QueryField.LogId => MatchKind.Exact,
+            QueryField.LogId or QueryField.CorrelationId => MatchKind.Exact,
             QueryField.Payload => MatchKind.Contains,
             _ => MatchKind.EqualsIgnoreCase
         };
@@ -232,6 +233,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 "env" or "environment" => QueryField.Environment,
                 "status" or "statuscode" => QueryField.StatusCode,
                 "logid" or "id" => QueryField.LogId,
+                "correlation" or "correlationid" or "correlation_id" => QueryField.CorrelationId,
                 "parentimage" or "parent" => QueryField.ParentImage,
                 "image" or "process" => QueryField.Image,
                 "dstip" or "destinationip" or "dst_ip" => QueryField.DestinationIp,

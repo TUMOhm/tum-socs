@@ -25,6 +25,7 @@ namespace Tum.Trust.Security.Tests
                 Severity = "Information",
                 ClientIp = "192.168.1.50",
                 UserId = "alice",
+                CorrelationId = "corr-001",
                 PayloadSanitized = "User alice logged in successfully from desktop"
             },
             new TumLogEntry
@@ -178,6 +179,21 @@ namespace Tum.Trust.Security.Tests
             var predicate = engine.CompilePredicate("logid:evt-1");
             Assert.Equal(ExpectedMatchedLogIds, entries.Where(predicate).Select(e => e.LogId));
             Assert.Contains("log_id", engine.TranslateToSqlWhere("logid:evt-1"), StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void CorrelationId_And_ClientIp_Cidr_Match_Consistently_In_Memory_And_Sql()
+        {
+            var corrRes = _engine.ExecuteQuery(_sampleEntries, new EventQueryRequest { Query = "correlation_id:corr-001" });
+            Assert.Equal("log-001", Assert.Single(corrRes.Items).LogId);
+            Assert.Equal("correlation_id = 'corr-001'", corrRes.TranslatedSqlWhere);
+
+            // Case-exact identifier semantics, matching log_id.
+            Assert.Empty(_engine.ExecuteQuery(_sampleEntries, new EventQueryRequest { Query = "correlation_id:CORR-001" }).Items);
+
+            var cidrRes = _engine.ExecuteQuery(_sampleEntries, new EventQueryRequest { Query = "ip:192.168.1.0/24" });
+            Assert.Equal("log-001", Assert.Single(cidrRes.Items).LogId);
+            Assert.Equal("(isIPv4String(client_ip) AND isIPAddressInRange(client_ip, '192.168.1.0/24'))", cidrRes.TranslatedSqlWhere);
         }
     }
 }

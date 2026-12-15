@@ -252,6 +252,10 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
                 var indexResponse = await _httpClient.PostAsync($"{endpoint}/", indexContent, cancellationToken).ConfigureAwait(false);
                 indexResponse.EnsureSuccessStatusCode();
 
+                using var skipIndexContent = new StringContent(GetSelectiveSkipIndexesMigrationSql(), Encoding.UTF8, "text/plain");
+                var skipIndexResponse = await _httpClient.PostAsync($"{endpoint}/", skipIndexContent, cancellationToken).ConfigureAwait(false);
+                skipIndexResponse.EnsureSuccessStatusCode();
+
                 await ExecuteRetentionMigrationAsync(endpoint, cancellationToken).ConfigureAwait(false);
 
                 _isInitialized = true;
@@ -463,12 +467,28 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// a batch re-sent after a crash (between insert and checkpoint) collapses to one row per entry on merge.
         /// </remarks>
         public string GetSchemaDefinitionSql()
-        {
-            string ttlClause = _options.RetentionDays > 0
-                ? $"\nTTL toDateTime(timestamp) + INTERVAL {Math.Max(90, _options.RetentionDays)} DAY DELETE"
-                : string.Empty;
+            => BuildSchemaDefinitionSql(_options.Database, _options.TableName, _options.RetentionDays);
 
-            return $@"CREATE TABLE IF NOT EXISTS {_options.Database}.{_options.TableName} (
+        /// <summary>
+        /// Builds the canonical ClickHouse <c>tum_events</c> DDL shared by runtime initialization and
+        /// deployment bundle generation so schema, skip indexes, partitioning, and sort key never drift.
+        /// </summary>
+        public static string BuildSchemaDefinitionSql(
+            string database,
+            string tableName,
+            int retentionDays,
+            string? onClusterClause = null,
+            string? engineClause = null,
+            string? settingsClause = null)
+        {
+            string cluster = string.IsNullOrWhiteSpace(onClusterClause) ? string.Empty : $" {onClusterClause.Trim()}";
+            string engine = string.IsNullOrWhiteSpace(engineClause) ? "ReplacingMergeTree()" : engineClause.Trim();
+            string ttlClause = retentionDays > 0
+                ? $"\nTTL toDateTime(timestamp) + INTERVAL {Math.Max(90, retentionDays)} DAY DELETE"
+                : string.Empty;
+            string settings = string.IsNullOrWhiteSpace(settingsClause) ? string.Empty : $"\n{settingsClause.Trim()}";
+
+            return $@"CREATE TABLE IF NOT EXISTS {database}.{tableName}{cluster} (
     log_id String,
     timestamp DateTime64(3, 'UTC'),
     event_name LowCardinality(String),
@@ -492,10 +512,15 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
     defense_mode LowCardinality(String),
     compliance_flags UInt32,
     attributes Map(String, String),
-    INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4
-) ENGINE = ReplacingMergeTree()
+    INDEX payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4,
+    INDEX idx_client_ip lowerUTF8(client_ip) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
+    INDEX idx_user_id lowerUTF8(ifNull(user_id, '')) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
+    INDEX idx_correlation_id correlation_id TYPE bloom_filter(0.01) GRANULARITY 4,
+    INDEX idx_event_name_ngram lowerUTF8(event_name) TYPE ngrambf_v1(3, 8192, 2, 0) GRANULARITY 4,
+    INDEX idx_request_path_ngram lowerUTF8(ifNull(request_path, '')) TYPE ngrambf_v1(3, 16384, 2, 0) GRANULARITY 4
+) ENGINE = {engine}
 PARTITION BY toYYYYMMDD(timestamp)
-ORDER BY (timestamp, log_id){ttlClause};";
+ORDER BY (timestamp, log_id){ttlClause}{settings};";
         }
 
         /// <summary>Adds the <c>attributes</c> column to a table created by an earlier version.</summary>
@@ -510,6 +535,21 @@ ORDER BY (timestamp, log_id){ttlClause};";
         /// </summary>
         public string GetPayloadIndexMigrationSql()
             => $"ALTER TABLE {_options.Database}.{_options.TableName} ADD INDEX IF NOT EXISTS payload_ngram lowerUTF8(payload_sanitized) TYPE ngrambf_v1(3, 65536, 3, 0) GRANULARITY 4;";
+
+        /// <summary>
+        /// Idempotent <c>ALTER TABLE ... ADD INDEX IF NOT EXISTS</c> statement for the selective skip indexes
+        /// (<c>client_ip</c>, <c>user_id</c>, <c>correlation_id</c>, <c>event_name</c>, <c>request_path</c>).
+        /// </summary>
+        public string GetSelectiveSkipIndexesMigrationSql()
+        {
+            string target = $"{_options.Database}.{_options.TableName}";
+            return $"ALTER TABLE {target} " +
+                   "ADD INDEX IF NOT EXISTS idx_client_ip lowerUTF8(client_ip) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4, " +
+                   "ADD INDEX IF NOT EXISTS idx_user_id lowerUTF8(ifNull(user_id, '')) TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4, " +
+                   "ADD INDEX IF NOT EXISTS idx_correlation_id correlation_id TYPE bloom_filter(0.01) GRANULARITY 4, " +
+                   "ADD INDEX IF NOT EXISTS idx_event_name_ngram lowerUTF8(event_name) TYPE ngrambf_v1(3, 8192, 2, 0) GRANULARITY 4, " +
+                   "ADD INDEX IF NOT EXISTS idx_request_path_ngram lowerUTF8(ifNull(request_path, '')) TYPE ngrambf_v1(3, 16384, 2, 0) GRANULARITY 4;";
+        }
 
         /// <summary>Updates the table-level TTL on an existing ClickHouse table to match <see cref="ClickHouseSinkOptions.RetentionDays"/>.</summary>
         public string GetRetentionMigrationSql()

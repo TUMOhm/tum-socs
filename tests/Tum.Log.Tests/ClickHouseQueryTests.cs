@@ -33,7 +33,9 @@ namespace Tum.Trust.Security.Tests
             Assert.DoesNotContain("DROP", filter.Sql, StringComparison.Ordinal);
             Assert.DoesNotContain("'1'='1", filter.Sql, StringComparison.Ordinal);
             Assert.Matches(@"\{q0:String\}", filter.Sql);
-            Assert.Contains(filter.Parameters, p => p.Value.Contains(hostile.Replace("\\", "\\\\"), StringComparison.Ordinal));
+            Assert.Contains(filter.Parameters, p =>
+                p.Value.Contains(hostile, StringComparison.OrdinalIgnoreCase) ||
+                p.Value.Contains(hostile.Replace("\\", "\\\\"), StringComparison.OrdinalIgnoreCase));
         }
 
         [Theory]
@@ -42,7 +44,7 @@ namespace Tum.Trust.Security.Tests
         [InlineData("event:*LOG*", "%LOG%")]
         [InlineData("event:AUTH.LOGIN", "AUTH.LOGIN")]
         [InlineData("path:/api/100%_done*", "/api/100\\%\\_done%")]
-        [InlineData("user:a*b", "a*b")]
+        [InlineData("event:a*b", "a*b")]
         public void Wildcard_Fields_Map_To_Escaped_Like_Patterns(string query, string expectedPattern)
         {
             var filter = ClickHouseQueryTranslator.Translate(query);
@@ -57,11 +59,11 @@ namespace Tum.Trust.Security.Tests
         public void Non_Empty_Wildcard_Pattern_Never_Matches_An_Empty_Value()
         {
             // In memory, user:* skips logs without a user; '%' alone would match ''.
-            Assert.Equal("(ifNull(user_id, '') != '' AND ilike(ifNull(user_id, ''), {q0:String}))",
+            Assert.Equal("ifNull(user_id, '') != ''",
                 ClickHouseQueryTranslator.Translate("user:*").Sql);
 
             // user:"" still means "empty user", as in memory.
-            Assert.Equal("ilike(ifNull(user_id, ''), {q0:String})", ClickHouseQueryTranslator.Translate("user:\"\"").Sql);
+            Assert.Equal("ifNull(user_id, '') = {q0:String}", ClickHouseQueryTranslator.Translate("user:\"\"").Sql);
         }
 
         [Fact]
@@ -111,7 +113,7 @@ namespace Tum.Trust.Security.Tests
         {
             var filter = ClickHouseQueryTranslator.Translate("category:AuditTrail OR category:SecurityThreat AND user:bob");
             Assert.Equal(
-                "(ilike(category, {q0:String}) OR (ilike(category, {q1:String}) AND (ifNull(user_id, '') != '' AND ilike(ifNull(user_id, ''), {q2:String}))))",
+                "(ilike(category, {q0:String}) OR (ilike(category, {q1:String}) AND lowerUTF8(ifNull(user_id, '')) = {q2:String}))",
                 filter.Sql);
 
             var grouped = ClickHouseQueryTranslator.Translate("(category:AuditTrail OR category:PiiAccess) AND NOT severity:Low");
@@ -136,6 +138,61 @@ namespace Tum.Trust.Security.Tests
         {
             var filter = ClickHouseQueryTranslator.Translate("severity:\"o'brien\\x\"");
             Assert.Equal("ilike(severity, 'o\\'brien\\\\\\\\x')", filter.ToDisplayString());
+        }
+
+        [Theory]
+        [InlineData("correlation:trace-123")]
+        [InlineData("correlationid:trace-123")]
+        [InlineData("correlation_id:trace-123")]
+        public void CorrelationId_Maps_To_Exact_Bloom_Filter_Lookup(string query)
+        {
+            var filter = ClickHouseQueryTranslator.Translate(query);
+            Assert.Equal("correlation_id = {q0:String}", filter.Sql);
+            var p = Assert.Single(filter.Parameters);
+            Assert.Equal("trace-123", p.Value);
+        }
+
+        [Fact]
+        public void ClientIp_And_UserId_Exact_Prefix_And_Cidr_Avoid_Ilike()
+        {
+            var ipExact = ClickHouseQueryTranslator.Translate("ip:2001:DB8::1");
+            Assert.Equal("lowerUTF8(client_ip) = {q0:String}", ipExact.Sql);
+            Assert.Equal("2001:db8::1", Assert.Single(ipExact.Parameters).Value);
+
+            var ipPrefix = ClickHouseQueryTranslator.Translate("ip:192.168.1.*");
+            Assert.Equal("(client_ip != '' AND like(lowerUTF8(client_ip), {q0:String}))", ipPrefix.Sql);
+            Assert.Equal("192.168.1.%", Assert.Single(ipPrefix.Parameters).Value);
+
+            var ipCidrV4 = ClickHouseQueryTranslator.Translate("ip:192.168.1.0/24");
+            Assert.Equal("(isIPv4String(client_ip) AND isIPAddressInRange(client_ip, {q0:String}))", ipCidrV4.Sql);
+            Assert.Equal("192.168.1.0/24", Assert.Single(ipCidrV4.Parameters).Value);
+
+            var ipCidrV6 = ClickHouseQueryTranslator.Translate("ip:2001:db8::/32");
+            Assert.Equal("(isIPv6String(client_ip) AND isIPAddressInRange(client_ip, {q0:String}))", ipCidrV6.Sql);
+
+            var userExact = ClickHouseQueryTranslator.Translate("user:Alice");
+            Assert.Equal("lowerUTF8(ifNull(user_id, '')) = {q0:String}", userExact.Sql);
+            Assert.Equal("alice", Assert.Single(userExact.Parameters).Value);
+
+            var userPrefix = ClickHouseQueryTranslator.Translate("user:svc_*");
+            Assert.Equal("(ifNull(user_id, '') != '' AND like(lowerUTF8(ifNull(user_id, '')), {q0:String}))", userPrefix.Sql);
+            Assert.Equal("svc\\_%", Assert.Single(userPrefix.Parameters).Value);
+        }
+
+        [Fact]
+        public void FreeText_Uses_Indexed_LowerUtf8_And_Prunes_ClientIp_For_NonIp_Terms()
+        {
+            var nonIp = ClickHouseQueryTranslator.Translate("\"UNION SELECT\"");
+            Assert.Equal(
+                "(like(lowerUTF8(payload_sanitized), {q0:String}) OR like(lowerUTF8(event_name), {q0:String}) OR like(lowerUTF8(ifNull(request_path, '')), {q0:String}))",
+                nonIp.Sql);
+            Assert.DoesNotContain("client_ip", nonIp.Sql, StringComparison.Ordinal);
+            Assert.DoesNotContain("ilike", nonIp.Sql, StringComparison.Ordinal);
+            Assert.Equal("%union select%", Assert.Single(nonIp.Parameters).Value);
+
+            var ipLike = ClickHouseQueryTranslator.Translate("192.168.1");
+            Assert.Contains("OR like(lowerUTF8(client_ip), {q0:String})", ipLike.Sql, StringComparison.Ordinal);
+            Assert.Equal("%192.168.1%", Assert.Single(ipLike.Parameters).Value);
         }
     }
 
@@ -332,16 +389,16 @@ namespace Tum.Trust.Security.Tests
         {
             // The hunt worker's first pass can run before the replicator has created the table.
             var ok = Respond(string.Empty);
-            var handler = new ScriptedHandler(ok, ok, ok, ok, ok, Respond("0\n"), Respond(string.Empty), Respond("0\n"), Respond(string.Empty));
+            var handler = new ScriptedHandler(ok, ok, ok, ok, ok, ok, Respond("0\n"), Respond(string.Empty), Respond("0\n"), Respond(string.Empty));
             var adapter = CreateAdapter(handler, autoCreateSchema: true);
 
             await adapter.QueryAsync(new EventQueryRequest { Query = "method:POST" });
             await adapter.QueryAsync(new EventQueryRequest { Query = "user:alice" });
 
-            Assert.Equal(9, handler.Requests.Count);
+            Assert.Equal(10, handler.Requests.Count);
             Assert.StartsWith("CREATE DATABASE IF NOT EXISTS siem", handler.Requests[0].Sql);
             Assert.Contains("CREATE TABLE IF NOT EXISTS siem.events", handler.Requests[1].Sql);
-            Assert.All(handler.Requests.Skip(5), r => Assert.StartsWith("SELECT ", r.Sql));
+            Assert.All(handler.Requests.Skip(6), r => Assert.StartsWith("SELECT ", r.Sql));
         }
 
         [Fact]
