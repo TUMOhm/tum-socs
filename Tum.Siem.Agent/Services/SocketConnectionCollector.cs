@@ -31,6 +31,9 @@ public sealed partial class SocketConnectionCollector
     private readonly Func<DateTimeOffset> _clock;
     private readonly Func<CancellationToken, SocketCorrelationSnapshot> _collectFunc;
     private readonly HashSet<string> _seenConnections = new(StringComparer.Ordinal);
+    private readonly List<AgentEventDto> _pendingRetryEvents = new();
+    private string? _pendingWarningReport;
+    private DateTimeOffset _nextWarningLogUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _nextPollUtc = DateTimeOffset.MinValue;
 
     public SocketConnectionCollector(
@@ -78,25 +81,81 @@ public sealed partial class SocketConnectionCollector
     {
         SocketCorrelationSnapshot snapshot = _collectFunc(cancellationToken);
         _seenConnections.Clear();
-        foreach (AgentSocketConnectionItem conn in snapshot.Connections)
+        if (snapshot.PlatformSupported && snapshot.Warnings.Count == 0)
         {
-            if (_seenConnections.Count >= _maxSeenKeys)
+            foreach (AgentSocketConnectionItem conn in snapshot.Connections)
             {
-                break;
-            }
+                if (_seenConnections.Count >= _maxSeenKeys)
+                {
+                    break;
+                }
 
-            _seenConnections.Add(BuildConnectionKey(conn));
+                _seenConnections.Add(BuildConnectionKey(conn));
+            }
         }
 
+        RecordWarnings(snapshot.Warnings, _clock());
         _nextPollUtc = _clock().Add(_interval);
     }
 
     /// <summary>
-    /// Polls newly observed socket-to-process correlations when the configured interval has elapsed.
-    /// Returns an empty list between intervals.
+    /// Restores undelivered socket events (preserving original <see cref="AgentEventDto.EventId"/> values)
+    /// so they are retried on the next flush.
+    /// </summary>
+    public void RestoreEvents(IReadOnlyList<AgentEventDto> events)
+    {
+        if (events is null || events.Count == 0)
+        {
+            return;
+        }
+
+        int remaining = Math.Max(0, _maxConnections - _pendingRetryEvents.Count);
+        for (int i = 0; i < events.Count && i < remaining; i++)
+        {
+            _pendingRetryEvents.Add(events[i]);
+        }
+    }
+
+    /// <summary>
+    /// Returns a bounded, rate-limited warning summary if collection produced warnings since the last check.
+    /// </summary>
+    public string? TakeWarningReport()
+    {
+        string? report = _pendingWarningReport;
+        _pendingWarningReport = null;
+        return report;
+    }
+
+    private void RecordWarnings(IReadOnlyList<string> warnings, DateTimeOffset now)
+    {
+        if (warnings.Count == 0 || now < _nextWarningLogUtc)
+        {
+            return;
+        }
+
+        _nextWarningLogUtc = now.AddMinutes(5);
+        string summary = string.Join("; ", warnings.Take(3));
+        _pendingWarningReport = warnings.Count > 3
+            ? $"[TUM-AGENT] SocketCollector warnings ({warnings.Count}): {summary} (+{warnings.Count - 3} more)"
+            : $"[TUM-AGENT] SocketCollector warnings: {summary}";
+    }
+
+    /// <summary>
+    /// Polls newly observed socket-to-process correlations when the configured interval has elapsed,
+    /// or returns previously undelivered events queued via <see cref="RestoreEvents"/>.
     /// </summary>
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxEvents, CancellationToken cancellationToken = default)
     {
+        int limit = Math.Clamp(maxEvents, 1, _maxConnections);
+
+        if (_pendingRetryEvents.Count > 0)
+        {
+            int take = Math.Min(limit, _pendingRetryEvents.Count);
+            List<AgentEventDto> retryBatch = _pendingRetryEvents.GetRange(0, take);
+            _pendingRetryEvents.RemoveRange(0, take);
+            return retryBatch;
+        }
+
         DateTimeOffset now = _clock();
         if (now < _nextPollUtc)
         {
@@ -106,27 +165,55 @@ public sealed partial class SocketConnectionCollector
         _nextPollUtc = now.Add(_interval);
 
         SocketCorrelationSnapshot snapshot = _collectFunc(cancellationToken);
+        RecordWarnings(snapshot.Warnings, now);
+
+        if (!snapshot.PlatformSupported || snapshot.Warnings.Count > 0)
+        {
+            // Never expire live keys on unsupported or failed/partial snapshots.
+            return Array.Empty<AgentEventDto>();
+        }
+
+        var liveKeys = new HashSet<string>(snapshot.Connections.Count, StringComparer.Ordinal);
+        foreach (AgentSocketConnectionItem conn in snapshot.Connections)
+        {
+            liveKeys.Add(BuildConnectionKey(conn));
+        }
+
+        // Expire keys for connections that disappeared from this successful snapshot.
+        _seenConnections.IntersectWith(liveKeys);
+
         if (snapshot.Connections.Count == 0)
         {
             return Array.Empty<AgentEventDto>();
         }
 
-        int limit = Math.Clamp(maxEvents, 1, _maxConnections);
         var events = new List<AgentEventDto>();
-
-        if (_seenConnections.Count >= _maxSeenKeys)
-        {
-            _seenConnections.Clear();
-        }
 
         foreach (AgentSocketConnectionItem conn in snapshot.Connections)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string key = BuildConnectionKey(conn);
-            if (_seenConnections.Add(key) && events.Count < limit)
+            if (events.Count >= limit)
             {
-                events.Add(conn.ToAgentEvent(snapshot.CollectedAtUtc));
+                break;
             }
+
+            string key = BuildConnectionKey(conn);
+            if (_seenConnections.Contains(key))
+            {
+                continue;
+            }
+
+            if (_seenConnections.Count >= _maxSeenKeys)
+            {
+                _seenConnections.IntersectWith(liveKeys);
+                if (_seenConnections.Count >= _maxSeenKeys)
+                {
+                    break;
+                }
+            }
+
+            _seenConnections.Add(key);
+            events.Add(conn.ToAgentEvent(snapshot.CollectedAtUtc));
         }
 
         return events;
@@ -537,11 +624,23 @@ public sealed partial class SocketConnectionCollector
             string cmdlinePath = Path.Combine(procDir, "cmdline");
             if (File.Exists(cmdlinePath))
             {
-                byte[] bytes = File.ReadAllBytes(cmdlinePath);
-                if (bytes.Length > 0)
+                using var fs = new FileStream(cmdlinePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                byte[] buffer = new byte[MaxCommandLineChars * 2];
+                int totalRead = 0;
+                while (totalRead < buffer.Length)
                 {
-                    int len = Math.Min(bytes.Length, MaxCommandLineChars * 2);
-                    string raw = System.Text.Encoding.UTF8.GetString(bytes, 0, len).Replace('\0', ' ').Trim();
+                    int n = fs.Read(buffer, totalRead, buffer.Length - totalRead);
+                    if (n <= 0)
+                    {
+                        break;
+                    }
+
+                    totalRead += n;
+                }
+
+                if (totalRead > 0)
+                {
+                    string raw = System.Text.Encoding.UTF8.GetString(buffer, 0, totalRead).Replace('\0', ' ').Trim();
                     if (!string.IsNullOrWhiteSpace(raw))
                     {
                         cmdline = raw.Length > MaxCommandLineChars ? raw[..MaxCommandLineChars] : raw;
@@ -729,9 +828,11 @@ public sealed partial class SocketConnectionCollector
                 };
             }
 
-            var localIp6 = new IPAddress(row[..16]);
+            uint localScopeId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(16, 4));
+            var localIp6 = new IPAddress(row[..16], localScopeId);
             int localPort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
-            var remoteIp6 = new IPAddress(row.Slice(24, 16));
+            uint remoteScopeId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(40, 4));
+            var remoteIp6 = new IPAddress(row.Slice(24, 16), remoteScopeId);
             int remotePort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(44, 4)));
             uint stateCode6 = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(48, 4));
             int pid6 = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(52, 4));
@@ -828,7 +929,8 @@ public sealed partial class SocketConnectionCollector
                 };
             }
 
-            var localIp6 = new IPAddress(row[..16]);
+            uint localScopeId = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(16, 4));
+            var localIp6 = new IPAddress(row[..16], localScopeId);
             int localPort6 = NetworkPortToHost(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(row.Slice(20, 4)));
             int pid6 = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(row.Slice(24, 4));
             (string? procName6, string? cmdLine6) = resolveProcess(pid6);
@@ -864,34 +966,21 @@ public sealed partial class SocketConnectionCollector
         }
 
         string? name = null;
-        string? cmdLine = null;
         try
         {
             using Process proc = Process.GetProcessById(pid);
             name = string.IsNullOrWhiteSpace(proc.ProcessName) ? null : proc.ProcessName;
-            try
-            {
-                string? exePath = proc.MainModule?.FileName;
-                if (!string.IsNullOrWhiteSpace(exePath))
-                {
-                    cmdLine = exePath.Length > MaxCommandLineChars ? exePath[..MaxCommandLineChars] : exePath;
-                }
-            }
-            catch
-            {
-                // Access denied on elevated/system process MainModule; leave null per EI-VS Rule 4.
-                cmdLine = null;
-            }
         }
         catch
         {
             // Process exited or access denied; leave null per EI-VS Rule 4.
             name = null;
-            cmdLine = null;
         }
 
-        cache[pid] = (name, cmdLine);
-        return (name, cmdLine);
+        // Actual process command line is not exposed reliably without WMI/NtQueryInformationProcess;
+        // leave null rather than substituting MainModule.FileName.
+        cache[pid] = (name, null);
+        return (name, null);
     }
 
     public static int NetworkPortToHost(uint dwPort)

@@ -149,7 +149,11 @@ public static class Program
             : null;
 
         string telemetryJson = JsonSerializer.Serialize(telemetry, AgentJsonContext.Default.AgentHeartbeatPayload);
-        string socketCountText = socketSnapshot is not null ? $" Sockets={socketSnapshot.Connections.Count}" : string.Empty;
+        string socketCountText = socketSnapshot is null
+            ? string.Empty
+            : socketSnapshot.PlatformSupported
+                ? $" Sockets={socketSnapshot.Connections.Count}"
+                : " Sockets=unsupported";
         Console.WriteLine($"[TUM-AGENT --once] Host={Environment.MachineName} BaselinedFimFiles={baselinedFiles} Packages={inventory.Packages.Count} Ports={inventory.ListeningPorts.Count}{socketCountText} TailedLogLines={initialLogLines.Count}");
         Console.WriteLine($"[TUM-AGENT --once] Telemetry={telemetryJson}");
 
@@ -406,9 +410,13 @@ public static class Program
             }
         }
 
-        if (socketCollector is not null)
+        IReadOnlyList<AgentEventDto> socketEvents = socketCollector is not null
+            ? socketCollector.PollNewEvents(options.MaxBatchSize, cancellationToken)
+            : [];
+        pending.AddRange(socketEvents);
+        if (socketCollector?.TakeWarningReport() is { } socketWarningReport)
         {
-            pending.AddRange(socketCollector.PollNewEvents(options.MaxBatchSize, cancellationToken));
+            await Console.Error.WriteLineAsync(socketWarningReport).ConfigureAwait(false);
         }
 
         if (pending.Count > 0)
@@ -422,8 +430,9 @@ public static class Program
             {
                 if (!sentOk)
                 {
-                    // Keep undelivered YARA matches (same EventIds) for the next flush.
+                    // Keep undelivered YARA matches and socket events (same EventIds) for the next flush.
                     yara?.RestoreEvents(yaraEvents);
+                    socketCollector?.RestoreEvents(socketEvents);
                 }
             }
 

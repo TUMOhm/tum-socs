@@ -439,13 +439,15 @@ public sealed class AgentSocketCollectorTests
         Assert.Null(items[1].Pid);
         Assert.Null(items[1].ProcessName);
 
-        // 2. TCP IPv6 buffer: 1 row (4 + 56 = 60 bytes)
+        // 2. TCP IPv6 buffer: 1 row (4 + 56 = 60 bytes) with ScopeId=5 on local and ScopeId=0 on remote
         byte[] tcp6 = new byte[4 + 56];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tcp6.AsSpan(0, 4), 1);
         Span<byte> row6 = tcp6.AsSpan(4, 56);
-        IPAddress.IPv6Loopback.TryWriteBytes(row6[..16], out _);
+        IPAddress.Parse("fe80::1").TryWriteBytes(row6[..16], out _);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(row6.Slice(16, 4), 5); // dwLocalScopeId
         WriteNetworkPort(row6.Slice(20, 4), 443);
         IPAddress.Parse("2001:db8::1").TryWriteBytes(row6.Slice(24, 16), out _);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(row6.Slice(40, 4), 0); // dwRemoteScopeId
         WriteNetworkPort(row6.Slice(44, 4), 54321);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(row6.Slice(48, 4), 8); // CLOSE_WAIT
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(row6.Slice(52, 4), 1234);
@@ -454,13 +456,13 @@ public sealed class AgentSocketCollectorTests
         SocketConnectionCollector.ParseWindowsTcpTableBuffer(tcp6, isIpv6: true, maxConnections: 10, ResolveStub, items);
         Assert.Single(items);
         Assert.Equal("TCP6", items[0].Protocol);
-        Assert.Equal("::1", items[0].LocalAddress);
+        Assert.Equal("fe80::1%5", items[0].LocalAddress);
         Assert.Equal(443, items[0].LocalPort);
         Assert.Equal("2001:db8::1", items[0].RemoteAddress);
         Assert.Equal(54321, items[0].RemotePort);
         Assert.Equal("CLOSE_WAIT", items[0].State);
 
-        // 3. UDP IPv4 & IPv6 buffers
+        // 3. UDP IPv4 & IPv6 buffers (UDP6 with ScopeId=3)
         byte[] udp4 = new byte[4 + 12];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp4.AsSpan(0, 4), 1);
         new byte[] { 0, 0, 0, 0 }.CopyTo(udp4.AsSpan(4, 4));
@@ -469,7 +471,8 @@ public sealed class AgentSocketCollectorTests
 
         byte[] udp6 = new byte[4 + 28];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp6.AsSpan(0, 4), 1);
-        IPAddress.IPv6Any.TryWriteBytes(udp6.AsSpan(4, 16), out _);
+        IPAddress.Parse("fe80::2").TryWriteBytes(udp6.AsSpan(4, 16), out _);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(udp6.AsSpan(20, 4), 3); // dwLocalScopeId
         WriteNetworkPort(udp6.AsSpan(24, 4), 546);
         System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp6.AsSpan(28, 4), 1234);
 
@@ -481,6 +484,7 @@ public sealed class AgentSocketCollectorTests
         Assert.Equal(5353, items[0].LocalPort);
         Assert.Equal("BOUND", items[0].State);
         Assert.Equal("UDP6", items[1].Protocol);
+        Assert.Equal("fe80::2%3", items[1].LocalAddress);
         Assert.Equal(546, items[1].LocalPort);
 
         // 4. Truncated/empty buffer safety & all TCP state mappings
@@ -501,10 +505,12 @@ public sealed class AgentSocketCollectorTests
     }
 
     [Fact]
-    public void PollNewEvents_Handles_Empty_Snapshots_MaxLimit_And_SeenCache_Reset()
+    public void PollNewEvents_Reconciles_Disappeared_Sockets_Retains_Live_On_Cap_And_Retries_Undelivered()
     {
         DateTimeOffset now = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
         var sockets = new List<AgentSocketConnectionItem>();
+        bool supported = true;
+        var warnings = new List<string>();
 
         var collector = new SocketConnectionCollector(
             TimeSpan.FromSeconds(5),
@@ -513,27 +519,65 @@ public sealed class AgentSocketCollectorTests
             collectFunc: _ => new SocketCorrelationSnapshot
             {
                 CollectedAtUtc = now,
-                PlatformSupported = true,
-                Connections = sockets.ToList()
+                PlatformSupported = supported,
+                Connections = sockets.ToList(),
+                Warnings = warnings.ToList()
             },
             maxSeenKeys: 2);
 
-        // Empty snapshot returns empty
+        // Empty successful snapshot returns empty
         Assert.Empty(collector.PollNewEvents(10));
 
-        // Add 3 sockets, request maxEvents=2 -> truncated to 2, but all 3 are marked seen
-        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 1, State = "LISTEN" });
-        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 2, State = "LISTEN" });
-        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 3, State = "LISTEN" });
+        // Add 3 sockets, request maxEvents=2: only 2 emitted AND only those 2 marked seen (overflow not dropped)
+        var s1 = new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 1, State = "LISTEN" };
+        var s2 = new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 2, State = "LISTEN" };
+        var s3 = new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 3, State = "LISTEN" };
+        sockets.AddRange([s1, s2, s3]);
 
         now = now.AddSeconds(10);
         IReadOnlyList<AgentEventDto> batch1 = collector.PollNewEvents(2);
         Assert.Equal(2, batch1.Count);
+        Assert.Contains("127.0.0.1:1", batch1[0].Message);
+        Assert.Contains("127.0.0.1:2", batch1[1].Message);
 
-        // Next poll hits _seenConnections.Count >= maxSeenKeys (3 >= 2), clears cache, and re-emits
+        // Next poll: maxSeenKeys=2 is reached with both s1 and s2 still live, so live keys are retained (not cleared)
         now = now.AddSeconds(10);
-        IReadOnlyList<AgentEventDto> batch2 = collector.PollNewEvents(10);
-        Assert.Equal(3, batch2.Count);
+        Assert.Empty(collector.PollNewEvents(10));
+
+        // Failed/warning snapshot must NOT expire s1/s2 and records a bounded warning report
+        warnings.Add("simulated read error");
+        now = now.AddSeconds(10);
+        Assert.Empty(collector.PollNewEvents(10));
+        Assert.Contains("simulated read error", collector.TakeWarningReport());
+        Assert.Null(collector.TakeWarningReport());
+        warnings.Clear();
+
+        // Unsupported snapshot must NOT expire s1/s2
+        supported = false;
+        now = now.AddSeconds(10);
+        Assert.Empty(collector.PollNewEvents(10));
+        supported = true;
+
+        // s1 and s2 are still live, so they were NOT expired during the failed/unsupported polls
+        now = now.AddSeconds(10);
+        Assert.Empty(collector.PollNewEvents(10));
+
+        // Successful empty snapshot expires s1 and s2, so replacement s1 with same tuple is detected!
+        sockets.Clear();
+        now = now.AddSeconds(10);
+        Assert.Empty(collector.PollNewEvents(10));
+
+        sockets.Add(s1);
+        now = now.AddSeconds(10);
+        IReadOnlyList<AgentEventDto> replacement = collector.PollNewEvents(10);
+        Assert.Single(replacement);
+
+        // RestoreEvents preserves original EventId across failed HTTP delivery
+        string originalId = replacement[0].EventId;
+        collector.RestoreEvents(replacement);
+        IReadOnlyList<AgentEventDto> retried = collector.PollNewEvents(10);
+        Assert.Single(retried);
+        Assert.Equal(originalId, retried[0].EventId);
     }
 
     [Fact]
@@ -544,11 +588,13 @@ public sealed class AgentSocketCollectorTests
         // pid <= 0 returns (null, null)
         Assert.Equal((null, null), SocketConnectionCollector.ResolveWindowsProcess(0, cache));
 
-        // Current process resolves and populates cache, second call hits cache
-        (string? name1, _) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
-        (string? name2, _) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
+        // Current process resolves name and leaves CommandLine null on Windows (never fabricates from MainModule.FileName)
+        (string? name1, string? cmd1) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
+        (string? name2, string? cmd2) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
         Assert.False(string.IsNullOrWhiteSpace(name1));
         Assert.Equal(name1, name2);
+        Assert.Null(cmd1);
+        Assert.Null(cmd2);
 
         // Non-existent pid returns (null, null) without throwing
         Assert.Equal((null, null), SocketConnectionCollector.ResolveWindowsProcess(int.MaxValue, cache));
@@ -575,7 +621,7 @@ public sealed class AgentSocketCollectorTests
             }
             File.WriteAllText(Path.Combine(netDir, "tcp"), sb.ToString());
 
-            string longCmd = new('a', 700);
+            string longCmd = new('a', 1500);
             CreateProcPidFixture(root, 777, "   \n", longCmd, ["3"]);
 
             SocketCorrelationSnapshot snap = SocketConnectionCollector.CollectLinuxSnapshot(
