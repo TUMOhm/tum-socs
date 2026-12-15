@@ -301,6 +301,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
           : await decoderStudioApi.create({ draft: normalizedDraft, overrideBuiltIn: existing?.origin === 'builtin' });
       setEditingId(id);
       setNotice(fmt(existing?.origin === 'builtin' ? t.decoderStudioOverridden : t.decoderStudioSaved, { id: result.packId ?? id }));
+      setAuthorModalOpen(false);
       await loadInventory();
     });
 

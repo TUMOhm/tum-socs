@@ -79,6 +79,7 @@ async function openStudio(page: Page): Promise<void> {
   await page.goto('/decoder-studio');
   await expect(page).toHaveURL(/\/decoder-studio$/);
   await expect(page.getByRole('main').getByRole('heading', { name: /Decoder Studio/ })).toBeVisible();
+  await page.getByRole('button', { name: 'Start a new draft' }).click();
 }
 
 async function analyzeAndMap(page: Page): Promise<void> {
