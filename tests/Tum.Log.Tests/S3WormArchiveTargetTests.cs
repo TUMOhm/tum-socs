@@ -472,8 +472,129 @@ public sealed class S3WormArchiveTargetTests : IDisposable
             new NoOpFreezePolicy(),
             NullLogger<WormArchiveService>.Instance);
 
-        await Assert.ThrowsAsync<NotSupportedException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.RunDrDrillAsync(new RunWormDrDrillRequest { ArchiveId = "archive-20261001-00000001" }, "admin"));
+    }
+
+    [Fact]
+    public async Task IsSegmentArchivedAsync_RejectsUnsealedTail_AndTamperedObjectBodyDespiteMatchingHead()
+    {
+        var day1 = new DateOnly(2026, 10, 1);
+        string ledgerDir = SubDir("ledger-body-tamper");
+        var files = await SeedSealedLedgerAsync(ledgerDir, [day1]);
+        byte[] origBytes = await File.ReadAllBytesAsync(files[0]);
+        string sha = Convert.ToHexString(SHA256.HashData(origBytes)).ToLowerInvariant();
+
+        var handler = new InMemoryS3Handler();
+        using var http = new HttpClient(handler);
+        using var target = new S3WormArchiveTarget(CreateAwsOptions(), http);
+
+        // 1. Unsealed tail manifest must never authorize purge.
+        var unsealedManifest = new WormArchiveManifest
+        {
+            ArchiveId = "archive-20261001-00000010",
+            TenantId = "default",
+            TailSealed = false,
+            TotalRecordCount = 2,
+            FirstRecordSeq = 1,
+            LastRecordSeq = 2,
+            Segments =
+            [
+                new WormArchiveSegmentManifest
+                {
+                    FileName = "tumlog_20261001.jsonl",
+                    SegmentDateUtc = "2026-10-01",
+                    SizeBytes = origBytes.Length,
+                    Sha256 = sha,
+                    RecordCount = 2,
+                    FirstRecordSeq = 1,
+                    LastRecordSeq = 2
+                }
+            ]
+        };
+        unsealedManifest.ManifestSha256 = unsealedManifest.ComputeManifestSha256();
+        await target.WriteArchiveBundleAsync(unsealedManifest.ArchiveId, [(files[0], "tumlog_20261001.jsonl", sha)], unsealedManifest);
+        Assert.False(await target.IsSegmentArchivedAsync("tumlog_20261001.jsonl", origBytes.Length, sha));
+
+        // 2. Sealed manifest whose S3 object body was tampered (same length + same HeadObject metadata) must fail closed.
+        var sealedManifest = new WormArchiveManifest
+        {
+            ArchiveId = "archive-20261001-00000011",
+            TenantId = "default",
+            TailSealed = true,
+            TotalRecordCount = 2,
+            FirstRecordSeq = 1,
+            LastRecordSeq = 2,
+            Segments =
+            [
+                new WormArchiveSegmentManifest
+                {
+                    FileName = "tumlog_20261001.jsonl",
+                    SegmentDateUtc = "2026-10-01",
+                    SizeBytes = origBytes.Length,
+                    Sha256 = sha,
+                    RecordCount = 2,
+                    FirstRecordSeq = 1,
+                    LastRecordSeq = 2
+                }
+            ]
+        };
+        sealedManifest.ManifestSha256 = sealedManifest.ComputeManifestSha256();
+        await target.WriteArchiveBundleAsync(sealedManifest.ArchiveId, [(files[0], "tumlog_20261001.jsonl", sha)], sealedManifest);
+
+        string segKey = $"tum-worm-archive/{sealedManifest.ArchiveId}/tumlog_20261001.jsonl";
+        var stored = handler.Objects[segKey];
+        byte[] tamperedBody = (byte[])stored.Data.Clone();
+        tamperedBody[0] ^= 0xFF;
+        handler.Objects[segKey] = stored with { Data = tamperedBody };
+
+        Assert.False(await target.IsSegmentArchivedAsync("tumlog_20261001.jsonl", origBytes.Length, sha));
+    }
+
+    [Fact]
+    public async Task S3WormArchiveTarget_NormalizesRepeatedSlashesInPrefix_AndUsesSingleListPerSweep()
+    {
+        var day1 = new DateOnly(2026, 10, 1);
+        var day2 = new DateOnly(2026, 10, 2);
+        string ledgerDir = SubDir("ledger-sweep");
+        await SeedSealedLedgerAsync(ledgerDir, [day1, day2]);
+
+        var opts = CreateAwsOptions(prefix: " /worm//archive/ ");
+        var handler = new InMemoryS3Handler();
+        using var http = new HttpClient(handler);
+        using var target = new S3WormArchiveTarget(opts, http);
+
+        Assert.Equal("s3://tum-worm-bucket/worm/archive", target.TargetLocation);
+
+        var archiver = new WormColdArchiver(ledgerDir, target);
+        var run1 = await archiver.ArchiveEligibleSegmentsAsync(1, utcToday: new DateOnly(2026, 12, 15), sealCompletedSegments: false);
+        Assert.True(run1.Succeeded, run1.Message);
+
+        int listCountBefore = handler.RecordedUris.Count(u => u.Query.Contains("list-type=2", StringComparison.Ordinal));
+
+        var purger = new WormRetentionPurger();
+        var purge = await purger.PurgeExpiredSegmentsAsync(
+            ledgerDir,
+            wormRetentionDays: 30,
+            requireArchiveBeforePurge: true,
+            archiveTarget: target,
+            utcToday: new DateOnly(2026, 12, 15));
+        Assert.True(purge.Succeeded, purge.Message);
+        Assert.Equal(2, purge.PurgedSegments.Count);
+
+        int listCountAfter = handler.RecordedUris.Count(u => u.Query.Contains("list-type=2", StringComparison.Ordinal));
+        // Only one ListObjectsV2 sweep for all 2 segments (not N separate LIST calls).
+        Assert.Equal(1, listCountAfter - listCountBefore);
+    }
+
+    [Fact]
+    public void DirectoryWormArchiveTarget_DistinguishesWindowsExtendedLocalPathsFromUnc()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(DirectoryWormArchiveTarget.IsNetworkSharePath(@"\\?\C:\Windows\Temp\worm-archive"));
+            Assert.True(DirectoryWormArchiveTarget.IsNetworkSharePath(@"\\?\UNC\fileserver\share\worm-archive"));
+        }
     }
 
     private sealed class NoOpFreezePolicy : IRetentionFreezePolicy

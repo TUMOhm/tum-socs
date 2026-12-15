@@ -68,7 +68,10 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
 
 ### 3.1 Direct S3 & LAN S3-Compatible Object Storage (`S3WormArchiveTarget`)
 
-`S3WormArchiveTarget` (`IWormArchiveTarget`) provides native, zero-reflection (Native AOT) `HttpClient` + AWS SigV4 archival directly to **AWS S3** (with Object Lock `Compliance` or `Governance` retention headers) and **on-premises LAN S3-compatible servers** (**MinIO**, **Garage**) without requiring a local staging directory or FUSE mount. Because `IsSegmentArchivedAsync` verifies both the manifest and the remote segment object via `HeadObject` (`Content-Length` + `x-amz-meta-sha256`), `WormRetentionPurger` (`RequireArchiveBeforePurge: true`) verifies the offsite/S3 copy directly.
+`S3WormArchiveTarget` (`IWormArchiveTarget`) provides native, zero-reflection (Native AOT) `HttpClient` + AWS SigV4 archival directly to **AWS S3** (with Object Lock `Compliance` or `Governance` retention headers) and **on-premises LAN S3-compatible servers** (**MinIO**, **Garage**) without requiring a local staging directory or FUSE mount.
+
+- **S3 Purge Verification Guarantees:** When `RequireArchiveBeforePurge` is `true`, `WormRetentionPurger` verifies each candidate segment individually before authorizing its deletion: `S3WormArchiveTarget` loads the sweep inventory, rejects any unsealed-tail manifest (`!tailSealed`), verifies the live `archive-manifest.json`, performs `HeadObject` (`Content-Length` + `x-amz-meta-sha256`), and **streams and SHA-256 hashes the archived segment body (`GET`)** to confirm the stored bytes match the live segment before `WormRetentionPurger` deletes it. Object Lock `x-amz-object-lock-mode` and `x-amz-object-lock-retain-until-date` headers are applied on `PutObject`, while bucket-level Object Lock enforcement must be enabled on the S3/MinIO bucket itself.
+- **Credential Configuration:** Never place literal secrets or `${...}` placeholders in `appsettings.json` (ASP.NET Core does not expand `${...}` syntax). Supply `AccessKeyId` and `SecretAccessKey` via environment variables `Siem__WormArchive__S3__AccessKeyId` and `Siem__WormArchive__S3__SecretAccessKey` (or a secret store).
 
 #### AWS S3 (Object Lock Compliance — Thai CCA Sec 26)
 
@@ -85,8 +88,6 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
         "Region": "ap-southeast-1",
         "UsePathStyle": false,
         "Prefix": "tum-worm-archive",
-        "AccessKeyId": "${S3_ACCESS_KEY_ID}",
-        "SecretAccessKey": "${S3_SECRET_ACCESS_KEY}",
         "ObjectLockMode": "Compliance",
         "ObjectLockRetentionDays": 90
       }
@@ -96,6 +97,8 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
 ```
 
 #### On-Premises LAN MinIO / Garage (`Endpoint` + `UsePathStyle: true`)
+
+Use `https://` for LAN S3 endpoints so SigV4 credentials, manifests, and audit payloads are protected in transit (trust your internal CA certificate on the SIEM host).
 
 ```json
 {
@@ -108,11 +111,9 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
       "S3": {
         "BucketName": "siem-worm-archive",
         "Region": "us-east-1",
-        "Endpoint": "http://192.168.1.50:9000",
+        "Endpoint": "https://minio.lan.example:9000",
         "UsePathStyle": true,
         "Prefix": "tum-worm-archive",
-        "AccessKeyId": "${MINIO_ACCESS_KEY}",
-        "SecretAccessKey": "${MINIO_SECRET_KEY}",
         "ObjectLockMode": "Compliance",
         "ObjectLockRetentionDays": 90
       }
@@ -122,14 +123,15 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
 ```
 
 - **Multi-Tenant Prefix Isolation:** Default tenant bundles write to `<Prefix>/<archiveId>/`; non-default tenants write to `<Prefix>/tenants/<tenantId>/<archiveId>/`.
-- **Atomic Publication Barrier:** Segments are uploaded first with `x-amz-meta-sha256` and `x-amz-checksum-sha256` (`x-amz-sdk-checksum-algorithm: SHA256`), and `archive-manifest.json` is uploaded last. `StorageSinkType.AwsS3ObjectLock` in `LogSinkDispatcher` remains separate (real-time per-entry dispatch) from `S3WormArchiveTarget` (sealed daily cold archive bundles).
+- **Atomic Publication Barrier & Sink Separation:** Segments are uploaded first with `x-amz-meta-sha256` and `x-amz-checksum-sha256` (`x-amz-sdk-checksum-algorithm: SHA256`), and `archive-manifest.json` is uploaded last. `StorageSinkType.AwsS3ObjectLock` in `LogSinkDispatcher` (per-entry real-time dispatch) remains explicitly unimplemented (`UNIMPLEMENTED_SINK`); only the sealed daily cold archive path (`S3WormArchiveTarget`) is implemented.
+- **S3 DR Drill Procedure:** `POST /api/worm/archive/dr-drill` requires a local or mounted directory target and returns `503 Service Unavailable` (`InvalidOperationException`) when `Siem:WormArchive:S3` is active. To execute a DR drill on an S3 bundle, download the bundle prefix (`<Prefix>/<archiveId>/`) to an isolated local staging directory (e.g., via `aws s3 sync` or `mc cp --recursive`) and run `dotnet Tum.Siem.Server.dll ledger dr-drill --archive <downloaded-bundle-dir> --restore <empty-dir> ...`.
 
 ### 3.2 LAN Shared Drives (SMB/CIFS/NFS) & `Mutable Backup` Guardrails
 
 When `DirectoryWormArchiveTarget` points to a mounted network share (`SMB`/`CIFS`/`NFS` on Linux `/proc/mounts` or Windows UNC/network drives):
 
 - **Explicit `Mutable Backup` Classification (EI-VS Rule 1):** `DirectoryWormArchiveTarget` detects network shares and classifies them as **`Mutable Backup`** (`StorageClassification = MutableBackup`), because standard SMB/NFS shares do not enforce protocol-level WORM Object Lock.
-- **Directory `fsync` Compatibility:** `DirectoryDurability.Flush` handles Linux `EINVAL` (22) and `EOPNOTSUPP`/`ENOTSUP` (95) returned by CIFS/SMB and some NFS mounts on directory `fsync(2)` without weakening local filesystem durability (`EIO`, `EROFS`, etc. still fail closed).
+- **Directory `fsync` Compatibility:** `DirectoryWormArchiveTarget` opts into `DirectoryDurability.Flush(dir, allowUnsupportedNetworkShareFsync: true)` only when `IsNetworkShareMount` is `true`, handling Linux `EINVAL` (22) and `EOPNOTSUPP`/`ENOTSUP` (95) returned by CIFS/SMB and some NFS mounts on directory `fsync(2)` without weakening local filesystem durability (`EIO`, `EROFS`, and all `WormRetentionPurger` directory flushes always fail closed).
 - **Recommended NAS WORM / Immutable Snapshot Settings:**
   - **Synology DSM:** Enable **WriteOnce** (WORM shared folder in Compliance mode) or immutable Btrfs snapshots on the archive share.
   - **TrueNAS SCALE / CORE:** Use **ZFS Immutable Snapshots** with scheduled snapshot locking, or enable the built-in **MinIO S3 Object Lock** service and use `S3WormArchiveTarget` instead of SMB/NFS.
@@ -150,7 +152,7 @@ All endpoints live under `/api/worm/archive`, require authentication (`401 Unaut
 | `GET /api/worm/archive/status` | `compliance:write` (Admin by default) | Returns archive configuration, retention settings, and recent archive summaries. |
 | `GET /api/worm/archive/list` | `compliance:write` (Admin by default) | Lists manifest-validated bundle summaries for the caller's tenant (manifest schema and SHA-256 checked; segment files are not read). Run a DR drill to verify a bundle's contents. Guarded purge does not rely on this listing: it applies the DR drill's read-only verification to the whole bundle (manifest inside the bundle, no undeclared segment files, every declared segment's size and SHA-256, and every record's hash, link and Merkle root) and re-hashes the exact archived file before each deletion. |
 | `POST /api/worm/archive/run` | `compliance:write` (Admin by default) | Triggers a manual copy-only archive run (`{ "archiveAfterDays": 30, "includeAlreadyArchived": false }`). Returns `503` if `ArchiveDirectory` is unconfigured. |
-| `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin by default) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`. |
+| `POST /api/worm/archive/dr-drill` | `compliance:write` (Admin by default) | Restores `{ "archiveId": "archive-...", "keepRestoredFiles": false }` into a fresh isolated directory, verifies all hashes, Merkle chain, and sequence continuity, writes a signed-off JSON report, and records the result in the WORM ledger. Rejects path-traversing `archiveId` values with `400`, and returns `503` when `Siem:WormArchive:S3` is configured (use CLI `ledger dr-drill` on a downloaded bundle). |
 | `POST /api/worm/archive/retention/purge` | `infra:operate` (Admin by default) | Evaluates and optionally deletes expired live segments (`{ "dryRun": true }`). Returns `409 Conflict` whenever the purge does not succeed: `refusedUnarchivedSegments` lists the segments the archive guard (`RequireArchiveBeforePurge=true`) actually refused, and `errors` lists purge errors. An expired segment under a legal hold or retention freeze is skipped before the archive check and reported in `skippedFrozenSegments` (with `200 OK` when nothing else fails), even if it is unarchived. |
 
 ---

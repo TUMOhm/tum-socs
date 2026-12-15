@@ -40,7 +40,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly string? _expectedTenantId;
 
         /// <param name="rootDirectory">Archive root.</param>
-        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush"/>.</param>
+        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush(string)"/>.</param>
         /// <param name="durableBase">
         /// The root or one of its ancestors (for example the configured archive directory above a tenant's
         /// <c>tenants/acme</c> root). Every directory entry from the root up to and including the base's own name is
@@ -91,10 +91,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
 
-            _flushDirectory = flushDirectory ?? DirectoryDurability.Flush;
-            StorageClassification = IsNetworkSharePath(_rootDirectory)
+            string resolvedRoot = ResolveFilesystemPath(_rootDirectory);
+            StorageClassification = IsNetworkSharePath(resolvedRoot)
                 ? WormArchiveStorageClassification.MutableBackup
                 : WormArchiveStorageClassification.LocalFilesystem;
+            _flushDirectory = flushDirectory ?? (IsNetworkShareMount
+                ? static dir => DirectoryDurability.Flush(dir, allowUnsupportedNetworkShareFsync: true)
+                : DirectoryDurability.Flush);
         }
 
         public const string MutableBackupLabel = "Mutable Backup";
@@ -126,15 +129,29 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             if (linuxMountsReader == null && OperatingSystem.IsWindows())
             {
-                if (path.StartsWith(@"\\", StringComparison.Ordinal) ||
-                    (Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.IsUnc))
+                string candidate = ResolveFilesystemPath(path);
+                if (candidate.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                bool isExtendedOrDeviceLocal =
+                    candidate.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                    candidate.StartsWith(@"\\.\", StringComparison.Ordinal);
+
+                if (!isExtendedOrDeviceLocal &&
+                    (candidate.StartsWith(@"\\", StringComparison.Ordinal) ||
+                     (Uri.TryCreate(candidate, UriKind.Absolute, out var uri) && uri.IsUnc)))
                 {
                     return true;
                 }
 
                 try
                 {
-                    string? root = Path.GetPathRoot(Path.GetFullPath(path));
+                    string driveQueryPath = candidate.StartsWith(@"\\?\", StringComparison.Ordinal)
+                        ? candidate[4..]
+                        : candidate;
+                    string? root = Path.GetPathRoot(Path.GetFullPath(driveQueryPath));
                     if (!string.IsNullOrEmpty(root) && new DriveInfo(root).DriveType == DriveType.Network)
                     {
                         return true;
@@ -155,6 +172,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             try
             {
+                string resolvedTarget = linuxMountsReader == null ? ResolveFilesystemPath(path) : path;
                 string mountsContent = linuxMountsReader != null
                     ? linuxMountsReader()
                     : (File.Exists("/proc/mounts") ? File.ReadAllText("/proc/mounts") : string.Empty);
@@ -164,7 +182,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     return false;
                 }
 
-                string normalizedPath = Path.TrimEndingDirectorySeparator(path.Replace('\\', '/'));
+                string normalizedPath = Path.TrimEndingDirectorySeparator(resolvedTarget.Replace('\\', '/'));
                 if (string.IsNullOrEmpty(normalizedPath))
                 {
                     normalizedPath = "/";
@@ -1099,11 +1117,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 };
             }
 
-            // Load archive inventory once per sweep when targeting a directory archive.
+            // Load archive inventory once per sweep when targeting a directory or S3 archive.
             DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
-            if (!includeAlreadyArchived && _target is DirectoryWormArchiveTarget dirTarget)
+            S3WormArchiveTarget.S3ArchiveInventory? s3Inventory = null;
+            if (!includeAlreadyArchived)
             {
-                archiveInventory = await dirTarget.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+                if (_target is DirectoryWormArchiveTarget dirTarget)
+                {
+                    archiveInventory = await dirTarget.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                else if (_target is S3WormArchiveTarget s3Target)
+                {
+                    s3Inventory = await s3Target.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
 
             var eligible = new List<(string SourcePath, WormArchiveSegmentManifest Meta, bool HasKeyed)>();
@@ -1237,7 +1263,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 {
                     bool alreadyArchived = archiveInventory != null
                         ? await archiveInventory.IsSegmentAlreadyArchivedForSweepAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false)
-                        : await _target.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false);
+                        : s3Inventory != null
+                            ? await s3Inventory.IsSegmentAlreadyArchivedForSweepAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false)
+                            : await _target.IsSegmentArchivedAsync(fileName, fileLength, fileSha256, cancellationToken).ConfigureAwait(false);
 
                     if (alreadyArchived)
                     {

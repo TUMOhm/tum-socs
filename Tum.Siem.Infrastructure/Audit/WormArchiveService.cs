@@ -75,6 +75,7 @@ public sealed class WormArchiveService : IWormArchiveService
         if (_archiveOptions.IsConfigured)
         {
             var target = CreateTargetForTenant(tenantId);
+            using var targetScope = target as IDisposable;
             targetKind = target.TargetKind;
             var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
             archiveCount = manifests.Count;
@@ -107,6 +108,7 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
         var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
         return manifests.Select(ToSummary).ToArray();
     }
@@ -146,6 +148,7 @@ public sealed class WormArchiveService : IWormArchiveService
 
         string ledgerDir = ResolveLedgerDirectory(tenantId);
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
 
         ITamperProofLogStorage targetStorage = _ledger is ILedgerStorageTargetProvider routed
@@ -223,9 +226,10 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
         if (string.Equals(target.TargetKind, "s3", StringComparison.OrdinalIgnoreCase))
         {
-            throw new NotSupportedException("API-triggered DR drill requires a local or mounted directory target; use 'ledger dr-drill' against a downloaded or mirrored S3 bundle.");
+            throw new InvalidOperationException("API-triggered DR drill requires a local or mounted directory target; use 'ledger dr-drill' against a downloaded or mirrored S3 bundle.");
         }
 
         string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(request.ArchiveId, cancellationToken).ConfigureAwait(false);
@@ -306,6 +310,7 @@ public sealed class WormArchiveService : IWormArchiveService
         ValidateTenantId(tenantId);
         string ledgerDir = ResolveLedgerDirectory(tenantId);
         IWormArchiveTarget? target = _archiveOptions.IsConfigured ? CreateTargetForTenant(tenantId) : null;
+        using var targetScope = target as IDisposable;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
 
         // Invariant: a copy inside (or containing) the live ledger is not a second copy. The archiver refuses such a

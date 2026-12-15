@@ -190,7 +190,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private readonly Action<string> _flushDirectory;
 
         /// <param name="hmacKey">Ledger HMAC key, if the ledger is keyed.</param>
-        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush"/>.</param>
+        /// <param name="flushDirectory">Commits a directory's entries to disk; defaults to <see cref="DirectoryDurability.Flush(string)"/>.</param>
         public WormRetentionPurger(byte[]? hmacKey = null, Action<string>? flushDirectory = null)
         {
             _hmacKey = hmacKey != null ? (byte[])hmacKey.Clone() : null;
@@ -263,6 +263,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             DirectoryWormArchiveTarget.DirectoryArchiveInventory? archiveInventory = null;
+            S3WormArchiveTarget.S3ArchiveInventory? s3Inventory = null;
             bool canDeleteContiguousPrefix = true;
 
             // Invariant: an anchor moves the boundary only past deletions that are already durable. A previous call may
@@ -327,6 +328,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         {
                             archiveInventory ??= await dirTarget.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
                             archived = await archiveInventory.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
+                        }
+                        else if (archiveTarget is S3WormArchiveTarget s3Target)
+                        {
+                            s3Inventory ??= await s3Target.LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+                            archived = await s3Inventory.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
                         }
                         else
                         {

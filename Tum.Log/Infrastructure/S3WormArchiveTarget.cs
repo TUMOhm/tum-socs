@@ -15,6 +15,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using System.Xml.Linq;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
@@ -33,6 +34,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
     {
         private const string EmptyPayloadSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
         private const string Sha256MetadataHeader = "x-amz-meta-sha256";
+        internal const int MaxManifestBytes = 16 * 1024 * 1024;
+        internal const int MaxListXmlBytes = 8 * 1024 * 1024;
+        internal const int MaxListKeysPerSweep = 50_000;
 
         private readonly S3WormArchiveOptions _options;
         private readonly HttpClient _httpClient;
@@ -181,6 +185,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
             var manifests = new List<WormArchiveManifest>();
             string? continuationToken = null;
+            int totalKeysListed = 0;
 
             do
             {
@@ -200,15 +205,21 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 using var request = CreateSignedRequest(HttpMethod.Get, objectKey: null, query, EmptyPayloadSha256);
-                using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
                     return Array.Empty<WormArchiveManifest>();
                 }
 
                 response.EnsureSuccessStatusCode();
-                string xml = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-                var (keys, nextToken) = ParseListObjectsV2Xml(xml);
+                byte[] xmlBytes = await ReadBoundedBytesAsync(response.Content, MaxListXmlBytes, cancellationToken).ConfigureAwait(false);
+                var (keys, nextToken) = ParseListObjectsV2Xml(xmlBytes);
+                totalKeysListed += keys.Count;
+                if (totalKeysListed > MaxListKeysPerSweep)
+                {
+                    throw new IOException($"S3 ListObjectsV2 exceeded maximum key budget ({MaxListKeysPerSweep}).");
+                }
+
                 continuationToken = nextToken;
 
                 foreach (string key in keys)
@@ -242,25 +253,122 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return manifests;
         }
 
-        public async Task<bool> IsSegmentArchivedAsync(
-            string fileName,
-            long sizeBytes,
-            string sha256,
-            CancellationToken cancellationToken = default)
+        internal readonly record struct ArchivedSegmentCandidate(string ArchiveId, WormArchiveSegmentManifest Segment);
+
+        /// <summary>
+        /// Sweep-scoped S3 manifest inventory mirroring <see cref="DirectoryWormArchiveTarget.DirectoryArchiveInventory"/>
+        /// so <see cref="WormColdArchiver"/> and <see cref="WormRetentionPurger"/> do not re-list and re-fetch
+        /// all manifests for every evaluated segment.
+        /// </summary>
+        internal sealed class S3ArchiveInventory
         {
-            if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
-                sizeBytes < 0 ||
-                string.IsNullOrWhiteSpace(sha256))
+            private readonly S3WormArchiveTarget _target;
+            private readonly Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>> _index;
+            private readonly Dictionary<string, WormArchiveManifest> _bundles;
+            private readonly Dictionary<string, bool> _sweepBundleVerdicts = new(StringComparer.Ordinal);
+
+            public S3ArchiveInventory(
+                S3WormArchiveTarget target,
+                Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>> index,
+                Dictionary<string, WormArchiveManifest> bundles)
             {
+                _target = target;
+                _index = index;
+                _bundles = bundles;
+            }
+
+            public Task<bool> IsSegmentArchivedAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                CancellationToken cancellationToken)
+                => IsSegmentArchivedCoreAsync(fileName, sizeBytes, sha256, reuseSweepVerdicts: false, cancellationToken);
+
+            public Task<bool> IsSegmentAlreadyArchivedForSweepAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                CancellationToken cancellationToken)
+                => IsSegmentArchivedCoreAsync(fileName, sizeBytes, sha256, reuseSweepVerdicts: true, cancellationToken);
+
+            private async Task<bool> IsSegmentArchivedCoreAsync(
+                string fileName,
+                long sizeBytes,
+                string sha256,
+                bool reuseSweepVerdicts,
+                CancellationToken cancellationToken)
+            {
+                if (!LedgerFileOrder.IsSafeSegmentFileName(fileName) ||
+                    sizeBytes < 0 ||
+                    string.IsNullOrWhiteSpace(sha256))
+                {
+                    return false;
+                }
+
+                string normalizedSha256 = sha256.Trim().ToLowerInvariant();
+                if (!_index.TryGetValue((fileName, sizeBytes, normalizedSha256), out var candidates))
+                {
+                    return false;
+                }
+
+                foreach (var candidate in candidates)
+                {
+                    if (!await VerifyBundleManifestAsync(candidate.ArchiveId, reuseSweepVerdicts, cancellationToken).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    string segmentKey = $"{_target.BuildBundlePrefix(candidate.ArchiveId)}/{candidate.Segment.FileName}";
+                    if (await _target.VerifyRemoteSegmentObjectAsync(segmentKey, sizeBytes, normalizedSha256, cancellationToken).ConfigureAwait(false))
+                    {
+                        return true;
+                    }
+                }
+
                 return false;
             }
 
-            string normalizedSha256 = sha256.Trim().ToLowerInvariant();
+            private async Task<bool> VerifyBundleManifestAsync(
+                string archiveId,
+                bool reuseSweepVerdicts,
+                CancellationToken cancellationToken)
+            {
+                if (reuseSweepVerdicts && _sweepBundleVerdicts.TryGetValue(archiveId, out bool known))
+                {
+                    return known;
+                }
+
+                bool valid = false;
+                if (_bundles.TryGetValue(archiveId, out var indexed))
+                {
+                    string manifestKey = $"{_target.BuildBundlePrefix(archiveId)}/{WormArchiveManifest.ManifestFileName}";
+                    var live = await _target.TryGetAndValidateManifestAsync(manifestKey, archiveId, cancellationToken).ConfigureAwait(false);
+                    valid = live != null &&
+                            live.TailSealed &&
+                            live.HasValidStructure() &&
+                            string.Equals(live.ManifestSha256, indexed.ManifestSha256, StringComparison.OrdinalIgnoreCase) &&
+                            _target.ManifestSatisfiesTrustPolicy(live);
+                }
+
+                if (reuseSweepVerdicts)
+                {
+                    _sweepBundleVerdicts[archiveId] = valid;
+                }
+
+                return valid;
+            }
+        }
+
+        internal async Task<S3ArchiveInventory> LoadInventoryAsync(CancellationToken cancellationToken = default)
+        {
             var manifests = await ListManifestsAsync(cancellationToken).ConfigureAwait(false);
+            var index = new Dictionary<(string FileName, long SizeBytes, string Sha256), List<ArchivedSegmentCandidate>>();
+            var bundles = new Dictionary<string, WormArchiveManifest>(StringComparer.Ordinal);
 
             foreach (var manifest in manifests)
             {
-                if (!manifest.HasValidStructure() ||
+                if (!manifest.TailSealed ||
+                    !manifest.HasValidStructure() ||
                     !ManifestSatisfiesTrustPolicy(manifest) ||
                     (_expectedTenantId != null &&
                      !string.Equals(
@@ -271,24 +379,37 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     continue;
                 }
 
-                var seg = manifest.Segments.FirstOrDefault(s =>
-                    string.Equals(s.FileName, fileName, StringComparison.Ordinal) &&
-                    s.SizeBytes == sizeBytes &&
-                    string.Equals(s.Sha256, normalizedSha256, StringComparison.OrdinalIgnoreCase));
-
-                if (seg == null)
+                foreach (var seg in manifest.Segments)
                 {
-                    continue;
+                    if (string.IsNullOrWhiteSpace(seg.Sha256))
+                    {
+                        continue;
+                    }
+
+                    var key = (seg.FileName, seg.SizeBytes, seg.Sha256.ToLowerInvariant());
+                    if (!index.TryGetValue(key, out var candidates))
+                    {
+                        candidates = new List<ArchivedSegmentCandidate>(1);
+                        index[key] = candidates;
+                    }
+
+                    candidates.Add(new ArchivedSegmentCandidate(manifest.ArchiveId, seg));
                 }
 
-                string segmentKey = $"{BuildBundlePrefix(manifest.ArchiveId)}/{seg.FileName}";
-                if (await VerifyRemoteSegmentObjectAsync(segmentKey, sizeBytes, normalizedSha256, cancellationToken).ConfigureAwait(false))
-                {
-                    return true;
-                }
+                bundles[manifest.ArchiveId] = manifest;
             }
 
-            return false;
+            return new S3ArchiveInventory(this, index, bundles);
+        }
+
+        public async Task<bool> IsSegmentArchivedAsync(
+            string fileName,
+            long sizeBytes,
+            string sha256,
+            CancellationToken cancellationToken = default)
+        {
+            var inventory = await LoadInventoryAsync(cancellationToken).ConfigureAwait(false);
+            return await inventory.IsSegmentArchivedAsync(fileName, sizeBytes, sha256, cancellationToken).ConfigureAwait(false);
         }
 
         public async Task<string> ResolveArchiveBundleDirectoryAsync(string archiveId, CancellationToken cancellationToken = default)
@@ -341,26 +462,61 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string expectedSha256,
             CancellationToken cancellationToken)
         {
-            using var request = CreateSignedRequest(HttpMethod.Head, objectKey, query: null, EmptyPayloadSha256);
-            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
+            using var headRequest = CreateSignedRequest(HttpMethod.Head, objectKey, query: null, EmptyPayloadSha256);
+            using var headResponse = await _httpClient.SendAsync(headRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!headResponse.IsSuccessStatusCode)
             {
                 return false;
             }
 
-            if (response.Content.Headers.ContentLength is not long contentLength ||
-                contentLength != expectedSizeBytes)
+            if (headResponse.Content.Headers.ContentLength is not long headLength ||
+                headLength != expectedSizeBytes)
             {
                 return false;
             }
 
-            if (!TryGetHeaderValue(response, Sha256MetadataHeader, out string? remoteSha256) ||
+            if (!TryGetHeaderValue(headResponse, Sha256MetadataHeader, out string? remoteSha256) ||
                 !string.Equals(remoteSha256.Trim(), expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
 
-            return true;
+            // Stream and SHA-256 hash the archived object body without buffering huge segments in memory.
+            using var getRequest = CreateSignedRequest(HttpMethod.Get, objectKey, query: null, EmptyPayloadSha256);
+            using var getResponse = await _httpClient.SendAsync(getRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if (!getResponse.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            if (getResponse.Content.Headers.ContentLength is long getLength && getLength != expectedSizeBytes)
+            {
+                return false;
+            }
+
+            await using var stream = await getResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            byte[] buffer = new byte[64 * 1024];
+            long totalRead = 0;
+            int read;
+            while ((read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                totalRead += read;
+                if (totalRead > expectedSizeBytes)
+                {
+                    return false;
+                }
+
+                hasher.AppendData(buffer, 0, read);
+            }
+
+            if (totalRead != expectedSizeBytes)
+            {
+                return false;
+            }
+
+            string actualSha256 = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+            return string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase);
         }
 
         private async Task<WormArchiveManifest?> TryGetAndValidateManifestAsync(
@@ -371,13 +527,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             try
             {
                 using var request = CreateSignedRequest(HttpMethod.Get, manifestKey, query: null, EmptyPayloadSha256);
-                using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode)
                 {
                     return null;
                 }
 
-                byte[] bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+                byte[] bytes = await ReadBoundedBytesAsync(response.Content, MaxManifestBytes, cancellationToken).ConfigureAwait(false);
                 var manifest = JsonSerializer.Deserialize(bytes, TumLogJsonSerializerContext.Default.WormArchiveManifest);
                 if (manifest != null &&
                     manifest.SchemaVersion == WormArchiveManifest.CurrentSchemaVersion &&
@@ -645,15 +801,51 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return hmac.ComputeHash(Encoding.UTF8.GetBytes(data));
         }
 
-        private static (List<string> Keys, string? NextContinuationToken) ParseListObjectsV2Xml(string xml)
+        private static async Task<byte[]> ReadBoundedBytesAsync(
+            HttpContent content,
+            int maxBytes,
+            CancellationToken cancellationToken)
+        {
+            if (content.Headers.ContentLength is long declaredLength && declaredLength > maxBytes)
+            {
+                throw new IOException($"S3 response payload ({declaredLength} bytes) exceeds maximum allowed size ({maxBytes} bytes).");
+            }
+
+            await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var ms = new MemoryStream();
+            byte[] buffer = new byte[16 * 1024];
+            int total = 0;
+            int read;
+            while ((read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new IOException($"S3 response payload exceeded maximum allowed size ({maxBytes} bytes).");
+                }
+
+                ms.Write(buffer, 0, read);
+            }
+
+            return ms.ToArray();
+        }
+
+        private static (List<string> Keys, string? NextContinuationToken) ParseListObjectsV2Xml(byte[] xmlBytes)
         {
             var keys = new List<string>();
-            if (string.IsNullOrWhiteSpace(xml))
+            if (xmlBytes.Length == 0)
             {
                 return (keys, null);
             }
 
-            var doc = XDocument.Parse(xml);
+            var settings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null
+            };
+            using var ms = new MemoryStream(xmlBytes, writable: false);
+            using var reader = XmlReader.Create(ms, settings);
+            var doc = XDocument.Load(reader);
             var root = doc.Root;
             if (root == null)
             {
@@ -712,7 +904,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         }
 
         private static string NormalizePrefix(string? prefix)
-            => string.IsNullOrWhiteSpace(prefix) ? string.Empty : prefix.Trim().Trim('/');
+        {
+            if (string.IsNullOrWhiteSpace(prefix))
+            {
+                return string.Empty;
+            }
+
+            return string.Join('/', prefix.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
 
         private static async Task<(string Sha256Hex, string Sha256Base64, long Length)> ComputeFileDigestsAsync(
             string filePath,
