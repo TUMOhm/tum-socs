@@ -23,18 +23,16 @@ namespace Tum.Siem.Agent.Security
     /// Lightweight, AOT-compatible YARA-style File Integrity Monitoring (FIM) scanner for Tum.Siem.Agent.
     /// Supports ASCII string patterns and hex byte sequences with <c>any of them</c> / <c>all of them</c> conditions.
     /// </summary>
-    public sealed class YaraFimScanner
+    public sealed partial class YaraFimScanner
     {
         public const int DefaultMaxScanBytes = 10 * 1024 * 1024;
         private readonly List<YaraRuleDefinition> _rules = new();
 
-        private static readonly Regex RuleHeaderRegex = new(
-            @"rule\s+(?<name>[A-Za-z0-9_]+)\s*\{(?<body>[\s\S]*?)\}",
-            RegexOptions.Compiled);
+        [GeneratedRegex(@"rule\s+(?<name>[A-Za-z0-9_]+)\s*\{(?<body>(?:[^{}]|\{[^{}]*\})*)\}", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+        private static partial Regex RuleHeaderRegex();
 
-        private static readonly Regex StringPatternRegex = new(
-            @"(?<id>\$[A-Za-z0-9_]+)\s*=\s*(?:""(?<ascii>[^""]*)""|\{(?<hex>[0-9A-Fa-f\s]+)\})",
-            RegexOptions.Compiled);
+        [GeneratedRegex(@"(?<id>\$[A-Za-z0-9_]+)\s*=\s*(?:""(?<ascii>[^""]*)""|\{(?<hex>[0-9A-Fa-f\s]+)\})", RegexOptions.None, matchTimeoutMilliseconds: 500)]
+        private static partial Regex StringPatternRegex();
 
         public int LoadRules(string yaraText)
         {
@@ -42,13 +40,13 @@ namespace Tum.Siem.Agent.Security
                 return 0;
 
             int count = 0;
-            foreach (Match m in RuleHeaderRegex.Matches(yaraText))
+            foreach (Match m in RuleHeaderRegex().Matches(yaraText))
             {
                 string name = m.Groups["name"].Value;
                 string body = m.Groups["body"].Value;
                 var patterns = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
-                foreach (Match sm in StringPatternRegex.Matches(body))
+                foreach (Match sm in StringPatternRegex().Matches(body))
                 {
                     string id = sm.Groups["id"].Value;
                     if (sm.Groups["ascii"].Success)
