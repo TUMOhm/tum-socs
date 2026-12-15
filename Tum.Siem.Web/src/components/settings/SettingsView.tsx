@@ -120,6 +120,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onCurrentUserUpdated,
 }) => {
   const isTh = lang === 'th';
+  const [showCreateUserModal, setShowCreateUserModal] = useState(false);
 
   const canManageUsers = hasAnyPermission(user, [
     PERMISSIONS.USERS_READ,
@@ -972,20 +973,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ) : (
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
                 {/* Users Directory */}
-                <section className="xl:col-span-8 dispatch-surface overflow-hidden min-w-0">
-                  <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2">
+                <section className="xl:col-span-12 dispatch-surface overflow-hidden min-w-0">
+                  <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
                       {tr(lang).settingsRBACUserDirectoryGrants}
                     </h2>
-                    <button
-                      type="button"
-                      onClick={() => void loadUsersAndCatalog()}
-                      disabled={usersLoading}
-                      className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
-                      <span>{tr(lang).settingsRefresh}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowCreateUserModal(true)}
+                        className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:opacity-90 text-[var(--bg-ground)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{tr(lang).settingsCreateUserAccount}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void loadUsersAndCatalog()}
+                        disabled={usersLoading}
+                        className="px-2.5 py-1.5 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                        <span>{tr(lang).settingsRefresh}</span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Mobile stacked list */}
@@ -1236,14 +1247,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </section>
 
-                {/* Create User Form (with Role Preset + Collapsible Permission Matrix) */}
-                <section className="xl:col-span-4 dispatch-surface overflow-hidden min-w-0">
-                  <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center gap-2">
-                    <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
-                    <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-                      {tr(lang).settingsCreateUserAccount}
-                    </h2>
-                  </div>
+                {/* Create User Modal (with Role Preset + Collapsible Permission Matrix) */}
+                {showCreateUserModal && (
+                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+                    <section className="w-full max-w-[95vw] xl:max-w-6xl max-h-[90vh] overflow-y-auto dispatch-surface shadow-2xl min-w-0">
+                      <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
+                        <div className="flex items-center gap-2">
+                          <Plus className="w-4 h-4 text-[var(--accent-dispatch)] shrink-0" />
+                          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+                            {tr(lang).settingsCreateUserAccount}
+                          </h2>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowCreateUserModal(false)}
+                          className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--ink-secondary)] cursor-pointer"
+                          aria-label="Close"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
 
                   <form onSubmit={(e) => void handleCreateUser(e)} className="p-4 space-y-3 text-xs">
                     <div>
@@ -1451,6 +1474,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </form>
                 </section>
+              </div>
+                )}
               </div>
               )}
             </>
