@@ -328,9 +328,12 @@ public sealed class AgentSocketCollectorTests
 
         // Endpoint & inode edge cases
         Assert.False(SocketConnectionCollector.TryParseProcEndpoint("nocolon", false, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint(":0050", false, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100007F:", false, out _, out _));
         Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100007F:ZZZZ", false, out _, out _));
         Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100:0050", false, out _, out _));
         Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100007F:0050", true, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("ZZZZ0000000000000000000000000000:0050", true, out _, out _));
         Assert.True(SocketConnectionCollector.TryParseProcEndpoint("0000000000000000FFFF00000100007F:01BB", true, out string mappedV6, out int mappedPort));
         Assert.Equal("::ffff:127.0.0.1", mappedV6);
         Assert.Equal(443, mappedPort);
@@ -531,6 +534,67 @@ public sealed class AgentSocketCollectorTests
         now = now.AddSeconds(10);
         IReadOnlyList<AgentEventDto> batch2 = collector.PollNewEvents(10);
         Assert.Equal(3, batch2.Count);
+    }
+
+    [Fact]
+    public void ResolveWindowsProcess_And_BufferCaps_And_ProcTruncation_Work_Safely()
+    {
+        var cache = new Dictionary<int, (string? Name, string? CommandLine)>();
+
+        // pid <= 0 returns (null, null)
+        Assert.Equal((null, null), SocketConnectionCollector.ResolveWindowsProcess(0, cache));
+
+        // Current process resolves and populates cache, second call hits cache
+        (string? name1, _) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
+        (string? name2, _) = SocketConnectionCollector.ResolveWindowsProcess(Environment.ProcessId, cache);
+        Assert.False(string.IsNullOrWhiteSpace(name1));
+        Assert.Equal(name1, name2);
+
+        // Non-existent pid returns (null, null) without throwing
+        Assert.Equal((null, null), SocketConnectionCollector.ResolveWindowsProcess(int.MaxValue, cache));
+
+        // Zero-row Windows buffers & maxConnections cap
+        byte[] zeroRows = new byte[] { 0, 0, 0, 0 };
+        var items = new List<AgentSocketConnectionItem>();
+        SocketConnectionCollector.ParseWindowsTcpTableBuffer(zeroRows, false, 10, _ => (null, null), items);
+        SocketConnectionCollector.ParseWindowsUdpTableBuffer(zeroRows, false, 10, _ => (null, null), items);
+        Assert.Empty(items);
+
+        // Linux /proc truncation (> 10,000 lines), unknown state "ZZ", whitespace comm, >512-char cmdline
+        string root = Path.Combine(Path.GetTempPath(), $"proc_trunc_{Guid.NewGuid():N}");
+        try
+        {
+            string netDir = Path.Combine(root, "net");
+            Directory.CreateDirectory(netDir);
+            var sb = new StringBuilder();
+            sb.AppendLine("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode");
+            sb.AppendLine("   0: 0100007F:0050 00000000:0000 ZZ 0 0 0 0 0 555");
+            for (int i = 1; i <= 10_005; i++)
+            {
+                sb.AppendLine($"   {i}: 0100007F:0051 00000000:0000 0A 0 0 0 0 0 0");
+            }
+            File.WriteAllText(Path.Combine(netDir, "tcp"), sb.ToString());
+
+            string longCmd = new('a', 700);
+            CreateProcPidFixture(root, 777, "   \n", longCmd, ["3"]);
+
+            SocketCorrelationSnapshot snap = SocketConnectionCollector.CollectLinuxSnapshot(
+                root,
+                maxConnections: 5,
+                readLinkTarget: path => path.EndsWith("3") ? "socket:[555]" : null);
+
+            Assert.Equal(5, snap.Connections.Count);
+            Assert.Equal("UNKNOWN", snap.Connections[0].State);
+            Assert.Equal(777, snap.Connections[0].Pid);
+            Assert.Null(snap.Connections[0].ProcessName);
+            Assert.NotNull(snap.Connections[0].CommandLine);
+            Assert.Equal(512, snap.Connections[0].CommandLine!.Length);
+            Assert.Contains(snap.Warnings, w => w.Contains("truncated after 10000 lines"));
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     private static void WriteTcp4Row(

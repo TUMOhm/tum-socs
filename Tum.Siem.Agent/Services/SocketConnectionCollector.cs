@@ -859,7 +859,7 @@ public sealed partial class SocketConnectionCollector
         }
     }
 
-    private static (string? Name, string? CommandLine) ResolveWindowsProcess(
+    public static (string? Name, string? CommandLine) ResolveWindowsProcess(
         int pid,
         Dictionary<int, (string? Name, string? CommandLine)> cache)
     {
