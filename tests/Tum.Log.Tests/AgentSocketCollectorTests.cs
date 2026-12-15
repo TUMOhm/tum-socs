@@ -284,6 +284,278 @@ public sealed class AgentSocketCollectorTests
         Assert.Single(roundTripped!.Connections);
         Assert.Null(roundTripped.Connections[0].Pid);
         Assert.Null(roundTripped.Connections[0].ProcessName);
+
+        AgentEventDto unavailableEvent = roundTripped.Connections[0].ToAgentEvent();
+        Assert.Contains("pid=unavailable", unavailableEvent.Message);
+        Assert.Contains("proc=unavailable", unavailableEvent.Message);
+        Assert.Contains("cmd=unavailable", unavailableEvent.Message);
+        Assert.Null(unavailableEvent.SourcePath);
+    }
+
+    [Fact]
+    public void AgentOptions_Reads_SocketCollector_Environment_Overrides()
+    {
+        string? origEnabled = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_ENABLED");
+        string? origInterval = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_INTERVAL_SEC");
+        string? origMax = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_MAX_CONNECTIONS");
+        try
+        {
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_ENABLED", "true");
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_INTERVAL_SEC", "45");
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_MAX_CONNECTIONS", "750");
+
+            AgentOptions opts = AgentOptions.Load(null);
+            Assert.True(opts.SocketCollectorEnabled);
+            Assert.Equal(45, opts.SocketCollectorIntervalSeconds);
+            Assert.Equal(750, opts.SocketCollectorMaxConnections);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_ENABLED", origEnabled);
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_INTERVAL_SEC", origInterval);
+            Environment.SetEnvironmentVariable("TUM_SOCKET_COLLECTOR_MAX_CONNECTIONS", origMax);
+        }
+    }
+
+    [Fact]
+    public void LinuxProcParser_Handles_All_States_Malformed_Lines_And_Missing_Proc()
+    {
+        // Missing /proc root returns supported=true, empty connections, no fabrication
+        string missingRoot = Path.Combine(Path.GetTempPath(), $"missing_proc_{Guid.NewGuid():N}");
+        SocketCorrelationSnapshot missingSnap = SocketConnectionCollector.CollectLinuxSnapshot(missingRoot);
+        Assert.True(missingSnap.PlatformSupported);
+        Assert.Empty(missingSnap.Connections);
+
+        // Endpoint & inode edge cases
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("nocolon", false, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100007F:ZZZZ", false, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100:0050", false, out _, out _));
+        Assert.False(SocketConnectionCollector.TryParseProcEndpoint("0100007F:0050", true, out _, out _));
+        Assert.True(SocketConnectionCollector.TryParseProcEndpoint("0000000000000000FFFF00000100007F:01BB", true, out string mappedV6, out int mappedPort));
+        Assert.Equal("::ffff:127.0.0.1", mappedV6);
+        Assert.Equal(443, mappedPort);
+
+        Assert.False(SocketConnectionCollector.TryParseSocketInode(null, out _));
+        Assert.False(SocketConnectionCollector.TryParseSocketInode("pipe:[123]", out _));
+        Assert.False(SocketConnectionCollector.TryParseSocketInode("socket:[0]", out _));
+        Assert.False(SocketConnectionCollector.TryParseSocketInode("socket:[abc]", out _));
+        Assert.True(SocketConnectionCollector.TryParseSocketInode("socket:[98765]", out ulong parsedInode));
+        Assert.Equal(98765UL, parsedInode);
+
+        string root = Path.Combine(Path.GetTempPath(), $"proc_states_{Guid.NewGuid():N}");
+        try
+        {
+            string netDir = Path.Combine(root, "net");
+            Directory.CreateDirectory(netDir);
+            File.WriteAllText(Path.Combine(netDir, "tcp"), """
+                  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+                
+                   short line
+                   0: bad_addr 00000000:0000 01 0 0 0 0 0 100
+                   1: 0100007F:0050 bad_rem 01 0 0 0 0 0 100
+                   2: 0100007F:0050 00000000:0000 02 0 0 0 0 0 101
+                   3: 0100007F:0051 00000000:0000 03 0 0 0 0 0 102
+                   4: 0100007F:0052 00000000:0000 04 0 0 0 0 0 103
+                   5: 0100007F:0053 00000000:0000 05 0 0 0 0 0 104
+                   6: 0100007F:0054 00000000:0000 07 0 0 0 0 0 105
+                   7: 0100007F:0055 00000000:0000 08 0 0 0 0 0 106
+                   8: 0100007F:0056 00000000:0000 09 0 0 0 0 0 107
+                   9: 0100007F:0057 00000000:0000 0B 0 0 0 0 0 108
+                  10: 0100007F:0058 00000000:0000 0C 0 0 0 0 0 109
+                  11: 0100007F:0059 00000000:0000 FF 0 0 0 0 0 110
+                """);
+
+            File.WriteAllText(Path.Combine(netDir, "udp"), """
+                  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+                   0: 0100007F:0035 08080808:0035 01 0 0 0 0 0 201
+                   1: 0100007F:0036 00000000:0000 09 0 0 0 0 0 202
+                """);
+
+            // Pid directory with no fd subdir, and pid directory with empty comm/cmdline
+            Directory.CreateDirectory(Path.Combine(root, "999"));
+            string fdDir = Path.Combine(root, "888", "fd");
+            Directory.CreateDirectory(fdDir);
+            File.WriteAllText(Path.Combine(fdDir, "3"), string.Empty);
+
+            SocketCorrelationSnapshot snap = SocketConnectionCollector.CollectLinuxSnapshot(
+                root,
+                maxConnections: 50,
+                readLinkTarget: path => path.EndsWith("3") ? "socket:[101]" : null);
+
+            Assert.Equal(12, snap.Connections.Count);
+            Assert.Equal("SYN_SENT", snap.Connections[0].State);
+            Assert.Equal(888, snap.Connections[0].Pid);
+            Assert.Null(snap.Connections[0].ProcessName);
+            Assert.Null(snap.Connections[0].CommandLine);
+            Assert.Equal("SYN_RECV", snap.Connections[1].State);
+            Assert.Equal("FIN_WAIT1", snap.Connections[2].State);
+            Assert.Equal("FIN_WAIT2", snap.Connections[3].State);
+            Assert.Equal("CLOSE", snap.Connections[4].State);
+            Assert.Equal("CLOSE_WAIT", snap.Connections[5].State);
+            Assert.Equal("LAST_ACK", snap.Connections[6].State);
+            Assert.Equal("CLOSING", snap.Connections[7].State);
+            Assert.Equal("NEW_SYN_RECV", snap.Connections[8].State);
+            Assert.Equal("TCP_0xFF", snap.Connections[9].State);
+            Assert.Equal("ESTABLISHED", snap.Connections[10].State);
+            Assert.Equal("UDP_0x09", snap.Connections[11].State);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void WindowsBufferParsers_Decode_Tcp_Tcp6_Udp_Udp6_And_States()
+    {
+        static (string? Name, string? CommandLine) ResolveStub(int pid) =>
+            pid == 1234 ? ("svchost", @"C:\Windows\System32\svchost.exe") : (null, null);
+
+        // 1. TCP IPv4 buffer: 2 rows (4 + 2*24 = 52 bytes)
+        byte[] tcp4 = new byte[4 + (2 * 24)];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tcp4.AsSpan(0, 4), 2);
+        // Row 0: LISTEN on 127.0.0.1:8080 (0x1F90 -> network bytes 0x1F, 0x90 -> LE uint 0x901F), pid=1234
+        WriteTcp4Row(tcp4.AsSpan(4, 24), state: 2, localIp: new byte[] { 127, 0, 0, 1 }, localPort: 8080, remoteIp: new byte[] { 0, 0, 0, 0 }, remotePort: 0, pid: 1234);
+        // Row 1: ESTABLISHED 10.0.0.2:50000 -> 1.1.1.1:443, pid=0 (idle/system -> null)
+        WriteTcp4Row(tcp4.AsSpan(28, 24), state: 5, localIp: new byte[] { 10, 0, 0, 2 }, localPort: 50000, remoteIp: new byte[] { 1, 1, 1, 1 }, remotePort: 443, pid: 0);
+
+        var items = new List<AgentSocketConnectionItem>();
+        SocketConnectionCollector.ParseWindowsTcpTableBuffer(tcp4, isIpv6: false, maxConnections: 10, ResolveStub, items);
+        Assert.Equal(2, items.Count);
+        Assert.Equal("TCP", items[0].Protocol);
+        Assert.Equal("127.0.0.1", items[0].LocalAddress);
+        Assert.Equal(8080, items[0].LocalPort);
+        Assert.Null(items[0].RemoteAddress);
+        Assert.Equal("LISTEN", items[0].State);
+        Assert.Equal(1234, items[0].Pid);
+        Assert.Equal("svchost", items[0].ProcessName);
+
+        Assert.Equal("1.1.1.1", items[1].RemoteAddress);
+        Assert.Equal(443, items[1].RemotePort);
+        Assert.Equal("ESTABLISHED", items[1].State);
+        Assert.Null(items[1].Pid);
+        Assert.Null(items[1].ProcessName);
+
+        // 2. TCP IPv6 buffer: 1 row (4 + 56 = 60 bytes)
+        byte[] tcp6 = new byte[4 + 56];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(tcp6.AsSpan(0, 4), 1);
+        Span<byte> row6 = tcp6.AsSpan(4, 56);
+        IPAddress.IPv6Loopback.TryWriteBytes(row6[..16], out _);
+        WriteNetworkPort(row6.Slice(20, 4), 443);
+        IPAddress.Parse("2001:db8::1").TryWriteBytes(row6.Slice(24, 16), out _);
+        WriteNetworkPort(row6.Slice(44, 4), 54321);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(row6.Slice(48, 4), 8); // CLOSE_WAIT
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(row6.Slice(52, 4), 1234);
+
+        items.Clear();
+        SocketConnectionCollector.ParseWindowsTcpTableBuffer(tcp6, isIpv6: true, maxConnections: 10, ResolveStub, items);
+        Assert.Single(items);
+        Assert.Equal("TCP6", items[0].Protocol);
+        Assert.Equal("::1", items[0].LocalAddress);
+        Assert.Equal(443, items[0].LocalPort);
+        Assert.Equal("2001:db8::1", items[0].RemoteAddress);
+        Assert.Equal(54321, items[0].RemotePort);
+        Assert.Equal("CLOSE_WAIT", items[0].State);
+
+        // 3. UDP IPv4 & IPv6 buffers
+        byte[] udp4 = new byte[4 + 12];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp4.AsSpan(0, 4), 1);
+        new byte[] { 0, 0, 0, 0 }.CopyTo(udp4.AsSpan(4, 4));
+        WriteNetworkPort(udp4.AsSpan(8, 4), 5353);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp4.AsSpan(12, 4), 1234);
+
+        byte[] udp6 = new byte[4 + 28];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp6.AsSpan(0, 4), 1);
+        IPAddress.IPv6Any.TryWriteBytes(udp6.AsSpan(4, 16), out _);
+        WriteNetworkPort(udp6.AsSpan(24, 4), 546);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(udp6.AsSpan(28, 4), 1234);
+
+        items.Clear();
+        SocketConnectionCollector.ParseWindowsUdpTableBuffer(udp4, isIpv6: false, maxConnections: 10, ResolveStub, items);
+        SocketConnectionCollector.ParseWindowsUdpTableBuffer(udp6, isIpv6: true, maxConnections: 10, ResolveStub, items);
+        Assert.Equal(2, items.Count);
+        Assert.Equal("UDP", items[0].Protocol);
+        Assert.Equal(5353, items[0].LocalPort);
+        Assert.Equal("BOUND", items[0].State);
+        Assert.Equal("UDP6", items[1].Protocol);
+        Assert.Equal(546, items[1].LocalPort);
+
+        // 4. Truncated/empty buffer safety & all TCP state mappings
+        SocketConnectionCollector.ParseWindowsTcpTableBuffer(ReadOnlySpan<byte>.Empty, false, 10, ResolveStub, items);
+        SocketConnectionCollector.ParseWindowsUdpTableBuffer(new byte[] { 1, 0, 0, 0 }, false, 10, ResolveStub, items);
+        Assert.Equal(2, items.Count);
+
+        Assert.Equal("CLOSED", SocketConnectionCollector.MapWindowsTcpState(1));
+        Assert.Equal("SYN_SENT", SocketConnectionCollector.MapWindowsTcpState(3));
+        Assert.Equal("SYN_RCVD", SocketConnectionCollector.MapWindowsTcpState(4));
+        Assert.Equal("FIN_WAIT1", SocketConnectionCollector.MapWindowsTcpState(6));
+        Assert.Equal("FIN_WAIT2", SocketConnectionCollector.MapWindowsTcpState(7));
+        Assert.Equal("CLOSING", SocketConnectionCollector.MapWindowsTcpState(9));
+        Assert.Equal("LAST_ACK", SocketConnectionCollector.MapWindowsTcpState(10));
+        Assert.Equal("TIME_WAIT", SocketConnectionCollector.MapWindowsTcpState(11));
+        Assert.Equal("DELETE_TCB", SocketConnectionCollector.MapWindowsTcpState(12));
+        Assert.Equal("TCP_99", SocketConnectionCollector.MapWindowsTcpState(99));
+    }
+
+    [Fact]
+    public void PollNewEvents_Handles_Empty_Snapshots_MaxLimit_And_SeenCache_Reset()
+    {
+        DateTimeOffset now = new(2026, 12, 15, 12, 0, 0, TimeSpan.Zero);
+        var sockets = new List<AgentSocketConnectionItem>();
+
+        var collector = new SocketConnectionCollector(
+            TimeSpan.FromSeconds(5),
+            maxConnections: 10,
+            clock: () => now,
+            collectFunc: _ => new SocketCorrelationSnapshot
+            {
+                CollectedAtUtc = now,
+                PlatformSupported = true,
+                Connections = sockets.ToList()
+            },
+            maxSeenKeys: 2);
+
+        // Empty snapshot returns empty
+        Assert.Empty(collector.PollNewEvents(10));
+
+        // Add 3 sockets, request maxEvents=2 -> truncated to 2, but all 3 are marked seen
+        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 1, State = "LISTEN" });
+        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 2, State = "LISTEN" });
+        sockets.Add(new AgentSocketConnectionItem { Protocol = "TCP", LocalAddress = "127.0.0.1", LocalPort = 3, State = "LISTEN" });
+
+        now = now.AddSeconds(10);
+        IReadOnlyList<AgentEventDto> batch1 = collector.PollNewEvents(2);
+        Assert.Equal(2, batch1.Count);
+
+        // Next poll hits _seenConnections.Count >= maxSeenKeys (3 >= 2), clears cache, and re-emits
+        now = now.AddSeconds(10);
+        IReadOnlyList<AgentEventDto> batch2 = collector.PollNewEvents(10);
+        Assert.Equal(3, batch2.Count);
+    }
+
+    private static void WriteTcp4Row(
+        Span<byte> row,
+        uint state,
+        byte[] localIp,
+        int localPort,
+        byte[] remoteIp,
+        int remotePort,
+        int pid)
+    {
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(row[..4], state);
+        localIp.CopyTo(row.Slice(4, 4));
+        WriteNetworkPort(row.Slice(8, 4), localPort);
+        remoteIp.CopyTo(row.Slice(12, 4));
+        WriteNetworkPort(row.Slice(16, 4), remotePort);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(row.Slice(20, 4), pid);
+    }
+
+    private static void WriteNetworkPort(Span<byte> dest, int port)
+    {
+        dest[0] = (byte)((port >> 8) & 0xFF);
+        dest[1] = (byte)(port & 0xFF);
+        dest[2] = 0;
+        dest[3] = 0;
     }
 
     private static void CreateProcPidFixture(string procRoot, int pid, string comm, string cmdline, string[] fdNames)
