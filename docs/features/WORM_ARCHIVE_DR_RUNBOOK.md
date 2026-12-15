@@ -122,7 +122,7 @@ Configure cold archiving in `appsettings.json` or via environment variables (`Si
 ```
 
 - **Multi-Tenant Prefix Isolation:** Default tenant bundles write to `<Prefix>/<archiveId>/`; non-default tenants write to `<Prefix>/tenants/<tenantId>/<archiveId>/`.
-- **Atomic Publication Barrier:** Segments are uploaded first with `x-amz-meta-sha256` and `Content-MD5`, and `archive-manifest.json` is uploaded last. `StorageSinkType.AwsS3ObjectLock` in `LogSinkDispatcher` remains separate (real-time per-entry dispatch) from `S3WormArchiveTarget` (sealed daily cold archive bundles).
+- **Atomic Publication Barrier:** Segments are uploaded first with `x-amz-meta-sha256` and `x-amz-checksum-sha256` (`x-amz-sdk-checksum-algorithm: SHA256`), and `archive-manifest.json` is uploaded last. `StorageSinkType.AwsS3ObjectLock` in `LogSinkDispatcher` remains separate (real-time per-entry dispatch) from `S3WormArchiveTarget` (sealed daily cold archive bundles).
 
 ### 3.2 LAN Shared Drives (SMB/CIFS/NFS) & `Mutable Backup` Guardrails
 

@@ -16,6 +16,14 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Contracts.Audit;
+using Tum.Siem.Application.Ports.Audit;
+using Tum.Siem.Application.Ports.Operations;
+using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Infrastructure.Audit;
+using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
 using Tum.Trust.Security.Infrastructure.Logging;
 using Tum.Trust.Security.Infrastructure.Serialization;
@@ -165,7 +173,8 @@ public sealed class S3WormArchiveTargetTests : IDisposable
         Assert.Equal("COMPLIANCE", segObj.Headers["x-amz-object-lock-mode"]);
         Assert.Equal("2027-03-15T10:00:00Z", segObj.Headers["x-amz-object-lock-retain-until-date"]);
         Assert.Equal(Convert.ToHexString(SHA256.HashData(origDay1)).ToLowerInvariant(), segObj.Headers["x-amz-meta-sha256"]);
-        Assert.Equal(Convert.ToBase64String(MD5.HashData(origDay1)), segObj.Headers["content-md5"]);
+        Assert.Equal(Convert.ToBase64String(SHA256.HashData(origDay1)), segObj.Headers["x-amz-checksum-sha256"]);
+        Assert.Equal("SHA256", segObj.Headers["x-amz-sdk-checksum-algorithm"]);
     }
 
     [Fact]
@@ -395,7 +404,82 @@ public sealed class S3WormArchiveTargetTests : IDisposable
             var localTarget = new DirectoryWormArchiveTarget(SubDir("local-archive"));
             Assert.Equal(WormArchiveStorageClassification.LocalFilesystem, localTarget.StorageClassification);
             Assert.Equal(DirectoryWormArchiveTarget.LocalFilesystemLabel, localTarget.StorageClassificationLabel);
+            Assert.False(localTarget.IsNetworkShareMount);
         }
+
+        Assert.False(DirectoryWormArchiveTarget.IsNetworkSharePath(string.Empty, () => sampleProcMounts));
+        const string escapedMount = "server:/export/worm\\040archive /mnt/worm\\040share nfs rw 0 0\n";
+        Assert.True(DirectoryWormArchiveTarget.IsNetworkSharePath("/mnt/worm share/sub", () => escapedMount));
+    }
+
+    [Fact]
+    public void S3WormArchiveOptions_Validate_RejectsInvalidInputs_AndAcceptsValidConfig()
+    {
+        var valid = CreateAwsOptions();
+        valid.SessionToken = "sts-token";
+        valid.Validate();
+        Assert.True(valid.IsConfigured);
+
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(bucket: ""); o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(bucket: "bad/bucket"); o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(bucket: "bad..bucket"); o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(); o.Region = ""; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(); o.AccessKeyId = ""; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(); o.SecretAccessKey = ""; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(); o.Endpoint = "ftp://192.168.1.50"; o.Validate(); });
+        Assert.Throws<ArgumentException>(() => { var o = CreateAwsOptions(); o.Endpoint = "not-a-uri"; o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = CreateAwsOptions(lockDays: -1); o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = CreateAwsOptions(lockDays: 36501); o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = CreateAwsOptions(); o.RequestTimeoutSeconds = 0; o.Validate(); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { var o = CreateAwsOptions(); o.RequestTimeoutSeconds = 3601; o.Validate(); });
+    }
+
+    [Fact]
+    public void S3WormArchiveTarget_ClassificationAndOwnedHttpClientLifecycle()
+    {
+        using var governanceTarget = new S3WormArchiveTarget(CreateAwsOptions(lockMode: S3ObjectLockMode.Governance));
+        Assert.Equal(WormArchiveStorageClassification.MutableBackup, governanceTarget.StorageClassification);
+        Assert.Equal(DirectoryWormArchiveTarget.MutableBackupLabel, governanceTarget.StorageClassificationLabel);
+
+        using var noneTarget = new S3WormArchiveTarget(CreateAwsOptions(lockMode: S3ObjectLockMode.None, lockDays: 0));
+        Assert.Equal(WormArchiveStorageClassification.MutableBackup, noneTarget.StorageClassification);
+
+        var complianceOpts = CreateAwsOptions(lockMode: S3ObjectLockMode.Compliance, lockDays: 90);
+        complianceOpts.Prefix = string.Empty;
+        complianceOpts.SessionToken = "session-token-123";
+        using var complianceTarget = new S3WormArchiveTarget(complianceOpts);
+        Assert.Equal("s3://tum-worm-bucket", complianceTarget.TargetLocation);
+        Assert.Equal("Immutable Object Lock", complianceTarget.StorageClassificationLabel);
+    }
+
+    [Fact]
+    public async Task WormArchiveService_SupportsS3OptionsConfiguration_AndRejectsApiDrDrillOnS3()
+    {
+        string ledgerDir = SubDir("svc-ledger");
+        var archiveOptions = new WormArchiveOptions
+        {
+            S3 = CreateMinIoOptions()
+        };
+        archiveOptions.Validate();
+        Assert.True(archiveOptions.IsConfigured);
+
+        var logOptions = new TumLogOptions { StorageDirectory = ledgerDir, WormRetentionDays = 90 };
+        var ledger = new TamperProofLogChain(logOptions);
+        var service = new WormArchiveService(
+            logOptions,
+            Options.Create(archiveOptions),
+            ledger,
+            new NoOpFreezePolicy(),
+            NullLogger<WormArchiveService>.Instance);
+
+        await Assert.ThrowsAsync<NotSupportedException>(() =>
+            service.RunDrDrillAsync(new RunWormDrDrillRequest { ArchiveId = "archive-20261001-00000001" }, "admin"));
+    }
+
+    private sealed class NoOpFreezePolicy : IRetentionFreezePolicy
+    {
+        public ValueTask<bool> IsSegmentFrozenAsync(DateOnly segmentDateUtc, string tenantId, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(false);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider

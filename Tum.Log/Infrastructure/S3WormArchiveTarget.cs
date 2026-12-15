@@ -142,7 +142,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     throw new ArgumentException($"Unsafe segment file name '{fileName}'.");
                 }
 
-                var (actualSha256, md5Base64, length) = await ComputeFileDigestsAsync(sourcePath, cancellationToken).ConfigureAwait(false);
+                var (actualSha256, sha256Base64, length) = await ComputeFileDigestsAsync(sourcePath, cancellationToken).ConfigureAwait(false);
                 if (!string.Equals(actualSha256, expectedSha256, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new IOException(
@@ -150,21 +150,22 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 string segmentKey = $"{bundlePrefix}/{fileName}";
-                await PutFileObjectAsync(segmentKey, sourcePath, length, actualSha256, md5Base64, retainUntilUtc, cancellationToken).ConfigureAwait(false);
+                await PutFileObjectAsync(segmentKey, sourcePath, length, actualSha256, sha256Base64, retainUntilUtc, cancellationToken).ConfigureAwait(false);
             }
 
             byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(
                 manifest,
                 TumLogIndentedJsonSerializerContext.Default.WormArchiveManifest);
-            string manifestSha256 = Convert.ToHexString(SHA256.HashData(manifestBytes)).ToLowerInvariant();
-            string manifestMd5Base64 = Convert.ToBase64String(MD5.HashData(manifestBytes));
+            byte[] manifestSha256Bytes = SHA256.HashData(manifestBytes);
+            string manifestSha256 = Convert.ToHexString(manifestSha256Bytes).ToLowerInvariant();
+            string manifestSha256Base64 = Convert.ToBase64String(manifestSha256Bytes);
 
             await PutBytesObjectAsync(
                 manifestKey,
                 manifestBytes,
                 "application/json",
                 manifestSha256,
-                manifestMd5Base64,
+                manifestSha256Base64,
                 retainUntilUtc,
                 cancellationToken).ConfigureAwait(false);
 
@@ -401,7 +402,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             string sourcePath,
             long contentLength,
             string sha256Hex,
-            string md5Base64,
+            string sha256Base64,
             DateTimeOffset? retainUntilUtc,
             CancellationToken cancellationToken)
         {
@@ -416,9 +417,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             using var content = new StreamContent(fs, 64 * 1024);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/x-ndjson");
             content.Headers.ContentLength = contentLength;
-            content.Headers.TryAddWithoutValidation("Content-MD5", md5Base64);
 
-            var extraHeaders = BuildPutHeaders(sha256Hex, md5Base64, retainUntilUtc);
+            var extraHeaders = BuildPutHeaders(sha256Hex, sha256Base64, retainUntilUtc);
             using var request = CreateSignedRequest(HttpMethod.Put, objectKey, query: null, sha256Hex, extraHeaders);
             request.Content = content;
 
@@ -431,16 +431,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             byte[] payload,
             string contentType,
             string sha256Hex,
-            string md5Base64,
+            string sha256Base64,
             DateTimeOffset? retainUntilUtc,
             CancellationToken cancellationToken)
         {
             using var content = new ByteArrayContent(payload);
             content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
             content.Headers.ContentLength = payload.Length;
-            content.Headers.TryAddWithoutValidation("Content-MD5", md5Base64);
 
-            var extraHeaders = BuildPutHeaders(sha256Hex, md5Base64, retainUntilUtc);
+            var extraHeaders = BuildPutHeaders(sha256Hex, sha256Base64, retainUntilUtc);
             using var request = CreateSignedRequest(HttpMethod.Put, objectKey, query: null, sha256Hex, extraHeaders);
             request.Content = content;
 
@@ -450,13 +449,14 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
         private Dictionary<string, string> BuildPutHeaders(
             string sha256Hex,
-            string md5Base64,
+            string sha256Base64,
             DateTimeOffset? retainUntilUtc)
         {
             var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 [Sha256MetadataHeader] = sha256Hex,
-                ["content-md5"] = md5Base64
+                ["x-amz-checksum-sha256"] = sha256Base64,
+                ["x-amz-sdk-checksum-algorithm"] = "SHA256"
             };
 
             if (retainUntilUtc.HasValue && _options.ObjectLockMode != S3ObjectLockMode.None)
@@ -555,10 +555,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             {
                 foreach (var kv in extraSignedHeaders)
                 {
-                    if (!string.Equals(kv.Key, "content-md5", StringComparison.OrdinalIgnoreCase))
-                    {
-                        request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
-                    }
+                    request.Headers.TryAddWithoutValidation(kv.Key, kv.Value);
                 }
             }
 
@@ -579,8 +576,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
             }
 
-            bool usePathStyle = _options.UsePathStyle || !string.IsNullOrWhiteSpace(_options.Endpoint) && _options.UsePathStyle;
-            if (usePathStyle)
+            if (_options.UsePathStyle)
             {
                 segments.Add(AwsUriEncode(_options.BucketName));
             }
@@ -718,12 +714,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private static string NormalizePrefix(string? prefix)
             => string.IsNullOrWhiteSpace(prefix) ? string.Empty : prefix.Trim().Trim('/');
 
-        private static async Task<(string Sha256Hex, string Md5Base64, long Length)> ComputeFileDigestsAsync(
+        private static async Task<(string Sha256Hex, string Sha256Base64, long Length)> ComputeFileDigestsAsync(
             string filePath,
             CancellationToken cancellationToken)
         {
             using var sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            using var md5 = IncrementalHash.CreateHash(HashAlgorithmName.MD5);
             byte[] buffer = new byte[64 * 1024];
             long total = 0;
 
@@ -739,13 +734,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             while ((read = await fs.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 sha256.AppendData(buffer, 0, read);
-                md5.AppendData(buffer, 0, read);
                 total += read;
             }
 
+            byte[] hashBytes = sha256.GetHashAndReset();
             return (
-                Convert.ToHexString(sha256.GetHashAndReset()).ToLowerInvariant(),
-                Convert.ToBase64String(md5.GetHashAndReset()),
+                Convert.ToHexString(hashBytes).ToLowerInvariant(),
+                Convert.ToBase64String(hashBytes),
                 total);
         }
     }
