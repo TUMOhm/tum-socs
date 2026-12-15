@@ -122,6 +122,9 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   const previewSeq = useRef(0);
   // Bumped whenever the draft is replaced so an analysis that started earlier cannot apply to the new draft.
   const analysisSeq = useRef(0);
+  const authorDialogRef = useRef<HTMLDivElement | null>(null);
+  const importDialogRef = useRef<HTMLDivElement | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   const candidate = analysis && candidateIndex >= 0 ? (analysis.candidates[candidateIndex] ?? null) : null;
   const isRegexDraft = draft.parse.primitive === 'regex';
@@ -149,14 +152,53 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
   }, [allowed, loadInventory]);
 
   useEffect(() => {
-    if (!authorModalOpen && !importModalOpen) return;
+    const activeDialog = importModalOpen ? importDialogRef.current : authorModalOpen ? authorDialogRef.current : null;
+    if (!activeDialog) return;
+
+    if (!openerRef.current && document.activeElement instanceof HTMLElement) {
+      openerRef.current = document.activeElement;
+    }
+
+    const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const raf = requestAnimationFrame(() => {
+      const first = activeDialog.querySelector<HTMLElement>(focusableSelector);
+      first?.focus();
+    });
+
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      if (importModalOpen) setImportModalOpen(false);
-      else if (authorModalOpen) setAuthorModalOpen(false);
+      if (event.key === 'Escape') {
+        if (busy) return;
+        if (importModalOpen) setImportModalOpen(false);
+        else if (authorModalOpen) setAuthorModalOpen(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusables = Array.from(activeDialog.querySelectorAll<HTMLElement>(focusableSelector)).filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [authorModalOpen, importModalOpen, busy]);
+
+  useEffect(() => {
+    if (authorModalOpen || importModalOpen) return;
+    const opener = openerRef.current;
+    openerRef.current = null;
+    opener?.focus();
   }, [authorModalOpen, importModalOpen]);
 
   // Live preview: debounced, and a response is dropped when a newer request has started since.
@@ -431,11 +473,11 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
           <p className="text-xs text-[var(--ink-muted)] mt-1">{t.decoderStudioLocalOnly}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button type="button" className={buttonClass} onClick={() => setImportModalOpen(true)}>
+          <button type="button" className={buttonClass} disabled={busy} onClick={() => setImportModalOpen(true)}>
             <Upload className="w-3.5 h-3.5" />
             {t.decoderStudioImport}
           </button>
-          <button type="button" className={primaryButtonClass} onClick={startNewDraft}>
+          <button type="button" className={primaryButtonClass} disabled={busy} onClick={startNewDraft}>
             <Plus className="w-3.5 h-3.5" />
             {t.decoderStudioNewDraft}
           </button>
@@ -492,7 +534,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
                     : 'border-[var(--border-hairline)] bg-[var(--bg-well)] text-[var(--ink-secondary)]'
                 }`}
               >
-                {filterKey === 'all' ? 'All' : filterKey === 'local' ? `${t.decoderStudioOriginUser} / ${t.decoderStudioOriginOverride}` : t.decoderStudioOriginBuiltin}
+                {filterKey === 'all' ? t.decoderStudioOriginAll : filterKey === 'local' ? `${t.decoderStudioOriginUser} / ${t.decoderStudioOriginOverride}` : t.decoderStudioOriginBuiltin}
               </button>
             ))}
           </div>
@@ -570,6 +612,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       {/* Wide Authoring Modal (Create / Edit / Clone) */}
       {authorModalOpen && (
         <div
+          ref={authorDialogRef}
           role="dialog"
           aria-modal="true"
           aria-label={editingId ? fmt(t.decoderStudioEditingPack, { id: editingId }) : t.decoderStudioEditingNew}
@@ -586,8 +629,9 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               <button
                 type="button"
                 aria-label={t.decoderStudioClose}
+                disabled={busy}
                 onClick={() => setAuthorModalOpen(false)}
-                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -601,7 +645,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               )}
 
               <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-                <div className="xl:col-span-7 space-y-4 min-w-0">
+                <fieldset disabled={busy} className="xl:col-span-7 space-y-4 min-w-0 border-0 p-0 m-0">
                   {/* Step 1: sample */}
                   <section className={panelClass} aria-label={t.decoderStudioStepSample}>
                     <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{t.decoderStudioStepSample}</h3>
@@ -851,7 +895,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               </ul>
             ) : null}
           </section>
-                </div>
+                </fieldset>
 
                 <div className="xl:col-span-5 xl:sticky xl:top-0 space-y-4 min-w-0">
                   {/* Step 5: live preview */}
@@ -983,7 +1027,7 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
                   <Download className="w-3.5 h-3.5" />
                   {t.decoderStudioExport}
                 </button>
-                <button type="button" className={buttonClass} onClick={() => setAuthorModalOpen(false)}>
+                <button type="button" className={buttonClass} disabled={busy} onClick={() => setAuthorModalOpen(false)}>
                   {t.decoderStudioCancel}
                 </button>
                 <button
@@ -1003,13 +1047,14 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
       {/* Import Modal */}
       {importModalOpen && (
         <div
+          ref={importDialogRef}
           role="dialog"
           aria-modal="true"
           aria-label={t.decoderStudioImport}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-5"
         >
-          <div className="w-[95vw] max-w-2xl rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border-hairline)]">
+          <div className="w-[95vw] max-w-2xl max-h-[90vh] flex flex-col rounded-[4px] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--border-hairline)] shrink-0">
               <h2 className="text-sm font-semibold text-[var(--ink-primary)] flex items-center gap-2 m-0">
                 <Upload className="w-4 h-4" />
                 {t.decoderStudioImport}
@@ -1017,13 +1062,14 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
               <button
                 type="button"
                 aria-label={t.decoderStudioClose}
+                disabled={busy}
                 onClick={() => setImportModalOpen(false)}
-                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="p-1 rounded-[2px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 space-y-3">
+            <div className="flex-1 overflow-y-auto p-4 space-y-3">
               {error && (
                 <div role="alert" className="px-3.5 py-2.5 rounded-[3px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] text-xs">
                   {error}
@@ -1033,32 +1079,34 @@ export const DecoderStudioView: React.FC<DecoderStudioViewProps> = ({ lang, user
                 aria-label={t.decoderStudioImportPlaceholder}
                 rows={6}
                 spellCheck={false}
+                disabled={busy}
                 className={inputClass}
                 value={importText}
                 placeholder={t.decoderStudioImportPlaceholder}
                 onChange={(e) => setImportText(e.target.value)}
               />
               <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-                <input type="checkbox" checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
+                <input type="checkbox" disabled={busy} checked={importReplace} onChange={(e) => setImportReplace(e.target.checked)} />
                 {t.decoderStudioImportReplace}
               </label>
               <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-                <input type="checkbox" checked={importOverride} onChange={(e) => setImportOverride(e.target.checked)} />
+                <input type="checkbox" disabled={busy} checked={importOverride} onChange={(e) => setImportOverride(e.target.checked)} />
                 {t.decoderStudioImportOverride}
               </label>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
-              <label className={`${buttonClass} cursor-pointer`}>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-[var(--border-hairline)] bg-[var(--bg-elevated)] shrink-0">
+              <label className={`${buttonClass} ${busy ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}`}>
                 {t.decoderStudioImportFile}
                 <input
                   type="file"
                   accept=".yml,.yaml,.json,text/yaml,application/json"
                   className="sr-only"
+                  disabled={busy}
                   onChange={(e) => void loadImportFile(e.target.files?.[0])}
                 />
               </label>
               <div className="flex items-center gap-2">
-                <button type="button" className={buttonClass} onClick={() => setImportModalOpen(false)}>
+                <button type="button" className={buttonClass} disabled={busy} onClick={() => setImportModalOpen(false)}>
                   {t.decoderStudioCancel}
                 </button>
                 <button

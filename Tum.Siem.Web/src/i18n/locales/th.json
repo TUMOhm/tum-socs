@@ -601,6 +601,7 @@
   "decoderStudioOriginBuiltin": "Built-in",
   "decoderStudioOriginUser": "Pack ผู้ใช้",
   "decoderStudioOriginOverride": "แทนที่ภายในเครื่อง",
+  "decoderStudioOriginAll": "ทั้งหมด",
   "decoderStudioColId": "Pack",
   "decoderStudioColVendor": "ผู้ผลิต",
   "decoderStudioColPrimitive": "Primitive",

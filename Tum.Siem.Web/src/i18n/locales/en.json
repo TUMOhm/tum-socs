@@ -601,6 +601,7 @@
   "decoderStudioOriginBuiltin": "Built-in",
   "decoderStudioOriginUser": "User pack",
   "decoderStudioOriginOverride": "Local override",
+  "decoderStudioOriginAll": "All",
   "decoderStudioColId": "Pack",
   "decoderStudioColVendor": "Vendor",
   "decoderStudioColPrimitive": "Primitive",
