@@ -824,7 +824,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     throw new IOException($"S3 response payload exceeded maximum allowed size ({maxBytes} bytes).");
                 }
 
-                ms.Write(buffer, 0, read);
+                await ms.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             }
 
             return ms.ToArray();
