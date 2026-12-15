@@ -31,7 +31,28 @@ namespace Tum.Log.Tests
 
             Assert.True(FalcoRuleAdapter.Matches(rule, new FalcoSyscallEvent("openat", "cat", "/etc/shadow")));
             Assert.False(FalcoRuleAdapter.Matches(rule, new FalcoSyscallEvent("openat", "cat", "/tmp/test.txt")));
+            Assert.False(FalcoRuleAdapter.Matches(rule, new FalcoSyscallEvent("openat", "cat", null)));
+            Assert.False(FalcoRuleAdapter.Matches(rule, new FalcoSyscallEvent("openat", "python", "/etc/shadow")));
             Assert.False(FalcoRuleAdapter.Matches(rule, new FalcoSyscallEvent("execve", "cat", "/etc/shadow")));
+
+            var openRule = new FalcoRuleDefinition("Any", "Notice", null, [], []);
+            Assert.True(FalcoRuleAdapter.Matches(openRule, new FalcoSyscallEvent("execve", "ls", null, "root", "c1", "ls -la")));
+        }
+
+        [Fact]
+        public void TryDecodeFalcoJson_HandlesInvalidInputsDefaultsAndSeverities()
+        {
+            Assert.False(FalcoRuleAdapter.TryDecodeFalcoJson("", out _));
+            Assert.False(FalcoRuleAdapter.TryDecodeFalcoJson("[1, 2, 3]", out _));
+            Assert.False(FalcoRuleAdapter.TryDecodeFalcoJson("{invalid-json", out _));
+
+            Assert.True(FalcoRuleAdapter.TryDecodeFalcoJson("""{"priority":"Warning","output_fields":{"proc.pid":42}}""", out var warn));
+            Assert.Equal("Warning", warn!.Severity);
+            Assert.Equal("falco: falco.event", warn.EventName);
+            Assert.Equal("42", warn.Attributes["proc.pid"]);
+
+            Assert.True(FalcoRuleAdapter.TryDecodeFalcoJson("""{"priority":"Notice","rule":"Info Rule"}""", out var info));
+            Assert.Equal("Information", info!.Severity);
         }
     }
 }
