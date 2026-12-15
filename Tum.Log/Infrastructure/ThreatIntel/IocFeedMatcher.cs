@@ -80,20 +80,24 @@ namespace Tum.Log.Infrastructure.ThreatIntel
             using var doc = JsonDocument.Parse(jsonContent);
             JsonElement attributes = default;
 
-            if (doc.RootElement.TryGetProperty("response", out var response) &&
-                response.TryGetProperty("Attribute", out var respAttrs) &&
-                respAttrs.ValueKind == JsonValueKind.Array)
-            {
-                attributes = respAttrs;
-            }
-            else if (doc.RootElement.TryGetProperty("Attribute", out var rootAttrs) &&
-                     rootAttrs.ValueKind == JsonValueKind.Array)
-            {
-                attributes = rootAttrs;
-            }
-            else if (doc.RootElement.ValueKind == JsonValueKind.Array)
+            if (doc.RootElement.ValueKind == JsonValueKind.Array)
             {
                 attributes = doc.RootElement;
+            }
+            else if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (doc.RootElement.TryGetProperty("response", out var response) &&
+                    response.ValueKind == JsonValueKind.Object &&
+                    response.TryGetProperty("Attribute", out var respAttrs) &&
+                    respAttrs.ValueKind == JsonValueKind.Array)
+                {
+                    attributes = respAttrs;
+                }
+                else if (doc.RootElement.TryGetProperty("Attribute", out var rootAttrs) &&
+                         rootAttrs.ValueKind == JsonValueKind.Array)
+                {
+                    attributes = rootAttrs;
+                }
             }
 
             if (attributes.ValueKind != JsonValueKind.Array)

@@ -70,5 +70,40 @@ namespace Tum.Log.Tests
             var cappedMiss = matcher.Match(new TumLogEntry { ClientIp = "203.0.113.12" });
             Assert.Empty(cappedMiss);
         }
+
+        [Fact]
+        public void LoadMispJson_RootArrayAndTopLevelAttributeAndUrls_AndStatuses()
+        {
+            var matcher = new IocFeedMatcher();
+            Assert.Equal(0, matcher.LoadMispJson("", "{}"));
+            Assert.Equal(0, matcher.LoadMispJson("f", "{}"));
+            Assert.Equal(0, matcher.LoadAbuseChCsv("", "a,b", IocType.IpAddress));
+            Assert.False(matcher.SetFeedEnabled(" ", true));
+            Assert.Empty(matcher.Match(null!));
+
+            string topAttr = """{"Attribute":[{"type":"url","value":"https://bad.example/payload"},{"type":"ip-dst|port","value":"192.0.2.5|443"},{"type":"ip-dst|port","value":"192.0.2.6"},{"type":"unknown","value":"x"},{"type":"domain","value":""}]}""";
+            Assert.Equal(2, matcher.LoadMispJson("MISP-Top", topAttr));
+
+            string rootArray = """[{"type":"hostname","value":"exact.evil.test"}]""";
+            Assert.Equal(1, matcher.LoadMispJson("MISP-Arr", rootArray, maxIndicators: 1));
+
+            string csvHeaders = "id,dst_ip\n1,url\nshortline\n2,https://urlhaus.test/bin";
+            Assert.Equal(1, matcher.LoadAbuseChCsv("URLhaus", csvHeaders, IocType.Url, valueColumnIndex: 1));
+
+            var statuses = matcher.GetFeedStatuses();
+            Assert.Equal(4, statuses.Count);
+
+            var entry = new TumLogEntry
+            {
+                Attributes = new Dictionary<string, string>
+                {
+                    ["src_ip"] = "192.0.2.6",
+                    ["domain"] = "exact.evil.test",
+                    ["url"] = "https://bad.example/payload"
+                }
+            };
+            var hits = matcher.Match(entry);
+            Assert.Equal(3, hits.Count);
+        }
     }
 }
