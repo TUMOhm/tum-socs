@@ -144,9 +144,17 @@ public static class Program
 
         var tailer = new LogFileTailer(options.LogFiles, startAtEndOnFirstSeen: false);
         IReadOnlyList<TailedLogLine> initialLogLines = tailer.PollNewLines(options.LogTailMaxLinesPerPoll);
+        SocketCorrelationSnapshot? socketSnapshot = options.SocketCollectorEnabled
+            ? SocketConnectionCollector.CollectSnapshot(options.SocketCollectorMaxConnections, cancellationToken)
+            : null;
 
         string telemetryJson = JsonSerializer.Serialize(telemetry, AgentJsonContext.Default.AgentHeartbeatPayload);
-        Console.WriteLine($"[TUM-AGENT --once] Host={Environment.MachineName} BaselinedFimFiles={baselinedFiles} Packages={inventory.Packages.Count} Ports={inventory.ListeningPorts.Count} TailedLogLines={initialLogLines.Count}");
+        string socketCountText = socketSnapshot is null
+            ? string.Empty
+            : socketSnapshot.PlatformSupported
+                ? $" Sockets={socketSnapshot.Connections.Count}"
+                : " Sockets=unsupported";
+        Console.WriteLine($"[TUM-AGENT --once] Host={Environment.MachineName} BaselinedFimFiles={baselinedFiles} Packages={inventory.Packages.Count} Ports={inventory.ListeningPorts.Count}{socketCountText} TailedLogLines={initialLogLines.Count}");
         Console.WriteLine($"[TUM-AGENT --once] Telemetry={telemetryJson}");
 
         bool hasCredentials = !string.IsNullOrWhiteSpace(options.AgentId) && !string.IsNullOrWhiteSpace(options.AgentToken);
@@ -223,6 +231,9 @@ public static class Program
         FalcoAlertReader? falcoReader = FalcoAlertReader.TryCreate(options);
         falcoReader?.SeedAtEnd();
 
+        SocketConnectionCollector? socketCollector = SocketConnectionCollector.TryCreate(options);
+        socketCollector?.SeedBaseline(cancellationToken);
+
         using var client = new SiemServerClient(options);
 
         Console.WriteLine(
@@ -275,7 +286,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader, socketCollector).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -360,7 +371,8 @@ public static class Program
         AgentOptions options,
         CancellationToken cancellationToken,
         YaraFimScanner? yara = null,
-        FalcoAlertReader? falcoReader = null)
+        FalcoAlertReader? falcoReader = null,
+        SocketConnectionCollector? socketCollector = null)
     {
         var pending = new List<AgentEventDto>();
 
@@ -398,6 +410,15 @@ public static class Program
             }
         }
 
+        IReadOnlyList<AgentEventDto> socketEvents = socketCollector is not null
+            ? socketCollector.PollNewEvents(options.MaxBatchSize, cancellationToken)
+            : [];
+        pending.AddRange(socketEvents);
+        if (socketCollector?.TakeWarningReport() is { } socketWarningReport)
+        {
+            await Console.Error.WriteLineAsync(socketWarningReport).ConfigureAwait(false);
+        }
+
         if (pending.Count > 0)
         {
             bool sentOk = false;
@@ -409,8 +430,9 @@ public static class Program
             {
                 if (!sentOk)
                 {
-                    // Keep undelivered YARA matches (same EventIds) for the next flush.
+                    // Keep undelivered YARA matches and socket events (same EventIds) for the next flush.
                     yara?.RestoreEvents(yaraEvents);
+                    socketCollector?.RestoreEvents(socketEvents);
                 }
             }
 

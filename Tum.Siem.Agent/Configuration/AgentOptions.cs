@@ -27,6 +27,11 @@ public sealed class AgentOptions
     public const int DefaultFalcoMaxLineBytes = 16 * 1024;
     public const int MaxFalcoLineBytes = 64 * 1024;
     public const int DefaultFalcoMaxEventsPerSecond = 100;
+    public const int DefaultSocketCollectorIntervalSeconds = 30;
+    public const int MinSocketCollectorIntervalSeconds = 5;
+    public const int MaxSocketCollectorIntervalSeconds = 3600;
+    public const int DefaultSocketCollectorMaxConnections = 500;
+    public const int MaxAllowedSocketCollectorConnections = 2000;
 
     public string ServerUrl { get; set; } = "http://localhost:5000";
     public string AgentId { get; set; } = string.Empty;
@@ -92,6 +97,15 @@ public sealed class AgentOptions
 
     /// <summary>Alerts beyond this many per second are dropped and counted.</summary>
     public int FalcoMaxEventsPerSecond { get; set; } = DefaultFalcoMaxEventsPerSecond;
+
+    /// <summary>Collect live OS socket-to-process correlation events at a bounded interval (off by default).</summary>
+    public bool SocketCollectorEnabled { get; set; }
+
+    /// <summary>Polling interval in seconds for live OS socket-to-process correlation.</summary>
+    public int SocketCollectorIntervalSeconds { get; set; } = DefaultSocketCollectorIntervalSeconds;
+
+    /// <summary>Maximum number of socket connections inspected per poll cycle.</summary>
+    public int SocketCollectorMaxConnections { get; set; } = DefaultSocketCollectorMaxConnections;
     public string? CursorStateDirectory { get; set; }
     public int HttpTimeoutSeconds { get; set; } = DefaultHttpTimeoutSeconds;
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
@@ -244,6 +258,24 @@ public sealed class AgentOptions
         {
             options.CursorStateDirectory = cursorDir.Trim();
         }
+
+        string? socketEnabled = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_ENABLED");
+        if (!string.IsNullOrWhiteSpace(socketEnabled) && bool.TryParse(socketEnabled.Trim(), out bool parsedSocketEnabled))
+        {
+            options.SocketCollectorEnabled = parsedSocketEnabled;
+        }
+
+        string? socketInterval = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_INTERVAL_SEC");
+        if (!string.IsNullOrWhiteSpace(socketInterval) && int.TryParse(socketInterval.Trim(), out int parsedSocketInterval) && parsedSocketInterval > 0)
+        {
+            options.SocketCollectorIntervalSeconds = parsedSocketInterval;
+        }
+
+        string? socketMaxConn = Environment.GetEnvironmentVariable("TUM_SOCKET_COLLECTOR_MAX_CONNECTIONS");
+        if (!string.IsNullOrWhiteSpace(socketMaxConn) && int.TryParse(socketMaxConn.Trim(), out int parsedSocketMaxConn) && parsedSocketMaxConn > 0)
+        {
+            options.SocketCollectorMaxConnections = parsedSocketMaxConn;
+        }
     }
 
     private static List<string> SplitCommaOrSemicolonList(string raw, StringComparer comparer)
@@ -362,6 +394,14 @@ public sealed class AgentOptions
         options.JournaldUnits ??= new List<string>();
         options.FalcoMaxLineBytes = Math.Clamp(options.FalcoMaxLineBytes <= 0 ? DefaultFalcoMaxLineBytes : options.FalcoMaxLineBytes, 1024, MaxFalcoLineBytes);
         options.FalcoMaxEventsPerSecond = Math.Clamp(options.FalcoMaxEventsPerSecond <= 0 ? DefaultFalcoMaxEventsPerSecond : options.FalcoMaxEventsPerSecond, 1, 10_000);
+        options.SocketCollectorIntervalSeconds = Math.Clamp(
+            options.SocketCollectorIntervalSeconds <= 0 ? DefaultSocketCollectorIntervalSeconds : options.SocketCollectorIntervalSeconds,
+            MinSocketCollectorIntervalSeconds,
+            MaxSocketCollectorIntervalSeconds);
+        options.SocketCollectorMaxConnections = Math.Clamp(
+            options.SocketCollectorMaxConnections <= 0 ? DefaultSocketCollectorMaxConnections : options.SocketCollectorMaxConnections,
+            1,
+            MaxAllowedSocketCollectorConnections);
         if (discoverWebUploads)
         {
             ApplyWebUploadPolicy(options);
