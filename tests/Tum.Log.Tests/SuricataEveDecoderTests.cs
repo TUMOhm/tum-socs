@@ -29,5 +29,30 @@ namespace Tum.Log.Tests
             Assert.NotNull(entry);
             Assert.Equal("c2.evil.example", entry!.Attributes!["dns.question.name"]);
         }
+
+        [Fact]
+        public void TryDecode_HttpAndAlertNoiseFilteringAndInvalidInputs()
+        {
+            Assert.False(SuricataEveDecoder.TryDecode("", out _));
+            Assert.False(SuricataEveDecoder.TryDecode("[1,2]", out _));
+            Assert.False(SuricataEveDecoder.TryDecode("{bad-json", out _));
+
+            string httpEve = """{"event_type":"http","src_ip":"10.0.0.8","http":{"hostname":"api.example.com","url":"/v1/login"}}""";
+            Assert.True(SuricataEveDecoder.TryDecode(httpEve, out var httpEntry));
+            Assert.Equal("api.example.com", httpEntry!.Attributes!["http.host"]);
+            Assert.Equal("/v1/login", httpEntry.Attributes["http.url"]);
+
+            string warnAlert = """{"event_type":"alert","alert":{"severity":2,"category":"Potentially Bad Traffic","signature":"ET SCAN"}}""";
+            Assert.True(SuricataEveDecoder.TryDecode(warnAlert, out var warnEntry));
+            Assert.Equal("Warning", warnEntry!.Severity);
+
+            string noisyMisc = """{"event_type":"alert","alert":{"severity":3,"category":"Misc Activity","signature":"Noise"}}""";
+            Assert.False(SuricataEveDecoder.TryDecode(noisyMisc, out _));
+            Assert.True(SuricataEveDecoder.TryDecode(noisyMisc, out var allowedNoise, new SuricataEveDecodeOptions(FilterNoisyInfoAlerts: false)));
+            Assert.Equal("Information", allowedNoise!.Severity);
+
+            string sev4 = """{"event_type":"alert","alert":{"severity":4,"signature":"Low"}}""";
+            Assert.False(SuricataEveDecoder.TryDecode(sev4, out _));
+        }
     }
 }
