@@ -71,9 +71,12 @@ public sealed class WormArchiveService : IWormArchiveService
         var recent = new List<WormArchiveSummaryDto>();
         int archiveCount = 0;
 
+        string targetKind = _archiveOptions.S3 is { IsConfigured: true } ? "s3" : "directory";
         if (_archiveOptions.IsConfigured)
         {
             var target = CreateTargetForTenant(tenantId);
+            using var targetScope = target as IDisposable;
+            targetKind = target.TargetKind;
             var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
             archiveCount = manifests.Count;
             recent.AddRange(manifests.Take(20).Select(ToSummary));
@@ -84,7 +87,7 @@ public sealed class WormArchiveService : IWormArchiveService
         {
             BackgroundWorkerEnabled = _archiveOptions.Enabled && _archiveOptions.IsConfigured,
             ArchiveTargetConfigured = _archiveOptions.IsConfigured,
-            TargetKind = "directory",
+            TargetKind = targetKind,
             ArchiveAfterDays = _archiveOptions.ArchiveAfterDays,
             WormRetentionDays = _logOptions.WormRetentionDays,
             RequireArchiveBeforePurge = _archiveOptions.RequireArchiveBeforePurge,
@@ -105,6 +108,7 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
         var manifests = await target.ListManifestsAsync(cancellationToken).ConfigureAwait(false);
         return manifests.Select(ToSummary).ToArray();
     }
@@ -144,6 +148,7 @@ public sealed class WormArchiveService : IWormArchiveService
 
         string ledgerDir = ResolveLedgerDirectory(tenantId);
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
 
         ITamperProofLogStorage targetStorage = _ledger is ILedgerStorageTargetProvider routed
@@ -221,6 +226,12 @@ public sealed class WormArchiveService : IWormArchiveService
         }
 
         var target = CreateTargetForTenant(tenantId);
+        using var targetScope = target as IDisposable;
+        if (string.Equals(target.TargetKind, "s3", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("API-triggered DR drill requires a local or mounted directory target; use 'ledger dr-drill' against a downloaded or mirrored S3 bundle.");
+        }
+
         string bundleDir = await target.ResolveArchiveBundleDirectoryAsync(request.ArchiveId, cancellationToken).ConfigureAwait(false);
         string drillRoot = ResolveDrDrillRootDirectory(tenantId);
         Directory.CreateDirectory(drillRoot);
@@ -299,6 +310,7 @@ public sealed class WormArchiveService : IWormArchiveService
         ValidateTenantId(tenantId);
         string ledgerDir = ResolveLedgerDirectory(tenantId);
         IWormArchiveTarget? target = _archiveOptions.IsConfigured ? CreateTargetForTenant(tenantId) : null;
+        using var targetScope = target as IDisposable;
         DateOnly todayUtc = DateOnly.FromDateTime(_time.GetUtcNow().UtcDateTime);
 
         // Invariant: a copy inside (or containing) the live ledger is not a second copy. The archiver refuses such a
@@ -429,8 +441,18 @@ public sealed class WormArchiveService : IWormArchiveService
             : TenantRoutedLedger.TenantDirectory(baseDir, tenantId);
     }
 
-    private DirectoryWormArchiveTarget CreateTargetForTenant(string tenantId)
+    private IWormArchiveTarget CreateTargetForTenant(string tenantId)
     {
+        if (_archiveOptions.S3 is { IsConfigured: true } s3Options)
+        {
+            return new S3WormArchiveTarget(
+                s3Options,
+                trustedPublicKeysSpki: BuildTrustedManifestPublicKeys(),
+                requireTrustedManifestSignature: _archiveOptions.RequireSignedManifests,
+                tenantId: tenantId,
+                timeProvider: _time);
+        }
+
         string configuredRoot = ResolveConfiguredPath(_archiveOptions.ArchiveDirectory!);
         string tenantRoot = tenantId == TenantIds.Default
             ? configuredRoot

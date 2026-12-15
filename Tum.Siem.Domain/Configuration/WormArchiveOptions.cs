@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using Tum.Trust.Security.Infrastructure.Logging;
 
 namespace Tum.Siem.Domain.Configuration;
 
@@ -71,7 +72,14 @@ public sealed class WormArchiveOptions
     /// </summary>
     public List<string> TrustedManifestPublicKeysSpkiBase64 { get; set; } = new();
 
-    public bool IsConfigured => !string.IsNullOrWhiteSpace(ArchiveDirectory);
+    /// <summary>
+    /// Optional S3-compatible WORM cold archive target configuration (<c>Siem:WormArchive:S3</c>) for AWS S3
+    /// (with Object Lock) or on-premises LAN MinIO/Garage. When configured, takes precedence over
+    /// <see cref="ArchiveDirectory"/>.
+    /// </summary>
+    public S3WormArchiveOptions? S3 { get; set; }
+
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(ArchiveDirectory) || (S3 != null && S3.IsConfigured);
 
     public void Validate()
     {
@@ -85,6 +93,11 @@ public sealed class WormArchiveOptions
         {
             throw new ArgumentOutOfRangeException(nameof(CheckIntervalMinutes), CheckIntervalMinutes,
                 "Siem:WormArchive:CheckIntervalMinutes must be between 1 and 1440.");
+        }
+
+        if (S3 != null && S3.IsConfigured)
+        {
+            S3.Validate();
         }
     }
 }

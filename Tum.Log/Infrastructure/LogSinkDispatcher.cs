@@ -152,8 +152,10 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                             }
                             break;
 
-                        case StorageSinkType.ElasticsearchOpenSearch:
                         case StorageSinkType.AwsS3ObjectLock:
+                            // Per-entry real-time S3 dispatch is intentionally separate from sealed daily WORM cold archive
+                            // bundles (handled by S3WormArchiveTarget : IWormArchiveTarget) and remains unimplemented here.
+                        case StorageSinkType.ElasticsearchOpenSearch:
                         case StorageSinkType.AzureBlobStorage:
                         case StorageSinkType.KafkaStreaming:
                         case StorageSinkType.GrpcCollector:

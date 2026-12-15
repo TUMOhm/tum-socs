@@ -133,7 +133,7 @@ public static class DependencyInjection
         {
             wormArchiveOptions.Validate();
         }
-        catch (ArgumentOutOfRangeException ex) when (offlineDiagnostics)
+        catch (ArgumentException ex) when (offlineDiagnostics)
         {
             wormArchiveConfigurationError = ex.Message;
         }
