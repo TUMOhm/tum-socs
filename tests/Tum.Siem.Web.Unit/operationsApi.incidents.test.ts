@@ -299,4 +299,24 @@ describe('operationsApi incident case workflow client', () => {
       (err: unknown) => err instanceof ApiError && err.status === 403 && err.message === 'Forbidden',
     );
   });
+
+  it('lists and toggles Sigma rule groups', async () => {
+    const groups = [{ group: 'windows', totalRules: 10, enabledRules: 8 }];
+    respond = (req) =>
+      req.method === 'GET'
+        ? json(groups)
+        : json({ group: 'windows', enabled: false, updatedCount: 8, activeRuleCount: 20, totalRuleCount: 28 });
+
+    assert.deepEqual(await operationsApi.getSigmaRuleGroups(), groups);
+    const toggled = await operationsApi.toggleSigmaRuleGroup('windows/custom', false);
+    assert.equal(toggled.updatedCount, 8);
+    assert.deepEqual(
+      calls.map((c) => [c.method, c.url]),
+      [
+        ['GET', '/api/sigma/groups'],
+        ['PATCH', '/api/sigma/groups/windows%2Fcustom/toggle'],
+      ],
+    );
+    assert.deepEqual(calls[1].body, { enabled: false });
+  });
 });
