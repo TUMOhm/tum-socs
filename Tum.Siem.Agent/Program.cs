@@ -234,8 +234,12 @@ public static class Program
         return 0;
     }
 
-    private static async Task<int> RunPostureOnceAsync(AgentOptions options, CancellationToken cancellationToken)
+    public static async Task<int> RunPostureOnceAsync(
+        AgentOptions options,
+        CancellationToken cancellationToken,
+        HttpMessageHandler? handler = null)
     {
+        ArgumentNullException.ThrowIfNull(options);
         OsPostureSnapshot snapshot = OsPostureCollector.CollectSnapshot(cancellationToken);
         var (summaryLine, jsonLine) = OsPostureCollector.FormatDiagnosticLines(snapshot, Environment.MachineName);
         Console.WriteLine(summaryLine);
@@ -264,7 +268,7 @@ public static class Program
             return 0;
         }
 
-        using var client = new SiemServerClient(options);
+        using var client = new SiemServerClient(options, handler);
         List<AgentEventDto> events = snapshot.Observations.Select(o => o.ToAgentEvent(snapshot.CollectedAtUtc)).ToList();
         bool sentOk = await SendInBatchesAsync(client, events, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
         return sentOk ? 0 : 1;

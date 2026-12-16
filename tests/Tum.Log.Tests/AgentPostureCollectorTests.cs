@@ -6,8 +6,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Tum.Siem.Agent.Configuration;
+using AgentProgram = Tum.Siem.Agent.Program;
 using Tum.Siem.Agent.Models;
 using Tum.Siem.Agent.Services;
 using Xunit;
@@ -270,6 +275,114 @@ public sealed class AgentPostureCollectorTests
     }
 
     [Fact]
+    public async Task Program_RunPostureOnceAsync_Handles_NoCreds_InvalidConfig_And_HttpDelivery()
+    {
+        int noCredsExit = await AgentProgram.RunPostureOnceAsync(new AgentOptions(), CancellationToken.None);
+        Assert.Equal(0, noCredsExit);
+
+        int badConfigExit = await AgentProgram.RunPostureOnceAsync(
+            new AgentOptions { AgentId = "agt-1", AgentToken = "tok", ServerUrl = "ftp://invalid" },
+            CancellationToken.None);
+        Assert.Equal(2, badConfigExit);
+
+        int sentRequests = 0;
+        using var okHandler = new StubHttpHandler(_ =>
+        {
+            sentRequests++;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"agentId":"agt-1","hostname":"h","ingestedCount":7,"logIds":[]}""")
+            };
+        });
+        var validOptions = new AgentOptions
+        {
+            AgentId = "agt-1",
+            AgentToken = "tok",
+            ServerUrl = "https://siem.example.internal",
+            MaxRetryAttempts = 0
+        };
+        int okExit = await AgentProgram.RunPostureOnceAsync(validOptions, CancellationToken.None, okHandler);
+        Assert.Equal(0, okExit);
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            Assert.True(sentRequests >= 1);
+        }
+
+        using var failHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        int failExit = await AgentProgram.RunPostureOnceAsync(validOptions, CancellationToken.None, failHandler);
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
+        {
+            Assert.Equal(1, failExit);
+        }
+    }
+
+    [Fact]
+    public async Task Program_FlushPendingEventsAsync_Polls_Warnings_And_Restores_PostureEvents_On_Failure()
+    {
+        DateTimeOffset now = new(2026, 12, 16, 5, 0, 0, TimeSpan.Zero);
+        var collector = new OsPostureCollector(
+            TimeSpan.FromSeconds(120),
+            clock: () => now,
+            collectFunc: _ => new OsPostureSnapshot
+            {
+                CollectedAtUtc = now,
+                Platform = "linux",
+                PlatformSupported = true,
+                Observations = new[]
+                {
+                    new OsPostureObservation
+                    {
+                        CheckKey = "linux.kernel.ip_forward",
+                        Platform = "linux",
+                        Source = "/proc/sys/net/ipv4/ip_forward",
+                        Available = true,
+                        Value = "0"
+                    }
+                },
+                Warnings = new[] { "single_warning" }
+            });
+
+        var options = new AgentOptions
+        {
+            AgentId = "agt-1",
+            AgentToken = "tok",
+            ServerUrl = "https://siem.example.internal",
+            MaxBatchSize = 50,
+            MaxRetryAttempts = 0
+        };
+
+        using var fim = new FileIntegrityMonitor(Array.Empty<string>(), 1024, 50, false);
+        var tailer = new LogFileTailer(Array.Empty<string>(), startAtEndOnFirstSeen: false);
+        using var failHandler = new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        using var client = new SiemServerClient(options, failHandler);
+
+        bool sentOk = await AgentProgram.FlushPendingEventsAsync(
+            fim,
+            tailer,
+            winEvtReader: null,
+            journaldReader: null,
+            client,
+            options,
+            CancellationToken.None,
+            postureCollector: collector);
+
+        Assert.False(sentOk);
+        // Warning report was consumed by FlushPendingEventsAsync
+        Assert.Null(collector.TakeWarningReport());
+        // Undelivered event was restored and is returned on next poll
+        IReadOnlyList<AgentEventDto> restored = collector.PollNewEvents(10);
+        Assert.Single(restored);
+        Assert.Equal("AGENT.OS_POSTURE", restored[0].EventName);
+    }
+
+    [Fact]
+    public async Task Program_Main_Help_And_UnknownArg_Return_Expected_ExitCodes()
+    {
+        Assert.Equal(0, await AgentProgram.Main(new[] { "--help" }));
+        Assert.Equal(2, await AgentProgram.Main(new[] { "--unknown-posture-flag" }));
+    }
+
+    [Fact]
     public void WindowsSnapshot_Collects_All_Allowlisted_Checks_Cross_Platform_Via_Delegates()
     {
         OsPostureSnapshot snapshot = OsPostureCollector.CollectWindowsSnapshot(
@@ -419,5 +532,11 @@ public sealed class AgentPostureCollectorTests
         {
             // Best-effort cleanup
         }
+    }
+
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(responder(request));
     }
 }
