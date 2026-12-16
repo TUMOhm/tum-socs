@@ -327,6 +327,49 @@ public sealed record SocketCorrelationSnapshot
 }
 
 /// <summary>
+/// Single read-only, allowlist-only OS security posture observation.
+/// Never fabricated: inaccessible or unconfigured settings report Available = false and Value = null.
+/// </summary>
+public sealed record OsPostureObservation
+{
+    public string CheckKey { get; init; } = string.Empty;
+    public string Platform { get; init; } = string.Empty;
+    public string Source { get; init; } = string.Empty;
+    public bool Available { get; init; }
+    public string? Value { get; init; }
+    public string? UnavailableReason { get; init; }
+
+    public AgentEventDto ToAgentEvent(DateTimeOffset? capturedAtUtc = null)
+    {
+        string valuePart = Available
+            ? $"value={Value ?? string.Empty}"
+            : $"unavailable={UnavailableReason ?? "unavailable"}";
+
+        return new AgentEventDto
+        {
+            EventName = "AGENT.OS_POSTURE",
+            Severity = "Information",
+            Message = $"Posture check key={CheckKey} platform={Platform} available={Available} {valuePart} source={Source}",
+            SourcePath = Source,
+            Category = "AuditTrail",
+            TimestampUtc = capturedAtUtc ?? DateTimeOffset.UtcNow
+        };
+    }
+}
+
+/// <summary>
+/// Snapshot of opt-in, allowlist-only OS security posture observations collected locally.
+/// </summary>
+public sealed record OsPostureSnapshot
+{
+    public DateTimeOffset CollectedAtUtc { get; init; } = DateTimeOffset.UtcNow;
+    public string Platform { get; init; } = string.Empty;
+    public bool PlatformSupported { get; init; }
+    public IReadOnlyList<OsPostureObservation> Observations { get; init; } = Array.Empty<OsPostureObservation>();
+    public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>
 /// Source-generated System.Text.Json serialization context ensuring full Native AOT compatibility.
 /// </summary>
 [JsonSourceGenerationOptions(
@@ -350,6 +393,9 @@ public sealed record SocketCorrelationSnapshot
 [JsonSerializable(typeof(AgentSocketConnectionItem))]
 [JsonSerializable(typeof(IReadOnlyList<AgentSocketConnectionItem>))]
 [JsonSerializable(typeof(SocketCorrelationSnapshot))]
+[JsonSerializable(typeof(OsPostureObservation))]
+[JsonSerializable(typeof(IReadOnlyList<OsPostureObservation>))]
+[JsonSerializable(typeof(OsPostureSnapshot))]
 public sealed partial class AgentJsonContext : JsonSerializerContext
 {
 }

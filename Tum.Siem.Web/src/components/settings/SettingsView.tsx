@@ -25,6 +25,7 @@ import {
   FolderLock,
   Palette,
   Activity,
+  Factory,
 } from 'lucide-react';
 import { ThemeSwitcher } from '../../theme/ThemeSwitcher';
 import { ReadOnlyApiKeysPanel } from './ReadOnlyApiKeysPanel';
@@ -53,6 +54,7 @@ import {
 import {
   ALL_PERMISSION_CODES,
   DEFAULT_ROLE_PRESETS,
+  canAccessTab,
   hasAnyPermission,
   hasPermission,
   PERMISSIONS,
@@ -71,6 +73,8 @@ interface SettingsViewProps {
   user: UserProfile | null;
   onSystemSettingsUpdated?: () => void;
   onCurrentUserUpdated?: () => void;
+  showOtSidebar?: boolean;
+  onShowOtSidebarChange?: (show: boolean) => void;
 }
 
 function parseInitialTab(): SettingsTab {
@@ -118,6 +122,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   user,
   onSystemSettingsUpdated,
   onCurrentUserUpdated,
+  showOtSidebar = false,
+  onShowOtSidebarChange,
 }) => {
   const isTh = lang === 'th';
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
@@ -742,15 +748,51 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Appearance: every user, whatever their permissions */}
-      <section className="dispatch-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
-          <Palette className="w-4 h-4 text-[var(--accent-dispatch)]" />
-          {tr(lang).settingsAppearance}
-          <span className="text-xs font-normal text-[var(--ink-muted)]">
-            {tr(lang).settingsSavedInThisBrowser}
-          </span>
+      <section className="dispatch-surface px-4 py-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+            <Palette className="w-4 h-4 text-[var(--accent-dispatch)]" />
+            {tr(lang).settingsAppearance}
+            <span className="text-xs font-normal text-[var(--ink-muted)]">
+              {tr(lang).settingsSavedInThisBrowser}
+            </span>
+          </div>
+          <ThemeSwitcher lang={lang} />
         </div>
-        <ThemeSwitcher lang={lang} />
+
+        {canAccessTab(user, 'ot') && onShowOtSidebarChange && (
+          <div className="pt-3 border-t border-[var(--border-hairline)] flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Factory className="w-4 h-4 text-[var(--ink-muted)] mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[var(--ink-primary)]">
+                  {tr(lang).settingsShowOtSidebar}
+                </div>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  {tr(lang).settingsShowOtSidebarHint}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showOtSidebar}
+              aria-label={tr(lang).settingsShowOtSidebar}
+              onClick={() => onShowOtSidebarChange(!showOtSidebar)}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                showOtSidebar
+                  ? 'bg-[var(--accent-dispatch)] border-[var(--accent-dispatch)]'
+                  : 'bg-[var(--bg-well)] border-[var(--border-strong)]'
+              }`}
+            >
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[var(--bg-ground)] transition-transform ${
+                  showOtSidebar ? 'translate-x-4' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+        )}
       </section>
 
       {/* Sub-navigation bar */}

@@ -51,6 +51,7 @@ public static class Program
         }
 
         bool runOnce = false;
+        bool runPostureOnce = false;
         string? configPath = null;
 
         for (int i = 0; i < args.Length; i++)
@@ -65,6 +66,10 @@ public static class Program
             if (arg == "--once")
             {
                 runOnce = true;
+            }
+            else if (arg == "--posture-once")
+            {
+                runPostureOnce = true;
             }
             else if (arg == "--config" && i + 1 < args.Length)
             {
@@ -100,6 +105,11 @@ public static class Program
             try { cts.Cancel(); } catch { }
         };
 
+        if (runPostureOnce)
+        {
+            return await RunPostureOnceAsync(options, cts.Token).ConfigureAwait(false);
+        }
+
         if (runOnce)
         {
             return await RunDiagnosticOnceAsync(options, cts.Token).ConfigureAwait(false);
@@ -119,7 +129,10 @@ public static class Program
         return await RunDaemonAsync(options, cts.Token).ConfigureAwait(false);
     }
 
-    private static async Task<int> RunDiagnosticOnceAsync(AgentOptions options, CancellationToken cancellationToken)
+    public static async Task<int> RunDiagnosticOnceAsync(
+        AgentOptions options,
+        CancellationToken cancellationToken,
+        HttpMessageHandler? handler = null)
     {
         var telemetryCollector = new SystemTelemetryCollector();
         AgentHeartbeatPayload telemetry = await telemetryCollector.CollectAsync(cancellationToken).ConfigureAwait(false);
@@ -147,6 +160,9 @@ public static class Program
         SocketCorrelationSnapshot? socketSnapshot = options.SocketCollectorEnabled
             ? SocketConnectionCollector.CollectSnapshot(options.SocketCollectorMaxConnections, cancellationToken)
             : null;
+        OsPostureSnapshot? postureSnapshot = options.EnablePostureCollector
+            ? OsPostureCollector.CollectSnapshot(cancellationToken)
+            : null;
 
         string telemetryJson = JsonSerializer.Serialize(telemetry, AgentJsonContext.Default.AgentHeartbeatPayload);
         string socketCountText = socketSnapshot is null
@@ -154,8 +170,18 @@ public static class Program
             : socketSnapshot.PlatformSupported
                 ? $" Sockets={socketSnapshot.Connections.Count}"
                 : " Sockets=unsupported";
-        Console.WriteLine($"[TUM-AGENT --once] Host={Environment.MachineName} BaselinedFimFiles={baselinedFiles} Packages={inventory.Packages.Count} Ports={inventory.ListeningPorts.Count}{socketCountText} TailedLogLines={initialLogLines.Count}");
+        string postureCountText = postureSnapshot is null
+            ? string.Empty
+            : postureSnapshot.PlatformSupported
+                ? $" PostureChecks={postureSnapshot.Observations.Count}"
+                : " PostureChecks=unsupported";
+        Console.WriteLine($"[TUM-AGENT --once] Host={Environment.MachineName} BaselinedFimFiles={baselinedFiles} Packages={inventory.Packages.Count} Ports={inventory.ListeningPorts.Count}{socketCountText}{postureCountText} TailedLogLines={initialLogLines.Count}");
         Console.WriteLine($"[TUM-AGENT --once] Telemetry={telemetryJson}");
+        if (postureSnapshot is not null)
+        {
+            string postureJson = JsonSerializer.Serialize(postureSnapshot, AgentJsonContext.Default.OsPostureSnapshot);
+            Console.WriteLine($"[TUM-AGENT --once] Posture={postureJson}");
+        }
 
         bool hasCredentials = !string.IsNullOrWhiteSpace(options.AgentId) && !string.IsNullOrWhiteSpace(options.AgentToken);
         if (!hasCredentials)
@@ -175,7 +201,7 @@ public static class Program
             return 2;
         }
 
-        using var client = new SiemServerClient(options);
+        using var client = new SiemServerClient(options, handler);
         SiemPostResult hbResult = await client.SendHeartbeatAsync(telemetry, cancellationToken).ConfigureAwait(false);
         if (!hbResult.Success)
         {
@@ -188,10 +214,20 @@ public static class Program
         _ = await client.SendInventorySnapshotAsync(inventory, cancellationToken).ConfigureAwait(false);
         _ = await client.SendFimSnapshotAsync(fimSnapshot, cancellationToken).ConfigureAwait(false);
 
+        var onceEvents = new List<AgentEventDto>();
         if (initialLogLines.Count > 0)
         {
-            List<AgentEventDto> events = initialLogLines.Select(l => l.ToAgentEvent()).ToList();
-            bool sentOk = await SendInBatchesAsync(client, events, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+            onceEvents.AddRange(initialLogLines.Select(l => l.ToAgentEvent()));
+        }
+
+        if (postureSnapshot is { PlatformSupported: true, Observations.Count: > 0 })
+        {
+            onceEvents.AddRange(postureSnapshot.Observations.Select(o => o.ToAgentEvent(postureSnapshot.CollectedAtUtc)));
+        }
+
+        if (onceEvents.Count > 0)
+        {
+            bool sentOk = await SendInBatchesAsync(client, onceEvents, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
             if (!sentOk)
             {
                 return 1;
@@ -199,6 +235,46 @@ public static class Program
         }
 
         return 0;
+    }
+
+    public static async Task<int> RunPostureOnceAsync(
+        AgentOptions options,
+        CancellationToken cancellationToken,
+        HttpMessageHandler? handler = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        OsPostureSnapshot snapshot = OsPostureCollector.CollectSnapshot(cancellationToken);
+        var (summaryLine, jsonLine) = OsPostureCollector.FormatDiagnosticLines(snapshot, Environment.MachineName);
+        Console.WriteLine(summaryLine);
+        Console.WriteLine(jsonLine);
+
+        bool hasCredentials = !string.IsNullOrWhiteSpace(options.AgentId) && !string.IsNullOrWhiteSpace(options.AgentToken);
+        if (!hasCredentials)
+        {
+            Console.WriteLine("[TUM-AGENT --posture-once] No TUM_AGENT_ID/TUM_AGENT_TOKEN configured; skipping server transmission.");
+            return 0;
+        }
+
+        IReadOnlyList<string> errors = options.Validate(requireServerCredentials: true);
+        if (errors.Count > 0)
+        {
+            foreach (string err in errors)
+            {
+                await Console.Error.WriteLineAsync($"[CONFIG ERROR] {err}").ConfigureAwait(false);
+            }
+
+            return 2;
+        }
+
+        if (!snapshot.PlatformSupported || snapshot.Observations.Count == 0)
+        {
+            return 0;
+        }
+
+        using var client = new SiemServerClient(options, handler);
+        List<AgentEventDto> events = snapshot.Observations.Select(o => o.ToAgentEvent(snapshot.CollectedAtUtc)).ToList();
+        bool sentOk = await SendInBatchesAsync(client, events, options.MaxBatchSize, cancellationToken).ConfigureAwait(false);
+        return sentOk ? 0 : 1;
     }
 
     private static async Task<int> RunDaemonAsync(AgentOptions options, CancellationToken cancellationToken)
@@ -233,6 +309,8 @@ public static class Program
 
         SocketConnectionCollector? socketCollector = SocketConnectionCollector.TryCreate(options);
         socketCollector?.SeedBaseline(cancellationToken);
+
+        OsPostureCollector? postureCollector = OsPostureCollector.TryCreate(options);
 
         using var client = new SiemServerClient(options);
 
@@ -286,7 +364,7 @@ public static class Program
                     nextInventoryUtc = DateTimeOffset.UtcNow.Add(inventoryInterval);
                 }
 
-                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader, socketCollector).ConfigureAwait(false);
+                await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, cancellationToken, yara, falcoReader, socketCollector, postureCollector).ConfigureAwait(false);
 
                 await Task.Delay(flushInterval, cancellationToken).ConfigureAwait(false);
             }
@@ -372,7 +450,8 @@ public static class Program
         CancellationToken cancellationToken,
         YaraFimScanner? yara = null,
         FalcoAlertReader? falcoReader = null,
-        SocketConnectionCollector? socketCollector = null)
+        SocketConnectionCollector? socketCollector = null,
+        OsPostureCollector? postureCollector = null)
     {
         var pending = new List<AgentEventDto>();
 
@@ -419,6 +498,15 @@ public static class Program
             await Console.Error.WriteLineAsync(socketWarningReport).ConfigureAwait(false);
         }
 
+        IReadOnlyList<AgentEventDto> postureEvents = postureCollector is not null
+            ? postureCollector.PollNewEvents(options.MaxBatchSize, cancellationToken)
+            : [];
+        pending.AddRange(postureEvents);
+        if (postureCollector?.TakeWarningReport() is { } postureWarningReport)
+        {
+            await Console.Error.WriteLineAsync(postureWarningReport).ConfigureAwait(false);
+        }
+
         if (pending.Count > 0)
         {
             bool sentOk = false;
@@ -430,9 +518,10 @@ public static class Program
             {
                 if (!sentOk)
                 {
-                    // Keep undelivered YARA matches and socket events (same EventIds) for the next flush.
+                    // Keep undelivered YARA matches, socket events, and posture events (same EventIds) for the next flush.
                     yara?.RestoreEvents(yaraEvents);
                     socketCollector?.RestoreEvents(socketEvents);
+                    postureCollector?.RestoreEvents(postureEvents);
                 }
             }
 
@@ -735,7 +824,7 @@ public static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("TUM-OpenSIEM Standalone Endpoint Agent (.NET 8 Native AOT)");
-        Console.WriteLine("Usage: Tum.Siem.Agent [--config <path>] [--once] [--help]");
+        Console.WriteLine("Usage: Tum.Siem.Agent [--config <path>] [--once] [--posture-once] [--help]");
         Console.WriteLine("       Tum.Siem.Agent --merge-config <existing.json> <template.json> <out.json>");
         Console.WriteLine();
         Console.WriteLine("Environment Variables:");

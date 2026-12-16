@@ -1480,4 +1480,16 @@
   "reportsCenterRunNow": "ส่งทันที",
   "reportsCenterRecentDeliveries": "ประวัติการส่งรายงานล่าสุด",
   "reportsCenterNoDeliveries": "ยังไม่มีประวัติการส่งรายงาน"
+,
+  "settingsShowOtSidebar": "แสดงเมนู OT Hygiene & Drift ในแถบด้านข้าง",
+  "settingsShowOtSidebarHint": "เปิดใช้งานสำหรับโรงงานหรือระบบ SCADA หากเป็นสำนักงาน IT ทั่วไปสามารถซ่อนไว้ได้ (ยังเข้าผ่าน /ot ได้โดยตรง)",
+  "otDriftOnboardingTitle": "เริ่มต้นเชื่อมต่อ OT ผ่าน Gateway (ไม่ต้องติดตั้ง Agent บน PLC)",
+  "otDriftOnboardingSummary": "OT Hygiene & Drift ช่วยตรวจจับความผิดปกติของค่าจาก PLC/SCADA การสั่งเขียนจากเครื่องที่ไม่ได้รับอนุญาต การเปลี่ยนค่าตั้งนอกเวลากะ และความสัมพันธ์กับการเปิดตู้/ประตูด้วยค่าฐานเชิงสถิติ (EWMA + z-score)",
+  "otDriftOnboardingNoAgentNote": "ไม่ต้องติดตั้ง Agent บนตัว PLC เพียงส่งข้อมูลจาก OT Gateway หรือสคริปต์ตัวกลางผ่าน HTTP หากระบบนี้ใช้งานเฉพาะฝั่ง IT สามารถซ่อนเมนูนี้ออกจากแถบด้านข้างได้ใน Settings",
+  "otDriftOnboardingGateways": "Gateway ที่รองรับ: Node-RED, Telegraf, Kepware หรือสคริปต์เชื่อมต่อ PLC ที่พัฒนาเอง",
+  "otDriftOnboardingPayloadTitle": "ตัวอย่างการส่งข้อมูล OT Telemetry",
+  "otDriftOnboardingEventsNote": "ค่า eventName ที่รองรับ: OT.TELEMETRY.SAMPLE, OT.COMMAND.WRITE, OT.SETPOINT.CHANGE, OT.DOOR.STATE",
+  "otDriftOnboardingApiNote": "หน้านี้ดึงผลจาก GET /api/ot/drift/alerts และ GET /api/ot/drift/baselines หลังจากส่งข้อมูลเข้า POST /api/logs/ingest",
+  "otDriftCopySnippet": "คัดลอกคำสั่ง curl",
+  "otDriftCopied": "คัดลอกแล้ว"
 }

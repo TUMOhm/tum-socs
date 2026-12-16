@@ -33,6 +33,7 @@ import type { SystemStatus } from '../../types/siem';
 import type { UserProfile } from '../../types/auth';
 import { fmt, tr, translations, type Language } from '../../i18n/translations';
 import { TAB_ROUTES } from '../../utils/router';
+import { isOtNavVisible } from '../../utils/otVisibility';
 import { ALL_PERMISSION_CODES, canAccessTab, getEffectivePermissions } from '../../utils/permissions';
 
 export type ActiveTab =
@@ -69,6 +70,7 @@ interface SidebarProps {
   onSelectExtension?: (ext: UiExtensionModule) => void;
   edition?: string;
   capabilities?: SystemCapabilities | null;
+  showOtSidebar?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -84,6 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectExtension,
   edition,
   capabilities,
+  showOtSidebar = false,
 }) => {
   const t = translations[lang];
 
@@ -168,7 +171,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const visibleGroups = navGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => canAccessTab(user, item.id)),
+      items: group.items.filter(
+        (item) => canAccessTab(user, item.id) && (item.id !== 'ot' || isOtNavVisible(showOtSidebar, activeTab))
+      ),
     }))
     .filter((group) => group.items.length > 0);
   const grantedPermCount = getEffectivePermissions(user).length;

@@ -1480,4 +1480,16 @@
   "reportsCenterRunNow": "Run Now",
   "reportsCenterRecentDeliveries": "Recent Delivery Runs",
   "reportsCenterNoDeliveries": "No delivery runs recorded yet."
+,
+  "settingsShowOtSidebar": "Show OT Hygiene & Drift in sidebar",
+  "settingsShowOtSidebarHint": "Enable for industrial/SCADA environments. IT-only deployments can keep this hidden (/ot remains accessible directly).",
+  "otDriftOnboardingTitle": "Gateway-Driven OT Onboarding (No PLC Agent Required)",
+  "otDriftOnboardingSummary": "OT Hygiene & Drift monitors PLC/SCADA telemetry for anomalous value drift, unauthorized controller writes, off-shift setpoint changes, and door-then-drift correlations using deterministic EWMA + z-score baselines.",
+  "otDriftOnboardingNoAgentNote": "No agent is installed on PLCs. Forward events from an external OT gateway or bridge over HTTP. If this is an IT-only deployment, you can hide this page from the sidebar in Settings.",
+  "otDriftOnboardingGateways": "Supported external gateways: Node-RED, Telegraf, Kepware, or custom PLC bridge scripts.",
+  "otDriftOnboardingPayloadTitle": "Send a sample OT telemetry event",
+  "otDriftOnboardingEventsNote": "Supported eventName values: OT.TELEMETRY.SAMPLE, OT.COMMAND.WRITE, OT.SETPOINT.CHANGE, OT.DOOR.STATE.",
+  "otDriftOnboardingApiNote": "This view queries GET /api/ot/drift/alerts and GET /api/ot/drift/baselines after ingestion via POST /api/logs/ingest.",
+  "otDriftCopySnippet": "Copy curl command",
+  "otDriftCopied": "Copied"
 }
