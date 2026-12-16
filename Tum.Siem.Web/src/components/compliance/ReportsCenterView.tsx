@@ -3,6 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { Node, mergeAttributes } from '@tiptap/core';
 import {
   useEditor,
   EditorContent,
@@ -48,8 +49,6 @@ import {
   type ReportsCenterOverview,
 } from '../../api/reportsCenterApi';
 import {
-  FontPresetNode,
-  KpiChipNode,
   importHtmlToTiptapAst,
   type TiptapDocumentAst,
 } from './tiptapAst';
@@ -120,7 +119,28 @@ const KpiChipNodeView: React.FC<NodeViewProps> = ({ node }) => {
   );
 };
 
-const LiveKpiChipExtension = KpiChipNode.extend({
+const LiveKpiChipExtension = Node.create({
+  name: 'kpiChip',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: true,
+
+  addAttributes() {
+    return {
+      kpiKey: { default: 'serious-alerts' },
+      windowDays: { default: 30 },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-kpi-chip]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { 'data-kpi-chip': 'true' })];
+  },
+
   addNodeView() {
     return ReactNodeViewRenderer(KpiChipNodeView);
   },
@@ -134,7 +154,25 @@ const FontPresetPlaceholderView: React.FC<NodeViewProps> = ({ node }) => (
   </NodeViewWrapper>
 );
 
-const LiveFontPresetExtension = FontPresetNode.extend({
+const LiveFontPresetExtension = Node.create({
+  name: 'fontPreset',
+  group: 'block',
+  atom: true,
+
+  addAttributes() {
+    return {
+      fontPreset: { default: 'sarabun' },
+    };
+  },
+
+  parseHTML() {
+    return [{ tag: 'div[data-font-preset]' }];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    return ['div', mergeAttributes(HTMLAttributes, { 'data-font-preset': 'true' })];
+  },
+
   addNodeView() {
     return ReactNodeViewRenderer(FontPresetPlaceholderView);
   },

@@ -2,8 +2,6 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { Node, mergeAttributes } from '@tiptap/core';
-
 export interface TiptapMarkAttrs {
   href?: string | null;
   target?: string | null;
@@ -37,49 +35,6 @@ export interface TiptapDocumentAst {
   type: 'doc';
   content: TiptapNodeAst[];
 }
-
-export const KpiChipNode = Node.create({
-  name: 'kpiChip',
-  group: 'block',
-  atom: true,
-  selectable: true,
-  draggable: true,
-
-  addAttributes() {
-    return {
-      kpiKey: { default: 'serious-alerts' },
-      windowDays: { default: 30 },
-    };
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-kpi-chip]' }];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-kpi-chip': 'true' })];
-  },
-});
-
-export const FontPresetNode = Node.create({
-  name: 'fontPreset',
-  group: 'block',
-  atom: true,
-
-  addAttributes() {
-    return {
-      fontPreset: { default: 'sarabun' },
-    };
-  },
-
-  parseHTML() {
-    return [{ tag: 'div[data-font-preset]' }];
-  },
-
-  renderHTML({ HTMLAttributes }) {
-    return ['div', mergeAttributes(HTMLAttributes, { 'data-font-preset': 'true' })];
-  },
-});
 
 const SAFE_URI_RE = /^(https?:\/\/|mailto:|\/(?!\/))/i;
 const STRIPPED_CONTAINER_TAGS = new Set(['script', 'style', 'iframe', 'object', 'svg', 'noscript']);
