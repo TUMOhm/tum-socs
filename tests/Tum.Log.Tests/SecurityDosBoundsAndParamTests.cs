@@ -133,6 +133,28 @@ public sealed class SecurityDosBoundsAndParamTests : IDisposable
     }
 
     [Fact]
+    public void ClickHouse_BuildSharedQueryKey_DistinguishesNullEmptyAndDistinctLogIds()
+    {
+        var reqNull = new EventQueryRequest { Query = "*", LogIds = null };
+        var reqEmpty = new EventQueryRequest { Query = "*", LogIds = Array.Empty<string>() };
+        var reqSingleEmpty = new EventQueryRequest { Query = "*", LogIds = new[] { string.Empty } };
+        var reqPair = new EventQueryRequest { Query = "*", LogIds = new[] { "a", "b" } };
+        var reqJoined = new EventQueryRequest { Query = "*", LogIds = new[] { "a\u001eb" } };
+
+        string kNull = ClickHouseSinkAdapter.BuildSharedQueryKey(reqNull);
+        string kEmpty = ClickHouseSinkAdapter.BuildSharedQueryKey(reqEmpty);
+        string kSingleEmpty = ClickHouseSinkAdapter.BuildSharedQueryKey(reqSingleEmpty);
+        string kPair = ClickHouseSinkAdapter.BuildSharedQueryKey(reqPair);
+        string kJoined = ClickHouseSinkAdapter.BuildSharedQueryKey(reqJoined);
+
+        var distinct = new HashSet<string>(StringComparer.Ordinal)
+        {
+            kNull, kEmpty, kSingleEmpty, kPair, kJoined
+        };
+        Assert.Equal(5, distinct.Count);
+    }
+
+    [Fact]
     public void EventQuery_DeepParenNesting_ThrowsArgumentException()
     {
         var engine = new EventQueryEngine();

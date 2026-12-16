@@ -602,6 +602,7 @@ public sealed class SyslogListenerService : BackgroundService
                 }
 
                 var buffer = result.Buffer;
+                bool completedAnyFrame = false;
                 while (true)
                 {
                     var status = SyslogFrameReader.TryReadFrame(ref buffer, LogDecoderPipeline.MaxRawLogLength, out string? message);
@@ -616,6 +617,7 @@ public sealed class SyslogListenerService : BackgroundService
                         return;
                     }
 
+                    completedAnyFrame = true;
                     if (!string.IsNullOrEmpty(message))
                     {
                         // Backpressure: a slow pipeline slows the sender instead of dropping its messages.
@@ -629,7 +631,16 @@ public sealed class SyslogListenerService : BackgroundService
                 }
                 else
                 {
-                    incompleteFrameStart ??= Stopwatch.GetTimestamp();
+                    if (completedAnyFrame)
+                    {
+                        // Frame A finished and frame B started in this same read: anchor the deadline to B's start.
+                        incompleteFrameStart = Stopwatch.GetTimestamp();
+                    }
+                    else
+                    {
+                        incompleteFrameStart ??= Stopwatch.GetTimestamp();
+                    }
+
                     if (Stopwatch.GetElapsedTime(incompleteFrameStart.Value) >= partialFrameTimeout)
                     {
                         _logger.LogWarning("Syslog TCP connection from {Peer} closed: incomplete frame exceeded {Timeout} deadline.", peer, partialFrameTimeout);

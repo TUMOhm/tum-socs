@@ -676,8 +676,7 @@ ORDER BY (timestamp, log_id){ttlClause}{settings};";
                 }
             }
 
-            string key = string.Join('\u001f', request.Query, request.FromUtc?.UtcTicks, request.ToUtc?.UtcTicks, request.Category,
-                request.Limit, request.Offset);
+            string key = BuildSharedQueryKey(request);
 
             SharedQuery shared;
             lock (_recentLock)
@@ -761,6 +760,15 @@ ORDER BY (timestamp, log_id){ttlClause}{settings};";
 
         // A shared query outlives a caller that gave up on it while others still wait; this bounds how long it can run.
         private static readonly TimeSpan SharedQueryTimeout = TimeSpan.FromSeconds(30);
+
+        internal static string BuildSharedQueryKey(EventQueryRequest request)
+        {
+            string logIdsKey = request.LogIds is null
+                ? "<null>"
+                : $"[{request.LogIds.Count}:{string.Join('\u001e', request.LogIds.Select(static id => $"{id.Length}:{id}"))}]";
+            return string.Join('\u001f', request.Query, request.FromUtc?.UtcTicks, request.ToUtc?.UtcTicks, request.Category,
+                request.Limit, request.Offset, logIdsKey);
+        }
 
         private async Task<EventQueryResult> RunQueryAsync(EventQueryRequest request, CancellationToken abandoned)
         {

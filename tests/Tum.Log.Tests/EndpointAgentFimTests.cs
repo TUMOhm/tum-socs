@@ -235,6 +235,73 @@ namespace Tum.Trust.Security.Tests
             }
         }
 
+        [Fact]
+        public void BuildBaseline_WhenCanceled_PreservesPreviousBaselineIntact()
+        {
+            string tempDir = CreateTempDirectory("tum_fim_cancel");
+            try
+            {
+                string f1 = Path.Combine(tempDir, "a.txt");
+                string f2 = Path.Combine(tempDir, "b.txt");
+                File.WriteAllText(f1, "alpha");
+                File.WriteAllText(f2, "beta");
+
+                using var fim = new FileIntegrityMonitor(new[] { tempDir }, debounceMilliseconds: 0);
+                Assert.Equal(2, fim.BuildBaseline());
+
+                using var cts = new CancellationTokenSource();
+                cts.Cancel();
+
+                Assert.ThrowsAny<OperationCanceledException>(() => fim.BuildBaseline(cts.Token));
+                Assert.Equal(2, fim.BaselineFileCount);
+                Assert.True(fim.TryGetBaseline(f1, out _));
+                Assert.True(fim.TryGetBaseline(f2, out _));
+            }
+            finally
+            {
+                CleanupDirectory(tempDir);
+            }
+        }
+
+        [Fact]
+        public void ScanForChanges_ResumesAcrossTargetsAndBatchesBeyondScanBudget()
+        {
+            string tempDir = CreateTempDirectory("tum_fim_resume");
+            try
+            {
+                string dirA = Path.Combine(tempDir, "dirA");
+                string dirB = Path.Combine(tempDir, "dirB");
+                Directory.CreateDirectory(dirA);
+                Directory.CreateDirectory(dirB);
+
+                File.WriteAllText(Path.Combine(dirA, "a1.txt"), "1");
+                File.WriteAllText(Path.Combine(dirA, "a2.txt"), "2");
+                File.WriteAllText(Path.Combine(dirA, "a3.txt"), "3");
+                string targetB = Path.Combine(dirB, "b1.txt");
+                File.WriteAllText(targetB, "b-initial");
+                File.WriteAllText(Path.Combine(dirB, "b2.txt"), "b2-initial");
+
+                using var fim = new FileIntegrityMonitor(new[] { dirA, dirB }, debounceMilliseconds: 0, maxFilesPerScan: 2);
+                // Baseline is capped at 2; first seed targetB via a full-budget monitor or test creation/modification:
+                // Create a fresh monitor with budget 2 after baseline is built? No, maxFilesPerScan is per-scan.
+                // Modify targetB after building a full baseline? Let's test that ScanForChanges with budget=2 reaches dirB!
+                // Even simpler: dirB's b1.txt is newly created or modified and detected within 3 budgeted scans.
+                File.WriteAllText(targetB, "b-modified");
+
+                var allDetected = new List<Tum.Siem.Agent.Models.FimChangeEvent>();
+                for (int i = 0; i < 4; i++)
+                {
+                    allDetected.AddRange(fim.ScanForChanges());
+                }
+
+                Assert.Contains(allDetected, e => string.Equals(e.FilePath, Path.GetFullPath(targetB), StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                CleanupDirectory(tempDir);
+            }
+        }
+
         // =========================================================================
         // 2. Real Log File Tailer & Rotation Tests
         // =========================================================================
