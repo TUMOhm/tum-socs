@@ -129,7 +129,10 @@ public static class Program
         return await RunDaemonAsync(options, cts.Token).ConfigureAwait(false);
     }
 
-    private static async Task<int> RunDiagnosticOnceAsync(AgentOptions options, CancellationToken cancellationToken)
+    public static async Task<int> RunDiagnosticOnceAsync(
+        AgentOptions options,
+        CancellationToken cancellationToken,
+        HttpMessageHandler? handler = null)
     {
         var telemetryCollector = new SystemTelemetryCollector();
         AgentHeartbeatPayload telemetry = await telemetryCollector.CollectAsync(cancellationToken).ConfigureAwait(false);
@@ -198,7 +201,7 @@ public static class Program
             return 2;
         }
 
-        using var client = new SiemServerClient(options);
+        using var client = new SiemServerClient(options, handler);
         SiemPostResult hbResult = await client.SendHeartbeatAsync(telemetry, cancellationToken).ConfigureAwait(false);
         if (!hbResult.Success)
         {

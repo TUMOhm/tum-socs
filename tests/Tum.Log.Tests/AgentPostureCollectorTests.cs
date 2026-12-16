@@ -376,10 +376,94 @@ public sealed class AgentPostureCollectorTests
     }
 
     [Fact]
-    public async Task Program_Main_Help_And_UnknownArg_Return_Expected_ExitCodes()
+    public async Task Program_Main_Help_PostureOnce_And_UnknownArg_Return_Expected_ExitCodes()
     {
         Assert.Equal(0, await AgentProgram.Main(new[] { "--help" }));
         Assert.Equal(2, await AgentProgram.Main(new[] { "--unknown-posture-flag" }));
+
+        string root = CreateTempRoot();
+        try
+        {
+            string cfgPath = Path.Combine(root, "agent.json");
+            File.WriteAllText(cfgPath, """{"enablePostureCollector":true}""");
+            Assert.Equal(0, await AgentProgram.Main(new[] { "--config", cfgPath, "--posture-once" }));
+        }
+        finally
+        {
+            DeleteTempRoot(root);
+        }
+    }
+
+    [Fact]
+    public async Task Program_RunDiagnosticOnceAsync_With_PostureEnabled_Collects_And_Sends_Events()
+    {
+        var noCredsOptions = new AgentOptions
+        {
+            EnablePostureCollector = true,
+            EnableWindowsEventLog = false,
+            EnableJournald = false
+        };
+        Assert.Equal(0, await AgentProgram.RunDiagnosticOnceAsync(noCredsOptions, CancellationToken.None));
+
+        using var okHandler = new StubHttpHandler(req =>
+        {
+            string path = req.RequestUri?.AbsolutePath ?? string.Empty;
+            if (path.EndsWith("/heartbeat", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"agentId":"agt-1","hostname":"h","status":"Online"}""")
+                };
+            }
+
+            if (path.EndsWith("/events", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"agentId":"agt-1","hostname":"h","ingestedCount":7,"logIds":[]}""")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+
+        var withCredsOptions = new AgentOptions
+        {
+            AgentId = "agt-1",
+            AgentToken = "tok",
+            ServerUrl = "https://siem.example.internal",
+            EnablePostureCollector = true,
+            EnableWindowsEventLog = false,
+            EnableJournald = false,
+            MaxRetryAttempts = 0
+        };
+        Assert.Equal(0, await AgentProgram.RunDiagnosticOnceAsync(withCredsOptions, CancellationToken.None, okHandler));
+    }
+
+    [Fact]
+    public void FormatDiagnosticLines_And_Linux_Malformed_Directives_Handle_Edge_Cases()
+    {
+        var unsupported = new OsPostureSnapshot
+        {
+            Platform = "unknown",
+            PlatformSupported = false,
+            Warnings = new[] { "unsupported" }
+        };
+        var (summary, json) = OsPostureCollector.FormatDiagnosticLines(unsupported, "edgehost");
+        Assert.Contains("Supported=False", summary, StringComparison.Ordinal);
+        Assert.Contains("\"platformSupported\":false", json, StringComparison.Ordinal);
+
+        string root = CreateTempRoot();
+        try
+        {
+            WriteFixtureFile(root, "etc/security/pwquality.conf", "no_equals_here\nminlen = \nother = 12\n");
+            OsPostureSnapshot snap = OsPostureCollector.CollectLinuxSnapshot(root);
+            Assert.Equal("not_configured", GetObservation(snap, "linux.pam.pwquality_minlen").UnavailableReason);
+        }
+        finally
+        {
+            DeleteTempRoot(root);
+        }
     }
 
     [Fact]
