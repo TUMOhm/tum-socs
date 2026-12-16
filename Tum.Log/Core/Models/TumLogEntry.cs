@@ -165,5 +165,12 @@ namespace Tum.Trust.Security.Core.Models.Logging
         /// </summary>
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string, string>? Attributes { get; set; }
+
+        /// <summary>
+        /// Server-authenticated enrolled agent identifier populated exclusively by the authenticated agent ingestion
+        /// controller. Ignored during JSON serialization/deserialization so caller-supplied telemetry cannot forge it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? AuthenticatedAgentId { get; set; }
     }
 }

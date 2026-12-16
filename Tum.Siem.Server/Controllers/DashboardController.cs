@@ -133,7 +133,7 @@ public sealed class DashboardController : ControllerBase
 
         string user = User?.Identity?.Name ?? "anonymous";
         string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
-        return Ok(_viewPresets.ListPresets(user, tenant));
+        return Ok(_viewPresets.ListPresets(user, tenant, ResolvePresetOwnerKey(user)));
     }
 
     [Authorize]
@@ -161,7 +161,7 @@ public sealed class DashboardController : ControllerBase
         {
             string user = User?.Identity?.Name ?? "anonymous";
             string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
-            return Ok(_viewPresets.SavePreset(user, tenant, request));
+            return Ok(_viewPresets.SavePreset(user, tenant, request, ResolvePresetOwnerKey(user)));
         }
         catch (ArgumentException ex)
         {
@@ -192,7 +192,28 @@ public sealed class DashboardController : ControllerBase
 
         string user = User?.Identity?.Name ?? "anonymous";
         string tenant = User?.FindFirst(BearerAuthenticationDefaults.TenantClaimType)?.Value ?? TenantIds.Default;
-        return _viewPresets.DeletePreset(user, tenant, presetId) ? NoContent() : NotFound();
+        return _viewPresets.DeletePreset(user, tenant, presetId, ResolvePresetOwnerKey(user)) ? NoContent() : NotFound();
+    }
+
+    private string ResolvePresetOwnerKey(string username)
+    {
+        string authSource = User?.FindFirst(BearerAuthenticationDefaults.AuthSourceClaimType)?.Value ?? string.Empty;
+        if (string.Equals(authSource, BearerAuthenticationDefaults.FederatedAuthSource, StringComparison.Ordinal))
+        {
+            string provider = User?.FindFirst(BearerAuthenticationDefaults.ExternalProviderClaimType)?.Value ?? string.Empty;
+            string subject = User?.FindFirst(BearerAuthenticationDefaults.ExternalSubjectClaimType)?.Value ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(provider) || !string.IsNullOrWhiteSpace(subject))
+            {
+                return $"federated:{provider}:{subject}";
+            }
+
+            return $"federated-name:{username}";
+        }
+
+        string? accountId = User?.FindFirst(BearerAuthenticationDefaults.AccountIdClaimType)?.Value;
+        return !string.IsNullOrWhiteSpace(accountId)
+            ? $"local:{accountId}"
+            : $"local-name:{username}";
     }
 
     private bool IsReadOnlyApiKeyCaller() =>

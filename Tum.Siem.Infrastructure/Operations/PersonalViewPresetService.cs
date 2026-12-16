@@ -42,6 +42,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
     internal sealed class PersistedPresetRecord
     {
         public string PresetId { get; set; } = string.Empty;
+        public string? OwnerKey { get; set; }
         public string Username { get; set; } = string.Empty;
         public string TenantId { get; set; } = TenantIds.Default;
         public string Name { get; set; } = string.Empty;
@@ -75,22 +76,21 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
         LoadNoLock();
     }
 
-    public IReadOnlyList<PersonalViewPresetDto> ListPresets(string username, string tenantId)
+    public IReadOnlyList<PersonalViewPresetDto> ListPresets(string username, string tenantId, string? ownerKey = null)
     {
         string user = NormalizeUser(username);
         string tenant = TenantIds.Normalize(tenantId);
         lock (_lock)
         {
             return _records
-                .Where(r => string.Equals(r.Username, user, StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase))
+                .Where(r => MatchesOwner(r, user, tenant, ownerKey))
                 .OrderByDescending(r => r.UpdatedAtUtc)
                 .Select(ToDto)
                 .ToList();
         }
     }
 
-    public PersonalViewPresetDto SavePreset(string username, string tenantId, SavePersonalViewPresetRequest request)
+    public PersonalViewPresetDto SavePreset(string username, string tenantId, SavePersonalViewPresetRequest request, string? ownerKey = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         string user = NormalizeUser(username);
@@ -124,16 +124,13 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
             PersistedPresetRecord? existing = !string.IsNullOrWhiteSpace(request.PresetId)
                 ? _records.FirstOrDefault(r =>
                     string.Equals(r.PresetId, request.PresetId.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(r.Username, user, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase))
+                    MatchesOwner(r, user, tenant, ownerKey))
                 : null;
 
             bool addedNew = existing == null;
             if (existing == null)
             {
-                int userCount = _records.Count(r =>
-                    string.Equals(r.Username, user, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase));
+                int userCount = _records.Count(r => MatchesOwner(r, user, tenant, ownerKey));
                 if (userCount >= MaxPresetsPerUser)
                 {
                     throw new ArgumentException($"Maximum of {MaxPresetsPerUser} personal view presets reached.");
@@ -142,10 +139,15 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
                 existing = new PersistedPresetRecord
                 {
                     PresetId = $"preset-{Guid.NewGuid():N}"[..19],
+                    OwnerKey = ownerKey,
                     Username = user,
                     TenantId = tenant
                 };
                 _records.Add(existing);
+            }
+            else if (string.IsNullOrEmpty(existing.OwnerKey) && !string.IsNullOrEmpty(ownerKey))
+            {
+                existing.OwnerKey = ownerKey;
             }
 
             // Keep the previous values so a failed save leaves memory matching the file (as DeletePreset does).
@@ -183,7 +185,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
         }
     }
 
-    public bool DeletePreset(string username, string tenantId, string presetId)
+    public bool DeletePreset(string username, string tenantId, string presetId, string? ownerKey = null)
     {
         if (string.IsNullOrWhiteSpace(presetId))
         {
@@ -196,8 +198,7 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
         {
             var removedItems = _records.Where(r =>
                 string.Equals(r.PresetId, presetId.Trim(), StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(r.Username, user, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(TenantIds.Normalize(r.TenantId), tenant, StringComparison.OrdinalIgnoreCase)).ToList();
+                MatchesOwner(r, user, tenant, ownerKey)).ToList();
             if (removedItems.Count > 0)
             {
                 foreach (var item in removedItems)
@@ -218,6 +219,30 @@ public sealed class PersonalViewPresetService : IPersonalViewPresetService
             }
             return false;
         }
+    }
+
+    private static bool MatchesOwner(PersistedPresetRecord record, string user, string tenant, string? ownerKey)
+    {
+        if (!string.Equals(TenantIds.Normalize(record.TenantId), tenant, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(ownerKey))
+        {
+            if (!string.IsNullOrEmpty(record.OwnerKey))
+            {
+                return string.Equals(record.OwnerKey, ownerKey, StringComparison.Ordinal);
+            }
+
+            // Legacy records without OwnerKey belong only to local accounts of that username, never federated callers.
+            bool isLocalCaller = ownerKey.StartsWith("local:", StringComparison.Ordinal) ||
+                                 ownerKey.StartsWith("local-name:", StringComparison.Ordinal);
+            return isLocalCaller && string.Equals(record.Username, user, StringComparison.OrdinalIgnoreCase);
+        }
+
+        return string.IsNullOrEmpty(record.OwnerKey) &&
+               string.Equals(record.Username, user, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string NormalizeUser(string username) =>

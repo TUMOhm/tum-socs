@@ -341,6 +341,7 @@ public sealed class AgentIngestController : ControllerBase
             }
 
             entry.ApplicationName = applicationName;
+            entry.AuthenticatedAgentId = agent.AgentId;
             attributes["agent_id"] = agent.AgentId;
 
             // Hostname is the enrolled agent that read the file; a host the line itself names is kept beside it.
@@ -397,6 +398,7 @@ public sealed class AgentIngestController : ControllerBase
             Category = category,
             Severity = severity,
             ApplicationName = applicationName,
+            AuthenticatedAgentId = agent.AgentId,
             ClientIp = clientIp,
             RequestPath = string.IsNullOrWhiteSpace(submitted.SourcePath) ? null : submitted.SourcePath.Trim(),
             StandardAction = isFimEvent ? "FILE.INTEGRITY" : "ENDPOINT.TELEMETRY",

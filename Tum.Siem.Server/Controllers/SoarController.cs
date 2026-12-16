@@ -120,6 +120,10 @@ public sealed class SoarController : ControllerBase
         {
             return Ok(await decide());
         }
+        catch (UnauthorizedAccessException ex)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails { Title = "Cross-tenant decision forbidden", Detail = ex.Message, Status = StatusCodes.Status403Forbidden });
+        }
         catch (KeyNotFoundException ex)
         {
             return NotFound(new ProblemDetails { Title = "Run not found", Detail = ex.Message, Status = StatusCodes.Status404NotFound });

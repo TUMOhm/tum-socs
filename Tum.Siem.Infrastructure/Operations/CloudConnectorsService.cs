@@ -149,6 +149,15 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
         lock (_lock)
         {
             var cfg = _configs[key];
+            if (!string.IsNullOrWhiteSpace(cfg.EndpointUrl) &&
+                !string.Equals(cfg.EndpointUrl, endpoint, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(cfg.AccessToken) &&
+                !request.ClearAccessToken &&
+                string.IsNullOrWhiteSpace(request.AccessToken))
+            {
+                throw new ArgumentException("Cannot retain existing AccessToken when EndpointUrl changes; provide a new AccessToken or set ClearAccessToken=true.");
+            }
+
             cfg.Enabled = request.Enabled;
             cfg.EndpointUrl = endpoint;
             cfg.TargetScope = (request.TargetScope ?? string.Empty).Trim();

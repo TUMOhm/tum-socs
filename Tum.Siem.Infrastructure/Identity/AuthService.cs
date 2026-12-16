@@ -49,6 +49,7 @@ public sealed class AuthService : IAuthService, IDisposable
     private const int MinPasswordLength = 8;
     private const string RegistryFileName = "users_registry.json";
     private const string GroupsFileName = "permission_groups.json";
+    private const string RevokedTokensFileName = "revoked_tokens.json";
     private const string GroupsSettingKey = "rbac_permission_groups";
 
     private static readonly Regex ValidUsernameRegex = new(
@@ -76,7 +77,9 @@ public sealed class AuthService : IAuthService, IDisposable
     private readonly int _tokenLifetimeSeconds;
     private readonly string? _registryFilePath;
     private readonly string? _groupsFilePath;
+    private readonly string? _revokedTokensFilePath;
     private readonly IControlPlaneStore? _controlPlaneStore;
+    private bool _revokedTokensLoadFailed;
 
     /// <summary>Control-plane setting recording that role templates were upgraded to <see cref="SiemPermissions.TemplateVersion"/>.</summary>
     internal const string TemplateVersionSettingKey = "rbac.templates.version";
@@ -111,6 +114,12 @@ public sealed class AuthService : IAuthService, IDisposable
         public List<string>? Permissions { get; init; }
         public DateTimeOffset CreatedAtUtc { get; init; }
         public DateTimeOffset UpdatedAtUtc { get; init; }
+    }
+
+    internal sealed record PersistedRevokedTokenRecord
+    {
+        public string Jti { get; set; } = string.Empty;
+        public DateTimeOffset ExpiresAtUtc { get; set; }
     }
 
     internal sealed record TokenPayload(
@@ -184,6 +193,9 @@ public sealed class AuthService : IAuthService, IDisposable
         _groupsFilePath = _controlPlaneStore != null
             ? null
             : ResolveGroupsFilePath(configuration["Siem:StorageDirectory"]);
+        _revokedTokensFilePath = _controlPlaneStore != null
+            ? null
+            : ResolveRevokedTokensFilePath(configuration["Siem:StorageDirectory"]);
 
         CollectConfiguredBootstrapUsers(configuration);
         if (_controlPlaneStore == null)
@@ -217,6 +229,9 @@ public sealed class AuthService : IAuthService, IDisposable
         _groupsFilePath = _controlPlaneStore != null || string.IsNullOrWhiteSpace(storageDirectory)
             ? null
             : Path.Combine(storageDirectory.Trim(), GroupsFileName);
+        _revokedTokensFilePath = _controlPlaneStore != null || string.IsNullOrWhiteSpace(storageDirectory)
+            ? null
+            : Path.Combine(storageDirectory.Trim(), RevokedTokensFileName);
 
         foreach (var user in bootstrapUsers)
         {
@@ -270,6 +285,19 @@ public sealed class AuthService : IAuthService, IDisposable
             : Path.Combine(AppContext.BaseDirectory, rawDir);
 
         return Path.Combine(storageDir, GroupsFileName);
+    }
+
+    private static string ResolveRevokedTokensFilePath(string? configuredStorageDirectory)
+    {
+        string rawDir = string.IsNullOrWhiteSpace(configuredStorageDirectory)
+            ? "tum_logs"
+            : configuredStorageDirectory.Trim();
+
+        string storageDir = Path.IsPathRooted(rawDir)
+            ? rawDir
+            : Path.Combine(AppContext.BaseDirectory, rawDir);
+
+        return Path.Combine(storageDir, RevokedTokensFileName);
     }
 
     private static int ResolveTokenLifetime(IConfiguration configuration)
@@ -382,6 +410,7 @@ public sealed class AuthService : IAuthService, IDisposable
             // Load persisted users BEFORE bootstrap seeding so persisted updates survive restarts.
             bool registryNeedsWrite = LoadPersistedUsersLocked(out bool registryLoadFailed);
             _registryLoadFailed = registryLoadFailed;
+            LoadPersistedRevokedTokensLocked();
 
             foreach (var u in _pendingBootstrapUsers)
             {
@@ -1286,6 +1315,11 @@ public sealed class AuthService : IAuthService, IDisposable
         lock (_usersLock)
         {
             EnsureStoreLoadedLocked();
+            if (_revokedTokensLoadFailed)
+            {
+                return null;
+            }
+
             if (_revokedTokens.ContainsKey(payload.Jti))
             {
                 return null;
@@ -1341,6 +1375,12 @@ public sealed class AuthService : IAuthService, IDisposable
                     RevokedAtUtc = now,
                     ExpiresAtUtc = expiresAtUtc
                 });
+            }
+            else if (!string.IsNullOrWhiteSpace(_revokedTokensFilePath))
+            {
+                LoadPersistedRevokedTokensLocked();
+                _revokedTokens[payload.Jti] = expiresAtUtc;
+                PersistRevokedTokensLocked(now);
             }
 
             _revokedTokens[payload.Jti] = expiresAtUtc;
@@ -1480,7 +1520,11 @@ public sealed class AuthService : IAuthService, IDisposable
             var created = BuildNewUserRecord(username, request.Password, fullName, canonicalRole, department, request.IsActive, resolvedPermissions) with { TenantId = tenantId };
             if (_controlPlaneStore != null)
             {
-                _controlPlaneStore.UpsertUser(ToControlPlaneUserRecord(created));
+                if (!_controlPlaneStore.TryInsertUser(ToControlPlaneUserRecord(created)))
+                {
+                    return (null, $"Username '{username}' already exists.");
+                }
+
                 _users[username] = created;
                 if (request.GroupIds != null)
                 {
@@ -2969,6 +3013,75 @@ public sealed class AuthService : IAuthService, IDisposable
             if (kvp.Value <= now)
             {
                 _revokedTokens.TryRemove(kvp.Key, out _);
+            }
+        }
+    }
+
+    private void LoadPersistedRevokedTokensLocked()
+    {
+        if (string.IsNullOrWhiteSpace(_revokedTokensFilePath) || !File.Exists(_revokedTokensFilePath))
+        {
+            _revokedTokensLoadFailed = false;
+            return;
+        }
+
+        try
+        {
+            string json = File.ReadAllText(_revokedTokensFilePath, Encoding.UTF8);
+            var persisted = AotJson.Deserialize<List<PersistedRevokedTokenRecord>>(json, RegistryJsonOptions);
+            if (persisted == null)
+            {
+                _revokedTokensLoadFailed = true;
+                return;
+            }
+
+            DateTimeOffset now = _timeProvider.GetUtcNow();
+            foreach (var item in persisted)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Jti) && item.ExpiresAtUtc > now)
+                {
+                    _revokedTokens[item.Jti] = item.ExpiresAtUtc;
+                }
+            }
+
+            _revokedTokensLoadFailed = false;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to load persisted revoked tokens from {Path}; failing closed on token validation.", _revokedTokensFilePath);
+            _revokedTokensLoadFailed = true;
+        }
+    }
+
+    private void PersistRevokedTokensLocked(DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(_revokedTokensFilePath))
+        {
+            return;
+        }
+
+        if (_revokedTokensLoadFailed)
+        {
+            throw new InvalidOperationException("Revoked tokens store could not be loaded; refusing to overwrite it.");
+        }
+
+        EnsureParentDirectory(_revokedTokensFilePath);
+        var records = _revokedTokens
+            .Where(kvp => kvp.Value > now)
+            .Select(kvp => new PersistedRevokedTokenRecord { Jti = kvp.Key, ExpiresAtUtc = kvp.Value })
+            .ToList();
+
+        string tempPath = $"{_revokedTokensFilePath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tempPath, AotJson.Serialize(records, RegistryJsonOptions), Encoding.UTF8);
+            File.Move(tempPath, _revokedTokensFilePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try { File.Delete(tempPath); } catch { /* best-effort cleanup */ }
             }
         }
     }

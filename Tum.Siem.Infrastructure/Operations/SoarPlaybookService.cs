@@ -11,6 +11,8 @@ using System.Text.RegularExpressions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Tum.Siem.Application.Ports.Endpoint;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Identity;
@@ -70,17 +72,22 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
     private readonly ILogger<SoarPlaybookService> _logger;
     private readonly TimeProvider _time;
     private readonly OtActuationLock _otLock;
+    private readonly IAgentFleetService? _agentFleet;
+    private readonly ITenantContext? _tenants;
     private IAlertDispatcher? _notifier;
     private readonly string? _signingKey;
 
     public SoarPlaybookService(ITamperProofLogStorage ledger, IHttpClientFactory http, IOptions<SiemServerOptions> options,
-        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null, OtActuationLock? otLock = null)
+        ILogger<SoarPlaybookService> logger, TimeProvider? timeProvider = null, OtActuationLock? otLock = null,
+        IAgentFleetService? agentFleet = null, ITenantContext? tenants = null)
     {
         _ledger = ledger ?? throw new ArgumentNullException(nameof(ledger));
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _time = timeProvider ?? TimeProvider.System;
         _otLock = otLock ?? new OtActuationLock();
+        _agentFleet = agentFleet;
+        _tenants = tenants;
         var opts = options?.Value ?? new SiemServerOptions();
         _signingKey = string.IsNullOrWhiteSpace(opts.SoarWebhookSigningKey) ? null : opts.SoarWebhookSigningKey;
         if (_signingKey is { Length: < MinSigningKeyLength })
@@ -152,9 +159,13 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
 
     public IReadOnlyList<SoarRunDto> GetRuns(string? status = null)
     {
+        string? callerTenant = _tenants != null ? TenantIds.Normalize(_tenants.TenantId) : null;
+        bool filterTenant = callerTenant != null && callerTenant != TenantIds.Default;
         lock (_lock)
         {
-            return _runs.Values.Where(r => status == null || string.Equals(r.Status, status, StringComparison.OrdinalIgnoreCase))
+            return _runs.Values
+                .Where(r => (status == null || string.Equals(r.Status, status, StringComparison.OrdinalIgnoreCase)) &&
+                            (!filterTenant || string.Equals(TenantIds.Normalize(r.TenantId), callerTenant, StringComparison.OrdinalIgnoreCase)))
                 .OrderByDescending(r => r.CreatedAtUtc).ToList();
         }
     }
@@ -186,7 +197,7 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
                 AlertSeverity = alert.SeverityBand.ToString(),
                 ClientIp = alert.ClientIp,
                 UserId = alert.LogEntry?.UserId,
-                Host = HostOf(alert.LogEntry),
+                Host = ResolveIsolationHost(alert.LogEntry, originatingTenant),
                 TenantId = originatingTenant,
                 Definition = playbook,
                 DefinitionSha256 = DefinitionDigest(playbook),
@@ -256,6 +267,17 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
             if (!_runs.TryGetValue(runId, out var current))
             {
                 throw new KeyNotFoundException($"SOAR run '{runId}' was not found.");
+            }
+
+            if (_tenants != null)
+            {
+                string callerTenant = TenantIds.Normalize(_tenants.TenantId);
+                string runTenant = TenantIds.Normalize(current.TenantId);
+                if (callerTenant != TenantIds.Default &&
+                    !string.Equals(callerTenant, runTenant, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new UnauthorizedAccessException($"SOAR run '{runId}' belongs to another tenant.");
+                }
             }
 
             if (current.Status != SoarRunStatuses.AwaitingApproval)
@@ -646,6 +668,22 @@ public sealed class SoarPlaybookService : ISoarPlaybookService
         {
             throw new ArgumentException("Playbooks with isolate/revoke/block steps must require analyst approval.");
         }
+    }
+
+    private string? ResolveIsolationHost(TumLogEntry? entry, string originatingTenant)
+    {
+        if (entry?.AuthenticatedAgentId is not { Length: > 0 } agentId)
+        {
+            return null;
+        }
+
+        if (_agentFleet != null)
+        {
+            var enrolled = _agentFleet.GetEnrolledAgent(agentId, originatingTenant);
+            return string.IsNullOrWhiteSpace(enrolled?.Hostname) ? null : enrolled.Hostname.Trim();
+        }
+
+        return HostOf(entry);
     }
 
     /// <summary>
