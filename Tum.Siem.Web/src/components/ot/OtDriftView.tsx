@@ -3,7 +3,7 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, RefreshCw, RotateCcw } from 'lucide-react';
+import { AlertCircle, Check, Copy, Factory, RefreshCw, RotateCcw } from 'lucide-react';
 import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
@@ -53,6 +53,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
   const [baselines, setBaselines] = useState<OtBaseline[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,6 +87,32 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
 
   const kind = (k: string) => (KIND_LABELS[k] ? (isTh ? KIND_LABELS[k].th : KIND_LABELS[k].en) : k);
   const devices = Array.from(new Set(baselines.map((b) => b.deviceId)));
+  const isEmpty = alerts.length === 0 && devices.length === 0;
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:5080';
+  const sampleCurl = `curl -X POST ${origin}/api/logs/ingest \\
+  -H "Authorization: Bearer <TOKEN>" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "eventName": "OT.TELEMETRY.SAMPLE",
+    "clientIp": "10.20.0.5",
+    "attributes": {
+      "device_id": "plc-07",
+      "metric_name": "temp_c",
+      "metric_value": "4.2",
+      "facility_zone": "cold-room-a"
+    }
+  }'`;
+
+  const copySnippet = async () => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(sampleCurl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard write may be blocked by browser permissions.
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -110,6 +137,51 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
+      )}
+
+      {isEmpty && !loading && (
+        <section aria-label={tr(lang).otDriftOnboardingTitle} className="dispatch-surface p-4 space-y-3">
+          <div className="flex items-start gap-2.5">
+            <Factory className="w-4 h-4 text-[var(--accent-dispatch)] mt-0.5 shrink-0" />
+            <div className="space-y-1.5 min-w-0">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--ink-primary)]">
+                {tr(lang).otDriftOnboardingTitle}
+              </h2>
+              <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
+                {tr(lang).otDriftOnboardingSummary}
+              </p>
+              <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
+                {tr(lang).otDriftOnboardingNoAgentNote}
+              </p>
+              <p className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                {tr(lang).otDriftOnboardingGateways}
+              </p>
+            </div>
+          </div>
+
+          <div className="dispatch-well p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-secondary)]">
+                {tr(lang).otDriftOnboardingPayloadTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => void copySnippet()}
+                className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-[11px] text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {copied ? <Check className="w-3 h-3 text-[var(--state-verified)]" /> : <Copy className="w-3 h-3" />}
+                <span>{copied ? tr(lang).otDriftCopied : tr(lang).otDriftCopySnippet}</span>
+              </button>
+            </div>
+            <pre className="overflow-x-auto text-[11px] leading-relaxed font-mono text-[var(--ink-primary)] bg-[var(--bg-ground)] border border-[var(--border-hairline)] rounded-[3px] p-3">
+              <code>{sampleCurl}</code>
+            </pre>
+            <div className="space-y-0.5 text-[11px] text-[var(--ink-muted)]">
+              <p>{tr(lang).otDriftOnboardingEventsNote}</p>
+              <p>{tr(lang).otDriftOnboardingApiNote}</p>
+            </div>
+          </div>
+        </section>
       )}
 
       <section aria-label={tr(lang).otDriftRecentOTAlerts} className="dispatch-surface p-4 space-y-3">
