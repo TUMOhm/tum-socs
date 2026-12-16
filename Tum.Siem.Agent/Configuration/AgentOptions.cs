@@ -32,6 +32,9 @@ public sealed class AgentOptions
     public const int MaxSocketCollectorIntervalSeconds = 3600;
     public const int DefaultSocketCollectorMaxConnections = 500;
     public const int MaxAllowedSocketCollectorConnections = 2000;
+    public const int DefaultPosturePollIntervalSeconds = 3600;
+    public const int MinPosturePollIntervalSeconds = 60;
+    public const int MaxPosturePollIntervalSeconds = 86400;
 
     public string ServerUrl { get; set; } = "http://localhost:5000";
     public string AgentId { get; set; } = string.Empty;
@@ -106,6 +109,12 @@ public sealed class AgentOptions
 
     /// <summary>Maximum number of socket connections inspected per poll cycle.</summary>
     public int SocketCollectorMaxConnections { get; set; } = DefaultSocketCollectorMaxConnections;
+
+    /// <summary>Collect opt-in, allowlist-only, read-only OS security posture observations (off by default).</summary>
+    public bool EnablePostureCollector { get; set; }
+
+    /// <summary>Polling interval in seconds for OS posture observations.</summary>
+    public int PosturePollIntervalSeconds { get; set; } = DefaultPosturePollIntervalSeconds;
     public string? CursorStateDirectory { get; set; }
     public int HttpTimeoutSeconds { get; set; } = DefaultHttpTimeoutSeconds;
     public int MaxRetryAttempts { get; set; } = DefaultMaxRetryAttempts;
@@ -276,6 +285,18 @@ public sealed class AgentOptions
         {
             options.SocketCollectorMaxConnections = parsedSocketMaxConn;
         }
+
+        string? postureEnabled = Environment.GetEnvironmentVariable("TUM_ENABLE_POSTURE_COLLECTOR");
+        if (!string.IsNullOrWhiteSpace(postureEnabled) && bool.TryParse(postureEnabled.Trim(), out bool parsedPostureEnabled))
+        {
+            options.EnablePostureCollector = parsedPostureEnabled;
+        }
+
+        string? postureInterval = Environment.GetEnvironmentVariable("TUM_POSTURE_POLL_INTERVAL_SEC");
+        if (!string.IsNullOrWhiteSpace(postureInterval) && int.TryParse(postureInterval.Trim(), out int parsedPostureInterval) && parsedPostureInterval > 0)
+        {
+            options.PosturePollIntervalSeconds = parsedPostureInterval;
+        }
     }
 
     private static List<string> SplitCommaOrSemicolonList(string raw, StringComparer comparer)
@@ -402,6 +423,10 @@ public sealed class AgentOptions
             options.SocketCollectorMaxConnections <= 0 ? DefaultSocketCollectorMaxConnections : options.SocketCollectorMaxConnections,
             1,
             MaxAllowedSocketCollectorConnections);
+        options.PosturePollIntervalSeconds = Math.Clamp(
+            options.PosturePollIntervalSeconds <= 0 ? DefaultPosturePollIntervalSeconds : options.PosturePollIntervalSeconds,
+            MinPosturePollIntervalSeconds,
+            MaxPosturePollIntervalSeconds);
         if (discoverWebUploads)
         {
             ApplyWebUploadPolicy(options);
