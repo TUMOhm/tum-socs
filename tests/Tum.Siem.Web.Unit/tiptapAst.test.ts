@@ -80,4 +80,24 @@ describe('tiptapAst pure HTML-to-AST parser & sanitizer', () => {
     assert.equal(ast.content[0].type, 'paragraph');
     assert.equal(extractPlainText(null), '');
   });
+
+  it('handles single-quoted/unquoted href, numeric entities, spans, unclosed tags, and hardBreaks', () => {
+    const html = [
+      "<p><span>&#65; &#x99999999; &unknown;</span> <s>old</s>",
+      "<a href='https://single.example.com'>S</a>",
+      '<a href=https://unquoted.example.com>U</a>',
+      '<strong><em>nested</em></strong><br>line2</p>',
+      '<!-- unclosed comment',
+    ].join('');
+    const ast = importHtmlToTiptapAst(html);
+    const plain = extractPlainText(ast);
+    assert.ok(plain.includes('A'));
+    assert.ok(plain.includes('nested\nline2'));
+
+    const unclosedScript = importHtmlToTiptapAst('<p>ok</p><script>alert(1)');
+    assert.equal(extractPlainText(unclosedScript), 'ok');
+
+    const unclosedTag = importHtmlToTiptapAst('<p>tail<broken');
+    assert.ok(extractPlainText(unclosedTag).includes('tail'));
+  });
 });

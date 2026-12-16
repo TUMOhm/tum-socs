@@ -263,12 +263,13 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         var smtp = new FakeSmtpClient();
         var channels = new FakeAlertChannels("smtp.example.co.th");
         var persona = _app!.Services.GetRequiredService<IPersonaReportService>();
+        var wormLedger = _app.Services.GetRequiredService<Tum.Trust.Security.Core.Interfaces.Logging.ITamperProofLogStorage>();
         var dir = Path.Combine(_dir, "svc-unit");
         var svc = new ReportsCenterService(
             Options.Create(new SiemServerOptions { StorageDirectory = dir }),
             persona,
             controlPlaneStore: null,
-            wormLedger: null,
+            wormLedger: wormLedger,
             alertChannels: channels,
             smtpClient: smtp);
 
@@ -288,6 +289,68 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         smtp.ShouldThrow = true;
         var failedRun = await svc.RunScheduleNowAsync(sch.ScheduleId, "admin");
         Assert.Equal(ReportDeliveryStatuses.Failed, failedRun.Status);
+
+        // Reload from persisted JSON files on disk
+        var reloadedSvc = new ReportsCenterService(
+            Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+            persona);
+        Assert.NotEmpty(reloadedSvc.ListTemplates());
+        Assert.NotEmpty(reloadedSvc.ListSchedules());
+        Assert.NotEmpty(reloadedSvc.ListDeliveryRuns());
+
+        // S3 configured target -> skipped with S3 worker message
+        var s3Svc = new ReportsCenterService(
+            Options.Create(new SiemServerOptions { StorageDirectory = Path.Combine(_dir, "svc-s3") }),
+            persona,
+            wormArchiveOptions: Options.Create(new WormArchiveOptions
+            {
+                S3 = new Tum.Trust.Security.Infrastructure.Logging.S3WormArchiveOptions
+                {
+                    Endpoint = "http://localhost:9000",
+                    BucketName = "siem-test",
+                    AccessKeyId = "test-key",
+                    SecretAccessKey = "test-secret"
+                }
+            }));
+        var s3Sch = await s3Svc.CreateScheduleAsync(new SaveReportScheduleRequest
+        {
+            TemplateId = "tpl-exec-brief",
+            Name = "S3 Export",
+            Frequency = ReportScheduleFrequencies.Monthly,
+            DeliveryChannel = ReportDeliveryChannels.S3,
+            S3Prefix = "reports/monthly"
+        }, "admin");
+        var s3Run = await s3Svc.RunScheduleNowAsync(s3Sch.ScheduleId, "admin");
+        Assert.Equal(ReportDeliveryStatuses.Skipped, s3Run.Status);
+
+        // Invalid S3 prefix (..)
+        await Assert.ThrowsAsync<ArgumentException>(() => s3Svc.CreateScheduleAsync(new SaveReportScheduleRequest
+        {
+            TemplateId = "tpl-exec-brief",
+            Name = "Bad Prefix",
+            Frequency = ReportScheduleFrequencies.Daily,
+            DeliveryChannel = ReportDeliveryChannels.S3,
+            S3Prefix = "../escape"
+        }, "admin"));
+
+        // MaxSchedules limit (50)
+        for (int i = 0; i < 49; i++)
+        {
+            await s3Svc.CreateScheduleAsync(new SaveReportScheduleRequest
+            {
+                TemplateId = "tpl-exec-brief",
+                Name = $"S-{i}",
+                Frequency = ReportScheduleFrequencies.Daily,
+                DeliveryChannel = ReportDeliveryChannels.S3
+            }, "admin");
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => s3Svc.CreateScheduleAsync(new SaveReportScheduleRequest
+        {
+            TemplateId = "tpl-exec-brief",
+            Name = "Overflow",
+            Frequency = ReportScheduleFrequencies.Daily,
+            DeliveryChannel = ReportDeliveryChannels.S3
+        }, "admin"));
 
         // Cover PostgresControlPlaneStore row-mapping helpers
         var now = new DateTime(2026, 12, 16, 5, 0, 0, DateTimeKind.Utc);
