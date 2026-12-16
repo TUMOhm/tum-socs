@@ -385,13 +385,28 @@ public sealed class FileIntegrityMonitor : IDisposable
         watcher.Error += (_, _) =>
         {
             // If OS buffer overflowed, run an out-of-band reconciliation scan to avoid missed changes.
+            CancellationToken disposeToken;
+            try
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                disposeToken = _disposeCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
             _ = Task.Run(() =>
             {
                 if (!_disposed)
                 {
-                    ScanForChanges();
+                    ScanForChanges(disposeToken);
                 }
-            });
+            }, disposeToken);
         };
 
         watcher.EnableRaisingEvents = true;
