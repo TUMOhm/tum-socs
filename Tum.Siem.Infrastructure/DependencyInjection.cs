@@ -399,6 +399,16 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         services.AddSingleton<IKevPrioritizerService, KevPrioritizerService>();
         services.AddSingleton<IPersonaReportService, PersonaReportService>();
+        services.AddSingleton<IReportsCenterService>(sp => new ReportsCenterService(
+            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+            sp.GetRequiredService<IPersonaReportService>(),
+            sp.GetService<IControlPlaneStore>(),
+            sp.GetService<ITamperProofLogStorage>(),
+            sp.GetService<IAlertChannelManagerService>(),
+            sp.GetService<ISmtpDeliveryClient>(),
+            sp.GetService<IOptions<WormArchiveOptions>>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetRequiredService<ILogger<ReportsCenterService>>()));
         services.AddHostedService<KevSyncBackgroundService>();
 
         // Threat-intel IOC feeds (MISP, abuse.ch): off unless Siem:Ioc:Enabled and the feed's own Enabled are set.

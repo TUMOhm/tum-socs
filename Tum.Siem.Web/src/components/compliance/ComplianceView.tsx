@@ -327,7 +327,7 @@ export const ComplianceView: React.FC<ComplianceViewProps> = ({ user = null, lan
         </div>
       )}
 
-      <PersonaReportPanel lang={lang} />
+      <PersonaReportPanel lang={lang} canWrite={canWriteCompliance} />
 
       {/* Top Header + Sub-Tab Navigation */}
       <section
