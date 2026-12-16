@@ -287,9 +287,23 @@
 }
 
 .tiptap-reports-surface .ProseMirror {
+  position: relative;
+  word-wrap: break-word;
+  white-space: pre-wrap;
+  white-space: break-spaces;
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0;
   outline: none;
   min-height: 220px;
   line-height: 1.6;
+}
+
+.tiptap-reports-surface .ProseMirror-hideselection *::selection {
+  background: transparent;
+}
+
+.tiptap-reports-surface .ProseMirror-selectednode {
+  outline: 2px solid var(--accent-dispatch);
 }
 
 .tiptap-reports-surface .ProseMirror h1 {

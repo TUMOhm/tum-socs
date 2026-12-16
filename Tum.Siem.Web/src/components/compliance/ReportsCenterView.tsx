@@ -57,10 +57,10 @@ import { fmt, tr, type Language } from '../../i18n/translations';
 
 type WorkspaceMode = 'compose' | 'schedules' | 'telemetry';
 
-const LIGHT: Record<string, string> = {
-  green: 'var(--state-verified)',
-  amber: 'var(--state-warning)',
-  red: 'var(--state-critical)',
+const STATUS_BG_CLASS: Record<string, string> = {
+  green: 'bg-[var(--state-verified)]',
+  amber: 'bg-[var(--state-warning)]',
+  red: 'bg-[var(--state-critical)]',
 };
 
 const FONT_CLASS_MAP: Record<ReportFontPreset, string> = {
@@ -96,8 +96,7 @@ const KpiChipNodeView: React.FC<NodeViewProps> = ({ node }) => {
           <span
             role="img"
             aria-label={kpi?.status ?? 'pending'}
-            className="inline-block w-2.5 h-2.5 rounded-full shrink-0"
-            style={{ background: kpi ? LIGHT[kpi.status] : 'var(--ink-muted)' }}
+            className={`inline-block w-2.5 h-2.5 rounded-full shrink-0 ${kpi ? STATUS_BG_CLASS[kpi.status] ?? 'bg-[var(--ink-muted)]' : 'bg-[var(--ink-muted)]'}`}
           />
           <span className="font-semibold text-[var(--ink-primary)]">
             {kpi ? kpi.label : kpiKey}
@@ -219,6 +218,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
 
   const editor = useEditor({
+    injectCSS: false,
     extensions: [
       StarterKit,
       Table.configure({ resizable: false }),
@@ -1068,7 +1068,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
               {telemetry.executive.kpis.map((k) => (
                 <div key={k.key} className="dispatch-well p-3 space-y-1">
                   <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
-                    <span role="img" aria-label={k.status} className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: LIGHT[k.status] }} />
+                    <span role="img" aria-label={k.status} className={`inline-block w-2.5 h-2.5 rounded-full ${STATUS_BG_CLASS[k.status] ?? 'bg-[var(--ink-muted)]'}`} />
                     {k.label}
                   </div>
                   <div className="text-lg font-semibold font-tabular">{k.display}</div>
