@@ -259,13 +259,19 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         }
 
                         var (sanitizedValue, attributeDetections) = _piiSanitizer.SanitizeText(kvp.Value);
-                        if (attributeDetections.Count > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
+                        int kvRedacted = 0;
+                        if (_options.MaskSecretsAndPasswords && !string.IsNullOrEmpty(sanitizedValue))
+                        {
+                            sanitizedValue = RedactSensitiveKvInPayload(sanitizedValue, out kvRedacted);
+                        }
+
+                        if (attributeDetections.Count > 0 || kvRedacted > 0 || !ReferenceEquals(sanitizedValue, kvp.Value))
                         {
                             sanitizedUpdates ??= new List<(string Key, string Value)>();
                             sanitizedUpdates.Add((kvp.Key, sanitizedValue));
-                            if (attributeDetections.Count > 0)
+                            if (attributeDetections.Count > 0 || kvRedacted > 0)
                             {
-                                entry.PiiRedactedCount += attributeDetections.Count;
+                                entry.PiiRedactedCount += attributeDetections.Count + kvRedacted;
                                 entry.RedactedDetails.AddRange(attributeDetections);
                                 inboundPiiFound = true;
                             }

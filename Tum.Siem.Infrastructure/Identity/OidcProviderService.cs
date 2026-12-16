@@ -1268,7 +1268,7 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
         return result;
     }
 
-    private RSA LoadOrCreateSigningKey(string? storageDirectory)
+    internal RSA LoadOrCreateSigningKey(string? storageDirectory)
     {
         string? pemPath = string.IsNullOrWhiteSpace(storageDirectory)
             ? null
@@ -1278,6 +1278,22 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
         {
             try
             {
+                if (!OperatingSystem.IsWindows())
+                {
+                    UnixFileMode mode = File.GetUnixFileMode(pemPath);
+                    const UnixFileMode disallowed =
+                        UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+                        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+                    if ((mode & disallowed) != 0)
+                    {
+                        File.SetUnixFileMode(pemPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                        _logger.LogWarning(
+                            "Tightened overly permissive Unix file mode ({Mode}) on existing OIDC signing key at {Path} to owner-only (0600).",
+                            mode,
+                            pemPath);
+                    }
+                }
+
                 string pem = File.ReadAllText(pemPath, Encoding.UTF8);
                 var existing = RSA.Create();
                 existing.ImportFromPem(pem);
@@ -1307,25 +1323,40 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
         return rsa;
     }
 
-    private static void PersistPemAtomically(string filePath, string pemContent)
+    internal static void PersistPemAtomically(string filePath, string pemContent)
     {
         string? dir = Path.GetDirectoryName(filePath);
         if (!string.IsNullOrEmpty(dir))
         {
-            Directory.CreateDirectory(dir);
+            if (OperatingSystem.IsWindows())
+            {
+                Directory.CreateDirectory(dir);
+            }
+            else
+            {
+                Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
         }
 
         string tempPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
         try
         {
             byte[] bytes = Encoding.UTF8.GetBytes(pemContent);
-            using (var fs = new FileStream(
-                       tempPath,
-                       FileMode.CreateNew,
-                       FileAccess.Write,
-                       FileShare.None,
-                       bufferSize: 4096,
-                       options: FileOptions.WriteThrough))
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                BufferSize = 4096,
+                Options = FileOptions.WriteThrough
+            };
+            if (!OperatingSystem.IsWindows())
+            {
+                // Owner-only from creation: no window in which another local user can read the signing key.
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            }
+
+            using (var fs = new FileStream(tempPath, options))
             {
                 fs.Write(bytes, 0, bytes.Length);
                 fs.Flush(flushToDisk: true);

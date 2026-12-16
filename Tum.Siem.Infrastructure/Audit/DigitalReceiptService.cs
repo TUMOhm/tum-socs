@@ -3,9 +3,11 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -341,9 +343,15 @@ public class DigitalReceiptService : IDigitalReceiptService
 
     private string ComputeHmacHex(string receiptId, string transactionRef, string issuerDid, string payloadHash, decimal amount)
     {
-        string canonical = $"{receiptId}:{transactionRef}:{issuerDid}:{payloadHash}:{amount:F2}";
+        byte[] canonical = EncodeCanonicalFields(
+            "TUM-RECEIPT-HMAC-V2",
+            receiptId,
+            transactionRef,
+            issuerDid,
+            payloadHash,
+            FormatExactAmount(amount));
         using var hmac = new HMACSHA256(_hmacKey);
-        byte[] tag = hmac.ComputeHash(Encoding.UTF8.GetBytes(canonical));
+        byte[] tag = hmac.ComputeHash(canonical);
         return Convert.ToHexString(tag).ToLowerInvariant();
     }
 
@@ -370,9 +378,15 @@ public class DigitalReceiptService : IDigitalReceiptService
             return false;
         }
 
-        string canonical = $"{receiptId}:{transactionRef}:{issuerDid}:{payloadHash}:{amount:F2}";
+        byte[] canonical = EncodeCanonicalFields(
+            "TUM-RECEIPT-HMAC-V2",
+            receiptId,
+            transactionRef,
+            issuerDid,
+            payloadHash,
+            FormatExactAmount(amount));
         using var hmac = new HMACSHA256(_hmacKey);
-        byte[] expectedBytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(canonical));
+        byte[] expectedBytes = hmac.ComputeHash(canonical);
 
         return submittedBytes.Length == expectedBytes.Length &&
                CryptographicOperations.FixedTimeEquals(submittedBytes, expectedBytes);
@@ -380,9 +394,46 @@ public class DigitalReceiptService : IDigitalReceiptService
 
     private static string ComputeLeafHash(string receiptId, string payloadHash, decimal amount, string previousHash)
     {
-        var raw = $"{receiptId}:{payloadHash}:{amount:F2}:{previousHash}";
-        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        byte[] raw = EncodeCanonicalFields(
+            "TUM-RECEIPT-LEAF-V2",
+            receiptId,
+            payloadHash,
+            FormatExactAmount(amount),
+            previousHash);
+        byte[] hashBytes = SHA256.HashData(raw);
         return Convert.ToHexString(hashBytes).ToLowerInvariant();
+    }
+
+    private static string FormatExactAmount(decimal amount)
+        => amount.ToString("0.############################", CultureInfo.InvariantCulture);
+
+    private static byte[] EncodeCanonicalFields(string domainTag, params string[] fields)
+    {
+        int totalBytes = 4 + Encoding.UTF8.GetByteCount(domainTag);
+        foreach (string field in fields)
+        {
+            totalBytes += 4 + Encoding.UTF8.GetByteCount(field);
+        }
+
+        byte[] buffer = new byte[totalBytes];
+        int offset = 0;
+
+        WriteLengthPrefixed(buffer, ref offset, domainTag);
+        foreach (string field in fields)
+        {
+            WriteLengthPrefixed(buffer, ref offset, field);
+        }
+
+        return buffer;
+    }
+
+    private static void WriteLengthPrefixed(byte[] buffer, ref int offset, string value)
+    {
+        int byteCount = Encoding.UTF8.GetByteCount(value);
+        BinaryPrimitives.WriteInt32BigEndian(buffer.AsSpan(offset, 4), byteCount);
+        offset += 4;
+        Encoding.UTF8.GetBytes(value, buffer.AsSpan(offset, byteCount));
+        offset += byteCount;
     }
 
     private static string ComputeMerkleRoot(List<string> leaves)
