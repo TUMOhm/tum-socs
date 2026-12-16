@@ -369,14 +369,16 @@ namespace Tum.Trust.Security.Infrastructure.Adapters.ClickHouse
         /// <summary>Lists table names in <paramref name="database"/> starting with <paramref name="prefix"/>.</summary>
         public async Task<IReadOnlyList<string>> ListTablesAsync(string database, string prefix, CancellationToken cancellationToken = default)
         {
-            ValidateTransportSecurity(_options);
-            string escapedDb = database.Replace("'", "''", StringComparison.Ordinal);
-            string escapedPrefix = prefix.Replace("'", "''", StringComparison.Ordinal);
-            string sql = $"SELECT name FROM system.tables WHERE database = '{escapedDb}' AND startsWith(name, '{escapedPrefix}') FORMAT TabSeparatedRaw";
-            using var content = new StringContent(sql, Encoding.UTF8, "text/plain");
-            var response = await _httpClient.PostAsync($"{_options.EndpointUri.TrimEnd('/')}/", content, cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            string body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            ArgumentNullException.ThrowIfNull(database);
+            ArgumentNullException.ThrowIfNull(prefix);
+
+            const string sql = "SELECT name FROM system.tables WHERE database = {database:String} AND startsWith(name, {prefix:String}) FORMAT TabSeparatedRaw";
+            var parameters = new[]
+            {
+                new ClickHouseQueryParameter("database", "String", database),
+                new ClickHouseQueryParameter("prefix", "String", prefix)
+            };
+            var (body, _) = await SendQueryAsync(sql, parameters, cancellationToken).ConfigureAwait(false);
             return body.Split(LineSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
@@ -808,6 +810,30 @@ ORDER BY (timestamp, log_id){ttlClause}{settings};";
             {
                 where.Append(" AND category = {r_category:String}");
                 parameters.Add(new ClickHouseQueryParameter("r_category", "String", category.ToString()));
+            }
+
+            if (request.LogIds is { } logIds)
+            {
+                if (logIds.Count == 0)
+                {
+                    where.Append(" AND 0");
+                }
+                else
+                {
+                    where.Append(" AND log_id IN (");
+                    for (int i = 0; i < logIds.Count; i++)
+                    {
+                        if (i > 0)
+                        {
+                            where.Append(", ");
+                        }
+
+                        string paramName = $"r_id_{i}";
+                        where.Append('{').Append(paramName).Append(":String}");
+                        parameters.Add(new ClickHouseQueryParameter(paramName, "String", logIds[i]));
+                    }
+                    where.Append(')');
+                }
             }
 
             int limit = Math.Clamp(request.Limit, 1, 10_000);

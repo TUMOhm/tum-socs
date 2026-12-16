@@ -4,6 +4,7 @@
 
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Security;
@@ -49,7 +50,10 @@ public sealed class SyslogListenerService : BackgroundService
     private readonly ILogger<SyslogListenerService> _logger;
     private readonly Channel<SyslogMessage> _queue;
     private readonly QueueByteBudget _byteBudget;
-    private readonly SemaphoreSlim _connectionSlots;
+    private readonly SemaphoreSlim _tcpConnectionSlots;
+    private readonly SemaphoreSlim _tlsConnectionSlots;
+    private readonly object _peerLock = new();
+    private readonly Dictionary<IPAddress, int> _peerConnections = new();
     private readonly ConcurrentDictionary<Guid, Task> _connections = new();
     private readonly CancellationTokenSource _drainCts = new();
 
@@ -83,7 +87,9 @@ public sealed class SyslogListenerService : BackgroundService
             FullMode = BoundedChannelFullMode.Wait
         });
         _byteBudget = new QueueByteBudget(Math.Max(1, _options.MaxQueueBytes));
-        _connectionSlots = new SemaphoreSlim(Math.Max(1, _options.MaxTcpConnections));
+        int maxPerTransport = Math.Max(1, _options.MaxTcpConnections);
+        _tcpConnectionSlots = new SemaphoreSlim(maxPerTransport);
+        _tlsConnectionSlots = new SemaphoreSlim(maxPerTransport);
         _tenantSources = UdpListenerSupport.ParseCidrs(
             _options.TenantSources,
             static s => s.Cidr,
@@ -261,7 +267,8 @@ public sealed class SyslogListenerService : BackgroundService
                 intermediate.Dispose();
             }
         }
-        _connectionSlots.Dispose();
+        _tcpConnectionSlots.Dispose();
+        _tlsConnectionSlots.Dispose();
         base.Dispose();
     }
 
@@ -414,10 +421,11 @@ public sealed class SyslogListenerService : BackgroundService
                 continue;
             }
 
+            var transportSlots = tlsContext != null ? _tlsConnectionSlots : _tcpConnectionSlots;
             bool acquired;
             try
             {
-                acquired = await _connectionSlots.WaitAsync(0, stoppingToken).ConfigureAwait(false);
+                acquired = await transportSlots.WaitAsync(0, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -427,8 +435,19 @@ public sealed class SyslogListenerService : BackgroundService
 
             if (!acquired)
             {
-                _logger.LogWarning("Syslog TCP connection from {Peer} rejected: {Max} concurrent connections reached.",
-                    socket.RemoteEndPoint, _options.MaxTcpConnections);
+                _logger.LogWarning("Syslog {Transport} connection from {Peer} rejected: {Max} concurrent connections reached.",
+                    tlsContext != null ? "TLS" : "TCP", socket.RemoteEndPoint, _options.MaxTcpConnections);
+                socket.Dispose();
+                continue;
+            }
+
+            var peer = (socket.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
+            int maxPerPeer = Math.Max(1, _options.MaxTcpConnectionsPerPeer);
+            if (!TryAcquirePeerSlot(peer, maxPerPeer))
+            {
+                _logger.LogWarning("Syslog {Transport} connection from {Peer} rejected: per-peer limit ({MaxPerPeer}) reached.",
+                    tlsContext != null ? "TLS" : "TCP", peer, maxPerPeer);
+                ReleaseSemaphoreSafely(transportSlots);
                 socket.Dispose();
                 continue;
             }
@@ -438,22 +457,61 @@ public sealed class SyslogListenerService : BackgroundService
             var id = Guid.NewGuid();
             var handler = HandleConnectionAsync(socket, tlsContext, stoppingToken);
             _connections[id] = handler;
-            _ = handler.ContinueWith(_ => ReleaseConnection(id), CancellationToken.None,
+            _ = handler.ContinueWith(_ => ReleaseConnection(id, transportSlots, peer), CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
-    private void ReleaseConnection(Guid id)
+    private bool TryAcquirePeerSlot(IPAddress peer, int maxPerPeer)
     {
-        _connections.TryRemove(id, out _);
+        lock (_peerLock)
+        {
+            _peerConnections.TryGetValue(peer, out int current);
+            if (current >= maxPerPeer)
+            {
+                return false;
+            }
+
+            _peerConnections[peer] = current + 1;
+            return true;
+        }
+    }
+
+    private void ReleasePeerSlot(IPAddress peer)
+    {
+        lock (_peerLock)
+        {
+            if (_peerConnections.TryGetValue(peer, out int current))
+            {
+                if (current <= 1)
+                {
+                    _peerConnections.Remove(peer);
+                }
+                else
+                {
+                    _peerConnections[peer] = current - 1;
+                }
+            }
+        }
+    }
+
+    private static void ReleaseSemaphoreSafely(SemaphoreSlim semaphore)
+    {
         try
         {
-            _connectionSlots.Release();
+            semaphore.Release();
         }
         catch (ObjectDisposedException)
         {
             // Service already disposed during shutdown.
         }
+    }
+
+    private void ReleaseConnection(Guid id, SemaphoreSlim transportSlots, IPAddress peer)
+    {
+        _connections.TryRemove(id, out _);
+        ReleasePeerSlot(peer);
+        ReleaseSemaphoreSafely(transportSlots);
     }
 
     /// <summary>Open TCP connections (for diagnostics and tests).</summary>
@@ -463,6 +521,7 @@ public sealed class SyslogListenerService : BackgroundService
     {
         var peer = (socket.RemoteEndPoint as IPEndPoint)?.Address ?? IPAddress.None;
         var idleTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.TcpIdleTimeoutSeconds));
+        var partialFrameTimeout = TimeSpan.FromSeconds(Math.Max(1, _options.PartialFrameTimeoutSeconds));
 
         await using var network = new NetworkStream(socket, ownsSocket: true);
         Stream stream = network;
@@ -500,12 +559,29 @@ public sealed class SyslogListenerService : BackgroundService
 
         await using var tlsScope = tls;
         var reader = PipeReader.Create(stream);
+        long? incompleteFrameStart = null;
         try
         {
             while (true)
             {
+                TimeSpan readTimeout = idleTimeout;
+                if (incompleteFrameStart is { } startTs)
+                {
+                    TimeSpan remaining = partialFrameTimeout - Stopwatch.GetElapsedTime(startTs);
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        _logger.LogWarning("Syslog TCP connection from {Peer} closed: incomplete frame exceeded {Timeout} deadline.", peer, partialFrameTimeout);
+                        return;
+                    }
+
+                    if (remaining < readTimeout)
+                    {
+                        readTimeout = remaining;
+                    }
+                }
+
                 using var idle = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                idle.CancelAfter(idleTimeout);
+                idle.CancelAfter(readTimeout);
 
                 ReadResult result;
                 try
@@ -514,7 +590,14 @@ public sealed class SyslogListenerService : BackgroundService
                 }
                 catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
                 {
-                    _logger.LogDebug("Syslog TCP connection from {Peer} closed after {Timeout} idle.", peer, idleTimeout);
+                    if (incompleteFrameStart is not null)
+                    {
+                        _logger.LogWarning("Syslog TCP connection from {Peer} closed: incomplete frame exceeded {Timeout} deadline.", peer, partialFrameTimeout);
+                    }
+                    else
+                    {
+                        _logger.LogDebug("Syslog TCP connection from {Peer} closed after {Timeout} idle.", peer, idleTimeout);
+                    }
                     return;
                 }
 
@@ -537,6 +620,20 @@ public sealed class SyslogListenerService : BackgroundService
                     {
                         // Backpressure: a slow pipeline slows the sender instead of dropping its messages.
                         await EnqueueTcpAsync(message, peer, _drainCts.Token).ConfigureAwait(false);
+                    }
+                }
+
+                if (buffer.IsEmpty)
+                {
+                    incompleteFrameStart = null;
+                }
+                else
+                {
+                    incompleteFrameStart ??= Stopwatch.GetTimestamp();
+                    if (Stopwatch.GetElapsedTime(incompleteFrameStart.Value) >= partialFrameTimeout)
+                    {
+                        _logger.LogWarning("Syslog TCP connection from {Peer} closed: incomplete frame exceeded {Timeout} deadline.", peer, partialFrameTimeout);
+                        return;
                     }
                 }
 

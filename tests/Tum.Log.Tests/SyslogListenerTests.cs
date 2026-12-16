@@ -419,6 +419,80 @@ namespace Tum.Trust.Security.Tests
         }
 
         [Fact]
+        public async Task Partial_Frame_Exceeding_Deadline_Is_Closed_Despite_Ongoing_Writes()
+        {
+            var (service, _) = Create(o =>
+            {
+                o.UdpPort = null;
+                o.TcpIdleTimeoutSeconds = 30;
+                o.PartialFrameTimeoutSeconds = 1;
+            });
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync(service.TcpEndpoint!);
+                var stream = client.GetStream();
+
+                // Send partial frame bytes every 300ms; idle timeout would keep renewing,
+                // but the fixed partial-frame deadline must close the connection.
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                bool closed = false;
+                while (DateTime.UtcNow < deadline)
+                {
+                    try
+                    {
+                        await stream.WriteAsync("<14>partial"u8.ToArray());
+                        await stream.FlushAsync();
+                        await Task.Delay(300);
+                    }
+                    catch (IOException)
+                    {
+                        closed = true;
+                        break;
+                    }
+                }
+
+                if (!closed)
+                {
+                    closed = await ServerClosedAsync(stream);
+                }
+
+                Assert.True(closed);
+            }
+            finally
+            {
+                await service.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
+        public async Task Per_Peer_Connection_Limit_Rejects_Excess_Connections_From_Same_Ip()
+        {
+            var (service, _) = Create(o =>
+            {
+                o.UdpPort = null;
+                o.MaxTcpConnections = 4;
+                o.MaxTcpConnectionsPerPeer = 1;
+            });
+            await service.StartAsync(CancellationToken.None);
+            try
+            {
+                using var first = new TcpClient();
+                await first.ConnectAsync(service.TcpEndpoint!);
+                await Task.Delay(100);
+
+                using var second = new TcpClient();
+                await second.ConnectAsync(service.TcpEndpoint!);
+                Assert.True(await ServerClosedAsync(second.GetStream()));
+            }
+            finally
+            {
+                await service.StopAsync(CancellationToken.None);
+            }
+        }
+
+        [Fact]
         public async Task Udp_Overflow_Is_Dropped_And_Counted_While_Ingestion_Is_Blocked()
         {
             var (service, pipeline) = Create(o => { o.TcpPort = null; o.QueueCapacity = 1; });

@@ -22,11 +22,20 @@ public sealed class SyslogListenerOptions
 
     public string BindAddress { get; set; } = "0.0.0.0";
 
-    /// <summary>Concurrent TCP senders; further connections are closed immediately.</summary>
+    /// <summary>Concurrent TCP senders per transport (plaintext TCP and TLS each get this capacity); further connections are closed immediately.</summary>
     public int MaxTcpConnections { get; set; } = 256;
+
+    /// <summary>Maximum concurrent TCP/TLS connections from a single peer IP address.</summary>
+    public int MaxTcpConnectionsPerPeer { get; set; } = 32;
 
     /// <summary>A TCP connection that sends nothing for this long is closed.</summary>
     public int TcpIdleTimeoutSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Maximum time (in seconds) an incomplete syslog frame may remain unfinished once its first byte arrives.
+    /// Partial reads do not renew this deadline.
+    /// </summary>
+    public int PartialFrameTimeoutSeconds { get; set; } = 30;
 
     /// <summary>
     /// Maximum messages buffered between the network and the ingestion pipeline (further capped by
