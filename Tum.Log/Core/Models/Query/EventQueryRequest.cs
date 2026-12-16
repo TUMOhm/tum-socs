@@ -41,5 +41,11 @@ namespace Tum.Trust.Security.Core.Models.Query
         /// Gets or sets the pagination offset.
         /// </summary>
         public int Offset { get; set; } = 0;
+
+        /// <summary>
+        /// Gets or sets an optional exact-match list of log identifiers to filter by,
+        /// evaluated as literal values without DSL parsing.
+        /// </summary>
+        public System.Collections.Generic.IReadOnlyList<string>? LogIds { get; set; }
     }
 }

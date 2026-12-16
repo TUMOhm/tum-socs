@@ -38,7 +38,7 @@ public sealed class ReplicationTailLogQueryStoreTests
             }
 
             // replicatedAfterPage: arrived after the page was computed (a shared result), so only the id lookup sees it.
-            var visible = request.Query.StartsWith("logid:", StringComparison.Ordinal) ? replicated.Concat(replicatedAfterPage ?? []) : replicated;
+            var visible = request.LogIds is { Count: > 0 } ? replicated.Concat(replicatedAfterPage ?? []) : replicated;
             var ordered = visible.OrderByDescending(e => e.TimestampUtc).ThenByDescending(e => e.LogId, StringComparer.Ordinal).ToList();
             var result = Engine.ExecuteQuery(ordered, request);
             result.Backend = LogQueryBackends.ClickHouse;
@@ -132,7 +132,7 @@ public sealed class ReplicationTailLogQueryStoreTests
 
         Assert.Equal(3, first.TotalMatched);
         Assert.Equal(3, second.TotalMatched);                                            // the held and the missing one still count
-        Assert.Equal(["logid:b-fresh"], columnar.Requests.Skip(3).Select(r => r.Query)); // only the not-yet-held id is asked again
+        Assert.Equal([["b-fresh"]], columnar.Requests.Skip(3).Select(r => r.LogIds).ToArray()); // only the not-yet-held id is asked again
     }
 
     /// <summary>Routes to the current tenant's store, like the tenant router in production.</summary>

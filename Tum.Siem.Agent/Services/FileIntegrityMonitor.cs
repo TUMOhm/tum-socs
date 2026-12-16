@@ -16,6 +16,9 @@ public sealed class FileIntegrityMonitor : IDisposable
 {
     public sealed record FileBaselineEntry(string Sha256Hex, long SizeBytes, DateTime LastWriteTimeUtc);
 
+    public const int DefaultMaxFilesPerScan = 50_000;
+    public const int DefaultMaxDirectoriesPerScan = 10_000;
+
     private static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
@@ -23,6 +26,8 @@ public sealed class FileIntegrityMonitor : IDisposable
     private readonly long _maxFileSizeBytes;
     private readonly TimeSpan _debounceWindow;
     private readonly bool _includeSubdirectories;
+    private readonly int _maxFilesPerScan;
+    private readonly CancellationTokenSource _disposeCts = new();
 
     private readonly ConcurrentDictionary<string, FileBaselineEntry> _baseline = new(PathComparer);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingDebounces = new(PathComparer);
@@ -33,6 +38,10 @@ public sealed class FileIntegrityMonitor : IDisposable
 
     private bool _started;
     private bool _disposed;
+    private int _nextTargetIndex;
+    private Stack<string>? _resumeDirs;
+    private HashSet<string>? _resumeVisitedDirs;
+    private Queue<string>? _resumeFiles;
 
     public event Action<FimChangeEvent>? ChangeDetected;
 
@@ -40,12 +49,17 @@ public sealed class FileIntegrityMonitor : IDisposable
         IEnumerable<string> monitoredPaths,
         long maxFileSizeBytes = 64L * 1024 * 1024,
         int debounceMilliseconds = 250,
-        bool includeSubdirectories = true)
+        bool includeSubdirectories = true,
+        int maxFilesPerScan = DefaultMaxFilesPerScan)
     {
         ArgumentNullException.ThrowIfNull(monitoredPaths);
         if (maxFileSizeBytes <= 0)
         {
             throw new ArgumentOutOfRangeException(nameof(maxFileSizeBytes), "Max file size must be positive.");
+        }
+        if (maxFilesPerScan <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxFilesPerScan), "Max files per scan must be positive.");
         }
 
         _configuredPaths = monitoredPaths
@@ -57,6 +71,7 @@ public sealed class FileIntegrityMonitor : IDisposable
         _maxFileSizeBytes = maxFileSizeBytes;
         _debounceWindow = TimeSpan.FromMilliseconds(Math.Max(0, debounceMilliseconds));
         _includeSubdirectories = includeSubdirectories;
+        _maxFilesPerScan = maxFilesPerScan;
     }
 
     public int BaselineFileCount => _baseline.Count;
@@ -88,28 +103,58 @@ public sealed class FileIntegrityMonitor : IDisposable
     /// <summary>
     /// Walks all configured directories and files, computing streaming SHA-256 baseline digests.
     /// </summary>
-    public int BuildBaseline()
+    public int BuildBaseline(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        var token = linked.Token;
 
         lock (_baselineMutationLock)
         {
-            _baseline.Clear();
+            var nextBaseline = new Dictionary<string, FileBaselineEntry>(PathComparer);
+            int remainingBudget = _maxFilesPerScan;
 
             foreach (string target in _configuredPaths)
             {
+                token.ThrowIfCancellationRequested();
+                if (remainingBudget <= 0)
+                {
+                    break;
+                }
+
                 if (File.Exists(target))
                 {
-                    IndexSingleFileNoLock(target);
+                    IndexSingleFileInto(target, nextBaseline);
+                    remainingBudget--;
                 }
                 else if (Directory.Exists(target))
                 {
-                    foreach (string file in EnumerateFilesSafely(target, _includeSubdirectories))
+                    foreach (string file in EnumerateFilesSafely(target, _includeSubdirectories, remainingBudget, DefaultMaxDirectoriesPerScan, token))
                     {
-                        IndexSingleFileNoLock(file);
+                        token.ThrowIfCancellationRequested();
+                        if (remainingBudget <= 0)
+                        {
+                            break;
+                        }
+
+                        IndexSingleFileInto(file, nextBaseline);
+                        remainingBudget--;
                     }
                 }
             }
+
+            token.ThrowIfCancellationRequested();
+
+            _baseline.Clear();
+            foreach (var kvp in nextBaseline)
+            {
+                _baseline[kvp.Key] = kvp.Value;
+            }
+
+            _nextTargetIndex = 0;
+            _resumeDirs = null;
+            _resumeVisitedDirs = null;
+            _resumeFiles = null;
 
             return _baseline.Count;
         }
@@ -197,30 +242,76 @@ public sealed class FileIntegrityMonitor : IDisposable
     /// Performs a deterministic reconciliation scan against the in-memory SHA-256 baseline,
     /// detecting any files created, modified, or deleted since the baseline was built.
     /// </summary>
-    public IReadOnlyList<FimChangeEvent> ScanForChanges()
+    public IReadOnlyList<FimChangeEvent> ScanForChanges(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token);
+        var token = linked.Token;
 
         var detected = new List<FimChangeEvent>();
         var observedPaths = new HashSet<string>(PathComparer);
+        int remainingBudget = _maxFilesPerScan;
 
         lock (_baselineMutationLock)
         {
-            foreach (string target in _configuredPaths)
+            if (_configuredPaths.Count > 0)
             {
-                if (File.Exists(target))
+                int targetsCompleted = 0;
+                int dirsVisited = 0;
+
+                while (targetsCompleted < _configuredPaths.Count
+                       && remainingBudget > 0
+                       && dirsVisited < DefaultMaxDirectoriesPerScan
+                       && !token.IsCancellationRequested)
                 {
-                    string full = Path.GetFullPath(target);
-                    observedPaths.Add(full);
-                    EvaluateFileStateNoLock(full, detected);
-                }
-                else if (Directory.Exists(target))
-                {
-                    foreach (string file in EnumerateFilesSafely(target, _includeSubdirectories))
+                    string target = _configuredPaths[_nextTargetIndex];
+
+                    if (File.Exists(target))
                     {
-                        string full = Path.GetFullPath(file);
+                        string full = Path.GetFullPath(target);
                         observedPaths.Add(full);
                         EvaluateFileStateNoLock(full, detected);
+                        remainingBudget--;
+
+                        ClearResumeCheckpoint();
+                        _nextTargetIndex = (_nextTargetIndex + 1) % _configuredPaths.Count;
+                        targetsCompleted++;
+                    }
+                    else if (Directory.Exists(target))
+                    {
+                        var pendingDirs = _resumeDirs ?? CreateInitialDirStack(target);
+                        var visitedDirs = _resumeVisitedDirs ?? new HashSet<string>(PathComparer);
+                        var pendingFiles = _resumeFiles ?? new Queue<string>();
+
+                        bool targetFinished = ScanDirectoryBudgeted(
+                            pendingDirs,
+                            visitedDirs,
+                            pendingFiles,
+                            ref remainingBudget,
+                            ref dirsVisited,
+                            observedPaths,
+                            detected,
+                            token);
+
+                        if (targetFinished)
+                        {
+                            ClearResumeCheckpoint();
+                            _nextTargetIndex = (_nextTargetIndex + 1) % _configuredPaths.Count;
+                            targetsCompleted++;
+                        }
+                        else
+                        {
+                            _resumeDirs = pendingDirs;
+                            _resumeVisitedDirs = visitedDirs;
+                            _resumeFiles = pendingFiles;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        ClearResumeCheckpoint();
+                        _nextTargetIndex = (_nextTargetIndex + 1) % _configuredPaths.Count;
+                        targetsCompleted++;
                     }
                 }
             }
@@ -344,13 +435,28 @@ public sealed class FileIntegrityMonitor : IDisposable
         watcher.Error += (_, _) =>
         {
             // If OS buffer overflowed, run an out-of-band reconciliation scan to avoid missed changes.
+            CancellationToken disposeToken;
+            try
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+
+                disposeToken = _disposeCts.Token;
+            }
+            catch (ObjectDisposedException)
+            {
+                return;
+            }
+
             _ = Task.Run(() =>
             {
                 if (!_disposed)
                 {
-                    ScanForChanges();
+                    ScanForChanges(disposeToken);
                 }
-            });
+            }, disposeToken);
         };
 
         watcher.EnableRaisingEvents = true;
@@ -562,16 +668,126 @@ public sealed class FileIntegrityMonitor : IDisposable
     }
 
     private void IndexSingleFileNoLock(string filePath)
+        => IndexSingleFileInto(filePath, _baseline);
+
+    private void IndexSingleFileInto(string filePath, IDictionary<string, FileBaselineEntry> targetBaseline)
     {
         string fullPath = Path.GetFullPath(filePath);
         var digest = ComputeFileDigest(fullPath);
         if (digest.HasValue)
         {
-            _baseline[fullPath] = new FileBaselineEntry(
+            targetBaseline[fullPath] = new FileBaselineEntry(
                 digest.Value.Sha256Hex,
                 digest.Value.SizeBytes,
                 digest.Value.LastWriteTimeUtc);
         }
+    }
+
+    private void ClearResumeCheckpoint()
+    {
+        _resumeDirs = null;
+        _resumeVisitedDirs = null;
+        _resumeFiles = null;
+    }
+
+    private static Stack<string> CreateInitialDirStack(string rootDirectory)
+    {
+        var stack = new Stack<string>();
+        stack.Push(rootDirectory);
+        return stack;
+    }
+
+    private bool ScanDirectoryBudgeted(
+        Stack<string> pendingDirs,
+        HashSet<string> visitedDirs,
+        Queue<string> pendingFiles,
+        ref int remainingBudget,
+        ref int dirsVisited,
+        HashSet<string> observedPaths,
+        List<FimChangeEvent> detected,
+        CancellationToken token)
+    {
+        while (remainingBudget > 0 && !token.IsCancellationRequested)
+        {
+            while (pendingFiles.Count > 0 && remainingBudget > 0 && !token.IsCancellationRequested)
+            {
+                string full = Path.GetFullPath(pendingFiles.Dequeue());
+                observedPaths.Add(full);
+                EvaluateFileStateNoLock(full, detected);
+                remainingBudget--;
+            }
+
+            if (remainingBudget <= 0 || token.IsCancellationRequested)
+            {
+                return pendingFiles.Count == 0 && pendingDirs.Count == 0;
+            }
+
+            if (pendingDirs.Count == 0)
+            {
+                return true;
+            }
+
+            if (dirsVisited >= DefaultMaxDirectoriesPerScan)
+            {
+                return false;
+            }
+
+            string current = pendingDirs.Pop();
+            string resolvedCurrent = ResolveDirectoryIdentity(current);
+            if (!visitedDirs.Add(resolvedCurrent))
+            {
+                continue;
+            }
+
+            dirsVisited++;
+
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(current))
+                {
+                    if (token.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    pendingFiles.Enqueue(file);
+                }
+            }
+            catch
+            {
+                // Skip inaccessible directories cleanly
+            }
+
+            if (_includeSubdirectories)
+            {
+                try
+                {
+                    foreach (string subDir in Directory.EnumerateDirectories(current))
+                    {
+                        if (token.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        if (dirsVisited + pendingDirs.Count >= DefaultMaxDirectoriesPerScan)
+                        {
+                            break;
+                        }
+
+                        if (!IsDirectoryLinkOrReparsePoint(subDir))
+                        {
+                            pendingDirs.Push(subDir);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Skip inaccessible directories cleanly
+                }
+            }
+        }
+
+        return pendingFiles.Count == 0 && pendingDirs.Count == 0;
     }
 
     private void PublishEvent(FimChangeEvent changeEvent)
@@ -580,19 +796,43 @@ public sealed class FileIntegrityMonitor : IDisposable
         ChangeDetected?.Invoke(changeEvent);
     }
 
-    private static IEnumerable<string> EnumerateFilesSafely(string rootDirectory, bool includeSubdirectories)
+    private static IEnumerable<string> EnumerateFilesSafely(
+        string rootDirectory,
+        bool includeSubdirectories,
+        int maxFiles = DefaultMaxFilesPerScan,
+        int maxDirectories = DefaultMaxDirectoriesPerScan,
+        CancellationToken cancellationToken = default)
     {
         var pendingDirs = new Stack<string>();
+        var visitedDirs = new HashSet<string>(PathComparer);
         pendingDirs.Push(rootDirectory);
+        int dirsVisited = 0;
+        int filesYielded = 0;
 
-        while (pendingDirs.Count > 0)
+        while (pendingDirs.Count > 0 && !cancellationToken.IsCancellationRequested && dirsVisited < maxDirectories && filesYielded < maxFiles)
         {
             string current = pendingDirs.Pop();
+            string resolvedCurrent = ResolveDirectoryIdentity(current);
+            if (!visitedDirs.Add(resolvedCurrent))
+            {
+                continue;
+            }
 
-            string[] files;
+            dirsVisited++;
+
+            IEnumerable<string> files;
             try
             {
-                files = Directory.GetFiles(current);
+                files = Directory.EnumerateFiles(current);
+                using var probe = files.GetEnumerator();
+                if (!probe.MoveNext())
+                {
+                    files = Array.Empty<string>();
+                }
+                else
+                {
+                    files = Directory.EnumerateFiles(current);
+                }
             }
             catch
             {
@@ -601,6 +841,12 @@ public sealed class FileIntegrityMonitor : IDisposable
 
             foreach (string file in files)
             {
+                if (cancellationToken.IsCancellationRequested || filesYielded >= maxFiles)
+                {
+                    yield break;
+                }
+
+                filesYielded++;
                 yield return file;
             }
 
@@ -611,8 +857,23 @@ public sealed class FileIntegrityMonitor : IDisposable
 
             try
             {
-                foreach (string subDir in Directory.GetDirectories(current))
+                foreach (string subDir in Directory.EnumerateDirectories(current))
                 {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        yield break;
+                    }
+
+                    if (dirsVisited + pendingDirs.Count >= maxDirectories)
+                    {
+                        break;
+                    }
+
+                    if (IsDirectoryLinkOrReparsePoint(subDir))
+                    {
+                        continue;
+                    }
+
                     pendingDirs.Push(subDir);
                 }
             }
@@ -620,6 +881,32 @@ public sealed class FileIntegrityMonitor : IDisposable
             {
                 // Skip inaccessible directories cleanly
             }
+        }
+    }
+
+    private static bool IsDirectoryLinkOrReparsePoint(string directoryPath)
+    {
+        try
+        {
+            var info = new DirectoryInfo(directoryPath);
+            return info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.LinkTarget != null;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static string ResolveDirectoryIdentity(string directoryPath)
+    {
+        try
+        {
+            return Directory.ResolveLinkTarget(directoryPath, returnFinalTarget: true)?.FullName
+                ?? Path.GetFullPath(directoryPath);
+        }
+        catch
+        {
+            return Path.GetFullPath(directoryPath);
         }
     }
 
@@ -636,6 +923,15 @@ public sealed class FileIntegrityMonitor : IDisposable
         }
 
         _disposed = true;
+        try
+        {
+            _disposeCts.Cancel();
+            _disposeCts.Dispose();
+        }
+        catch
+        {
+            // Ignore disposal errors
+        }
         Stop();
     }
 }

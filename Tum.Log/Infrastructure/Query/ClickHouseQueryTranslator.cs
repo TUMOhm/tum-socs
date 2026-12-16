@@ -134,6 +134,20 @@ namespace Tum.Trust.Security.Infrastructure.Query
 
         private sealed class Builder
         {
+            public const int MaxSqlLength = 131_072;
+
+            private enum EmitOpKind { Node, Text }
+
+            private readonly struct EmitOp
+            {
+                public EmitOpKind Kind { get; init; }
+                public QueryNode? Node { get; init; }
+                public string? Text { get; init; }
+
+                public static EmitOp ForNode(QueryNode node) => new() { Kind = EmitOpKind.Node, Node = node };
+                public static EmitOp ForText(string text) => new() { Kind = EmitOpKind.Text, Text = text };
+            }
+
             private readonly string _prefix;
             private readonly List<ClickHouseQueryParameter> _parameters = new();
 
@@ -141,17 +155,78 @@ namespace Tum.Trust.Security.Infrastructure.Query
 
             public IReadOnlyList<ClickHouseQueryParameter> Parameters => _parameters;
 
-            public string Emit(QueryNode node) => node switch
+            public string Emit(QueryNode root)
             {
-                MatchAllNode => "1",
-                MatchNoneNode => "0",
-                AndNode and => $"({Emit(and.Left)} AND {Emit(and.Right)})",
-                OrNode or => $"({Emit(or.Left)} OR {Emit(or.Right)})",
-                NotNode not => $"NOT ({Emit(not.Inner)})",
-                FreeTextNode text => EmitFreeText(text.Term),
-                FieldNode field => EmitField(field),
-                _ => throw new NotSupportedException(node.GetType().Name)
-            };
+                var sb = new System.Text.StringBuilder();
+                var stack = new Stack<EmitOp>();
+                stack.Push(EmitOp.ForNode(root));
+                int visitedNodes = 0;
+
+                while (stack.Count > 0)
+                {
+                    var op = stack.Pop();
+                    if (op.Kind == EmitOpKind.Text)
+                    {
+                        sb.Append(op.Text);
+                        if (sb.Length > MaxSqlLength)
+                        {
+                            throw new ArgumentException($"Translated ClickHouse SQL exceeds maximum length of {MaxSqlLength} characters.");
+                        }
+
+                        continue;
+                    }
+
+                    var node = op.Node!;
+                    if (++visitedNodes > EventQueryParser.MaxNodeCount)
+                    {
+                        throw new ArgumentException($"Query exceeds maximum AST node count of {EventQueryParser.MaxNodeCount}.");
+                    }
+
+                    switch (node)
+                    {
+                        case MatchAllNode:
+                            sb.Append('1');
+                            break;
+                        case MatchNoneNode:
+                            sb.Append('0');
+                            break;
+                        case AndNode and:
+                            stack.Push(EmitOp.ForText(")"));
+                            stack.Push(EmitOp.ForNode(and.Right));
+                            stack.Push(EmitOp.ForText(" AND "));
+                            stack.Push(EmitOp.ForNode(and.Left));
+                            stack.Push(EmitOp.ForText("("));
+                            break;
+                        case OrNode or:
+                            stack.Push(EmitOp.ForText(")"));
+                            stack.Push(EmitOp.ForNode(or.Right));
+                            stack.Push(EmitOp.ForText(" OR "));
+                            stack.Push(EmitOp.ForNode(or.Left));
+                            stack.Push(EmitOp.ForText("("));
+                            break;
+                        case NotNode not:
+                            stack.Push(EmitOp.ForText(")"));
+                            stack.Push(EmitOp.ForNode(not.Inner));
+                            stack.Push(EmitOp.ForText("NOT ("));
+                            break;
+                        case FreeTextNode text:
+                            sb.Append(EmitFreeText(text.Term));
+                            break;
+                        case FieldNode field:
+                            sb.Append(EmitField(field));
+                            break;
+                        default:
+                            throw new NotSupportedException(node.GetType().Name);
+                    }
+
+                    if (sb.Length > MaxSqlLength)
+                    {
+                        throw new ArgumentException($"Translated ClickHouse SQL exceeds maximum length of {MaxSqlLength} characters.");
+                    }
+                }
+
+                return sb.ToString();
+            }
 
             private string EmitFreeText(string term)
             {

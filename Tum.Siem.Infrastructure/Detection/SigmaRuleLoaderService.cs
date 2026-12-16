@@ -1492,19 +1492,22 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             try
             {
                 using var entryStream = entry.Open();
-                string content = ReadBoundedText(entryStream, MaxSingleRuleFileBytes);
-                totalUncompressed += Encoding.UTF8.GetByteCount(content);
-                if (totalUncompressed > MaxZipTotalUncompressedBytes)
-                {
-                    errors.Add(new SigmaRuleImportErrorDto
-                    {
-                        SourceFile = archiveName,
-                        Error = $"ZIP archive exceeded maximum decompressed size limit ({MaxZipTotalUncompressedBytes / (1024 * 1024)} MB)."
-                    });
-                    break;
-                }
+                string content = ReadBoundedArchiveText(
+                    entryStream,
+                    MaxSingleRuleFileBytes,
+                    ref totalUncompressed,
+                    MaxZipTotalUncompressedBytes);
 
                 ImportTextRules(displayPath, content, isJson: entryExt == ".json", imported, errors);
+            }
+            catch (ZipBudgetExceededException ex)
+            {
+                errors.Add(new SigmaRuleImportErrorDto
+                {
+                    SourceFile = archiveName,
+                    Error = ex.Message
+                });
+                break;
             }
             catch (Exception ex)
             {
@@ -2619,6 +2622,42 @@ public sealed class SigmaRuleLoaderService : ISigmaRuleLoaderService
             Imported = imported,
             Errors = errors
         };
+    }
+
+    private sealed class ZipBudgetExceededException(string message) : InvalidOperationException(message);
+
+    private static string ReadBoundedArchiveText(
+        Stream stream,
+        long maxEntryBytes,
+        ref long archiveTotalBytes,
+        long maxArchiveBytes)
+    {
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        long entryRead = 0;
+        long remainingArchive = Math.Max(0, maxArchiveBytes - archiveTotalBytes);
+        long effectiveLimit = Math.Min(maxEntryBytes, remainingArchive);
+        int bytesRead;
+
+        while ((bytesRead = stream.Read(buffer, 0, (int)Math.Min(buffer.Length, Math.Max(1, effectiveLimit - entryRead + 1)))) > 0)
+        {
+            entryRead += bytesRead;
+            archiveTotalBytes += bytesRead;
+            if (archiveTotalBytes > maxArchiveBytes)
+            {
+                throw new ZipBudgetExceededException(
+                    $"ZIP archive exceeded maximum decompressed size limit ({maxArchiveBytes / (1024 * 1024)} MB).");
+            }
+
+            if (entryRead > maxEntryBytes)
+            {
+                throw new InvalidOperationException($"Rule file exceeds maximum allowed size of {maxEntryBytes / 1024} KB.");
+            }
+
+            ms.Write(buffer, 0, bytesRead);
+        }
+
+        return Encoding.UTF8.GetString(ms.ToArray()).TrimStart('\uFEFF');
     }
 
     private static string ReadBoundedText(Stream stream, long maxBytes)

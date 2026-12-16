@@ -80,6 +80,10 @@ namespace Tum.Trust.Security.Infrastructure.Query
     /// </summary>
     internal static class EventQueryParser
     {
+        public const int MaxQueryLength = 8192;
+        public const int MaxNestingDepth = 64;
+        public const int MaxNodeCount = 512;
+
         private static readonly Regex TokenizerRegex = new(
             @"\(|\)|(?:[^\s""'()]+|""[^""]*""|'[^']*')+",
             RegexOptions.Compiled,
@@ -92,14 +96,26 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 return new MatchAllNode();
             }
 
-            var tokens = Tokenize(query.Trim());
+            string trimmed = query.Trim();
+            if (trimmed.Length > MaxQueryLength)
+            {
+                throw new ArgumentException($"Query exceeds maximum length of {MaxQueryLength} characters.", nameof(query));
+            }
+
+            var tokens = Tokenize(trimmed);
             if (tokens.Count == 0)
             {
                 return new MatchAllNode();
             }
 
+            if (tokens.Count > MaxNodeCount * 2)
+            {
+                throw new ArgumentException($"Query exceeds maximum token count of {MaxNodeCount * 2}.", nameof(query));
+            }
+
             int index = 0;
-            return ParseOr(tokens, ref index);
+            int nodeCount = 0;
+            return ParseOr(tokens, ref index, 0, ref nodeCount);
         }
 
         public static MatchKind MatchKindOf(QueryField field) => field switch
@@ -131,9 +147,19 @@ namespace Tum.Trust.Security.Infrastructure.Query
         private static bool IsKeyword(string token, string keyword)
             => token.Equals(keyword, StringComparison.OrdinalIgnoreCase);
 
-        private static QueryNode ParseOr(List<string> tokens, ref int index)
+        private static T CountNode<T>(T node, ref int nodeCount) where T : QueryNode
         {
-            var left = ParseAnd(tokens, ref index);
+            if (++nodeCount > MaxNodeCount)
+            {
+                throw new ArgumentException($"Query exceeds maximum AST node count of {MaxNodeCount}.");
+            }
+
+            return node;
+        }
+
+        private static QueryNode ParseOr(List<string> tokens, ref int index, int depth, ref int nodeCount)
+        {
+            var left = ParseAnd(tokens, ref index, depth, ref nodeCount);
             while (index < tokens.Count && IsKeyword(tokens[index], "OR"))
             {
                 index++;
@@ -142,15 +168,15 @@ namespace Tum.Trust.Security.Infrastructure.Query
                     break;
                 }
 
-                left = new OrNode(left, ParseAnd(tokens, ref index));
+                left = CountNode(new OrNode(left, ParseAnd(tokens, ref index, depth, ref nodeCount)), ref nodeCount);
             }
 
             return left;
         }
 
-        private static QueryNode ParseAnd(List<string> tokens, ref int index)
+        private static QueryNode ParseAnd(List<string> tokens, ref int index, int depth, ref int nodeCount)
         {
-            var left = ParseNot(tokens, ref index);
+            var left = ParseNot(tokens, ref index, depth, ref nodeCount);
             while (index < tokens.Count && tokens[index] != ")" && !IsKeyword(tokens[index], "OR"))
             {
                 if (IsKeyword(tokens[index], "AND"))
@@ -162,35 +188,51 @@ namespace Tum.Trust.Security.Infrastructure.Query
                     }
                 }
 
-                left = new AndNode(left, ParseNot(tokens, ref index));
+                left = CountNode(new AndNode(left, ParseNot(tokens, ref index, depth, ref nodeCount)), ref nodeCount);
             }
 
             return left;
         }
 
-        private static QueryNode ParseNot(List<string> tokens, ref int index)
+        private static QueryNode ParseNot(List<string> tokens, ref int index, int depth, ref int nodeCount)
         {
-            if (index < tokens.Count && IsKeyword(tokens[index], "NOT"))
+            int notCount = 0;
+            while (index < tokens.Count && IsKeyword(tokens[index], "NOT"))
             {
+                if (depth + (++notCount) > MaxNestingDepth)
+                {
+                    throw new ArgumentException($"Query exceeds maximum nesting depth of {MaxNestingDepth}.");
+                }
+
                 index++;
-                return new NotNode(ParseNot(tokens, ref index));
             }
 
-            return ParsePrimary(tokens, ref index);
+            var node = ParsePrimary(tokens, ref index, depth + notCount, ref nodeCount);
+            for (int i = 0; i < notCount; i++)
+            {
+                node = CountNode(new NotNode(node), ref nodeCount);
+            }
+
+            return node;
         }
 
-        private static QueryNode ParsePrimary(List<string> tokens, ref int index)
+        private static QueryNode ParsePrimary(List<string> tokens, ref int index, int depth, ref int nodeCount)
         {
             if (index >= tokens.Count)
             {
-                return new MatchAllNode();
+                return CountNode(new MatchAllNode(), ref nodeCount);
             }
 
             string token = tokens[index];
             if (token == "(")
             {
+                if (depth + 1 > MaxNestingDepth)
+                {
+                    throw new ArgumentException($"Query exceeds maximum nesting depth of {MaxNestingDepth}.");
+                }
+
                 index++;
-                var inner = ParseOr(tokens, ref index);
+                var inner = ParseOr(tokens, ref index, depth + 1, ref nodeCount);
                 if (index < tokens.Count && tokens[index] == ")")
                 {
                     index++;
@@ -202,10 +244,10 @@ namespace Tum.Trust.Security.Infrastructure.Query
             index++;
             if (token == ")" || IsKeyword(token, "AND") || IsKeyword(token, "OR"))
             {
-                return new MatchNoneNode();
+                return CountNode(new MatchNoneNode(), ref nodeCount);
             }
 
-            return ParseTerm(token);
+            return CountNode(ParseTerm(token), ref nodeCount);
         }
 
         private static QueryNode ParseTerm(string token)

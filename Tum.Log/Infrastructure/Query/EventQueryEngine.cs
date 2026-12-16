@@ -49,6 +49,9 @@ namespace Tum.Trust.Security.Infrastructure.Query
 
             var sw = Stopwatch.StartNew();
             var predicate = CompilePredicate(request.Query);
+            HashSet<string>? logIdSet = request.LogIds is null
+                ? null
+                : new HashSet<string>(request.LogIds, StringComparer.Ordinal);
 
             long scanned = 0;
             var matched = new List<TumLogEntry>();
@@ -60,6 +63,7 @@ namespace Tum.Trust.Security.Infrastructure.Query
                 if (request.FromUtc.HasValue && entry.TimestampUtc < request.FromUtc.Value) continue;
                 if (request.ToUtc.HasValue && entry.TimestampUtc > request.ToUtc.Value) continue;
                 if (request.Category.HasValue && entry.Category != request.Category.Value) continue;
+                if (logIdSet is not null && !logIdSet.Contains(entry.LogId)) continue;
 
                 if (predicate(entry))
                 {
@@ -84,45 +88,169 @@ namespace Tum.Trust.Security.Infrastructure.Query
             };
         }
 
-        private static Func<TumLogEntry, bool> Compile(QueryNode node)
+        private static Func<TumLogEntry, bool> Compile(QueryNode root)
         {
-            switch (node)
+            var work = new Stack<(QueryNode Node, bool Expanded, int Count)>();
+            var results = new Stack<Func<TumLogEntry, bool>>();
+            int visitedNodes = 0;
+
+            work.Push((root, false, 0));
+
+            while (work.Count > 0)
             {
-                case MatchAllNode:
-                    return _ => true;
-                case MatchNoneNode:
-                    return _ => false;
-                case AndNode and:
+                var (node, expanded, count) = work.Pop();
+
+                if (expanded)
                 {
-                    var left = Compile(and.Left);
-                    var right = Compile(and.Right);
-                    return e => left(e) && right(e);
+                    switch (node)
+                    {
+                        case AndNode:
+                        {
+                            var children = new Func<TumLogEntry, bool>[count];
+                            for (int i = count - 1; i >= 0; i--)
+                            {
+                                children[i] = results.Pop();
+                            }
+
+                            results.Push(e =>
+                            {
+                                for (int i = 0; i < children.Length; i++)
+                                {
+                                    if (!children[i](e))
+                                    {
+                                        return false;
+                                    }
+                                }
+
+                                return true;
+                            });
+                            break;
+                        }
+                        case OrNode:
+                        {
+                            var children = new Func<TumLogEntry, bool>[count];
+                            for (int i = count - 1; i >= 0; i--)
+                            {
+                                children[i] = results.Pop();
+                            }
+
+                            results.Push(e =>
+                            {
+                                for (int i = 0; i < children.Length; i++)
+                                {
+                                    if (children[i](e))
+                                    {
+                                        return true;
+                                    }
+                                }
+
+                                return false;
+                            });
+                            break;
+                        }
+                        case NotNode:
+                        {
+                            var inner = results.Pop();
+                            results.Push(e => !inner(e));
+                            break;
+                        }
+                    }
+
+                    continue;
                 }
-                case OrNode or:
+
+                if (++visitedNodes > EventQueryParser.MaxNodeCount)
                 {
-                    var left = Compile(or.Left);
-                    var right = Compile(or.Right);
-                    return e => left(e) || right(e);
+                    throw new ArgumentException($"Query exceeds maximum AST node count of {EventQueryParser.MaxNodeCount}.");
                 }
-                case NotNode not:
+
+                switch (node)
                 {
-                    var inner = Compile(not.Inner);
-                    return e => !inner(e);
+                    case MatchAllNode:
+                        results.Push(_ => true);
+                        break;
+                    case MatchNoneNode:
+                        results.Push(_ => false);
+                        break;
+                    case AndNode:
+                    {
+                        var flat = CollectFlatChildren<AndNode>(node, n => (n.Left, n.Right), ref visitedNodes);
+                        work.Push((node, true, flat.Count));
+                        for (int i = flat.Count - 1; i >= 0; i--)
+                        {
+                            work.Push((flat[i], false, 0));
+                        }
+
+                        break;
+                    }
+                    case OrNode:
+                    {
+                        var flat = CollectFlatChildren<OrNode>(node, n => (n.Left, n.Right), ref visitedNodes);
+                        work.Push((node, true, flat.Count));
+                        for (int i = flat.Count - 1; i >= 0; i--)
+                        {
+                            work.Push((flat[i], false, 0));
+                        }
+
+                        break;
+                    }
+                    case NotNode not:
+                        work.Push((node, true, 1));
+                        work.Push((not.Inner, false, 0));
+                        break;
+                    case FreeTextNode text:
+                    {
+                        string term = text.Term;
+                        results.Push(e =>
+                            Contains(e.PayloadSanitized, term) ||
+                            Contains(e.EventName, term) ||
+                            Contains(e.RequestPath, term) ||
+                            Contains(e.ClientIp, term));
+                        break;
+                    }
+                    case FieldNode field:
+                        results.Push(CompileField(field));
+                        break;
+                    default:
+                        throw new NotSupportedException(node.GetType().Name);
                 }
-                case FreeTextNode text:
-                {
-                    string term = text.Term;
-                    return e =>
-                        Contains(e.PayloadSanitized, term) ||
-                        Contains(e.EventName, term) ||
-                        Contains(e.RequestPath, term) ||
-                        Contains(e.ClientIp, term);
-                }
-                case FieldNode field:
-                    return CompileField(field);
-                default:
-                    throw new NotSupportedException(node.GetType().Name);
             }
+
+            return results.Pop();
+        }
+
+        private static List<QueryNode> CollectFlatChildren<TNode>(
+            QueryNode root,
+            Func<TNode, (QueryNode Left, QueryNode Right)> split,
+            ref int visitedNodes) where TNode : QueryNode
+        {
+            var flat = new List<QueryNode>();
+            var stack = new Stack<QueryNode>();
+            var (rootLeft, rootRight) = split((TNode)root);
+            stack.Push(rootRight);
+            stack.Push(rootLeft);
+
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                if (current is TNode branch)
+                {
+                    if (++visitedNodes > EventQueryParser.MaxNodeCount)
+                    {
+                        throw new ArgumentException($"Query exceeds maximum AST node count of {EventQueryParser.MaxNodeCount}.");
+                    }
+
+                    var (left, right) = split(branch);
+                    stack.Push(right);
+                    stack.Push(left);
+                }
+                else
+                {
+                    flat.Add(current);
+                }
+            }
+
+            return flat;
         }
 
         private static Func<TumLogEntry, bool> CompileField(FieldNode node)
