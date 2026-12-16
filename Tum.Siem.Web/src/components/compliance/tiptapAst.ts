@@ -82,185 +82,391 @@ export const FontPresetNode = Node.create({
 });
 
 const SAFE_URI_RE = /^(https?:\/\/|mailto:|\/(?!\/))/i;
+const STRIPPED_CONTAINER_TAGS = new Set(['script', 'style', 'iframe', 'object', 'svg', 'noscript']);
+const INLINE_MARK_TAGS = new Set(['strong', 'b', 'em', 'i', 'u', 's', 'del', 'code', 'a']);
 
-function isSafeHref(href: string | null): boolean {
-  if (!href) return false;
+export function sanitizeLinkHref(href: string | null | undefined): string | null {
+  if (!href) return null;
   const trimmed = href.trim();
-  if (!trimmed || trimmed.length > 2048) return false;
-  return SAFE_URI_RE.test(trimmed);
+  if (!trimmed || trimmed.length > 2048) return null;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed.charCodeAt(i) < 32) return null;
+  }
+  return SAFE_URI_RE.test(trimmed) ? trimmed : null;
 }
 
-function collectInlineNodes(el: globalThis.Node, activeMarks: TiptapMarkAst[] = []): TiptapNodeAst[] {
-  const result: TiptapNodeAst[] = [];
-  el.childNodes.forEach((child) => {
-    if (child.nodeType === globalThis.Node.TEXT_NODE) {
-      const text = child.textContent ?? '';
-      if (text.length > 0) {
-        result.push(
-          activeMarks.length > 0
-            ? { type: 'text', text, marks: activeMarks }
-            : { type: 'text', text }
-        );
-      }
-      return;
+function decodeHtmlEntities(input: string): string {
+  return input.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);/g, (full, entity: string) => {
+    switch (entity.toLowerCase()) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case 'apos':
+      case '#39':
+        return "'";
+      case 'nbsp':
+        return ' ';
+      default:
+        if (entity.startsWith('#x') || entity.startsWith('#X')) {
+          const code = Number.parseInt(entity.slice(2), 16);
+          return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+        }
+        if (entity.startsWith('#')) {
+          const code = Number.parseInt(entity.slice(1), 10);
+          return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : full;
+        }
+        return full;
     }
-
-    if (child.nodeType !== globalThis.Node.ELEMENT_NODE) return;
-    const elem = child as Element;
-    const tag = elem.tagName.toLowerCase();
-
-    if (tag === 'br') {
-      result.push({ type: 'hardBreak' });
-      return;
-    }
-
-    if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'svg') {
-      return;
-    }
-
-    let nextMarks = activeMarks;
-    if (tag === 'strong' || tag === 'b') {
-      nextMarks = [...activeMarks, { type: 'bold' }];
-    } else if (tag === 'em' || tag === 'i') {
-      nextMarks = [...activeMarks, { type: 'italic' }];
-    } else if (tag === 'u') {
-      nextMarks = [...activeMarks, { type: 'underline' }];
-    } else if (tag === 's' || tag === 'del') {
-      nextMarks = [...activeMarks, { type: 'strike' }];
-    } else if (tag === 'code') {
-      nextMarks = [...activeMarks, { type: 'code' }];
-    } else if (tag === 'a') {
-      const href = elem.getAttribute('href');
-      if (isSafeHref(href)) {
-        nextMarks = [...activeMarks, { type: 'link', attrs: { href: href!.trim(), rel: 'noopener noreferrer' } }];
-      }
-    }
-
-    result.push(...collectInlineNodes(elem, nextMarks));
   });
-  return result;
 }
 
-function convertBlockElement(elem: Element): TiptapNodeAst[] {
-  const tag = elem.tagName.toLowerCase();
+function extractHrefAttr(rawTagBody: string): string | null {
+  const lower = rawTagBody.toLowerCase();
+  const idx = lower.indexOf('href');
+  if (idx < 0) return null;
+  let pos = idx + 4;
+  while (pos < rawTagBody.length && /\s/.test(rawTagBody[pos])) pos++;
+  if (rawTagBody[pos] !== '=') return null;
+  pos++;
+  while (pos < rawTagBody.length && /\s/.test(rawTagBody[pos])) pos++;
+  if (pos >= rawTagBody.length) return null;
 
-  if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'svg') {
-    return [];
+  const quote = rawTagBody[pos];
+  if (quote === '"' || quote === "'") {
+    const end = rawTagBody.indexOf(quote, pos + 1);
+    return end > pos ? decodeHtmlEntities(rawTagBody.slice(pos + 1, end)) : null;
   }
-
-  if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
-    const level = Number(tag.slice(1));
-    return [{ type: 'heading', attrs: { level }, content: collectInlineNodes(elem) }];
-  }
-
-  if (tag === 'p') {
-    return [{ type: 'paragraph', content: collectInlineNodes(elem) }];
-  }
-
-  if (tag === 'hr') {
-    return [{ type: 'horizontalRule' }];
-  }
-
-  if (tag === 'blockquote') {
-    const inner = convertChildrenToBlocks(elem);
-    return [{ type: 'blockquote', content: inner.length > 0 ? inner : [{ type: 'paragraph', content: collectInlineNodes(elem) }] }];
-  }
-
-  if (tag === 'pre') {
-    const text = elem.textContent ?? '';
-    return [{ type: 'codeBlock', content: text ? [{ type: 'text', text }] : [] }];
-  }
-
-  if (tag === 'ul' || tag === 'ol') {
-    const items: TiptapNodeAst[] = [];
-    elem.childNodes.forEach((child) => {
-      if (child.nodeType === globalThis.Node.ELEMENT_NODE && child.nodeName.toLowerCase() === 'li') {
-        const liElem = child as Element;
-        const innerBlocks = convertChildrenToBlocks(liElem);
-        items.push({
-          type: 'listItem',
-          content: innerBlocks.length > 0 ? innerBlocks : [{ type: 'paragraph', content: collectInlineNodes(liElem) }],
-        });
-      }
-    });
-    return items.length > 0 ? [{ type: tag === 'ul' ? 'bulletList' : 'orderedList', content: items }] : [];
-  }
-
-  if (tag === 'table') {
-    const rows: TiptapNodeAst[] = [];
-    elem.querySelectorAll('tr').forEach((trEl) => {
-      const cells: TiptapNodeAst[] = [];
-      trEl.childNodes.forEach((cellNode) => {
-        if (cellNode.nodeType !== globalThis.Node.ELEMENT_NODE) return;
-        const cellTag = cellNode.nodeName.toLowerCase();
-        if (cellTag !== 'th' && cellTag !== 'td') return;
-        const cellEl = cellNode as Element;
-        cells.push({
-          type: cellTag === 'th' ? 'tableHeader' : 'tableCell',
-          content: [{ type: 'paragraph', content: collectInlineNodes(cellEl) }],
-        });
-      });
-      if (cells.length > 0) {
-        rows.push({ type: 'tableRow', content: cells });
-      }
-    });
-    return rows.length > 0 ? [{ type: 'table', content: rows }] : [];
-  }
-
-  if (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main') {
-    return convertChildrenToBlocks(elem);
-  }
-
-  const inline = collectInlineNodes(elem);
-  return inline.length > 0 ? [{ type: 'paragraph', content: inline }] : [];
+  let end = pos;
+  while (end < rawTagBody.length && !/[\s>]/.test(rawTagBody[end])) end++;
+  return decodeHtmlEntities(rawTagBody.slice(pos, end));
 }
 
-function convertChildrenToBlocks(container: Element): TiptapNodeAst[] {
-  const blocks: TiptapNodeAst[] = [];
-  let pendingInline: TiptapNodeAst[] = [];
+type HtmlToken =
+  | { kind: 'text'; text: string }
+  | { kind: 'open'; tag: string; href: string | null; selfClosing: boolean }
+  | { kind: 'close'; tag: string };
 
-  const flushInline = () => {
-    if (pendingInline.length > 0) {
-      blocks.push({ type: 'paragraph', content: pendingInline });
-      pendingInline = [];
+function tokenizeHtml(rawHtml: string): HtmlToken[] {
+  const tokens: HtmlToken[] = [];
+  let i = 0;
+  const len = rawHtml.length;
+
+  while (i < len) {
+    const lt = rawHtml.indexOf('<', i);
+    if (lt < 0) {
+      const tail = decodeHtmlEntities(rawHtml.slice(i));
+      if (tail.length > 0) tokens.push({ kind: 'text', text: tail });
+      break;
     }
-  };
 
-  container.childNodes.forEach((child) => {
-    if (child.nodeType === globalThis.Node.TEXT_NODE) {
-      const text = (child.textContent ?? '').trim();
-      if (text.length > 0) {
-        pendingInline.push({ type: 'text', text });
+    if (lt > i) {
+      const text = decodeHtmlEntities(rawHtml.slice(i, lt));
+      if (text.length > 0) tokens.push({ kind: 'text', text });
+    }
+
+    if (rawHtml.startsWith('<!--', lt)) {
+      const commentEnd = rawHtml.indexOf('-->', lt + 4);
+      i = commentEnd < 0 ? len : commentEnd + 3;
+      continue;
+    }
+
+    const gt = rawHtml.indexOf('>', lt + 1);
+    if (gt < 0) {
+      const tail = decodeHtmlEntities(rawHtml.slice(lt));
+      if (tail.length > 0) tokens.push({ kind: 'text', text: tail });
+      break;
+    }
+
+    const rawBody = rawHtml.slice(lt + 1, gt).trim();
+    i = gt + 1;
+    if (!rawBody) continue;
+
+    if (rawBody.startsWith('/')) {
+      const tag = rawBody.slice(1).trim().split(/\s+/)[0].toLowerCase();
+      if (tag) tokens.push({ kind: 'close', tag });
+      continue;
+    }
+
+    const selfClosing = rawBody.endsWith('/');
+    const cleanBody = selfClosing ? rawBody.slice(0, -1).trim() : rawBody;
+    const spaceIdx = cleanBody.search(/\s/);
+    const tag = (spaceIdx < 0 ? cleanBody : cleanBody.slice(0, spaceIdx)).toLowerCase();
+    if (!tag) continue;
+
+    if (STRIPPED_CONTAINER_TAGS.has(tag) && !selfClosing) {
+      const closeMarker = `</${tag}`;
+      let searchPos = i;
+      let closed = false;
+      while (searchPos < len) {
+        const nextIdx = rawHtml.toLowerCase().indexOf(closeMarker, searchPos);
+        if (nextIdx < 0) break;
+        const closeGt = rawHtml.indexOf('>', nextIdx + closeMarker.length);
+        if (closeGt >= 0) {
+          i = closeGt + 1;
+          closed = true;
+          break;
+        }
+        searchPos = nextIdx + closeMarker.length;
       }
-      return;
+      if (!closed) i = len;
+      continue;
     }
 
-    if (child.nodeType !== globalThis.Node.ELEMENT_NODE) return;
-    const elem = child as Element;
-    const tag = elem.tagName.toLowerCase();
-    if (['strong', 'b', 'em', 'i', 'u', 's', 'del', 'code', 'a', 'span', 'br'].includes(tag)) {
-      pendingInline.push(...collectInlineNodes(elem));
-      return;
+    const href = tag === 'a' ? extractHrefAttr(cleanBody) : null;
+    tokens.push({ kind: 'open', tag, href, selfClosing });
+  }
+
+  return tokens;
+}
+
+function makeMarkForTag(tag: string, href: string | null): TiptapMarkAst | null {
+  switch (tag) {
+    case 'strong':
+    case 'b':
+      return { type: 'bold' };
+    case 'em':
+    case 'i':
+      return { type: 'italic' };
+    case 'u':
+      return { type: 'underline' };
+    case 's':
+    case 'del':
+      return { type: 'strike' };
+    case 'code':
+      return { type: 'code' };
+    case 'a': {
+      const safe = sanitizeLinkHref(href);
+      return safe ? { type: 'link', attrs: { href: safe, rel: 'noopener noreferrer' } } : null;
     }
-
-    flushInline();
-    blocks.push(...convertBlockElement(elem));
-  });
-
-  flushInline();
-  return blocks;
+    default:
+      return null;
+  }
 }
 
 /**
- * Safely parses an HTML snippet client-side via DOMParser using a strict tag/attribute allowlist
- * and converts it into a Tiptap JSON AST. Never renders or stores raw HTML.
+ * Pure TypeScript allowlist HTML-to-Tiptap JSON AST parser.
+ * Zero DOMParser, zero innerHTML, zero DOM sinks. Strips dangerous containers and unsafe URIs.
  */
 export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
-  const parser = new DOMParser();
-  const parsed = parser.parseFromString(rawHtml, 'text/html');
-  const content = convertChildrenToBlocks(parsed.body);
+  const tokens = tokenizeHtml(rawHtml ?? '');
+  const blocks: TiptapNodeAst[] = [];
+  let idx = 0;
+
+  const parseInlineUntil = (stopTags: Set<string>): TiptapNodeAst[] => {
+    const inline: TiptapNodeAst[] = [];
+    const markStack: { tag: string; mark: TiptapMarkAst | null }[] = [];
+
+    const activeMarks = (): TiptapMarkAst[] =>
+      markStack.map((m) => m.mark).filter((m): m is TiptapMarkAst => m !== null);
+
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (tok.kind === 'close') {
+        if (stopTags.has(tok.tag)) {
+          idx++;
+          break;
+        }
+        if (INLINE_MARK_TAGS.has(tok.tag)) {
+          for (let k = markStack.length - 1; k >= 0; k--) {
+            if (markStack[k].tag === tok.tag) {
+              markStack.splice(k, 1);
+              break;
+            }
+          }
+          idx++;
+          continue;
+        }
+        break;
+      }
+
+      if (tok.kind === 'open') {
+        if (tok.tag === 'br') {
+          inline.push({ type: 'hardBreak' });
+          idx++;
+          continue;
+        }
+        if (INLINE_MARK_TAGS.has(tok.tag)) {
+          if (!tok.selfClosing) {
+            markStack.push({ tag: tok.tag, mark: makeMarkForTag(tok.tag, tok.href) });
+          }
+          idx++;
+          continue;
+        }
+        if (tok.tag === 'span') {
+          idx++;
+          continue;
+        }
+        break;
+      }
+
+      const marks = activeMarks();
+      inline.push(marks.length > 0 ? { type: 'text', text: tok.text, marks } : { type: 'text', text: tok.text });
+      idx++;
+    }
+    return inline;
+  };
+
+  const parseList = (listTag: 'ul' | 'ol'): TiptapNodeAst => {
+    const items: TiptapNodeAst[] = [];
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (tok.kind === 'close' && tok.tag === listTag) {
+        idx++;
+        break;
+      }
+      if (tok.kind === 'open' && tok.tag === 'li') {
+        idx++;
+        const content = parseInlineUntil(new Set(['li', listTag]));
+        items.push({ type: 'listItem', content: [{ type: 'paragraph', content }] });
+        continue;
+      }
+      idx++;
+    }
+    return { type: listTag === 'ul' ? 'bulletList' : 'orderedList', content: items };
+  };
+
+  const parseTable = (): TiptapNodeAst => {
+    const rows: TiptapNodeAst[] = [];
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (tok.kind === 'close' && tok.tag === 'table') {
+        idx++;
+        break;
+      }
+      if (tok.kind === 'open' && tok.tag === 'tr') {
+        idx++;
+        const cells: TiptapNodeAst[] = [];
+        while (idx < tokens.length) {
+          const cellTok = tokens[idx];
+          if (cellTok.kind === 'close' && (cellTok.tag === 'tr' || cellTok.tag === 'table')) {
+            if (cellTok.tag === 'tr') idx++;
+            break;
+          }
+          if (cellTok.kind === 'open' && (cellTok.tag === 'th' || cellTok.tag === 'td')) {
+            const cellTag = cellTok.tag;
+            idx++;
+            const cellContent = parseInlineUntil(new Set([cellTag, 'tr', 'table']));
+            cells.push({
+              type: cellTag === 'th' ? 'tableHeader' : 'tableCell',
+              content: [{ type: 'paragraph', content: cellContent }],
+            });
+            continue;
+          }
+          idx++;
+        }
+        if (cells.length > 0) rows.push({ type: 'tableRow', content: cells });
+        continue;
+      }
+      idx++;
+    }
+    return { type: 'table', content: rows };
+  };
+
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (tok.kind === 'text') {
+      const trimmed = tok.text.trim();
+      if (trimmed.length > 0) {
+        blocks.push({ type: 'paragraph', content: [{ type: 'text', text: trimmed }] });
+      }
+      idx++;
+      continue;
+    }
+
+    if (tok.kind === 'close') {
+      idx++;
+      continue;
+    }
+
+    const tag = tok.tag;
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
+      idx++;
+      const content = parseInlineUntil(new Set([tag]));
+      blocks.push({ type: 'heading', attrs: { level: Number(tag.slice(1)) }, content });
+      continue;
+    }
+
+    if (tag === 'p') {
+      idx++;
+      const content = parseInlineUntil(new Set(['p']));
+      blocks.push({ type: 'paragraph', content });
+      continue;
+    }
+
+    if (tag === 'hr') {
+      idx++;
+      blocks.push({ type: 'horizontalRule' });
+      continue;
+    }
+
+    if (tag === 'blockquote') {
+      idx++;
+      const content = parseInlineUntil(new Set(['blockquote']));
+      blocks.push({ type: 'blockquote', content: [{ type: 'paragraph', content }] });
+      continue;
+    }
+
+    if (tag === 'pre') {
+      idx++;
+      const parts: string[] = [];
+      while (idx < tokens.length) {
+        const inner = tokens[idx];
+        if (inner.kind === 'close' && inner.tag === 'pre') {
+          idx++;
+          break;
+        }
+        if (inner.kind === 'text') parts.push(inner.text);
+        idx++;
+      }
+      const text = parts.join('');
+      blocks.push({ type: 'codeBlock', content: text ? [{ type: 'text', text }] : [] });
+      continue;
+    }
+
+    if (tag === 'ul' || tag === 'ol') {
+      idx++;
+      const listNode = parseList(tag);
+      if (listNode.content && listNode.content.length > 0) blocks.push(listNode);
+      continue;
+    }
+
+    if (tag === 'table') {
+      idx++;
+      const tableNode = parseTable();
+      if (tableNode.content && tableNode.content.length > 0) blocks.push(tableNode);
+      continue;
+    }
+
+    if (INLINE_MARK_TAGS.has(tag) || tag === 'br' || tag === 'span') {
+      const inline = parseInlineUntil(new Set(['p', 'div', 'section']));
+      if (inline.length > 0) blocks.push({ type: 'paragraph', content: inline });
+      continue;
+    }
+
+    idx++;
+  }
+
   return {
     type: 'doc',
-    content: content.length > 0 ? content : [{ type: 'paragraph', content: [] }],
+    content: blocks.length > 0 ? blocks : [{ type: 'paragraph', content: [] }],
   };
+}
+
+export function extractPlainText(doc: TiptapDocumentAst | null | undefined): string {
+  if (!doc || !Array.isArray(doc.content)) return '';
+  const walk = (nodes: TiptapNodeAst[]): string =>
+    nodes
+      .map((n) => {
+        if (n.type === 'text') return n.text ?? '';
+        if (n.type === 'hardBreak') return '\n';
+        if (Array.isArray(n.content)) return walk(n.content);
+        return '';
+      })
+      .join(nodes.some((n) => n.type === 'paragraph' || n.type === 'heading' || n.type === 'listItem') ? '\n' : '');
+  return walk(doc.content).trim();
 }

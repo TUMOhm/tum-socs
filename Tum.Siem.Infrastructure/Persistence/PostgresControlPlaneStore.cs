@@ -1777,23 +1777,25 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            list.Add(new ControlPlaneReportTemplateRecord
-            {
-                TemplateId = reader.GetString(0),
-                Name = reader.GetString(1),
-                Description = reader.GetString(2),
-                Audience = reader.GetString(3),
-                FontPreset = reader.GetString(4),
-                WindowDays = reader.GetInt32(5),
-                DocumentJson = reader.GetString(6),
-                IsBuiltIn = reader.GetBoolean(7),
-                CreatedBy = reader.GetString(8),
-                CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(9),
-                UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(10)
-            });
+            list.Add(ReadReportTemplate(reader));
         }
         return list;
     }
+
+    internal static ControlPlaneReportTemplateRecord ReadReportTemplate(System.Data.IDataRecord reader) => new()
+    {
+        TemplateId = reader.GetString(0),
+        Name = reader.GetString(1),
+        Description = reader.GetString(2),
+        Audience = reader.GetString(3),
+        FontPreset = reader.GetString(4),
+        WindowDays = reader.GetInt32(5),
+        DocumentJson = reader.GetString(6),
+        IsBuiltIn = reader.GetBoolean(7),
+        CreatedBy = reader.GetString(8),
+        CreatedAtUtc = new DateTimeOffset(reader.GetDateTime(9), TimeSpan.Zero),
+        UpdatedAtUtc = new DateTimeOffset(reader.GetDateTime(10), TimeSpan.Zero)
+    };
 
     public void UpsertReportTemplate(ControlPlaneReportTemplateRecord template)
     {
@@ -1857,40 +1859,45 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            string recipientsJson = reader.GetString(10);
-            List<string> recipients;
-            try
-            {
-                recipients = AotJson.Deserialize<List<string>>(recipientsJson, JsonOptions) ?? new List<string>();
-            }
-            catch (JsonException)
-            {
-                recipients = new List<string>();
-            }
-
-            list.Add(new ControlPlaneReportScheduleRecord
-            {
-                ScheduleId = reader.GetString(0),
-                TemplateId = reader.GetString(1),
-                Name = reader.GetString(2),
-                Frequency = reader.GetString(3),
-                DayOfWeek = reader.IsDBNull(4) ? null : reader.GetInt32(4),
-                DayOfMonth = reader.IsDBNull(5) ? null : reader.GetInt32(5),
-                HourUtc = reader.GetInt32(6),
-                MinuteUtc = reader.GetInt32(7),
-                Enabled = reader.GetBoolean(8),
-                DeliveryChannel = reader.GetString(9),
-                EmailRecipients = recipients,
-                S3Prefix = reader.IsDBNull(11) ? null : reader.GetString(11),
-                LastRunAtUtc = reader.IsDBNull(12) ? null : reader.GetFieldValue<DateTimeOffset>(12),
-                NextRunAtUtc = reader.IsDBNull(13) ? null : reader.GetFieldValue<DateTimeOffset>(13),
-                LastStatus = reader.IsDBNull(14) ? null : reader.GetString(14),
-                CreatedBy = reader.GetString(15),
-                CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(16),
-                UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(17)
-            });
+            list.Add(ReadReportSchedule(reader));
         }
         return list;
+    }
+
+    internal static ControlPlaneReportScheduleRecord ReadReportSchedule(System.Data.IDataRecord reader)
+    {
+        string recipientsJson = reader.GetString(10);
+        List<string> recipients;
+        try
+        {
+            recipients = AotJson.Deserialize<List<string>>(recipientsJson, JsonOptions) ?? new List<string>();
+        }
+        catch (JsonException)
+        {
+            recipients = new List<string>();
+        }
+
+        return new ControlPlaneReportScheduleRecord
+        {
+            ScheduleId = reader.GetString(0),
+            TemplateId = reader.GetString(1),
+            Name = reader.GetString(2),
+            Frequency = reader.GetString(3),
+            DayOfWeek = reader.IsDBNull(4) ? null : reader.GetInt32(4),
+            DayOfMonth = reader.IsDBNull(5) ? null : reader.GetInt32(5),
+            HourUtc = reader.GetInt32(6),
+            MinuteUtc = reader.GetInt32(7),
+            Enabled = reader.GetBoolean(8),
+            DeliveryChannel = reader.GetString(9),
+            EmailRecipients = recipients,
+            S3Prefix = reader.IsDBNull(11) ? null : reader.GetString(11),
+            LastRunAtUtc = reader.IsDBNull(12) ? null : new DateTimeOffset(reader.GetDateTime(12), TimeSpan.Zero),
+            NextRunAtUtc = reader.IsDBNull(13) ? null : new DateTimeOffset(reader.GetDateTime(13), TimeSpan.Zero),
+            LastStatus = reader.IsDBNull(14) ? null : reader.GetString(14),
+            CreatedBy = reader.GetString(15),
+            CreatedAtUtc = new DateTimeOffset(reader.GetDateTime(16), TimeSpan.Zero),
+            UpdatedAtUtc = new DateTimeOffset(reader.GetDateTime(17), TimeSpan.Zero)
+        };
     }
 
     public void UpsertReportSchedule(ControlPlaneReportScheduleRecord schedule)
@@ -2004,21 +2011,23 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            list.Add(new ControlPlaneReportDeliveryRunRecord
-            {
-                RunId = reader.GetString(0),
-                ScheduleId = reader.GetString(1),
-                TemplateId = reader.GetString(2),
-                DeliveryChannel = reader.GetString(3),
-                Status = reader.GetString(4),
-                Summary = reader.GetString(5),
-                ArtifactLocation = reader.IsDBNull(6) ? null : reader.GetString(6),
-                TriggeredBy = reader.GetString(7),
-                ExecutedAtUtc = reader.GetFieldValue<DateTimeOffset>(8)
-            });
+            list.Add(ReadReportDeliveryRun(reader));
         }
         return list;
     }
+
+    internal static ControlPlaneReportDeliveryRunRecord ReadReportDeliveryRun(System.Data.IDataRecord reader) => new()
+    {
+        RunId = reader.GetString(0),
+        ScheduleId = reader.GetString(1),
+        TemplateId = reader.GetString(2),
+        DeliveryChannel = reader.GetString(3),
+        Status = reader.GetString(4),
+        Summary = reader.GetString(5),
+        ArtifactLocation = reader.IsDBNull(6) ? null : reader.GetString(6),
+        TriggeredBy = reader.GetString(7),
+        ExecutedAtUtc = new DateTimeOffset(reader.GetDateTime(8), TimeSpan.Zero)
+    };
 
     public void Dispose()
     {
