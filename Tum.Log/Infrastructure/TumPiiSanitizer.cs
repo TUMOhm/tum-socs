@@ -26,7 +26,17 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private static readonly Regex PhoneSeparatorRegex = new(@"[ .+-]", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex EmailRegex = new(@"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", RegexOptions.Compiled, RegexTimeout);
         private static readonly Regex BearerJwtRegex = new(@"Bearer\s+(eyJ[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+\.[A-Za-z0-9-_]+)", RegexOptions.Compiled, RegexTimeout);
-        private static readonly Regex SecretJsonRegex = new(@"(""(?i)(?:password|secret|apiKey|api_key|token|access_token|private_key|pin)""\s*:\s*"")((?:[^""]|""(?!\s*(?:[,}\]]|$)))+)("")", RegexOptions.Compiled, RegexTimeout);
+        private static readonly HashSet<string> SensitiveJsonKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "password",
+            "secret",
+            "apiKey",
+            "api_key",
+            "token",
+            "access_token",
+            "private_key",
+            "pin"
+        };
 
         private readonly TumLogOptions? _options;
 
@@ -180,25 +190,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return $"Bearer {masked}";
             });
 
-            // 2. Sensitive JSON / Key-Value Secrets & Passwords (preserve JSON key cleanly)
+            // 2. Sensitive JSON / Key-Value Secrets & Passwords (preserve JSON key cleanly, decode JSON escapes)
             if (hasQuote && hasColon && IsCategoryEnabled(PiiType.SecretOrPassword))
-            sanitized = SecretJsonRegex.Replace(sanitized, match =>
             {
-                if (canonicalPass && match.Groups[2].Value == "[REDACTED_SECRET]")
-                {
-                    return match.Value;   // the first pass's own mask: not a second secret
-                }
-
-                string masked = "[REDACTED_SECRET]";
-                detections.Add(new PiiDetectionResult
-                {
-                    Type = PiiType.SecretOrPassword,
-                    MaskedSnippet = masked,
-                    ConfidenceScore = 1.0,
-                    CharacterOffset = match.Index
-                });
-                return $"{match.Groups[1].Value}{masked}{match.Groups[3].Value}";
-            });
+                sanitized = MaskJsonSecrets(sanitized, detections, canonicalPass);
+            }
 
             // 3. Thai National ID (13 Digits with Modulo-11 Checksum Validation)
             if (asciiDigits >= 13 && IsCategoryEnabled(PiiType.ThaiNationalId))
@@ -330,6 +326,240 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             return sanitized;
+        }
+
+        private static string MaskJsonSecrets(string input, List<PiiDetectionResult> detections, bool canonicalPass)
+        {
+            StringBuilder? sb = null;
+            int lastCopied = 0;
+
+            for (int i = 0; i < input.Length;)
+            {
+                if (input[i] != '"' || IsEscapedQuote(input, i))
+                {
+                    i++;
+                    continue;
+                }
+
+                int keyStart = i;
+                if (!TryReadSensitiveJsonKey(input, keyStart, out int keyEnd))
+                {
+                    i = keyStart + 1;
+                    continue;
+                }
+
+                int pos = SkipJsonWhitespace(input, keyEnd + 1);
+                if (pos >= input.Length || input[pos] != ':')
+                {
+                    i = keyStart + 1;
+                    continue;
+                }
+
+                pos = SkipJsonWhitespace(input, pos + 1);
+                if (pos >= input.Length || input[pos] != '"')
+                {
+                    i = keyStart + 1;
+                    continue;
+                }
+
+                int valStart = pos;
+                ScanJsonStringValueEnd(input, valStart, canonicalPass, out int valEnd, out bool hasClosingQuote);
+
+                int valLength = valEnd - (valStart + 1);
+                if (valLength <= 0)
+                {
+                    i = hasClosingQuote ? valEnd + 1 : valEnd;
+                    continue;
+                }
+
+                if (canonicalPass && input.AsSpan(valStart + 1, valLength).SequenceEqual("[REDACTED_SECRET]"))
+                {
+                    i = hasClosingQuote ? valEnd + 1 : valEnd;
+                    continue;
+                }
+
+                const string masked = "[REDACTED_SECRET]";
+                sb ??= new StringBuilder(input.Length);
+                sb.Append(input, lastCopied, (valStart + 1) - lastCopied);
+                sb.Append(masked);
+                if (hasClosingQuote)
+                {
+                    sb.Append('"');
+                }
+
+                detections.Add(new PiiDetectionResult
+                {
+                    Type = PiiType.SecretOrPassword,
+                    MaskedSnippet = masked,
+                    ConfidenceScore = 1.0,
+                    CharacterOffset = keyStart
+                });
+
+                lastCopied = hasClosingQuote ? valEnd + 1 : valEnd;
+                i = lastCopied;
+            }
+
+            if (sb == null)
+            {
+                return input;
+            }
+
+            sb.Append(input, lastCopied, input.Length - lastCopied);
+            return sb.ToString();
+        }
+
+        private static bool IsEscapedQuote(string input, int quoteIndex)
+        {
+            int backslashes = 0;
+            for (int j = quoteIndex - 1; j >= 0 && input[j] == '\\'; j--)
+            {
+                backslashes++;
+            }
+
+            return (backslashes & 1) == 1;
+        }
+
+        private static int SkipJsonWhitespace(string input, int index)
+        {
+            while (index < input.Length && input[index] is ' ' or '\t' or '\r' or '\n')
+            {
+                index++;
+            }
+
+            return index;
+        }
+
+        private static bool TryReadSensitiveJsonKey(string input, int keyStart, out int keyEnd)
+        {
+            keyEnd = -1;
+            const int maxRawKeyLength = 256;
+            int limit = Math.Min(input.Length, keyStart + 1 + maxRawKeyLength);
+
+            Span<char> decoded = stackalloc char[32];
+            int decodedLen = 0;
+
+            for (int i = keyStart + 1; i < limit;)
+            {
+                char c = input[i];
+                if (c == '"')
+                {
+                    keyEnd = i;
+                    return decodedLen > 0 && SensitiveJsonKeys.Contains(new string(decoded[..decodedLen]));
+                }
+
+                if (c == '\\')
+                {
+                    if (i + 1 >= limit)
+                    {
+                        return false;
+                    }
+
+                    char esc = input[i + 1];
+                    char decodedChar;
+                    int step = 2;
+                    switch (esc)
+                    {
+                        case '"':
+                        case '\\':
+                        case '/':
+                            decodedChar = esc;
+                            break;
+                        case 'b': decodedChar = '\b'; break;
+                        case 'f': decodedChar = '\f'; break;
+                        case 'n': decodedChar = '\n'; break;
+                        case 'r': decodedChar = '\r'; break;
+                        case 't': decodedChar = '\t'; break;
+                        case 'u':
+                            if (i + 5 >= limit || !TryParseHex4(input, i + 2, out int codeUnit))
+                            {
+                                return false;
+                            }
+                            decodedChar = (char)codeUnit;
+                            step = 6;
+                            break;
+                        default:
+                            return false;
+                    }
+
+                    if (decodedLen >= decoded.Length)
+                    {
+                        return false;
+                    }
+
+                    decoded[decodedLen++] = decodedChar;
+                    i += step;
+                }
+                else
+                {
+                    if (decodedLen >= decoded.Length)
+                    {
+                        return false;
+                    }
+
+                    decoded[decodedLen++] = c;
+                    i++;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryParseHex4(string input, int start, out int value)
+        {
+            value = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                char ch = input[start + k];
+                int nibble = ch switch
+                {
+                    >= '0' and <= '9' => ch - '0',
+                    >= 'a' and <= 'f' => ch - 'a' + 10,
+                    >= 'A' and <= 'F' => ch - 'A' + 10,
+                    _ => -1
+                };
+                if (nibble < 0)
+                {
+                    return false;
+                }
+
+                value = (value << 4) | nibble;
+            }
+
+            return true;
+        }
+
+        private static void ScanJsonStringValueEnd(string input, int valStart, bool canonicalPass, out int valEnd, out bool hasClosingQuote)
+        {
+            for (int i = valStart + 1; i < input.Length;)
+            {
+                char c = input[i];
+                if (c == '\\')
+                {
+                    i += (i + 1 < input.Length) ? 2 : 1;
+                    continue;
+                }
+
+                if (c == '"')
+                {
+                    if (!canonicalPass || IsJsonValueTerminatorAfter(input, i + 1))
+                    {
+                        valEnd = i;
+                        hasClosingQuote = true;
+                        return;
+                    }
+                }
+
+                i++;
+            }
+
+            valEnd = input.Length;
+            hasClosingQuote = false;
+        }
+
+        private static bool IsJsonValueTerminatorAfter(string input, int index)
+        {
+            int pos = SkipJsonWhitespace(input, index);
+            return pos >= input.Length || input[pos] is ',' or '}' or ']';
         }
 
         /// <summary>

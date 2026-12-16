@@ -642,6 +642,62 @@ namespace Tum.Trust.Security.Core.Models.Logging
     }
 
     /// <summary>
+    /// HMAC-authenticated migration boundary recording the exact unkeyed legacy prefix length and chain state
+    /// at which keyed (v3) ledger hashing became mandatory. Prevents a storage writer without the HMAC key
+    /// from downgrading the entire ledger to unkeyed v2 entries.
+    /// </summary>
+    public sealed class WormKeyBoundary
+    {
+        public const int CurrentSchemaVersion = 1;
+        public const string BoundaryFileName = ".key-boundary.json";
+
+        public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+        public long LegacyEntryCount { get; set; }
+        public string LegacyLastBlockHash { get; set; } = string.Empty;
+        public string LegacyMerkleRoot { get; set; } = string.Empty;
+        public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+        public string HmacHex { get; set; } = string.Empty;
+
+        public string ComputeCanonicalPayload()
+        {
+            return string.Join("|",
+                "tum-worm-key-boundary/v1",
+                SchemaVersion.ToString(CultureInfo.InvariantCulture),
+                LegacyEntryCount.ToString(CultureInfo.InvariantCulture),
+                LegacyLastBlockHash.Length.ToString(CultureInfo.InvariantCulture) + ":" + LegacyLastBlockHash,
+                LegacyMerkleRoot.Length.ToString(CultureInfo.InvariantCulture) + ":" + LegacyMerkleRoot,
+                CreatedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        }
+
+        public string ComputeHmacHex(byte[] hmacKey)
+        {
+            ArgumentNullException.ThrowIfNull(hmacKey);
+            byte[] payloadBytes = Encoding.UTF8.GetBytes(ComputeCanonicalPayload());
+            byte[] digest = HMACSHA256.HashData(hmacKey, payloadBytes);
+            return Convert.ToHexString(digest).ToLowerInvariant();
+        }
+
+        public bool VerifyHmac(byte[] hmacKey)
+        {
+            if (hmacKey is not { Length: > 0 } ||
+                SchemaVersion != CurrentSchemaVersion ||
+                LegacyEntryCount < 0 ||
+                string.IsNullOrWhiteSpace(LegacyLastBlockHash) ||
+                string.IsNullOrWhiteSpace(LegacyMerkleRoot) ||
+                string.IsNullOrWhiteSpace(HmacHex))
+            {
+                return false;
+            }
+
+            string expected = ComputeHmacHex(hmacKey);
+            byte[] actualBytes = Encoding.ASCII.GetBytes(HmacHex.ToLowerInvariant());
+            byte[] expectedBytes = Encoding.ASCII.GetBytes(expected);
+            return actualBytes.Length == expectedBytes.Length &&
+                   CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes);
+        }
+    }
+
+    /// <summary>
     /// Optional cryptographic signature bundle produced by a key custody provider for manifests and DR drill reports.
     /// </summary>
     public sealed record WormArtifactSignature(

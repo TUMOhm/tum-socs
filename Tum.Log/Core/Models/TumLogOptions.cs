@@ -98,6 +98,13 @@ namespace Tum.Trust.Security.Core.Models.Logging
         public byte[]? LedgerHmacKey { get; set; }
 
         /// <summary>
+        /// Optional trusted minimum <see cref="TumLogEntry.HashVersion"/> enforced during recovery, verification,
+        /// compliance export, and replay (for example, <c>3</c> to require HMAC-SHA256 entries across the entire
+        /// ledger). Configured outside the ledger directory so writable ledger files cannot downgrade policy.
+        /// </summary>
+        public int? MinimumHashVersion { get; set; }
+
+        /// <summary>
         /// Gets or sets the capacity of the high-speed lock-free ring buffer channel.
         /// </summary>
         public int ChannelBufferCapacity { get; set; } = 50000;

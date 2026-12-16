@@ -78,6 +78,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         private string _currentMerkleRoot = GenesisHash;
         private bool _startupCorruptionDetected;
         private string? _appendBlockedReason;
+        private WormKeyBoundary? _keyBoundary;
+        private bool _boundaryCorrupt;
+        private bool _anyKeyedEntryLoaded;
 
         /// <inheritdoc />
         public long TotalEntryCount => Volatile.Read(ref _totalEntryCount);
@@ -115,7 +118,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             EnsureStorageDirectoryExists();
+            LoadOrValidateKeyBoundaryBeforeLoad();
             LoadPersistedLedgerFromDisk();
+            FinalizeKeyBoundaryAfterLoad();
             EnsureKeyMatchesKeyedTail();
         }
 
@@ -322,12 +327,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 return false;
             }
 
-            var batch = new List<PendingAppend>();
+            var batch = new List<(PendingAppend Item, DateTimeOffset RetentionExpiresUtc)>();
             while (batch.Count < MaxGroupCommitEntries && _pendingAppends.TryDequeue(out var next))
             {
                 if (Interlocked.CompareExchange(ref next.State, 1, 0) == 0)
                 {
-                    batch.Add(next);
+                    DateTimeOffset retentionExpiresUtc;
+                    try
+                    {
+                        retentionExpiresUtc = next.Entry.TimestampUtc.AddDays(_options.WormRetentionDays);
+                    }
+                    catch (ArgumentOutOfRangeException ex)
+                    {
+                        next.Completion.TrySetException(ex);
+                        continue;
+                    }
+
+                    batch.Add((next, retentionExpiresUtc));
                 }
             }
 
@@ -343,7 +359,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             try
             {
                 var buffer = new MemoryStream(Math.Min(batch.Count * 768, 4 * 1024 * 1024));
-                foreach (var item in batch)
+                foreach (var (item, retentionExpiresUtc) in batch)
                 {
                     var e = item.Entry;
                     e.PreviousEntryHash = lastHash;
@@ -365,7 +381,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         MerkleRootSha256 = e.MerkleRoot,
                         NtpTimestampUtc = e.TimestampUtc,
                         IsChainIntact = true,
-                        WormRetentionExpiresUtc = e.TimestampUtc.AddDays(_options.WormRetentionDays)
+                        WormRetentionExpiresUtc = retentionExpiresUtc
                     });
                 }
 
@@ -375,7 +391,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             catch (Exception ex)
             {
                 // Head unchanged: every caller in the batch sees the failure (none is acknowledged).
-                foreach (var item in batch)
+                foreach (var (item, _) in batch)
                 {
                     item.Completion.TrySetException(ex);
                 }
@@ -389,8 +405,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             for (int i = 0; i < batch.Count; i++)
             {
                 _totalEntryCount++;
-                AddToRecentWindow(batch[i].Entry);
-                batch[i].Completion.TrySetResult(receipts[i]);
+                AddToRecentWindow(batch[i].Item.Entry);
+                batch[i].Item.Completion.TrySetResult(receipts[i]);
             }
 
             return true;
@@ -511,7 +527,11 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         {
             // A retention purge must not remove files under the scan cursor and look like tampering.
             using var shared = await LedgerPurgeGate.For(_options.StorageDirectory).EnterVerifyAsync(cancellationToken).ConfigureAwait(false);
-            var cursor = new LedgerScanCursor(!_startupCorruptionDetected);
+            var cursor = new LedgerScanCursor(!_startupCorruptionDetected && !_boundaryCorrupt)
+            {
+                MinimumHashVersion = _options.MinimumHashVersion,
+                KeyBoundary = _keyBoundary
+            };
             long lastPassBytes = long.MaxValue;
             for (int pass = 0;
                  pass < MaxUnlockedVerifyPasses && lastPassBytes > FinalVerifyPassBytes && (cursor.Intact || !stopOnFirstBreak);
@@ -578,6 +598,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             public long EntryCount;
             public long VerifiedCount;   // records that passed every check; EntryCount also counts the one that broke
             public bool KeyedSeen;
+            public int? MinimumHashVersion;
+            public WormKeyBoundary? KeyBoundary;
 
             /// <summary>
             /// Set when the first file is the one a committed retention anchor names but whose unlink never completed: the
@@ -592,7 +614,9 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 RollingMerkle = RollingMerkle,
                 EntryCount = EntryCount,
                 VerifiedCount = VerifiedCount,
-                KeyedSeen = KeyedSeen
+                KeyedSeen = KeyedSeen,
+                MinimumHashVersion = MinimumHashVersion,
+                KeyBoundary = KeyBoundary
             };
         }
 
@@ -786,6 +810,13 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             CancellationToken cancellationToken = default)
             => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken);
 
+        public static Task<OfflineLedgerSnapshotResult> VerifyDirectorySnapshotAsync(
+            string storageDirectory,
+            byte[]? hmacKey,
+            int? minimumHashVersion,
+            CancellationToken cancellationToken = default)
+            => VerifyDirectorySnapshotAsync(storageDirectory, hmacKey, afterFrontier: null, cancellationToken, minimumHashVersion: minimumHashVersion);
+
         // afterFrontier runs once the file lengths are captured, beforeTailRead just before the newest file's tail is
         // read, afterTailCheck once an unterminated tail has been found not to grow yet, and afterPendingTailCheck once that
         // tail has been judged, afterTailScan once a stable tail has been read, and afterRollbackObserved once a cut-back
@@ -799,7 +830,8 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             Action? afterTailCheck = null,
             Action? afterPendingTailCheck = null,
             Action? afterTailScan = null,
-            Action? afterRollbackObserved = null)
+            Action? afterRollbackObserved = null,
+            int? minimumHashVersion = null)
         {
             if (hmacKey != null && hmacKey.Length < MinHmacKeyBytes)
             {
@@ -820,9 +852,23 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 frontier.Add((file, new FileInfo(file).Length));
             }
 
+            if (!TryLoadKeyBoundary(storageDirectory, hmacKey, out var keyBoundary, out bool boundaryCorrupt) || boundaryCorrupt)
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, 0);
+            }
+
+            if (minimumHashVersion >= KeyedHashVersion && hmacKey == null)
+            {
+                return new OfflineLedgerSnapshotResult(OfflineLedgerSnapshotStatus.TamperDetected, 0);
+            }
+
             afterFrontier?.Invoke();
 
-            var cursor = new LedgerScanCursor(intact: true);
+            var cursor = new LedgerScanCursor(intact: true)
+            {
+                MinimumHashVersion = minimumHashVersion,
+                KeyBoundary = keyBoundary
+            };
             bool liveWriterObserved = false;
 
             // An unterminated record at the newest file's captured end that had not grown when checked: possibly an append
@@ -1096,10 +1142,12 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             }
 
             onEntry?.Invoke(entry);
+            long entryIndex = cursor.EntryCount;
             cursor.EntryCount++;
 
             cursor.RollingMerkle = ComputeMerkleNode(cursor.RollingMerkle, entry.TamperProofHash);
-            if (!IsLinkedEntry(entry, hmacKey, cursor.ExpectedPrev, cursor.RollingMerkle))
+            if (!IsLinkedEntry(entry, hmacKey, cursor.ExpectedPrev, cursor.RollingMerkle) ||
+                !MeetsHashVersionPolicy(entry.HashVersion, entryIndex, cursor.MinimumHashVersion, cursor.KeyBoundary))
             {
                 cursor.Intact = false;
             }
@@ -1256,10 +1304,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
 
                 if (TryLoadValidCheckpoint(files[i], out var checkpoint))
                 {
+                    bool prefixKeyed = CheckpointedPrefixIsKeyed(files, i, checkpoint, boundaryHash);
+                    if ((_options.MinimumHashVersion >= KeyedHashVersion && !prefixKeyed) ||
+                        (_keyBoundary != null && checkpoint.TotalEntryCount > _keyBoundary.LegacyEntryCount && !prefixKeyed))
+                    {
+                        continue;
+                    }
+
                     _lastBlockHash = checkpoint.LastBlockHash;
                     _currentMerkleRoot = checkpoint.CurrentMerkleRoot;
                     _totalEntryCount = checkpoint.TotalEntryCount;
-                    sealKeyedSeen |= CheckpointedPrefixIsKeyed(files, i, checkpoint, boundaryHash);
+                    sealKeyedSeen |= prefixKeyed;
+                    _anyKeyedEntryLoaded |= prefixKeyed;
                     UsedFastSeekCheckpointOnStartup = true;
                     startIndex = i + 1;
                     if (i == 0 && pendingUnlink != null)
@@ -1299,7 +1355,18 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         var entry = TryParse(line);
                         if (entry != null)
                         {
-                            sealable = sealable && ContinuesSealableChain(entry, _lastBlockHash, _currentMerkleRoot, ref sealKeyedSeen);
+                            if (entry.HashVersion == KeyedHashVersion)
+                            {
+                                _anyKeyedEntryLoaded = true;
+                            }
+
+                            if (!MeetsHashVersionPolicy(entry.HashVersion, _totalEntryCount, _options.MinimumHashVersion, _keyBoundary))
+                            {
+                                _startupCorruptionDetected = true;
+                                sealable = false;
+                            }
+
+                            sealable = sealable && ContinuesSealableChain(entry, _lastBlockHash, _currentMerkleRoot, _totalEntryCount, ref sealKeyedSeen);
                             _lastBlockHash = entry.TamperProofHash;
                             _currentMerkleRoot = entry.MerkleRoot;
                             _totalEntryCount++;
@@ -1378,7 +1445,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                 }
 
                 var entry = TryParse(line);
-                if (entry == null || !ContinuesSealableChain(entry, prev, merkle, ref keyedSeen))
+                if (entry == null || !ContinuesSealableChain(entry, prev, merkle, count, ref keyedSeen))
                 {
                     return false;
                 }
@@ -1561,7 +1628,7 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                         var entry = TryParse(line);
                         if (entry != null)
                         {
-                            sealable = sealable && ContinuesSealableChain(entry, prevHash, merkleRoot, ref sealKeyedSeen);
+                            sealable = sealable && ContinuesSealableChain(entry, prevHash, merkleRoot, totalCount, ref sealKeyedSeen);
                             prevHash = entry.TamperProofHash;
                             merkleRoot = entry.MerkleRoot;
                             totalCount++;
@@ -1871,9 +1938,15 @@ namespace Tum.Trust.Security.Infrastructure.Logging
         /// </summary>
         public IEnumerable<TumLogEntry> ReadSealedEntries()
         {
+            if (_boundaryCorrupt)
+            {
+                yield break;
+            }
+
             string expectedPrev = GenesisHash;
             string rollingMerkle = GenesisHash;
             bool keyedSeen = false;
+            long entryIndex = 0;
             foreach (string file in GetLedgerFilesInOrder())
             {
                 using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, FileOptions.SequentialScan);
@@ -1894,28 +1967,170 @@ namespace Tum.Trust.Security.Infrastructure.Logging
                     }
 
                     rollingMerkle = ComputeMerkleNode(rollingMerkle, entry.TamperProofHash);
-                    if (!IsLinkedEntry(entry, expectedPrev, rollingMerkle) || (keyedSeen && entry.HashVersion != KeyedHashVersion))
+                    if (!IsLinkedEntry(entry, expectedPrev, rollingMerkle) ||
+                        (keyedSeen && entry.HashVersion != KeyedHashVersion) ||
+                        !MeetsHashVersionPolicy(entry.HashVersion, entryIndex, _options.MinimumHashVersion, _keyBoundary))
                     {
                         yield break;
                     }
 
                     keyedSeen |= entry.HashVersion == KeyedHashVersion;
                     expectedPrev = entry.TamperProofHash;
+                    entryIndex++;
                     yield return entry;
                 }
             }
         }
 
         /// <summary>The check an entry must pass before a checkpoint may be built on it.</summary>
-        private bool ContinuesSealableChain(TumLogEntry entry, string previousHash, string rollingMerkle, ref bool keyedSeen)
+        private bool ContinuesSealableChain(TumLogEntry entry, string previousHash, string rollingMerkle, long entryIndex, ref bool keyedSeen)
         {
-            if (keyedSeen && entry.HashVersion != KeyedHashVersion)
+            if ((keyedSeen && entry.HashVersion != KeyedHashVersion) ||
+                !MeetsHashVersionPolicy(entry.HashVersion, entryIndex, _options.MinimumHashVersion, _keyBoundary))
             {
                 return false;
             }
 
             keyedSeen |= entry.HashVersion == KeyedHashVersion;
             return IsLinkedEntry(entry, previousHash, ComputeMerkleNode(rollingMerkle, entry.TamperProofHash));
+        }
+
+        private static bool MeetsHashVersionPolicy(
+            int hashVersion,
+            long entryIndex,
+            int? minimumHashVersion,
+            WormKeyBoundary? keyBoundary)
+        {
+            int requiredVersion = minimumHashVersion ?? 0;
+            if (keyBoundary != null && entryIndex >= keyBoundary.LegacyEntryCount)
+            {
+                requiredVersion = Math.Max(requiredVersion, KeyedHashVersion);
+            }
+
+            return hashVersion >= requiredVersion;
+        }
+
+        private void LoadOrValidateKeyBoundaryBeforeLoad()
+        {
+            if (_options.MinimumHashVersion >= KeyedHashVersion && _hmacKey == null)
+            {
+                _startupCorruptionDetected = true;
+                _appendBlockedReason =
+                    "MinimumHashVersion requires keyed hashing (v3), but no LedgerHmacKey is configured; refusing to append.";
+            }
+
+            if (_hmacKey == null)
+            {
+                return;
+            }
+
+            if (!TryLoadKeyBoundary(_options.StorageDirectory, _hmacKey, out var boundary, out bool corrupt) || corrupt)
+            {
+                _boundaryCorrupt = true;
+                _startupCorruptionDetected = true;
+                _appendBlockedReason =
+                    "The keyed ledger migration boundary cannot be verified (wrong LedgerHmacKey or tampering); refusing to append.";
+                return;
+            }
+
+            _keyBoundary = boundary;
+        }
+
+        private void FinalizeKeyBoundaryAfterLoad()
+        {
+            if (_hmacKey == null || _keyBoundary != null || _boundaryCorrupt)
+            {
+                return;
+            }
+
+            if (_totalEntryCount > 0 && (_startupCorruptionDetected || _anyKeyedEntryLoaded))
+            {
+                _boundaryCorrupt = true;
+                _startupCorruptionDetected = true;
+                _appendBlockedReason =
+                    "The keyed ledger migration boundary is missing for an existing keyed or corrupted ledger; refusing to append.";
+                return;
+            }
+
+            var boundary = new WormKeyBoundary
+            {
+                LegacyEntryCount = _totalEntryCount,
+                LegacyLastBlockHash = _lastBlockHash,
+                LegacyMerkleRoot = _currentMerkleRoot,
+                CreatedAtUtc = DateTimeOffset.UtcNow
+            };
+            boundary.HmacHex = boundary.ComputeHmacHex(_hmacKey);
+            PersistKeyBoundary(_options.StorageDirectory, boundary);
+            _keyBoundary = boundary;
+        }
+
+        private static bool TryLoadKeyBoundary(
+            string storageDirectory,
+            byte[]? hmacKey,
+            out WormKeyBoundary? boundary,
+            out bool corrupt)
+        {
+            boundary = null;
+            corrupt = false;
+            if (string.IsNullOrWhiteSpace(storageDirectory))
+            {
+                return true;
+            }
+
+            string path = Path.Combine(storageDirectory, WormKeyBoundary.BoundaryFileName);
+            if (!File.Exists(path))
+            {
+                return true;
+            }
+
+            if (hmacKey == null)
+            {
+                corrupt = true;
+                return false;
+            }
+
+            try
+            {
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                var parsed = JsonSerializer.Deserialize(json, TumLogJsonSerializerContext.Default.WormKeyBoundary);
+                if (parsed == null || !parsed.VerifyHmac(hmacKey))
+                {
+                    corrupt = true;
+                    return false;
+                }
+
+                boundary = parsed;
+                return true;
+            }
+            catch (Exception)
+            {
+                corrupt = true;
+                return false;
+            }
+        }
+
+        private static void PersistKeyBoundary(string storageDirectory, WormKeyBoundary boundary)
+        {
+            string path = Path.Combine(storageDirectory, WormKeyBoundary.BoundaryFileName);
+            string tempPath = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(boundary, TumLogJsonSerializerContext.Default.WormKeyBoundary);
+                using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+
+                File.Move(tempPath, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tempPath))
+                {
+                    try { File.Delete(tempPath); } catch { }
+                }
+            }
         }
 
         /// <summary>The entry's own hash re-derives, it links to the previous one, and its Merkle root is the rolling one.</summary>

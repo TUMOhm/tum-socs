@@ -360,7 +360,7 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
         return cfg.EndpointUrl;
     }
 
-    private static List<string> ExtractSummarySamples(string connectorId, string body)
+    internal List<string> ExtractSummarySamples(string connectorId, string body)
     {
         var items = new List<string>();
         if (string.IsNullOrWhiteSpace(body)) return items;
@@ -380,12 +380,11 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
                         string state = TryProp(el, "State") ?? TryProp(el, "Status") ?? "unknown";
                         string id = (TryProp(el, "Id") ?? string.Empty);
                         if (id.Length > 12) id = id[..12];
-                        items.Add($"docker container={id} image={image} state={state}");
+                        items.Add(SanitizeAndTruncate($"docker container={id} image={image} state={state}", 300));
                     }
                     else
                     {
-                        string raw = el.GetRawText();
-                        items.Add(raw.Length > 300 ? raw[..300] : raw);
+                        items.Add(SanitizeAndTruncate(el.GetRawText(), 300));
                     }
                 }
             }
@@ -395,23 +394,28 @@ public sealed class CloudConnectorsService : ICloudConnectorsService
                 {
                     foreach (var el in arr.EnumerateArray().Take(50))
                     {
-                        string raw = el.GetRawText();
-                        items.Add(raw.Length > 300 ? raw[..300] : raw);
+                        items.Add(SanitizeAndTruncate(el.GetRawText(), 300));
                     }
                 }
                 else
                 {
-                    string raw = root.GetRawText();
-                    items.Add(raw.Length > 300 ? raw[..300] : raw);
+                    items.Add(SanitizeAndTruncate(root.GetRawText(), 300));
                 }
             }
         }
         catch (JsonException)
         {
-            items.Add(body.Length > 240 ? body[..240] : body);
+            string bounded = body.Length > 4096 ? body[..4096] : body;
+            items.Add(SanitizeAndTruncate(bounded, 240));
         }
 
         return items;
+    }
+
+    private string SanitizeAndTruncate(string raw, int maxLength)
+    {
+        string sanitized = _piiSanitizer != null ? _piiSanitizer.SanitizeText(raw).SanitizedText : raw;
+        return sanitized.Length > maxLength ? sanitized[..maxLength] : sanitized;
     }
 
     private static string? TryProp(JsonElement obj, string name) =>

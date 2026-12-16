@@ -57,6 +57,7 @@ namespace Tum.Trust.Security.Infrastructure.Serialization
     [JsonSerializable(typeof(WormDrDrillReport))]
     [JsonSerializable(typeof(WormRetentionPurgeResult))]
     [JsonSerializable(typeof(WormRetentionAnchor))]
+    [JsonSerializable(typeof(WormKeyBoundary))]
     public partial class TumLogJsonSerializerContext : JsonSerializerContext
     {
     }
