@@ -12,7 +12,7 @@ namespace Tum.Siem.Application.Ports.Operations;
 /// </summary>
 public interface IPersonalViewPresetService
 {
-    IReadOnlyList<PersonalViewPresetDto> ListPresets(string username, string tenantId);
-    PersonalViewPresetDto SavePreset(string username, string tenantId, SavePersonalViewPresetRequest request);
-    bool DeletePreset(string username, string tenantId, string presetId);
+    IReadOnlyList<PersonalViewPresetDto> ListPresets(string username, string tenantId, string? ownerKey = null);
+    PersonalViewPresetDto SavePreset(string username, string tenantId, SavePersonalViewPresetRequest request, string? ownerKey = null);
+    bool DeletePreset(string username, string tenantId, string presetId, string? ownerKey = null);
 }

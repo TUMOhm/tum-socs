@@ -228,6 +228,16 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             tenant_id = EXCLUDED.tenant_id;
         """;
 
+    private const string SqlInsertUserIfAbsent = """
+        INSERT INTO app_users (
+            username, full_name, role, department, password_salt, password_hash, is_active, permissions_json, created_at_utc, updated_at_utc, tenant_id
+        )
+        VALUES (
+            @username, @full_name, @role, @department, @password_salt, @password_hash, @is_active, @permissions_json, @created_at_utc, @updated_at_utc, @tenant_id
+        )
+        ON CONFLICT (username) DO NOTHING;
+        """;
+
     private const string SqlUpdatePermissionsIfUnchanged = """
         UPDATE app_users
         SET permissions_json = @updated, updated_at_utc = @updated_at_utc
@@ -658,23 +668,40 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ExecuteFailClosed("UpsertUser", conn =>
         {
             using var cmd = CreateCommand(SqlUpsertUser, conn);
-            cmd.Parameters.Add(new NpgsqlParameter("username", NpgsqlDbType.Varchar) { Value = Truncate(user.Username.Trim(), 64) });
-            cmd.Parameters.Add(new NpgsqlParameter("full_name", NpgsqlDbType.Varchar) { Value = Truncate(user.FullName.Trim(), 160) });
-            cmd.Parameters.Add(new NpgsqlParameter("role", NpgsqlDbType.Varchar) { Value = NormalizeDbRole(user.Role) });
-            cmd.Parameters.Add(new NpgsqlParameter("department", NpgsqlDbType.Varchar) { Value = Truncate((user.Department ?? string.Empty).Trim(), 128) });
-            cmd.Parameters.Add(new NpgsqlParameter("password_salt", NpgsqlDbType.Bytea) { Value = user.Salt });
-            cmd.Parameters.Add(new NpgsqlParameter("password_hash", NpgsqlDbType.Bytea) { Value = user.PasswordHash });
-            cmd.Parameters.Add(new NpgsqlParameter("is_active", NpgsqlDbType.Boolean) { Value = user.IsActive });
-            cmd.Parameters.Add(new NpgsqlParameter("permissions_json", NpgsqlDbType.Jsonb)
-            {
-                Value = AotJson.Serialize(user.Permissions ?? Array.Empty<string>(), JsonOptions)
-            });
-            cmd.Parameters.Add(new NpgsqlParameter("created_at_utc", NpgsqlDbType.TimestampTz) { Value = user.CreatedAtUtc.ToUniversalTime() });
-            cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = user.UpdatedAtUtc.ToUniversalTime() });
-            cmd.Parameters.Add(new NpgsqlParameter("tenant_id", NpgsqlDbType.Varchar) { Value = TenantIds.Normalize(user.TenantId) });
+            BindUserParameters(cmd, user);
             cmd.ExecuteNonQuery();
             return 0;
         });
+    }
+
+    public bool TryInsertUser(ControlPlaneUserRecord user)
+    {
+        ArgumentNullException.ThrowIfNull(user);
+
+        return ExecuteFailClosed("TryInsertUser", conn =>
+        {
+            using var cmd = CreateCommand(SqlInsertUserIfAbsent, conn);
+            BindUserParameters(cmd, user);
+            return cmd.ExecuteNonQuery() == 1;
+        });
+    }
+
+    private static void BindUserParameters(NpgsqlCommand cmd, ControlPlaneUserRecord user)
+    {
+        cmd.Parameters.Add(new NpgsqlParameter("username", NpgsqlDbType.Varchar) { Value = Truncate(user.Username.Trim(), 64) });
+        cmd.Parameters.Add(new NpgsqlParameter("full_name", NpgsqlDbType.Varchar) { Value = Truncate(user.FullName.Trim(), 160) });
+        cmd.Parameters.Add(new NpgsqlParameter("role", NpgsqlDbType.Varchar) { Value = NormalizeDbRole(user.Role) });
+        cmd.Parameters.Add(new NpgsqlParameter("department", NpgsqlDbType.Varchar) { Value = Truncate((user.Department ?? string.Empty).Trim(), 128) });
+        cmd.Parameters.Add(new NpgsqlParameter("password_salt", NpgsqlDbType.Bytea) { Value = user.Salt });
+        cmd.Parameters.Add(new NpgsqlParameter("password_hash", NpgsqlDbType.Bytea) { Value = user.PasswordHash });
+        cmd.Parameters.Add(new NpgsqlParameter("is_active", NpgsqlDbType.Boolean) { Value = user.IsActive });
+        cmd.Parameters.Add(new NpgsqlParameter("permissions_json", NpgsqlDbType.Jsonb)
+        {
+            Value = AotJson.Serialize(user.Permissions ?? Array.Empty<string>(), JsonOptions)
+        });
+        cmd.Parameters.Add(new NpgsqlParameter("created_at_utc", NpgsqlDbType.TimestampTz) { Value = user.CreatedAtUtc.ToUniversalTime() });
+        cmd.Parameters.Add(new NpgsqlParameter("updated_at_utc", NpgsqlDbType.TimestampTz) { Value = user.UpdatedAtUtc.ToUniversalTime() });
+        cmd.Parameters.Add(new NpgsqlParameter("tenant_id", NpgsqlDbType.Varchar) { Value = TenantIds.Normalize(user.TenantId) });
     }
 
     /// <inheritdoc />

@@ -675,13 +675,21 @@ public static class DependencyInjection
             sp.GetService<IControlPlaneStore>(),
             sp.GetService<ITimeSyncStatus>(),
             sp.GetService<IIncidentManagementService>()));
-        services.AddSingleton<ICloudConnectorsService>(sp => new CloudConnectorsService(
-            sp.GetRequiredService<IHttpClientFactory>(),
-            sp.GetRequiredService<ITamperProofLogStorage>(),
-            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
-            sp.GetService<ITumPiiSanitizer>(),
-            sp.GetService<TimeProvider>()));
+        services.AddSingleton<ICloudConnectorsService>(sp => Tenanted<ICloudConnectorsService>(sp,
+            new CloudConnectorsService(
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<ITamperProofLogStorage>(),
+                sp.GetRequiredService<IOptions<SiemServerOptions>>(),
+                sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
+                sp.GetService<ITumPiiSanitizer>(),
+                sp.GetService<TimeProvider>()),
+            tenant => new CloudConnectorsService(
+                sp.GetRequiredService<IHttpClientFactory>(),
+                sp.GetRequiredService<ITamperProofLogStorage>(),
+                Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
+                sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
+                sp.GetService<ITumPiiSanitizer>(),
+                sp.GetService<TimeProvider>())));
         services.AddSingleton<IReadOnlyApiKeyService>(sp => new ReadOnlyApiKeyService(
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
             sp.GetRequiredService<ILogger<ReadOnlyApiKeyService>>(),

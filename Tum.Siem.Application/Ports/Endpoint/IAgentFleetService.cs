@@ -38,4 +38,10 @@ public interface IAgentFleetService
     /// the token is missing, invalid, expired, or already redeemed.
     /// </summary>
     string? RedeemInstallScript(string? bootstrapToken, string osPlatform, string? serverBaseUrl = null) => null;
+
+    /// <summary>
+    /// Returns the enrolled agent summary for <paramref name="agentId"/> when it exists and belongs to
+    /// <paramref name="tenantId"/> (when specified); otherwise <c>null</c>.
+    /// </summary>
+    AgentSummaryDto? GetEnrolledAgent(string agentId, string? tenantId = null) => null;
 }

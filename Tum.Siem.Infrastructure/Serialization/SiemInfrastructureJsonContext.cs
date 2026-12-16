@@ -58,6 +58,7 @@ namespace Tum.Siem.Infrastructure.Serialization;
 [JsonSerializable(typeof(AuthService.PersistedUserRecord))]
 [JsonSerializable(typeof(List<AuthService.PersistedUserRecord>))]
 [JsonSerializable(typeof(List<AuthService.PersistedGroupRecord>))]
+[JsonSerializable(typeof(List<AuthService.PersistedRevokedTokenRecord>))]
 [JsonSerializable(typeof(AuthService.TokenPayload))]
 [JsonSerializable(typeof(OidcFederationService.PersistedFederationConfig))]
 [JsonSerializable(typeof(List<ReadOnlyApiKeyService.PersistedApiKeyRecord>))]

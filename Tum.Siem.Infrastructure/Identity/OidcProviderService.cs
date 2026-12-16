@@ -508,6 +508,8 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
                 Permissions = permissions,
                 IsLocalAccount = isLocalAccount,
                 AccountId = isLocalAccount ? accountId : null,
+                ExternalProvider = isLocalAccount ? null : principal.FindFirst("ext_provider")?.Value,
+                ExternalSubject = isLocalAccount ? null : principal.FindFirst("ext_sub")?.Value,
                 IssuedAtUtc = new DateTimeOffset(jwt.ValidFrom, TimeSpan.Zero),
                 ExpiresAtUtc = new DateTimeOffset(jwt.ValidTo, TimeSpan.Zero)
             };
@@ -969,6 +971,19 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
             new("department", user.Department ?? string.Empty),
             new("permissions", AotJson.Serialize(permissions), JsonClaimValueTypes.JsonArray)
         };
+
+        if (!user.IsLocalAccount)
+        {
+            if (!string.IsNullOrWhiteSpace(user.ExternalProvider))
+            {
+                accessClaims.Add(new Claim("ext_provider", user.ExternalProvider));
+            }
+
+            if (!string.IsNullOrWhiteSpace(user.ExternalSubject))
+            {
+                accessClaims.Add(new Claim("ext_sub", user.ExternalSubject));
+            }
+        }
 
         var accessDescriptor = new SecurityTokenDescriptor
         {

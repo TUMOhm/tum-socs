@@ -36,6 +36,12 @@ public static class BearerAuthenticationDefaults
 
     /// <summary>The tenant whose stores the request uses. Federated sessions belong to the default (platform) tenant.</summary>
     public const string TenantClaimType = "tum_tenant";
+
+    /// <summary>External OIDC/OAuth2 provider name for federated sessions.</summary>
+    public const string ExternalProviderClaimType = "tum_ext_provider";
+
+    /// <summary>External OIDC/OAuth2 subject identifier for federated sessions.</summary>
+    public const string ExternalSubjectClaimType = "tum_ext_sub";
 }
 
 /// <summary>
@@ -136,6 +142,8 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
         IReadOnlyList<string> effectivePermissions;
         string authSource;
         string? accountId;
+        string? externalProvider = null;
+        string? externalSubject = null;
         string tenantId = TenantIds.Default;
 
         // 1. Validate standards-compliant RS256 OAuth 2.0 / OIDC JWT access token first
@@ -166,19 +174,28 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
                 }
 
                 tenantId = currentAccount.TenantId;
+                authSource = BearerAuthenticationDefaults.LocalAuthSource;
+                accountId = oidcPrincipal.AccountId;
+                username = currentAccount.Username;
+                role = currentAccount.Role;
+                fullName = currentAccount.FullName;
+                department = currentAccount.Department;
+                effectivePermissions = currentAccount.Permissions ?? Array.Empty<string>();
             }
-
-            authSource = oidcPrincipal.IsLocalAccount
-                ? BearerAuthenticationDefaults.LocalAuthSource
-                : BearerAuthenticationDefaults.FederatedAuthSource;
-            accountId = oidcPrincipal.IsLocalAccount ? oidcPrincipal.AccountId : null;
-            username = oidcPrincipal.Username;
-            role = oidcPrincipal.Role;
-            fullName = oidcPrincipal.FullName;
-            department = oidcPrincipal.Department;
-            effectivePermissions = oidcPrincipal.Permissions is { Count: > 0 }
-                ? oidcPrincipal.Permissions
-                : SiemPermissions.GetDefaultPermissionsForRole(role);
+            else
+            {
+                authSource = BearerAuthenticationDefaults.FederatedAuthSource;
+                accountId = null;
+                externalProvider = oidcPrincipal.ExternalProvider;
+                externalSubject = oidcPrincipal.ExternalSubject;
+                username = oidcPrincipal.Username;
+                role = oidcPrincipal.Role;
+                fullName = oidcPrincipal.FullName;
+                department = oidcPrincipal.Department;
+                effectivePermissions = oidcPrincipal.Permissions is { Count: > 0 }
+                    ? oidcPrincipal.Permissions
+                    : SiemPermissions.GetDefaultPermissionsForRole(role);
+            }
         }
         else
         {
@@ -219,6 +236,16 @@ public sealed class BearerTokenAuthenticationHandler : AuthenticationHandler<Aut
         if (!string.IsNullOrWhiteSpace(accountId))
         {
             claims.Add(new Claim(BearerAuthenticationDefaults.AccountIdClaimType, accountId));
+        }
+
+        if (!string.IsNullOrWhiteSpace(externalProvider))
+        {
+            claims.Add(new Claim(BearerAuthenticationDefaults.ExternalProviderClaimType, externalProvider));
+        }
+
+        if (!string.IsNullOrWhiteSpace(externalSubject))
+        {
+            claims.Add(new Claim(BearerAuthenticationDefaults.ExternalSubjectClaimType, externalSubject));
         }
 
         if (!string.IsNullOrWhiteSpace(fullName))

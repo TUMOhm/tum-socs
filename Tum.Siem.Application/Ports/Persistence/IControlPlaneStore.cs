@@ -35,6 +35,17 @@ public interface IControlPlaneStore
     // Users & Revoked Tokens
     IReadOnlyList<ControlPlaneUserRecord> LoadUsers();
     void UpsertUser(ControlPlaneUserRecord user);
+
+    /// <summary>
+    /// Atomically inserts a new user account only if <c>username</c> does not already exist.
+    /// Returns <c>true</c> if inserted, <c>false</c> if a conflicting account already exists.
+    /// </summary>
+    bool TryInsertUser(ControlPlaneUserRecord user)
+    {
+        UpsertUser(user);
+        return true;
+    }
+
     bool DeleteUser(string username);
 
     /// <summary>

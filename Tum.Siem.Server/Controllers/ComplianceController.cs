@@ -8,9 +8,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Options;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Siem.Application.Ports.Identity;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Authorization;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
 
 namespace Tum.Siem.Server.Controllers;
 
@@ -120,19 +122,22 @@ public sealed class ComplianceController : ControllerBase
     private readonly ITumPiiSanitizer _piiSanitizer;
     private readonly ITamperProofLogStorage _storage;
     private readonly IClickHouseRetentionSyncPort? _clickHouseRetentionSync;
+    private readonly ITenantContext? _tenantContext;
 
     public ComplianceController(
         TumLogOptions options,
         ITumPiiSanitizer piiSanitizer,
         ITamperProofLogStorage storage,
         IOptions<SiemServerOptions>? siemOptions = null,
-        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null)
+        IClickHouseRetentionSyncPort? clickHouseRetentionSync = null,
+        ITenantContext? tenantContext = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _piiSanitizer = piiSanitizer ?? throw new ArgumentNullException(nameof(piiSanitizer));
         _storage = storage ?? throw new ArgumentNullException(nameof(storage));
         _siemOptions = siemOptions?.Value ?? new SiemServerOptions();
         _clickHouseRetentionSync = clickHouseRetentionSync;
+        _tenantContext = tenantContext;
     }
 
     [Authorize(Policy = SiemPermissions.ComplianceRead)]
@@ -148,11 +153,22 @@ public sealed class ComplianceController : ControllerBase
     [HttpPut("policy")]
     [ProducesResponseType(typeof(CompliancePolicyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> UpdatePolicy(
         [FromBody] UpdateCompliancePolicyRequest? request,
         CancellationToken cancellationToken)
     {
+        if ((_tenantContext?.TenantId ?? TenantIds.Default) != TenantIds.Default)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+            {
+                Title = "Platform Administrator Required",
+                Detail = "Compliance and PII masking policy is shared across tenants and can only be modified by platform administrators.",
+                Status = StatusCodes.Status403Forbidden
+            });
+        }
+
         if (request == null)
         {
             return BadRequest(new ProblemDetails

@@ -421,6 +421,34 @@ public sealed class AgentFleetService : IAgentFleetService
     private bool VisibleToCaller(PersistedAgentRecord record)
         => CallerTenant == TenantIds.Default || TenantIds.Normalize(record.TenantId) == CallerTenant;
 
+    public AgentSummaryDto? GetEnrolledAgent(string agentId, string? tenantId = null)
+    {
+        if (string.IsNullOrWhiteSpace(agentId))
+        {
+            return null;
+        }
+
+        string? requiredTenant = tenantId != null ? TenantIds.Normalize(tenantId) : null;
+        lock (_lock)
+        {
+            EnsureStoreLoadedNoLock();
+            var record = _agents.FirstOrDefault(a =>
+                string.Equals(a.AgentId, agentId.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (record == null)
+            {
+                return null;
+            }
+
+            if (requiredTenant != null &&
+                !string.Equals(TenantIds.Normalize(record.TenantId), requiredTenant, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return ToSummaryDto(record, _timeProvider.GetUtcNow());
+        }
+    }
+
     private static string ComputeSha256Hex(string value)
     {
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();

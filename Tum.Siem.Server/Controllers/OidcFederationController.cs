@@ -30,11 +30,22 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class OidcFederationController : ControllerBase
 {
     private readonly IOidcFederationService _federationService;
+    private readonly ITenantContext? _tenantContext;
 
-    public OidcFederationController(IOidcFederationService federationService)
+    public OidcFederationController(IOidcFederationService federationService, ITenantContext? tenantContext = null)
     {
         _federationService = federationService ?? throw new ArgumentNullException(nameof(federationService));
+        _tenantContext = tenantContext;
     }
+
+    private bool IsPlatformTenant => (_tenantContext?.TenantId ?? TenantIds.Default) == TenantIds.Default;
+
+    private IActionResult PlatformAdminRequired() => StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+    {
+        Title = "Platform Administrator Required",
+        Detail = "Global OIDC federation configuration is shared across the platform and can only be managed by platform administrators.",
+        Status = StatusCodes.Status403Forbidden
+    });
 
     /// <summary>
     /// Returns publicly visible SSO login provider descriptors for the login screen.
@@ -53,8 +64,14 @@ public sealed class OidcFederationController : ControllerBase
     [Authorize(Policy = SiemPermissions.OidcManage)]
     [HttpGet("config")]
     [ProducesResponseType(typeof(ExternalOidcConfigDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public IActionResult GetConfig()
     {
+        if (!IsPlatformTenant)
+        {
+            return PlatformAdminRequired();
+        }
+
         return Ok(_federationService.GetConfig());
     }
 
@@ -65,10 +82,16 @@ public sealed class OidcFederationController : ControllerBase
     [HttpPut("config")]
     [ProducesResponseType(typeof(ExternalOidcConfigDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> UpdateConfig(
         [FromBody] UpdateExternalOidcConfigRequest? request,
         CancellationToken cancellationToken)
     {
+        if (!IsPlatformTenant)
+        {
+            return PlatformAdminRequired();
+        }
+
         if (request == null)
         {
             return BadRequest(new ProblemDetails
@@ -102,10 +125,16 @@ public sealed class OidcFederationController : ControllerBase
     [HttpPost("test")]
     [ProducesResponseType(typeof(OidcDiscoveryTestResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> TestDiscovery(
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] UpdateExternalOidcConfigRequest? overrideRequest,
         CancellationToken cancellationToken)
     {
+        if (!IsPlatformTenant)
+        {
+            return PlatformAdminRequired();
+        }
+
         try
         {
             var result = await _federationService.TestDiscoveryAsync(overrideRequest, cancellationToken)
@@ -248,6 +277,11 @@ public sealed class OidcFederationController : ControllerBase
         if (preferBrowserRedirect)
         {
             string baseTarget = NormalizeSafeLocalPath(result.ReturnUrl);
+            if (Url != null && !Url.IsLocalUrl(baseTarget))
+            {
+                baseTarget = "/";
+            }
+
             var fragmentParts = new List<string>
             {
                 $"access_token={Uri.EscapeDataString(result.Tokens.AccessToken)}",
@@ -265,7 +299,8 @@ public sealed class OidcFederationController : ControllerBase
                 fragmentParts.Add($"id_token={Uri.EscapeDataString(result.Tokens.IdToken)}");
             }
 
-            return Redirect($"{baseTarget}#{string.Join("&", fragmentParts)}");
+            string target = $"{baseTarget}#{string.Join("&", fragmentParts)}";
+            return Url != null ? LocalRedirect(target) : Redirect(target);
         }
 
         return Ok(result.Tokens);
@@ -291,9 +326,15 @@ public sealed class OidcFederationController : ControllerBase
         }
 
         string trimmed = returnUrl.Trim();
+        if (trimmed.Any(char.IsControl))
+        {
+            return "/";
+        }
+
         if (trimmed.StartsWith('/') &&
             !trimmed.StartsWith("//", StringComparison.Ordinal) &&
-            !trimmed.StartsWith("/\\", StringComparison.Ordinal))
+            !trimmed.StartsWith("/\\", StringComparison.Ordinal) &&
+            Uri.TryCreate(trimmed, UriKind.Relative, out _))
         {
             return trimmed;
         }
