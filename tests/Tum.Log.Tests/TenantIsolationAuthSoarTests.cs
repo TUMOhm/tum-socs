@@ -48,6 +48,7 @@ namespace Tum.Trust.Security.Tests;
 
 public sealed class TenantIsolationAuthSoarTests : IAsyncLifetime
 {
+    private static readonly JsonSerializerOptions WebJsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "ts276_" + Guid.NewGuid().ToString("N"));
     private WebApplication? _app;
     private readonly List<HttpClient> _clients = new();
@@ -233,7 +234,7 @@ public sealed class TenantIsolationAuthSoarTests : IAsyncLifetime
 
         // Ensure JSON round-trip cannot populate AuthenticatedAgentId
         string jsonWithForgedProp = "{\"eventName\":\"TEST\",\"applicationName\":\"agent:victim-host\",\"authenticatedAgentId\":\"forged-id\"}";
-        var deserialized = JsonSerializer.Deserialize<TumLogEntry>(jsonWithForgedProp, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        var deserialized = JsonSerializer.Deserialize<TumLogEntry>(jsonWithForgedProp, WebJsonOptions);
         Assert.Null(deserialized!.AuthenticatedAgentId);
 
         await soar.OnAlertAsync(new AlertNotification
@@ -532,6 +533,101 @@ public sealed class TenantIsolationAuthSoarTests : IAsyncLifetime
         Assert.Null(created);
         Assert.Contains("already exists", error, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(0, store.UpsertCallsFor("existing-in-db"));
+    }
+
+    [Fact]
+    public void Coverage_OidcFederationService_RoleExtraction_And_ReturnUrl_Branches()
+    {
+        var extractMethod = typeof(OidcFederationService).GetMethod(
+            "ExtractExternalRoleValues",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("realm_access", "{\"roles\":[\"kc-admin\"]}"),
+            new Claim("nested_str", "{\"Org\":{\"Role\":\"single-role\"}}"),
+            new Claim("nested_arr", "{\"Org\":{\"Roles\":[\"arr-role\"]}}"),
+            new Claim("nested_bad", "not-json"),
+            new Claim("nested_scalar", "\"just-a-string\"")
+        }));
+
+        // Empty/whitespace claim name returns empty set
+        var empty = (HashSet<string>)extractMethod.Invoke(null, [principal, "   "])!;
+        Assert.Empty(empty);
+
+        // Direct "realm_access" claim name extracts roles
+        var directRealm = (HashSet<string>)extractMethod.Invoke(null, [principal, "realm_access"])!;
+        Assert.Contains("kc-admin", directRealm);
+
+        // Case-insensitive nested path with string leaf & array leaf
+        var nestedStr = (HashSet<string>)extractMethod.Invoke(null, [principal, "nested_str.org.role"])!;
+        Assert.Contains("single-role", nestedStr);
+        var nestedArr = (HashSet<string>)extractMethod.Invoke(null, [principal, "nested_arr.org.roles"])!;
+        Assert.Contains("arr-role", nestedArr);
+
+        // Missing property, non-object root, malformed JSON safely yield empty
+        Assert.Empty((HashSet<string>)extractMethod.Invoke(null, [principal, "nested_arr.org.missing"])!);
+        Assert.Empty((HashSet<string>)extractMethod.Invoke(null, [principal, "nested_scalar.sub"])!);
+        Assert.Empty((HashSet<string>)extractMethod.Invoke(null, [principal, "nested_bad.roles"])!);
+
+        var sanitizeMethod = typeof(OidcFederationService).GetMethod(
+            "SanitizeRelativeReturnUrl",
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+        Assert.Null(sanitizeMethod.Invoke(null, [null]));
+        Assert.Null(sanitizeMethod.Invoke(null, ["   "]));
+        Assert.Null(sanitizeMethod.Invoke(null, ["https://evil.com"]));
+        Assert.Null(sanitizeMethod.Invoke(null, ["/\\evil.com"]));
+    }
+
+    [Fact]
+    public void Coverage_PersonalViewPresetService_Legacy_And_OwnerKey_Branches()
+    {
+        string dir = Path.Combine(_dir, "presets_cov");
+        Directory.CreateDirectory(dir);
+        var svc = new PersonalViewPresetService(Options.Create(new SiemServerOptions { StorageDirectory = dir }));
+
+        // Legacy call without ownerKey
+        var legacy = svc.SavePreset("legacy_user", TenantIds.Default, new SavePersonalViewPresetRequest { Name = "Legacy" });
+        Assert.Single(svc.ListPresets("legacy_user", TenantIds.Default));
+
+        // Federated caller with same username must NOT see legacy preset
+        Assert.Empty(svc.ListPresets("legacy_user", TenantIds.Default, "federated:Okta:sub1"));
+
+        // Local caller with ownerKey sees and migrates legacy preset on update
+        var localList = svc.ListPresets("legacy_user", TenantIds.Default, "local:acct-1");
+        Assert.Single(localList);
+        var updated = svc.SavePreset("legacy_user", TenantIds.Default, new SavePersonalViewPresetRequest
+        {
+            PresetId = legacy.PresetId,
+            Name = "Migrated Local"
+        }, "local:acct-1");
+        Assert.Equal("Migrated Local", updated.Name);
+
+        // Cross-tenant and blank presetId delete return false
+        Assert.False(svc.DeletePreset("legacy_user", "other-tenant", legacy.PresetId, "local:acct-1"));
+        Assert.False(svc.DeletePreset("legacy_user", TenantIds.Default, "  ", "local:acct-1"));
+        Assert.True(svc.DeletePreset("legacy_user", TenantIds.Default, legacy.PresetId, "local:acct-1"));
+    }
+
+    [Fact]
+    public void Coverage_AgentFleetService_GetEnrolledAgent_Branches()
+    {
+        string dir = Path.Combine(_dir, "fleet_cov");
+        Directory.CreateDirectory(dir);
+        var fleet = new Tum.Siem.Infrastructure.Endpoint.AgentFleetService(
+            Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+            NullLogger<Tum.Siem.Infrastructure.Endpoint.AgentFleetService>.Instance);
+
+        Assert.Null(fleet.GetEnrolledAgent(""));
+        Assert.Null(fleet.GetEnrolledAgent("   "));
+        Assert.Null(fleet.GetEnrolledAgent("non-existent"));
+
+        var enrolled = fleet.EnrollAgent(new EnrollAgentRequest { Hostname = "cov-host-01", OsPlatform = "linux" });
+        Assert.Null(fleet.GetEnrolledAgent(enrolled.Agent.AgentId, "tenant-b"));
+
+        var match = fleet.GetEnrolledAgent(enrolled.Agent.AgentId, TenantIds.Default);
+        Assert.NotNull(match);
+        Assert.Equal("cov-host-01", match!.Hostname);
     }
 
     private sealed class ConflictSimulatingControlPlaneStore : IControlPlaneStore

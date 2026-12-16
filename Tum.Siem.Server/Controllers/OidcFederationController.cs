@@ -40,7 +40,7 @@ public sealed class OidcFederationController : ControllerBase
 
     private bool IsPlatformTenant => (_tenantContext?.TenantId ?? TenantIds.Default) == TenantIds.Default;
 
-    private IActionResult PlatformAdminRequired() => StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+    private ObjectResult PlatformAdminRequired() => StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
     {
         Title = "Platform Administrator Required",
         Detail = "Global OIDC federation configuration is shared across the platform and can only be managed by platform administrators.",
