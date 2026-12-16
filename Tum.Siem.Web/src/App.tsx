@@ -76,6 +76,7 @@ import type {
 import type { UserProfile } from './types/auth';
 import { fmt, tr, translations, type Language } from './i18n/translations';
 import { getInitialTab, navigateToTab, parseTabFromPath, TAB_ROUTES } from './utils/router';
+import { getShowOtSidebar, setShowOtSidebarPreference } from './utils/otVisibility';
 import {
   ALL_PERMISSION_CODES,
   canAccessTab,
@@ -130,6 +131,12 @@ export const App: React.FC = () => {
   const handleLanguageChange = (newLang: Language) => {
     setLang(newLang);
     localStorage.setItem('tum_siem_lang', newLang);
+  };
+
+  const [showOtSidebar, setShowOtSidebar] = useState<boolean>(() => getShowOtSidebar());
+  const handleShowOtSidebarChange = (show: boolean) => {
+    setShowOtSidebarPreference(show);
+    setShowOtSidebar(show);
   };
 
   const [revocationIncomplete, setRevocationIncomplete] = useState(false);
@@ -734,6 +741,7 @@ export const App: React.FC = () => {
         onSelectExtension={handleSelectExtension}
         edition={user ? capabilities.edition : undefined}
         capabilities={capabilities}
+        showOtSidebar={showOtSidebar}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -936,7 +944,14 @@ export const App: React.FC = () => {
                 <FimView lang={lang} user={user} onOpenAgents={() => handleTabChange('agents')} />
               )}
 
-              {activeTab === 'ot' && <OtDriftView lang={lang} user={user} />}
+              {activeTab === 'ot' && (
+                <OtDriftView
+                  lang={lang}
+                  user={user}
+                  showOtSidebar={showOtSidebar}
+                  onShowOtSidebarChange={handleShowOtSidebarChange}
+                />
+              )}
 
               {activeTab === 'audit' && <WebAuditView lang={lang} user={user} />}
 
@@ -967,6 +982,8 @@ export const App: React.FC = () => {
                   user={user}
                   onSystemSettingsUpdated={() => void fetchTelemetry()}
                   onCurrentUserUpdated={() => void syncCurrentUser()}
+                  showOtSidebar={showOtSidebar}
+                  onShowOtSidebarChange={handleShowOtSidebarChange}
                 />
               )}
             </>
