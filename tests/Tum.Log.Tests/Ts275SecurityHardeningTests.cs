@@ -212,7 +212,7 @@ public sealed class Ts275SecurityHardeningTests : IDisposable
     {
         string keyDir = Path.Combine(_tempDir, "oidc_keys");
         Directory.CreateDirectory(keyDir);
-        string pemPath = Path.Combine(keyDir, "oidc-signing-key.pem");
+        string pemPath = Path.Combine(keyDir, OidcProviderService.SigningKeyFileName);
 
         using var rsa = RSA.Create(2048);
         OidcProviderService.PersistPemAtomically(pemPath, rsa.ExportPkcs8PrivateKeyPem());

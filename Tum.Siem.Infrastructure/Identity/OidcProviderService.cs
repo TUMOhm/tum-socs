@@ -44,7 +44,7 @@ public sealed class OidcProviderService : IOidcProviderService, IDisposable
     public const int DefaultRefreshTokenLifetimeSeconds = 43200; // 12 hours (SOC shift cap)
     public const int DefaultAbsoluteSessionLifetimeSeconds = 43200; // 12 hours max session from auth_time
 
-    private const string SigningKeyFileName = "oidc_signing_key.pem";
+    internal const string SigningKeyFileName = "oidc_signing_key.pem";
     private const string TokenUseClaim = "token_use";
     private const string AccessTokenUse = "access";
     private const string IdTokenUse = "id";
