@@ -23,6 +23,24 @@ function createMemoryStorage(initial: Record<string, string> = {}) {
   };
 }
 
+function withGlobalLocalStorage(descriptor: PropertyDescriptor | undefined, fn: () => void): void {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    if (descriptor) {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...descriptor });
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+    fn();
+  } finally {
+    if (original) {
+      Object.defineProperty(globalThis, 'localStorage', original);
+    } else {
+      Reflect.deleteProperty(globalThis, 'localStorage');
+    }
+  }
+}
+
 describe('otVisibility', () => {
   test('defaults to hidden (false) when no preference or storage exists', () => {
     assert.equal(getShowOtSidebar(null), false);
@@ -42,6 +60,49 @@ describe('otVisibility', () => {
 
     setShowOtSidebarPreference(false, storage);
     assert.equal(getShowOtSidebar(storage), false);
+  });
+
+  test('no-ops safely when storage is null or throws on getItem/setItem', () => {
+    assert.doesNotThrow(() => setShowOtSidebarPreference(true, null));
+
+    const throwingStorage = {
+      getItem(): string | null {
+        throw new Error('storage read blocked');
+      },
+      setItem(): void {
+        throw new Error('quota exceeded');
+      },
+    };
+
+    assert.equal(getShowOtSidebar(throwingStorage), false);
+    assert.doesNotThrow(() => setShowOtSidebarPreference(true, throwingStorage));
+  });
+
+  test('resolves globalThis.localStorage safely across present, absent, and throwing descriptors', () => {
+    withGlobalLocalStorage(undefined, () => {
+      assert.equal(getShowOtSidebar(), false);
+      assert.doesNotThrow(() => setShowOtSidebarPreference(true));
+    });
+
+    const memory = createMemoryStorage();
+    withGlobalLocalStorage({ value: memory, writable: true }, () => {
+      setShowOtSidebarPreference(true);
+      assert.equal(getShowOtSidebar(), true);
+      setShowOtSidebarPreference(false);
+      assert.equal(getShowOtSidebar(), false);
+    });
+
+    withGlobalLocalStorage(
+      {
+        get() {
+          throw new Error('SecurityError');
+        },
+      },
+      () => {
+        assert.equal(getShowOtSidebar(), false);
+        assert.doesNotThrow(() => setShowOtSidebarPreference(true));
+      }
+    );
   });
 
   test('keeps OT nav visible when opted in or when /ot tab is active directly', () => {
