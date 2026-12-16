@@ -149,3 +149,53 @@ public sealed record IncidentSlaBreachClaim(bool Escalated, bool Notified, DateT
 
 /// <summary>The SLA breach steps a store has recorded for one incident: when it was escalated and when it was notified.</summary>
 public sealed record IncidentSlaBreachProgress(DateTimeOffset? EscalatedAtUtc, DateTimeOffset? NotifiedAtUtc);
+
+public sealed class ControlPlaneReportTemplateRecord
+{
+    public string TemplateId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string Audience { get; set; } = ReportAudiences.Executive;
+    public string FontPreset { get; set; } = ReportFontPresets.Sarabun;
+    public int WindowDays { get; set; } = 30;
+    public string DocumentJson { get; set; } = "{}";
+    public bool IsBuiltIn { get; set; }
+    public string CreatedBy { get; set; } = "system";
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+}
+
+public sealed class ControlPlaneReportScheduleRecord
+{
+    public string ScheduleId { get; set; } = string.Empty;
+    public string TemplateId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Frequency { get; set; } = ReportScheduleFrequencies.Weekly;
+    public int? DayOfWeek { get; set; }
+    public int? DayOfMonth { get; set; }
+    public int HourUtc { get; set; } = 8;
+    public int MinuteUtc { get; set; }
+    public bool Enabled { get; set; } = true;
+    public string DeliveryChannel { get; set; } = ReportDeliveryChannels.Email;
+    public List<string> EmailRecipients { get; set; } = new();
+    public string? S3Prefix { get; set; }
+    public DateTimeOffset? LastRunAtUtc { get; set; }
+    public DateTimeOffset? NextRunAtUtc { get; set; }
+    public string? LastStatus { get; set; }
+    public string CreatedBy { get; set; } = "system";
+    public DateTimeOffset CreatedAtUtc { get; set; }
+    public DateTimeOffset UpdatedAtUtc { get; set; }
+}
+
+public sealed class ControlPlaneReportDeliveryRunRecord
+{
+    public string RunId { get; set; } = string.Empty;
+    public string ScheduleId { get; set; } = string.Empty;
+    public string TemplateId { get; set; } = string.Empty;
+    public string DeliveryChannel { get; set; } = ReportDeliveryChannels.Email;
+    public string Status { get; set; } = ReportDeliveryStatuses.Skipped;
+    public string Summary { get; set; } = string.Empty;
+    public string? ArtifactLocation { get; set; }
+    public string TriggeredBy { get; set; } = "system";
+    public DateTimeOffset ExecutedAtUtc { get; set; }
+}

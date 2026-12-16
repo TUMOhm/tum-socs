@@ -124,4 +124,16 @@ public interface IControlPlaneStore
         DateTimeOffset? escalatedAtUtc,
         DateTimeOffset? notifiedAtUtc,
         DateTimeOffset updatedAtUtc) => throw new NotSupportedException("This store cannot record SLA breach progress.");
+
+    // Reports Center (TS-270)
+    IReadOnlyList<ControlPlaneReportTemplateRecord> LoadReportTemplates() => Array.Empty<ControlPlaneReportTemplateRecord>();
+    void UpsertReportTemplate(ControlPlaneReportTemplateRecord template) { }
+    bool DeleteReportTemplate(string templateId) => false;
+
+    IReadOnlyList<ControlPlaneReportScheduleRecord> LoadReportSchedules() => Array.Empty<ControlPlaneReportScheduleRecord>();
+    void UpsertReportSchedule(ControlPlaneReportScheduleRecord schedule) { }
+    bool DeleteReportSchedule(string scheduleId) => false;
+
+    void AppendReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run) { }
+    IReadOnlyList<ControlPlaneReportDeliveryRunRecord> LoadRecentReportDeliveryRuns(int limit = 50) => Array.Empty<ControlPlaneReportDeliveryRunRecord>();
 }

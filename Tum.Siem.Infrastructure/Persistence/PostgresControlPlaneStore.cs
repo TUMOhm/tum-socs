@@ -200,6 +200,59 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         ALTER TABLE security_incidents ADD COLUMN IF NOT EXISTS transition_history_json JSONB NOT NULL DEFAULT '[]'::jsonb;
         CREATE INDEX IF NOT EXISTS idx_incidents_status ON security_incidents (status, created_at_utc DESC);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_security_incidents_external_id ON security_incidents (external_id) WHERE external_id IS NOT NULL;
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS report_templates (
+            template_id     VARCHAR(64) PRIMARY KEY,
+            name            VARCHAR(160) NOT NULL,
+            description     TEXT NOT NULL DEFAULT '',
+            audience        VARCHAR(32) NOT NULL DEFAULT 'executive',
+            font_preset     VARCHAR(40) NOT NULL DEFAULT 'sarabun',
+            window_days     INT NOT NULL DEFAULT 30 CHECK (window_days BETWEEN 1 AND 365),
+            document_json   JSONB NOT NULL,
+            is_built_in     BOOLEAN NOT NULL DEFAULT FALSE,
+            created_by      VARCHAR(64) NOT NULL DEFAULT 'system',
+            created_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at_utc  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_report_templates_updated ON report_templates (updated_at_utc DESC);
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS report_schedules (
+            schedule_id      VARCHAR(64) PRIMARY KEY,
+            template_id      VARCHAR(64) NOT NULL,
+            name             VARCHAR(160) NOT NULL,
+            frequency        VARCHAR(16) NOT NULL CHECK (frequency IN ('daily', 'weekly', 'monthly')),
+            day_of_week      INT,
+            day_of_month     INT,
+            hour_utc         INT NOT NULL DEFAULT 8 CHECK (hour_utc BETWEEN 0 AND 23),
+            minute_utc       INT NOT NULL DEFAULT 0 CHECK (minute_utc BETWEEN 0 AND 59),
+            enabled          BOOLEAN NOT NULL DEFAULT TRUE,
+            delivery_channel VARCHAR(16) NOT NULL CHECK (delivery_channel IN ('email', 's3')),
+            email_recipients JSONB NOT NULL DEFAULT '[]'::jsonb,
+            s3_prefix        VARCHAR(256),
+            last_run_at_utc  TIMESTAMPTZ,
+            next_run_at_utc  TIMESTAMPTZ,
+            last_status      VARCHAR(32),
+            created_by       VARCHAR(64) NOT NULL DEFAULT 'system',
+            created_at_utc   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at_utc   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_report_schedules_updated ON report_schedules (updated_at_utc DESC);
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS report_delivery_runs (
+            run_id            VARCHAR(64) PRIMARY KEY,
+            schedule_id       VARCHAR(64) NOT NULL,
+            template_id       VARCHAR(64) NOT NULL,
+            delivery_channel  VARCHAR(16) NOT NULL,
+            status            VARCHAR(32) NOT NULL,
+            summary           TEXT NOT NULL DEFAULT '',
+            artifact_location TEXT,
+            triggered_by      VARCHAR(64) NOT NULL DEFAULT 'system',
+            executed_at_utc   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_report_delivery_runs_executed ON report_delivery_runs (executed_at_utc DESC);
         """
     };
 
@@ -1699,6 +1752,272 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         {
             return Array.Empty<IncidentTransitionAuditDto>();
         }
+    }
+
+    private NpgsqlConnection OpenStoreConnection()
+    {
+        if (_autoEnsureSchema && !_schemaEnsured)
+        {
+            EnsureSchemaSync();
+        }
+        return _dataSource.OpenConnection();
+    }
+
+    public IReadOnlyList<ControlPlaneReportTemplateRecord> LoadReportTemplates()
+    {
+        var list = new List<ControlPlaneReportTemplateRecord>();
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT template_id, name, description, audience, font_preset, window_days, document_json::text, is_built_in, created_by, created_at_utc, updated_at_utc
+            FROM report_templates
+            ORDER BY is_built_in DESC, updated_at_utc DESC;
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new ControlPlaneReportTemplateRecord
+            {
+                TemplateId = reader.GetString(0),
+                Name = reader.GetString(1),
+                Description = reader.GetString(2),
+                Audience = reader.GetString(3),
+                FontPreset = reader.GetString(4),
+                WindowDays = reader.GetInt32(5),
+                DocumentJson = reader.GetString(6),
+                IsBuiltIn = reader.GetBoolean(7),
+                CreatedBy = reader.GetString(8),
+                CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(9),
+                UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(10)
+            });
+        }
+        return list;
+    }
+
+    public void UpsertReportTemplate(ControlPlaneReportTemplateRecord template)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO report_templates (
+                template_id, name, description, audience, font_preset, window_days, document_json, is_built_in, created_by, created_at_utc, updated_at_utc
+            )
+            VALUES (
+                @template_id, @name, @description, @audience, @font_preset, @window_days, @document_json, @is_built_in, @created_by, @created_at_utc, @updated_at_utc
+            )
+            ON CONFLICT (template_id) DO UPDATE SET
+                name = EXCLUDED.name,
+                description = EXCLUDED.description,
+                audience = EXCLUDED.audience,
+                font_preset = EXCLUDED.font_preset,
+                window_days = EXCLUDED.window_days,
+                document_json = EXCLUDED.document_json,
+                updated_at_utc = EXCLUDED.updated_at_utc;
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("template_id", template.TemplateId);
+        cmd.Parameters.AddWithValue("name", template.Name);
+        cmd.Parameters.AddWithValue("description", template.Description);
+        cmd.Parameters.AddWithValue("audience", template.Audience);
+        cmd.Parameters.AddWithValue("font_preset", template.FontPreset);
+        cmd.Parameters.AddWithValue("window_days", template.WindowDays);
+        cmd.Parameters.Add(new NpgsqlParameter("document_json", NpgsqlDbType.Jsonb) { Value = template.DocumentJson });
+        cmd.Parameters.AddWithValue("is_built_in", template.IsBuiltIn);
+        cmd.Parameters.AddWithValue("created_by", template.CreatedBy);
+        cmd.Parameters.AddWithValue("created_at_utc", template.CreatedAtUtc);
+        cmd.Parameters.AddWithValue("updated_at_utc", template.UpdatedAtUtc);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteReportTemplate(string templateId)
+    {
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM report_templates WHERE template_id = @template_id AND is_built_in = FALSE;";
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("template_id", templateId);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public IReadOnlyList<ControlPlaneReportScheduleRecord> LoadReportSchedules()
+    {
+        var list = new List<ControlPlaneReportScheduleRecord>();
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT schedule_id, template_id, name, frequency, day_of_week, day_of_month, hour_utc, minute_utc,
+                   enabled, delivery_channel, email_recipients::text, s3_prefix, last_run_at_utc, next_run_at_utc,
+                   last_status, created_by, created_at_utc, updated_at_utc
+            FROM report_schedules
+            ORDER BY updated_at_utc DESC;
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            string recipientsJson = reader.GetString(10);
+            List<string> recipients;
+            try
+            {
+                recipients = AotJson.Deserialize<List<string>>(recipientsJson, JsonOptions) ?? new List<string>();
+            }
+            catch (JsonException)
+            {
+                recipients = new List<string>();
+            }
+
+            list.Add(new ControlPlaneReportScheduleRecord
+            {
+                ScheduleId = reader.GetString(0),
+                TemplateId = reader.GetString(1),
+                Name = reader.GetString(2),
+                Frequency = reader.GetString(3),
+                DayOfWeek = reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                DayOfMonth = reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                HourUtc = reader.GetInt32(6),
+                MinuteUtc = reader.GetInt32(7),
+                Enabled = reader.GetBoolean(8),
+                DeliveryChannel = reader.GetString(9),
+                EmailRecipients = recipients,
+                S3Prefix = reader.IsDBNull(11) ? null : reader.GetString(11),
+                LastRunAtUtc = reader.IsDBNull(12) ? null : reader.GetFieldValue<DateTimeOffset>(12),
+                NextRunAtUtc = reader.IsDBNull(13) ? null : reader.GetFieldValue<DateTimeOffset>(13),
+                LastStatus = reader.IsDBNull(14) ? null : reader.GetString(14),
+                CreatedBy = reader.GetString(15),
+                CreatedAtUtc = reader.GetFieldValue<DateTimeOffset>(16),
+                UpdatedAtUtc = reader.GetFieldValue<DateTimeOffset>(17)
+            });
+        }
+        return list;
+    }
+
+    public void UpsertReportSchedule(ControlPlaneReportScheduleRecord schedule)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO report_schedules (
+                schedule_id, template_id, name, frequency, day_of_week, day_of_month, hour_utc, minute_utc,
+                enabled, delivery_channel, email_recipients, s3_prefix, last_run_at_utc, next_run_at_utc,
+                last_status, created_by, created_at_utc, updated_at_utc
+            )
+            VALUES (
+                @schedule_id, @template_id, @name, @frequency, @day_of_week, @day_of_month, @hour_utc, @minute_utc,
+                @enabled, @delivery_channel, @email_recipients, @s3_prefix, @last_run_at_utc, @next_run_at_utc,
+                @last_status, @created_by, @created_at_utc, @updated_at_utc
+            )
+            ON CONFLICT (schedule_id) DO UPDATE SET
+                template_id = EXCLUDED.template_id,
+                name = EXCLUDED.name,
+                frequency = EXCLUDED.frequency,
+                day_of_week = EXCLUDED.day_of_week,
+                day_of_month = EXCLUDED.day_of_month,
+                hour_utc = EXCLUDED.hour_utc,
+                minute_utc = EXCLUDED.minute_utc,
+                enabled = EXCLUDED.enabled,
+                delivery_channel = EXCLUDED.delivery_channel,
+                email_recipients = EXCLUDED.email_recipients,
+                s3_prefix = EXCLUDED.s3_prefix,
+                last_run_at_utc = EXCLUDED.last_run_at_utc,
+                next_run_at_utc = EXCLUDED.next_run_at_utc,
+                last_status = EXCLUDED.last_status,
+                updated_at_utc = EXCLUDED.updated_at_utc;
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("schedule_id", schedule.ScheduleId);
+        cmd.Parameters.AddWithValue("template_id", schedule.TemplateId);
+        cmd.Parameters.AddWithValue("name", schedule.Name);
+        cmd.Parameters.AddWithValue("frequency", schedule.Frequency);
+        cmd.Parameters.AddWithValue("day_of_week", (object?)schedule.DayOfWeek ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("day_of_month", (object?)schedule.DayOfMonth ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("hour_utc", schedule.HourUtc);
+        cmd.Parameters.AddWithValue("minute_utc", schedule.MinuteUtc);
+        cmd.Parameters.AddWithValue("enabled", schedule.Enabled);
+        cmd.Parameters.AddWithValue("delivery_channel", schedule.DeliveryChannel);
+        cmd.Parameters.Add(new NpgsqlParameter("email_recipients", NpgsqlDbType.Jsonb)
+        {
+            Value = AotJson.Serialize(schedule.EmailRecipients ?? new List<string>(), JsonOptions)
+        });
+        cmd.Parameters.AddWithValue("s3_prefix", (object?)schedule.S3Prefix ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("last_run_at_utc", (object?)schedule.LastRunAtUtc ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("next_run_at_utc", (object?)schedule.NextRunAtUtc ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("last_status", (object?)schedule.LastStatus ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("created_by", schedule.CreatedBy);
+        cmd.Parameters.AddWithValue("created_at_utc", schedule.CreatedAtUtc);
+        cmd.Parameters.AddWithValue("updated_at_utc", schedule.UpdatedAtUtc);
+        cmd.ExecuteNonQuery();
+    }
+
+    public bool DeleteReportSchedule(string scheduleId)
+    {
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DELETE FROM report_schedules WHERE schedule_id = @schedule_id;";
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("schedule_id", scheduleId);
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public void AppendReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            INSERT INTO report_delivery_runs (
+                run_id, schedule_id, template_id, delivery_channel, status, summary, artifact_location, triggered_by, executed_at_utc
+            )
+            VALUES (
+                @run_id, @schedule_id, @template_id, @delivery_channel, @status, @summary, @artifact_location, @triggered_by, @executed_at_utc
+            );
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("run_id", run.RunId);
+        cmd.Parameters.AddWithValue("schedule_id", run.ScheduleId);
+        cmd.Parameters.AddWithValue("template_id", run.TemplateId);
+        cmd.Parameters.AddWithValue("delivery_channel", run.DeliveryChannel);
+        cmd.Parameters.AddWithValue("status", run.Status);
+        cmd.Parameters.AddWithValue("summary", run.Summary);
+        cmd.Parameters.AddWithValue("artifact_location", (object?)run.ArtifactLocation ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("triggered_by", run.TriggeredBy);
+        cmd.Parameters.AddWithValue("executed_at_utc", run.ExecutedAtUtc);
+        cmd.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<ControlPlaneReportDeliveryRunRecord> LoadRecentReportDeliveryRuns(int limit = 50)
+    {
+        int bounded = Math.Clamp(limit, 1, 200);
+        var list = new List<ControlPlaneReportDeliveryRunRecord>();
+        using var conn = OpenStoreConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT run_id, schedule_id, template_id, delivery_channel, status, summary, artifact_location, triggered_by, executed_at_utc
+            FROM report_delivery_runs
+            ORDER BY executed_at_utc DESC
+            LIMIT @limit;
+            """;
+        cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
+        cmd.Parameters.AddWithValue("limit", bounded);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new ControlPlaneReportDeliveryRunRecord
+            {
+                RunId = reader.GetString(0),
+                ScheduleId = reader.GetString(1),
+                TemplateId = reader.GetString(2),
+                DeliveryChannel = reader.GetString(3),
+                Status = reader.GetString(4),
+                Summary = reader.GetString(5),
+                ArtifactLocation = reader.IsDBNull(6) ? null : reader.GetString(6),
+                TriggeredBy = reader.GetString(7),
+                ExecutedAtUtc = reader.GetFieldValue<DateTimeOffset>(8)
+            });
+        }
+        return list;
     }
 
     public void Dispose()

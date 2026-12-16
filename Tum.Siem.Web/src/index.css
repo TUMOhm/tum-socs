@@ -264,3 +264,97 @@
 :root[data-density='compact'] .dispatch-surface {
   --density-pad: 0.65rem;
 }
+
+/* Reports Center (TS-270) Self-Hosted Thai/English Font Presets & Tiptap ProseMirror Surface */
+.report-font-sarabun {
+  font-family: 'Sarabun', 'Noto Sans Thai', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.report-font-noto-sans-thai {
+  font-family: 'Noto Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.report-font-ibm-plex-sans-thai {
+  font-family: 'IBM Plex Sans Thai', 'Sarabun', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.report-font-prompt {
+  font-family: 'Prompt', 'Sarabun', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.report-font-system {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.tiptap-reports-surface .ProseMirror {
+  outline: none;
+  min-height: 220px;
+  line-height: 1.6;
+}
+
+.tiptap-reports-surface .ProseMirror h1 {
+  font-size: 1.35rem;
+  font-weight: 700;
+  margin-top: 0.75rem;
+  margin-bottom: 0.45rem;
+  color: var(--ink-primary);
+}
+
+.tiptap-reports-surface .ProseMirror h2 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin-top: 0.65rem;
+  margin-bottom: 0.35rem;
+  color: var(--ink-primary);
+}
+
+.tiptap-reports-surface .ProseMirror h3 {
+  font-size: 0.95rem;
+  font-weight: 600;
+  margin-top: 0.5rem;
+  margin-bottom: 0.25rem;
+  color: var(--ink-secondary);
+}
+
+.tiptap-reports-surface .ProseMirror p {
+  margin-bottom: 0.45rem;
+}
+
+.tiptap-reports-surface .ProseMirror ul {
+  list-style: disc;
+  padding-left: 1.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.tiptap-reports-surface .ProseMirror ol {
+  list-style: decimal;
+  padding-left: 1.35rem;
+  margin-bottom: 0.5rem;
+}
+
+.tiptap-reports-surface .ProseMirror blockquote {
+  border-left: 3px solid var(--accent-dispatch);
+  padding-left: 0.75rem;
+  color: var(--ink-secondary);
+  margin: 0.5rem 0;
+}
+
+.tiptap-reports-surface .ProseMirror table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6rem 0;
+  font-size: 0.85rem;
+}
+
+.tiptap-reports-surface .ProseMirror th,
+.tiptap-reports-surface .ProseMirror td {
+  border: 1px solid var(--border-strong);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.tiptap-reports-surface .ProseMirror th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+}
