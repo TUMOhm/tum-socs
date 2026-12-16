@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security;
+using System.Text.Json;
 using Microsoft.Win32;
 using Tum.Siem.Agent.Configuration;
 using Tum.Siem.Agent.Models;
@@ -24,6 +25,16 @@ public sealed partial class OsPostureCollector
     public const int MaxLinesPerFile = 4096;
     public const int MaxValueChars = 128;
     public const int MaxObservationsPerPoll = 64;
+
+    private static readonly (string CheckKey, string SubKeyPath, string ValueName)[] WindowsRegistryChecks =
+    [
+        ("windows.smb.v1", @"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters", "SMB1"),
+        ("windows.defender.disable_realtime_monitoring", @"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring"),
+        ("windows.uac.enable_lua", @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "EnableLUA"),
+        ("windows.firewall.domain_profile", @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile", "EnableFirewall"),
+        ("windows.firewall.standard_profile", @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile", "EnableFirewall"),
+        ("windows.firewall.public_profile", @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile", "EnableFirewall"),
+    ];
 
     private readonly TimeSpan _interval;
     private readonly Func<DateTimeOffset> _clock;
@@ -51,19 +62,27 @@ public sealed partial class OsPostureCollector
     public static OsPostureCollector? TryCreate(AgentOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        if (!options.EnablePostureCollector)
-        {
-            return null;
-        }
+        return options.EnablePostureCollector
+            ? new OsPostureCollector(TimeSpan.FromSeconds(options.PosturePollIntervalSeconds))
+            : null;
+    }
 
-        return new OsPostureCollector(TimeSpan.FromSeconds(options.PosturePollIntervalSeconds));
+    /// <summary>
+    /// Formats a posture snapshot into diagnostic stdout lines using source-generated AOT JSON.
+    /// </summary>
+    public static (string SummaryLine, string JsonLine) FormatDiagnosticLines(OsPostureSnapshot snapshot, string hostName)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        string postureJson = JsonSerializer.Serialize(snapshot, AgentJsonContext.Default.OsPostureSnapshot);
+        string summary = $"[TUM-AGENT --posture-once] Host={hostName} Platform={snapshot.Platform} Supported={snapshot.PlatformSupported} Checks={snapshot.Observations.Count}";
+        return (summary, $"[TUM-AGENT --posture-once] Posture={postureJson}");
     }
 
     /// <summary>
     /// Restores undelivered posture events (preserving original <see cref="AgentEventDto.EventId"/> values)
     /// so they are retried on the next flush.
     /// </summary>
-    public void RestoreEvents(IReadOnlyList<AgentEventDto> events)
+    public void RestoreEvents(IReadOnlyList<AgentEventDto>? events)
     {
         if (events is null || events.Count == 0)
         {
@@ -149,7 +168,7 @@ public sealed partial class OsPostureCollector
     {
         if (OperatingSystem.IsWindows())
         {
-            return CollectWindowsSnapshot(cancellationToken);
+            return CollectWindowsSnapshot(cancellationToken: cancellationToken);
         }
 
         if (OperatingSystem.IsLinux())
@@ -170,21 +189,35 @@ public sealed partial class OsPostureCollector
     /// <summary>
     /// Collects read-only Windows security posture observations from hardcoded Win32 APIs and HKLM registry paths.
     /// </summary>
-    [SupportedOSPlatform("windows")]
     public static OsPostureSnapshot CollectWindowsSnapshot(
-        CancellationToken cancellationToken = default,
         Func<string, string, (bool Available, string? Value, string? UnavailableReason)>? registryReader = null,
-        Func<(bool Available, string? Value, string? UnavailableReason)>? minPasswordLengthReader = null)
+        Func<(bool Available, string? Value, string? UnavailableReason)>? minPasswordLengthReader = null,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var readReg = registryReader ?? ReadHklmDwordValue;
-        var readMinPassLen = minPasswordLengthReader ?? ReadWindowsMinPasswordLength;
+        if (registryReader is null)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("Windows registry posture collection requires Windows.");
+            }
 
-        var observations = new List<OsPostureObservation>(7);
-        var warnings = new List<string>();
+            registryReader = ReadHklmDwordValue;
+        }
 
-        var (minPassAvail, minPassVal, minPassReason) = readMinPassLen();
+        if (minPasswordLengthReader is null)
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                throw new PlatformNotSupportedException("Windows password policy posture collection requires Windows.");
+            }
+
+            minPasswordLengthReader = ReadWindowsMinPasswordLength;
+        }
+
+        var observations = new List<OsPostureObservation>(1 + WindowsRegistryChecks.Length);
+        var (minPassAvail, minPassVal, minPassReason) = minPasswordLengthReader();
         observations.Add(new OsPostureObservation
         {
             CheckKey = "windows.password.min_length",
@@ -195,54 +228,18 @@ public sealed partial class OsPostureCollector
             UnavailableReason = minPassReason
         });
 
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.smb.v1",
-            subKeyPath: @"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters",
-            valueName: "SMB1",
-            readReg: readReg);
-
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.defender.disable_realtime_monitoring",
-            subKeyPath: @"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection",
-            valueName: "DisableRealtimeMonitoring",
-            readReg: readReg);
-
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.uac.enable_lua",
-            subKeyPath: @"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
-            valueName: "EnableLUA",
-            readReg: readReg);
-
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.firewall.domain_profile",
-            subKeyPath: @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile",
-            valueName: "EnableFirewall",
-            readReg: readReg);
-
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.firewall.standard_profile",
-            subKeyPath: @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile",
-            valueName: "EnableFirewall",
-            readReg: readReg);
-
-        AddRegistryObservation(
-            observations,
-            checkKey: "windows.firewall.public_profile",
-            subKeyPath: @"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile",
-            valueName: "EnableFirewall",
-            readReg: readReg);
-
-        foreach (OsPostureObservation obs in observations)
+        foreach (var (checkKey, subKeyPath, valueName) in WindowsRegistryChecks)
         {
-            if (!obs.Available && obs.UnavailableReason == "access_denied")
+            var (available, value, reason) = registryReader(subKeyPath, valueName);
+            observations.Add(new OsPostureObservation
             {
-                warnings.Add($"{obs.CheckKey}: access_denied");
-            }
+                CheckKey = checkKey,
+                Platform = "windows",
+                Source = $@"HKLM\{subKeyPath}\{valueName}",
+                Available = available,
+                Value = value,
+                UnavailableReason = reason
+            });
         }
 
         return new OsPostureSnapshot
@@ -251,27 +248,8 @@ public sealed partial class OsPostureCollector
             Platform = "windows",
             PlatformSupported = true,
             Observations = observations,
-            Warnings = warnings
+            Warnings = CollectAccessDeniedWarnings(observations)
         };
-    }
-
-    private static void AddRegistryObservation(
-        List<OsPostureObservation> observations,
-        string checkKey,
-        string subKeyPath,
-        string valueName,
-        Func<string, string, (bool Available, string? Value, string? UnavailableReason)> readReg)
-    {
-        var (available, value, reason) = readReg(subKeyPath, valueName);
-        observations.Add(new OsPostureObservation
-        {
-            CheckKey = checkKey,
-            Platform = "windows",
-            Source = $@"HKLM\{subKeyPath}\{valueName}",
-            Available = available,
-            Value = value,
-            UnavailableReason = reason
-        });
     }
 
     [SupportedOSPlatform("windows")]
@@ -300,11 +278,7 @@ public sealed partial class OsPostureCollector
                 _ => (false, null, "unsupported_type")
             };
         }
-        catch (UnauthorizedAccessException)
-        {
-            return (false, null, "access_denied");
-        }
-        catch (SecurityException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
             return (false, null, "access_denied");
         }
@@ -323,18 +297,13 @@ public sealed partial class OsPostureCollector
             uint status = NetUserModalsGet(serverName: null, level: 0, out buffer);
             if (status != 0 || buffer == IntPtr.Zero)
             {
-                string reason = status == 5 ? "access_denied" : $"win32_error_{status}";
-                return (false, null, reason);
+                return (false, null, status == 5 ? "access_denied" : $"win32_error_{status}");
             }
 
             UserModalsInfo0 info = Marshal.PtrToStructure<UserModalsInfo0>(buffer);
             return (true, info.MinPasswdLen.ToString(CultureInfo.InvariantCulture), null);
         }
-        catch (UnauthorizedAccessException)
-        {
-            return (false, null, "access_denied");
-        }
-        catch (SecurityException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
             return (false, null, "access_denied");
         }
@@ -356,59 +325,37 @@ public sealed partial class OsPostureCollector
         cancellationToken.ThrowIfCancellationRequested();
 
         string effectiveRoot = string.IsNullOrWhiteSpace(rootPath) ? "/" : rootPath;
-        var observations = new List<OsPostureObservation>(7);
+        string loginDefsPath = Path.Combine(effectiveRoot, "etc", "login.defs");
+        string sshdConfigPath = Path.Combine(effectiveRoot, "etc", "ssh", "sshd_config");
+        string aslrPath = Path.Combine(effectiveRoot, "proc", "sys", "kernel", "randomize_va_space");
+        string ipForwardPath = Path.Combine(effectiveRoot, "proc", "sys", "net", "ipv4", "ip_forward");
+        string pwqualityPath = Path.Combine(effectiveRoot, "etc", "security", "pwquality.conf");
+        string pamCommonPasswordPath = Path.Combine(effectiveRoot, "etc", "pam.d", "common-password");
+
+        var observations = new List<OsPostureObservation>(7)
+        {
+            ReadKeyValueCheck("linux.password.min_len", "/etc/login.defs", loginDefsPath, "PASS_MIN_LEN", equalsSeparated: false, firstMatchWins: false),
+            ReadKeyValueCheck("linux.ssh.permit_root_login", "/etc/ssh/sshd_config", sshdConfigPath, "PermitRootLogin", equalsSeparated: false, firstMatchWins: true),
+            ReadKeyValueCheck("linux.ssh.password_authentication", "/etc/ssh/sshd_config", sshdConfigPath, "PasswordAuthentication", equalsSeparated: false, firstMatchWins: true),
+            ReadSingleLineCheck("linux.kernel.randomize_va_space", "/proc/sys/kernel/randomize_va_space", aslrPath),
+            ReadSingleLineCheck("linux.kernel.ip_forward", "/proc/sys/net/ipv4/ip_forward", ipForwardPath),
+            ReadKeyValueCheck("linux.pam.pwquality_minlen", "/etc/security/pwquality.conf", pwqualityPath, "minlen", equalsSeparated: true, firstMatchWins: false),
+            ReadPamCommonPasswordCheck(pamCommonPasswordPath)
+        };
+
+        return new OsPostureSnapshot
+        {
+            CollectedAtUtc = DateTimeOffset.UtcNow,
+            Platform = "linux",
+            PlatformSupported = true,
+            Observations = observations,
+            Warnings = CollectAccessDeniedWarnings(observations)
+        };
+    }
+
+    private static List<string> CollectAccessDeniedWarnings(List<OsPostureObservation> observations)
+    {
         var warnings = new List<string>();
-
-        string loginDefsPath = JoinRoot(effectiveRoot, "etc", "login.defs");
-        observations.Add(ReadKeyValueCheck(
-            checkKey: "linux.password.min_len",
-            logicalSource: "/etc/login.defs",
-            filePath: loginDefsPath,
-            targetKey: "PASS_MIN_LEN",
-            equalsSeparated: false,
-            firstMatchWins: false));
-
-        string sshdConfigPath = JoinRoot(effectiveRoot, "etc", "ssh", "sshd_config");
-        observations.Add(ReadKeyValueCheck(
-            checkKey: "linux.ssh.permit_root_login",
-            logicalSource: "/etc/ssh/sshd_config",
-            filePath: sshdConfigPath,
-            targetKey: "PermitRootLogin",
-            equalsSeparated: false,
-            firstMatchWins: true));
-
-        observations.Add(ReadKeyValueCheck(
-            checkKey: "linux.ssh.password_authentication",
-            logicalSource: "/etc/ssh/sshd_config",
-            filePath: sshdConfigPath,
-            targetKey: "PasswordAuthentication",
-            equalsSeparated: false,
-            firstMatchWins: true));
-
-        string aslrPath = JoinRoot(effectiveRoot, "proc", "sys", "kernel", "randomize_va_space");
-        observations.Add(ReadSingleLineCheck(
-            checkKey: "linux.kernel.randomize_va_space",
-            logicalSource: "/proc/sys/kernel/randomize_va_space",
-            filePath: aslrPath));
-
-        string ipForwardPath = JoinRoot(effectiveRoot, "proc", "sys", "net", "ipv4", "ip_forward");
-        observations.Add(ReadSingleLineCheck(
-            checkKey: "linux.kernel.ip_forward",
-            logicalSource: "/proc/sys/net/ipv4/ip_forward",
-            filePath: ipForwardPath));
-
-        string pwqualityPath = JoinRoot(effectiveRoot, "etc", "security", "pwquality.conf");
-        observations.Add(ReadKeyValueCheck(
-            checkKey: "linux.pam.pwquality_minlen",
-            logicalSource: "/etc/security/pwquality.conf",
-            filePath: pwqualityPath,
-            targetKey: "minlen",
-            equalsSeparated: true,
-            firstMatchWins: false));
-
-        string pamCommonPasswordPath = JoinRoot(effectiveRoot, "etc", "pam.d", "common-password");
-        observations.Add(ReadPamCommonPasswordCheck(pamCommonPasswordPath));
-
         foreach (OsPostureObservation obs in observations)
         {
             if (!obs.Available && obs.UnavailableReason == "access_denied")
@@ -417,32 +364,14 @@ public sealed partial class OsPostureCollector
             }
         }
 
-        return new OsPostureSnapshot
-        {
-            CollectedAtUtc = DateTimeOffset.UtcNow,
-            Platform = "linux",
-            PlatformSupported = true,
-            Observations = observations,
-            Warnings = warnings
-        };
-    }
-
-    private static string JoinRoot(string rootPath, params string[] segments)
-    {
-        string combined = rootPath;
-        foreach (string segment in segments)
-        {
-            combined = Path.Combine(combined, segment);
-        }
-
-        return combined;
+        return warnings;
     }
 
     private static OsPostureObservation ReadSingleLineCheck(string checkKey, string logicalSource, string filePath)
     {
         if (!TryReadBoundedLines(filePath, out List<string> lines, out string? unavailableReason))
         {
-            return UnavailableLinux(checkKey, logicalSource, unavailableReason!);
+            return LinuxObservation(checkKey, logicalSource, false, null, unavailableReason);
         }
 
         foreach (string rawLine in lines)
@@ -450,11 +379,11 @@ public sealed partial class OsPostureCollector
             string trimmed = rawLine.Trim();
             if (trimmed.Length > 0)
             {
-                return AvailableLinux(checkKey, logicalSource, TruncateValue(trimmed));
+                return LinuxObservation(checkKey, logicalSource, true, TruncateValue(trimmed), null);
             }
         }
 
-        return UnavailableLinux(checkKey, logicalSource, "not_configured");
+        return LinuxObservation(checkKey, logicalSource, false, null, "not_configured");
     }
 
     private static OsPostureObservation ReadKeyValueCheck(
@@ -467,7 +396,7 @@ public sealed partial class OsPostureCollector
     {
         if (!TryReadBoundedLines(filePath, out List<string> lines, out string? unavailableReason))
         {
-            return UnavailableLinux(checkKey, logicalSource, unavailableReason!);
+            return LinuxObservation(checkKey, logicalSource, false, null, unavailableReason);
         }
 
         string? matchedValue = null;
@@ -494,8 +423,8 @@ public sealed partial class OsPostureCollector
         }
 
         return matchedValue is not null
-            ? AvailableLinux(checkKey, logicalSource, TruncateValue(matchedValue))
-            : UnavailableLinux(checkKey, logicalSource, "not_configured");
+            ? LinuxObservation(checkKey, logicalSource, true, TruncateValue(matchedValue), null)
+            : LinuxObservation(checkKey, logicalSource, false, null, "not_configured");
     }
 
     private static OsPostureObservation ReadPamCommonPasswordCheck(string filePath)
@@ -505,7 +434,7 @@ public sealed partial class OsPostureCollector
 
         if (!TryReadBoundedLines(filePath, out List<string> lines, out string? unavailableReason))
         {
-            return UnavailableLinux(checkKey, logicalSource, unavailableReason!);
+            return LinuxObservation(checkKey, logicalSource, false, null, unavailableReason);
         }
 
         string? minlenValue = null;
@@ -519,36 +448,28 @@ public sealed partial class OsPostureCollector
                 continue;
             }
 
-            if (line.Contains("pam_pwquality.so", StringComparison.Ordinal))
+            bool isPwquality = line.Contains("pam_pwquality.so", StringComparison.Ordinal);
+            bool isUnix = !isPwquality && line.Contains("pam_unix.so", StringComparison.Ordinal);
+            if (!isPwquality && !isUnix)
             {
-                hasPwquality = true;
-                string? tokenMinlen = ExtractPamTokenValue(line, "minlen=");
-                if (tokenMinlen is not null)
-                {
-                    minlenValue = tokenMinlen;
-                }
+                continue;
             }
-            else if (minlenValue is null && line.Contains("pam_unix.so", StringComparison.Ordinal))
+
+            hasPwquality |= isPwquality;
+            if ((isPwquality || minlenValue is null) && ExtractPamTokenValue(line, "minlen=") is { } tokenMinlen)
             {
-                string? tokenMinlen = ExtractPamTokenValue(line, "minlen=");
-                if (tokenMinlen is not null)
-                {
-                    minlenValue = tokenMinlen;
-                }
+                minlenValue = tokenMinlen;
             }
         }
 
         if (minlenValue is not null)
         {
-            return AvailableLinux(checkKey, logicalSource, TruncateValue($"minlen={minlenValue}"));
+            return LinuxObservation(checkKey, logicalSource, true, TruncateValue($"minlen={minlenValue}"), null);
         }
 
-        if (hasPwquality)
-        {
-            return AvailableLinux(checkKey, logicalSource, "pam_pwquality.so");
-        }
-
-        return UnavailableLinux(checkKey, logicalSource, "not_configured");
+        return hasPwquality
+            ? LinuxObservation(checkKey, logicalSource, true, "pam_pwquality.so", null)
+            : LinuxObservation(checkKey, logicalSource, false, null, "not_configured");
     }
 
     private static string? ExtractPamTokenValue(string line, string prefix)
@@ -588,13 +509,7 @@ public sealed partial class OsPostureCollector
             }
         }
 
-        if (splitIdx <= 0)
-        {
-            return null;
-        }
-
-        string key = line[..splitIdx];
-        if (!key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+        if (splitIdx <= 0 || !line[..splitIdx].Equals(targetKey, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -621,13 +536,7 @@ public sealed partial class OsPostureCollector
     private static string? TryParseEqualsDirective(string line, string targetKey)
     {
         int eqIdx = line.IndexOf('=');
-        if (eqIdx <= 0)
-        {
-            return null;
-        }
-
-        string key = line[..eqIdx].Trim();
-        if (!key.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+        if (eqIdx <= 0 || !line[..eqIdx].Trim().Equals(targetKey, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -636,7 +545,7 @@ public sealed partial class OsPostureCollector
         return val.Length > 0 ? val : null;
     }
 
-    internal static bool TryReadBoundedLines(string filePath, out List<string> lines, out string? unavailableReason)
+    private static bool TryReadBoundedLines(string filePath, out List<string> lines, out string? unavailableReason)
     {
         lines = new List<string>();
         unavailableReason = null;
@@ -678,35 +587,19 @@ public sealed partial class OsPostureCollector
 
             using var ms = new MemoryStream(buffer, 0, totalRead, writable: false);
             using var reader = new StreamReader(ms);
-            while (lines.Count < MaxLinesPerFile)
+            while (lines.Count < MaxLinesPerFile && reader.ReadLine() is { } line)
             {
-                string? line = reader.ReadLine();
-                if (line is null)
-                {
-                    break;
-                }
-
                 lines.Add(line);
             }
 
             return true;
         }
-        catch (FileNotFoundException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             unavailableReason = "not_found";
             return false;
         }
-        catch (DirectoryNotFoundException)
-        {
-            unavailableReason = "not_found";
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            unavailableReason = "access_denied";
-            return false;
-        }
-        catch (SecurityException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException)
         {
             unavailableReason = "access_denied";
             return false;
@@ -718,23 +611,19 @@ public sealed partial class OsPostureCollector
         }
     }
 
-    private static OsPostureObservation AvailableLinux(string checkKey, string logicalSource, string value) => new()
+    private static OsPostureObservation LinuxObservation(
+        string checkKey,
+        string logicalSource,
+        bool available,
+        string? value,
+        string? unavailableReason) => new()
     {
         CheckKey = checkKey,
         Platform = "linux",
         Source = logicalSource,
-        Available = true,
-        Value = value
-    };
-
-    private static OsPostureObservation UnavailableLinux(string checkKey, string logicalSource, string reason) => new()
-    {
-        CheckKey = checkKey,
-        Platform = "linux",
-        Source = logicalSource,
-        Available = false,
-        Value = null,
-        UnavailableReason = reason
+        Available = available,
+        Value = value,
+        UnavailableReason = unavailableReason
     };
 
     private static string TruncateValue(string value) =>

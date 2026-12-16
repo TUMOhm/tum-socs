@@ -237,9 +237,9 @@ public static class Program
     private static async Task<int> RunPostureOnceAsync(AgentOptions options, CancellationToken cancellationToken)
     {
         OsPostureSnapshot snapshot = OsPostureCollector.CollectSnapshot(cancellationToken);
-        string postureJson = JsonSerializer.Serialize(snapshot, AgentJsonContext.Default.OsPostureSnapshot);
-        Console.WriteLine($"[TUM-AGENT --posture-once] Host={Environment.MachineName} Platform={snapshot.Platform} Supported={snapshot.PlatformSupported} Checks={snapshot.Observations.Count}");
-        Console.WriteLine($"[TUM-AGENT --posture-once] Posture={postureJson}");
+        var (summaryLine, jsonLine) = OsPostureCollector.FormatDiagnosticLines(snapshot, Environment.MachineName);
+        Console.WriteLine(summaryLine);
+        Console.WriteLine(jsonLine);
 
         bool hasCredentials = !string.IsNullOrWhiteSpace(options.AgentId) && !string.IsNullOrWhiteSpace(options.AgentToken);
         if (!hasCredentials)

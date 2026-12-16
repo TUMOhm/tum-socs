@@ -73,13 +73,41 @@ public sealed class AgentPostureCollectorTests
     }
 
     [Fact]
+    public void LinuxCollector_Handles_Pam_Fallbacks_Empty_Files_And_Truncation()
+    {
+        string root = CreateTempRoot();
+        try
+        {
+            // Empty proc file -> not_configured; pam_pwquality without minlen -> module presence
+            WriteFixtureFile(root, "proc/sys/kernel/randomize_va_space", "\n");
+            WriteFixtureFile(root, "etc/pam.d/common-password", "password requisite pam_pwquality.so retry=3\n");
+            WriteFixtureFile(root, "etc/security/pwquality.conf", $"minlen = {new string('9', 200)}\n");
+
+            OsPostureSnapshot snapshot = OsPostureCollector.CollectLinuxSnapshot(root);
+
+            AssertObservation(snapshot, "linux.kernel.randomize_va_space", false, null, "/proc/sys/kernel/randomize_va_space");
+            Assert.Equal("not_configured", GetObservation(snapshot, "linux.kernel.randomize_va_space").UnavailableReason);
+            AssertObservation(snapshot, "linux.pam.common_password_pwquality", true, "pam_pwquality.so", "/etc/pam.d/common-password");
+            Assert.Equal(OsPostureCollector.MaxValueChars, GetObservation(snapshot, "linux.pam.pwquality_minlen").Value!.Length);
+
+            // pam_unix.so fallback with minlen=
+            WriteFixtureFile(root, "etc/pam.d/common-password", "password sufficient pam_unix.so minlen=10\n");
+            OsPostureSnapshot unixSnapshot = OsPostureCollector.CollectLinuxSnapshot(root);
+            AssertObservation(unixSnapshot, "linux.pam.common_password_pwquality", true, "minlen=10", "/etc/pam.d/common-password");
+        }
+        finally
+        {
+            DeleteTempRoot(root);
+        }
+    }
+
+    [Fact]
     public void LinuxCollector_Missing_And_Unconfigured_Files_Return_Null_Never_Fabricated()
     {
         string root = CreateTempRoot();
         try
         {
-            // Empty sshd_config with only comments -> not_configured; other files missing -> not_found
-            WriteFixtureFile(root, "etc/ssh/sshd_config", "# only comments\n");
+            WriteFixtureFile(root, "etc/ssh/sshd_config", "# only comments\nPermitRootLogin\n");
 
             OsPostureSnapshot snapshot = OsPostureCollector.CollectLinuxSnapshot(root);
 
@@ -91,6 +119,8 @@ public sealed class AgentPostureCollectorTests
                 Assert.False(obs.Available);
                 Assert.Null(obs.Value);
                 Assert.False(string.IsNullOrWhiteSpace(obs.UnavailableReason));
+                AgentEventDto evt = obs.ToAgentEvent();
+                Assert.Contains("unavailable=", evt.Message, StringComparison.Ordinal);
             }
 
             Assert.Equal("not_found", GetObservation(snapshot, "linux.password.min_len").UnavailableReason);
@@ -128,7 +158,7 @@ public sealed class AgentPostureCollectorTests
     }
 
     [Fact]
-    public void OptIn_Toggle_And_Options_Normalization_Work_As_Expected()
+    public void OptIn_Toggle_EnvOverrides_And_Options_Normalization_Work_As_Expected()
     {
         var defaultOptions = new AgentOptions();
         Assert.False(defaultOptions.EnablePostureCollector);
@@ -145,10 +175,27 @@ public sealed class AgentPostureCollectorTests
         Assert.True(deserialized.EnablePostureCollector);
         Assert.Equal(AgentOptions.MinPosturePollIntervalSeconds, deserialized.PosturePollIntervalSeconds);
         Assert.NotNull(OsPostureCollector.TryCreate(deserialized));
+
+        string? prevEnabled = Environment.GetEnvironmentVariable("TUM_ENABLE_POSTURE_COLLECTOR");
+        string? prevInterval = Environment.GetEnvironmentVariable("TUM_POSTURE_POLL_INTERVAL_SEC");
+        try
+        {
+            Environment.SetEnvironmentVariable("TUM_ENABLE_POSTURE_COLLECTOR", "true");
+            Environment.SetEnvironmentVariable("TUM_POSTURE_POLL_INTERVAL_SEC", "1800");
+            var envOptions = new AgentOptions();
+            AgentOptions.ApplyEnvironmentOverrides(envOptions);
+            Assert.True(envOptions.EnablePostureCollector);
+            Assert.Equal(1800, envOptions.PosturePollIntervalSeconds);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("TUM_ENABLE_POSTURE_COLLECTOR", prevEnabled);
+            Environment.SetEnvironmentVariable("TUM_POSTURE_POLL_INTERVAL_SEC", prevInterval);
+        }
     }
 
     [Fact]
-    public void Collector_Respects_Poll_Interval_And_Preserves_EventIds_On_Restore()
+    public void Collector_Respects_Poll_Interval_Warnings_And_Restore()
     {
         DateTimeOffset now = new(2026, 12, 16, 5, 0, 0, TimeSpan.Zero);
         int collectCalls = 0;
@@ -174,7 +221,8 @@ public sealed class AgentPostureCollectorTests
                             Available = true,
                             Value = "2"
                         }
-                    }
+                    },
+                    Warnings = new[] { "w1", "w2", "w3", "w4" }
                 };
             });
 
@@ -185,10 +233,19 @@ public sealed class AgentPostureCollectorTests
         Assert.Equal("Information", firstPoll[0].Severity);
         Assert.Equal("AuditTrail", firstPoll[0].Category);
 
+        string? warningReport = collector.TakeWarningReport();
+        Assert.NotNull(warningReport);
+        Assert.Contains("+1 more", warningReport, StringComparison.Ordinal);
+        Assert.Null(collector.TakeWarningReport());
+
         // Before interval elapses, no new collection occurs
         now = now.AddSeconds(30);
         Assert.Empty(collector.PollNewEvents(10));
         Assert.Equal(1, collectCalls);
+
+        // No-op restores
+        collector.RestoreEvents(null);
+        collector.RestoreEvents(Array.Empty<AgentEventDto>());
 
         // Restoring undelivered events preserves exact EventId and replays on next poll
         collector.RestoreEvents(firstPoll);
@@ -197,21 +254,24 @@ public sealed class AgentPostureCollectorTests
         Assert.Equal(firstPoll[0].EventId, retried[0].EventId);
         Assert.Equal(1, collectCalls);
 
-        // Once interval elapses, next poll collects again
+        // Once interval elapses, next poll collects again (rate-limited warnings stay suppressed within 5m)
         now = now.AddSeconds(91);
         IReadOnlyList<AgentEventDto> secondPoll = collector.PollNewEvents(10);
         Assert.Single(secondPoll);
         Assert.Equal(2, collectCalls);
+        Assert.Null(collector.TakeWarningReport());
+
+        // Unsupported platform snapshot emits 0 events
+        var unsupportedCollector = new OsPostureCollector(
+            TimeSpan.FromSeconds(60),
+            clock: () => now,
+            collectFunc: _ => new OsPostureSnapshot { Platform = "freebsd", PlatformSupported = false });
+        Assert.Empty(unsupportedCollector.PollNewEvents(10));
     }
 
     [Fact]
-    public void WindowsSnapshot_Collects_Allowlisted_Checks_And_Reports_Unavailable_Without_Fabrication()
+    public void WindowsSnapshot_Collects_All_Allowlisted_Checks_Cross_Platform_Via_Delegates()
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
         OsPostureSnapshot snapshot = OsPostureCollector.CollectWindowsSnapshot(
             registryReader: (subKey, valueName) =>
             {
@@ -223,6 +283,16 @@ public sealed class AgentPostureCollectorTests
                 if (subKey.EndsWith("Real-Time Protection", StringComparison.OrdinalIgnoreCase))
                 {
                     return (false, null, "access_denied");
+                }
+
+                if (subKey.EndsWith("Policies\\System", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (true, "1", null);
+                }
+
+                if (subKey.EndsWith("DomainProfile", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (true, "1", null);
                 }
 
                 return (false, null, "not_configured");
@@ -237,6 +307,26 @@ public sealed class AgentPostureCollectorTests
         AssertObservation(snapshot, "windows.password.min_length", true, "12", "Win32:NetUserModalsGet(level=0)");
         AssertObservation(snapshot, "windows.smb.v1", true, "0", @"HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters\SMB1");
         AssertObservation(snapshot, "windows.defender.disable_realtime_monitoring", false, null, @"HKLM\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection\DisableRealtimeMonitoring");
+        AssertObservation(snapshot, "windows.uac.enable_lua", true, "1", @"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA");
+        AssertObservation(snapshot, "windows.firewall.domain_profile", true, "1", @"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile\EnableFirewall");
+        AssertObservation(snapshot, "windows.firewall.standard_profile", false, null, @"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile\EnableFirewall");
+        AssertObservation(snapshot, "windows.firewall.public_profile", false, null, @"HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile\EnableFirewall");
+
+        OsPostureSnapshot deniedMinPass = OsPostureCollector.CollectWindowsSnapshot(
+            registryReader: (_, _) => (false, null, "not_found"),
+            minPasswordLengthReader: () => (false, null, "access_denied"));
+        Assert.Contains("windows.password.min_length: access_denied", deniedMinPass.Warnings);
+    }
+
+    [Fact]
+    public void CollectSnapshot_And_FormatDiagnosticLines_Produce_Valid_Aot_Output()
+    {
+        OsPostureSnapshot hostSnapshot = OsPostureCollector.CollectSnapshot();
+        Assert.False(string.IsNullOrWhiteSpace(hostSnapshot.Platform));
+
+        var (summaryLine, jsonLine) = OsPostureCollector.FormatDiagnosticLines(hostSnapshot, "testhost");
+        Assert.StartsWith("[TUM-AGENT --posture-once] Host=testhost", summaryLine, StringComparison.Ordinal);
+        Assert.StartsWith("[TUM-AGENT --posture-once] Posture={", jsonLine, StringComparison.Ordinal);
     }
 
     [Fact]
