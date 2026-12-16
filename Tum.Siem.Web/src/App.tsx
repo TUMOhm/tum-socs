@@ -944,7 +944,14 @@ export const App: React.FC = () => {
                 <FimView lang={lang} user={user} onOpenAgents={() => handleTabChange('agents')} />
               )}
 
-              {activeTab === 'ot' && <OtDriftView lang={lang} user={user} />}
+              {activeTab === 'ot' && (
+                <OtDriftView
+                  lang={lang}
+                  user={user}
+                  showOtSidebar={showOtSidebar}
+                  onShowOtSidebarChange={handleShowOtSidebarChange}
+                />
+              )}
 
               {activeTab === 'audit' && <WebAuditView lang={lang} user={user} />}
 

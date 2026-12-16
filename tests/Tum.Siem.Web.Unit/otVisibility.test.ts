@@ -9,6 +9,7 @@ import {
   isOtNavVisible,
   OT_SIDEBAR_STORAGE_KEY,
   setShowOtSidebarPreference,
+  shouldShowOtOnboarding,
 } from '../../Tum.Siem.Web/src/utils/otVisibility.ts';
 
 function createMemoryStorage(initial: Record<string, string> = {}) {
@@ -110,5 +111,32 @@ describe('otVisibility', () => {
     assert.equal(isOtNavVisible(false, 'ot'), true);
     assert.equal(isOtNavVisible(true, 'radar'), true);
     assert.equal(isOtNavVisible(true, 'ot'), true);
+  });
+
+  test('shows onboarding only after a successful load with no error and zero OT data', () => {
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: false, loading: false, error: null, alertCount: 0, deviceCount: 0 }),
+      false
+    );
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: true, loading: true, error: null, alertCount: 0, deviceCount: 0 }),
+      false
+    );
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: true, loading: false, error: 'HTTP 500', alertCount: 0, deviceCount: 0 }),
+      false
+    );
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: true, loading: false, error: null, alertCount: 1, deviceCount: 0 }),
+      false
+    );
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: true, loading: false, error: null, alertCount: 0, deviceCount: 1 }),
+      false
+    );
+    assert.equal(
+      shouldShowOtOnboarding({ hasLoaded: true, loading: false, error: null, alertCount: 0, deviceCount: 0 }),
+      true
+    );
   });
 });

@@ -7,6 +7,7 @@ import { AlertCircle, Check, Copy, Factory, RefreshCw, RotateCcw } from 'lucide-
 import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
+import { shouldShowOtOnboarding } from '../../utils/otVisibility';
 import { hasPermission, PERMISSIONS } from '../../utils/permissions';
 
 interface OtDriftAlert {
@@ -45,14 +46,27 @@ async function call<T>(url: string, method = 'GET'): Promise<T> {
   return (await res.json()) as T;
 }
 
+interface OtDriftViewProps {
+  lang: Language;
+  user: UserProfile | null;
+  showOtSidebar?: boolean;
+  onShowOtSidebarChange?: (show: boolean) => void;
+}
+
 /** OT hygiene and drift: deterministic statistical baselines (not machine learning) and the alerts they raised. */
-export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }> = ({ lang, user }) => {
+export const OtDriftView: React.FC<OtDriftViewProps> = ({
+  lang,
+  user,
+  showOtSidebar = false,
+  onShowOtSidebarChange,
+}) => {
   const isTh = lang === 'th';
   const canManage = hasPermission(user, PERMISSIONS.OT_MANAGE);
   const [alerts, setAlerts] = useState<OtDriftAlert[]>([]);
   const [baselines, setBaselines] = useState<OtBaseline[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const load = useCallback(async () => {
@@ -62,6 +76,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
       setAlerts(a);
       setBaselines(b);
       setError(null);
+      setHasLoaded(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -87,7 +102,13 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
 
   const kind = (k: string) => (KIND_LABELS[k] ? (isTh ? KIND_LABELS[k].th : KIND_LABELS[k].en) : k);
   const devices = Array.from(new Set(baselines.map((b) => b.deviceId)));
-  const isEmpty = alerts.length === 0 && devices.length === 0;
+  const showOnboarding = shouldShowOtOnboarding({
+    hasLoaded,
+    loading,
+    error,
+    alertCount: alerts.length,
+    deviceCount: devices.length,
+  });
   const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'http://localhost:5080';
   const sampleCurl = `curl -X POST ${origin}/api/logs/ingest \\
   -H "Authorization: Bearer <TOKEN>" \\
@@ -120,16 +141,41 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         <p className="text-xs text-[var(--ink-secondary)]">
           {tr(lang).otDriftDeterministicStatisticalBaselineEWMAAndZ}
         </p>
-        <button
-          type="button"
-          onClick={() => void load()}
-          disabled={loading}
-          aria-label={tr(lang).otDriftRefreshOTTelemetry}
-          className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>{tr(lang).otDriftRefresh}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onShowOtSidebarChange && (
+            <label className="inline-flex items-center gap-2 px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] border border-[var(--border-hairline)] text-xs text-[var(--ink-secondary)] cursor-pointer select-none">
+              <span>{tr(lang).settingsShowOtSidebar}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={showOtSidebar}
+                aria-label={tr(lang).settingsShowOtSidebar}
+                onClick={() => onShowOtSidebarChange(!showOtSidebar)}
+                className={`relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                  showOtSidebar
+                    ? 'bg-[var(--accent-dispatch)] border-[var(--accent-dispatch)]'
+                    : 'bg-[var(--bg-well)] border-[var(--border-strong)]'
+                }`}
+              >
+                <span
+                  className={`inline-block h-2.5 w-2.5 transform rounded-full bg-[var(--bg-ground)] transition-transform ${
+                    showOtSidebar ? 'translate-x-3.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={() => void load()}
+            disabled={loading}
+            aria-label={tr(lang).otDriftRefreshOTTelemetry}
+            className="px-2.5 py-1 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] border border-[var(--border-strong)] text-xs text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{tr(lang).otDriftRefresh}</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -139,7 +185,7 @@ export const OtDriftView: React.FC<{ lang: Language; user: UserProfile | null }>
         </div>
       )}
 
-      {isEmpty && !loading && (
+      {showOnboarding && (
         <section aria-label={tr(lang).otDriftOnboardingTitle} className="dispatch-surface p-4 space-y-3">
           <div className="flex items-start gap-2.5">
             <Factory className="w-4 h-4 text-[var(--accent-dispatch)] mt-0.5 shrink-0" />

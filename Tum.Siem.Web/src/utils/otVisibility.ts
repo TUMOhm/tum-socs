@@ -49,3 +49,25 @@ export function setShowOtSidebarPreference(
 export function isOtNavVisible(showOtSidebar: boolean, activeTab: string): boolean {
   return showOtSidebar || activeTab === 'ot';
 }
+
+export interface OtOnboardingState {
+  hasLoaded: boolean;
+  loading: boolean;
+  error: string | null;
+  alertCount: number;
+  deviceCount: number;
+}
+
+/**
+ * Shows the gateway-driven onboarding guide only after at least one successful load
+ * with no active error and zero OT alerts or baseline devices.
+ */
+export function shouldShowOtOnboarding(state: OtOnboardingState): boolean {
+  return (
+    state.hasLoaded &&
+    !state.loading &&
+    !state.error &&
+    state.alertCount === 0 &&
+    state.deviceCount === 0
+  );
+}
