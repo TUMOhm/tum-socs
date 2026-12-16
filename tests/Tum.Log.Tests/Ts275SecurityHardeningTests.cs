@@ -13,10 +13,12 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Tum.Siem.Domain.Configuration;
 using Tum.Siem.Domain.Entities.Audit;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Audit;
 using Tum.Siem.Infrastructure.Identity;
@@ -218,6 +220,20 @@ public sealed class Ts275SecurityHardeningTests : IDisposable
         Assert.True(File.Exists(pemPath));
         Assert.Empty(Directory.GetFiles(keyDir, "*.tmp"));
 
+        var auth = AuthService.CreateWithUsers(
+            NullLogger<AuthService>.Instance,
+            Array.Empty<AuthBootstrapUser>(),
+            timeProvider: TimeProvider.System,
+            storageDirectory: null);
+        var config = new ConfigurationBuilder().Build();
+        var options = Options.Create(new SiemServerOptions { StorageDirectory = keyDir });
+        var provider = new OidcProviderService(
+            auth,
+            config,
+            options,
+            NullLogger<OidcProviderService>.Instance,
+            TimeProvider.System);
+
         if (!OperatingSystem.IsWindows())
         {
             UnixFileMode mode = File.GetUnixFileMode(pemPath);
@@ -225,15 +241,13 @@ public sealed class Ts275SecurityHardeningTests : IDisposable
 
             // Simulate a permissive existing file and verify LoadOrCreateSigningKey tightens it.
             File.SetUnixFileMode(pemPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
-            var options = Options.Create(new SiemServerOptions { StorageDirectory = keyDir });
-            var provider = new OidcProviderService(
-                null!,
-                null!,
-                options,
-                NullLogger<OidcProviderService>.Instance,
-                TimeProvider.System);
             using var loaded = provider.LoadOrCreateSigningKey(keyDir);
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(pemPath));
+        }
+        else
+        {
+            using var loaded = provider.LoadOrCreateSigningKey(keyDir);
+            Assert.True(loaded.KeySize >= 2048);
         }
     }
 
