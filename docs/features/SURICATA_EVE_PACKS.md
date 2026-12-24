@@ -9,7 +9,7 @@
 
 TUM-SOCS **ingests Suricata output; it does not inspect packets.** Suricata (or any EVE-compatible sensor) does the packet capture, protocol parsing and rule matching. The platform reads the `eve.json` records it writes. No deep packet inspection, TLS decryption or payload capture exists in this feature, and none is planned for it.
 
-Eight built-in [declarative decoder packs](DECLARATIVE_DECODER_PACKS.md) in `decoder-packs/ids/` decode the EVE `event_type` values `alert`, `dns`, `http`, `tls` and `flow`. Other event types (`stats`, `fileinfo`, `smb`, `ssh`, and so on) are not decoded by these packs.
+Eleven built-in [declarative decoder packs](DECLARATIVE_DECODER_PACKS.md) in `decoder-packs/ids/` decode the EVE `event_type` values `alert`, `dns`, `http`, `tls` and `flow`. Other event types (`stats`, `fileinfo`, `smb`, `ssh`, and so on) are not decoded by these packs.
 
 Ship the file to the platform like any other log: tail `eve.json` with the endpoint agent's log tailer, or forward it over syslog. One JSON object per line is required (the Suricata default).
 
@@ -40,14 +40,16 @@ Ship the file to the platform like any other log: tail `eve.json` with the endpo
 
 The pack format maps a field to a value but has no value translation and no drop action. Two things follow.
 
-**Levels are chosen by routing, not by mapping.** A numeric `alert.severity` of 1 would be read by the shared normaliser as `Information`, which is the opposite of Suricata's meaning (1 is the most severe). So `alert.severity` is not mapped to the event level. Instead four alert packs match on the raw text and each sets a fixed level:
+**Levels are chosen by routing, not by mapping.** A numeric `alert.severity` of 1 would be read by the shared normaliser as `Information`, which is the opposite of Suricata's meaning (1 is the most severe). So `alert.severity` is not mapped to the event level. Instead seven alert packs match on the raw text and each sets a fixed level:
 
 | Pack (priority) | Matches | Event level | Category |
 | :--- | :--- | :--- | :--- |
-| `suricata-eve-alert-informational` (28) | `category` is `Not Suspicious Traffic`, `Generic Protocol Command Decode`, `Unknown Traffic` or `Misc activity`, whatever the severity | `Information` | `AuditTrail` |
+| `suricata-eve-alert-info-not-suspicious`, `suricata-eve-alert-info-protocol-decode`, `suricata-eve-alert-info-unknown`, `suricata-eve-alert-info-misc` (28) | one pack per informational `category`: `Not Suspicious Traffic`, `Generic Protocol Command Decode`, `Unknown Traffic`, `Misc activity`, whatever the severity | `Information` | `AuditTrail` |
 | `suricata-eve-alert-high` (29) | `alert.severity` 1 | `Error` | `SecurityThreat` |
 | `suricata-eve-alert-low` (30) | `alert.severity` 3 | `Information` | `SecurityThreat` |
 | `suricata-eve-alert` (31) | any other alert: severity 2, 4 or more, or none | `Warning` | `SecurityThreat` |
+
+**Upgrading an override:** the four `suricata-eve-alert-info-*` packs replace the single pack `suricata-eve-alert-informational`. A user pack saved under the old id is no longer an override: it loads as a separate pack, and at priority 28 the new packs are tried first, so its custom level or mappings stop applying. Copy the customisation to the new ids you need, then delete the old pack. Decoder Studio stores at most 128 local packs, so check first that there are enough free slots for the new ones. Each save takes effect on its own: if the old pack has to go first to make room, its categories use the built-in defaults until the new packs are saved.
 
 The numeric severity is always kept in the `alert_severity` attribute. `dns`, `http`, `tls` and `flow` records are `Information` / `AuditTrail`.
 

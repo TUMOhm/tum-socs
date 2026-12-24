@@ -40,7 +40,7 @@ namespace Tum.Log.Tests;
 /// </summary>
 public sealed class SeaDecoderPacksTests
 {
-    public const int ExpectedBuiltInPackCount = 30;
+    public const int ExpectedBuiltInPackCount = 33;
 
     private static readonly (string PackId, string FixtureFile, string Product, string Service, string Category)[] PackExpectations =
     [
@@ -708,7 +708,10 @@ public sealed class SeaDecoderPacksTests
             ["sentinelone-cef"] = "CEF:0|SentinelOne|Mgmt|truncated",
             ["sentinelone-json"] = "{\"threatInfo\":{\"threatName\":\"x\"},\"agentRealtimeInfo\":{",
             ["sangfor-ngaf-syslog"] = "sangfor: dev_name=\"NGAF-BKK-01\" msg=\"unterminated",
-            ["suricata-eve-alert-informational"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Unknown Traffic\",\"severity\":",
+            ["suricata-eve-alert-info-not-suspicious"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Not Suspicious Traffic\",\"severity\":",
+            ["suricata-eve-alert-info-protocol-decode"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Generic Protocol Command Decode\",\"severity\":",
+            ["suricata-eve-alert-info-unknown"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Unknown Traffic\",\"severity\":",
+            ["suricata-eve-alert-info-misc"] = "{\"event_type\":\"alert\",\"alert\":{\"category\":\"Misc activity\",\"severity\":",
             ["suricata-eve-alert-high"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":1",
             ["suricata-eve-alert-low"] = "{\"event_type\":\"alert\",\"alert\":{\"severity\":3",
             ["suricata-eve-alert"] = "{\"event_type\":\"alert\",\"src_ip\":",

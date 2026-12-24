@@ -56,7 +56,8 @@ public sealed class AgentYaraScannerTests : IDisposable
 
             try
             {
-                return await Handler(arguments, cancellationToken);
+                YaraRunResult result = await Handler(arguments, cancellationToken);
+                return result with { Stdout = result.Stdout.Replace("$SNAP", arguments[^1], StringComparison.Ordinal) };   // yara prints the path it was given
             }
             finally
             {
@@ -132,7 +133,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     [Fact]
     public async Task Match_ProducesFimYaraEventWithRulesTagsAndHash()
     {
-        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [a,b] /srv/up/x.php\nR2 [b] /srv/up/x.php\n")) };
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [a,b] $SNAP\nR2 [b] $SNAP\n")) };
         using var scanner = NewScanner(runner);
         string file = Real("x.php", "evil");
         string hash = Sha256Hex("evil");
@@ -152,6 +153,44 @@ public sealed class AgentYaraScannerTests : IDisposable
         Assert.Equal(["-w", "-g", _rules], args.Take(3));
         Assert.Equal(4, args.Count);
         Assert.NotEqual(file, args[3]);
+    }
+
+    [Fact]
+    public async Task ConsoleModuleOutput_IsNotReportedAsAMatch()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("Checking file\nR1 [a] $SNAP\nChecking [x] done\n")) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("c.bin")), CancellationToken.None);
+
+        AgentEventDto ev = Assert.Single(scanner.DrainEvents());
+        Assert.Equal(["R1"], ev.YaraRules);
+        Assert.Equal(["a"], ev.YaraTags);
+    }
+
+    [Fact]
+    public async Task AMatchIsKept_WhenTheDirectoryIsGarbledByTheConsoleCodePage()
+    {
+        var runner = new FakeRunner { Handler = (args, _) => Task.FromResult(Out("R1 [a] C:\\Users\\????\\Temp\\" + Path.GetFileName(args[^1]))) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("g.bin")), CancellationToken.None);
+
+        Assert.Equal(["R1"], Assert.Single(scanner.DrainEvents()).YaraRules);
+    }
+
+    [Fact]
+    public async Task RulesAndTags_AreBoundedInTheEventAndItsMessage()
+    {
+        string stdout = string.Concat(Enumerable.Range(0, 70).Select(i => $"Rule{i} [tag{i}] $SNAP\n"));
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out(stdout)) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("many.bin")), CancellationToken.None);
+
+        AgentEventDto ev = Assert.Single(scanner.DrainEvents());
+        Assert.Equal(Tum.Siem.Server.Controllers.AgentIngestController.MaxYaraRules, ev.YaraRules!.Count);
+        Assert.Equal(Tum.Siem.Server.Controllers.AgentIngestController.MaxYaraTags, ev.YaraTags!.Count);
+        Assert.Contains("Rule31", ev.Message);
+        Assert.DoesNotContain("Rule32", ev.Message);
+        Assert.DoesNotContain("tag64", ev.Message);
     }
 
     [Fact]
@@ -378,7 +417,7 @@ public sealed class AgentYaraScannerTests : IDisposable
             {
                 started.TrySetResult();
                 await gate.Task;
-                return Out("R1 [t] x");
+                return Out("R1 [t] $SNAP");
             }
         };
         using var scanner = NewScanner(runner);
@@ -424,7 +463,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     [Fact]
     public async Task Shutdown_FinalFlushSendsEveryBufferedMatch_NotOnlyOneBatch()
     {
-        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] $SNAP")) };
         using var scanner = NewScanner(runner);
         await scanner.ScanAsync(Change(Real("m1.bin", "m1"), Sha256Hex("m1")), CancellationToken.None);
         await scanner.ScanAsync(Change(Real("m2.bin", "m2"), Sha256Hex("m2")), CancellationToken.None);
@@ -444,9 +483,59 @@ public sealed class AgentYaraScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task Shutdown_PollsTheOtherSourcesOnce_HoweverManyYaraBatchesRemain()
+    {
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] $SNAP")) };
+        using var scanner = NewScanner(runner);
+        foreach (string n in new[] { "p1", "p2", "p3" })
+        {
+            await scanner.ScanAsync(Change(Real(n, n), Sha256Hex(n)), CancellationToken.None);
+        }
+
+        string log = Real("app.log", "line-1\nline-2\nline-3\n");
+        var handler = new CaptureHandler();
+        AgentOptions opts = Options();
+        opts.MaxBatchSize = 1;
+        opts.LogTailMaxLinesPerPoll = 1;
+        using var fim = new FileIntegrityMonitor([], 1024, 50, false);
+        using var client = new SiemServerClient(opts, handler);
+
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([log]), null, null, client, opts, scanner);
+
+        Assert.Equal(3, handler.Bodies.Count(b => b.Contains("FIM.YARA_MATCH", StringComparison.Ordinal)));
+        Assert.Single(handler.Bodies, b => b.Contains("line-", StringComparison.Ordinal));   // one poll, one line
+    }
+
+    [Fact]
+    public async Task Shutdown_SendsEveryQueuedFimChange_NotOnlyOneBatch()
+    {
+        string watched = Path.Combine(_dir, "watched");
+        Directory.CreateDirectory(watched);
+        var handler = new CaptureHandler();
+        AgentOptions opts = Options();
+        opts.MaxBatchSize = 1;
+        using var fim = new FileIntegrityMonitor([watched], 1024, 50, false);
+        fim.BuildBaseline();
+        foreach (string n in new[] { "a.txt", "b.txt", "c.txt" })
+        {
+            File.WriteAllText(Path.Combine(watched, n), n);
+        }
+
+        Assert.Equal(3, fim.ScanForChanges().Count);   // also queues them
+        using var client = new SiemServerClient(opts, handler);
+
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, null);
+
+        foreach (string n in new[] { "a.txt", "b.txt", "c.txt" })
+        {
+            Assert.Contains(handler.Bodies, b => b.Contains(n, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
     public async Task Shutdown_StopsDrainingWhenDeliveryFails_AndKeepsTheRest()
     {
-        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] $SNAP")) };
         using var scanner = NewScanner(runner);
         await scanner.ScanAsync(Change(Real("f1.bin", "f1"), Sha256Hex("f1")), CancellationToken.None);
         await scanner.ScanAsync(Change(Real("f2.bin", "f2"), Sha256Hex("f2")), CancellationToken.None);
@@ -501,7 +590,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     [Fact]
     public async Task Flush_KeepsYaraEventsWhenDeliveryFails_AndResendsThemWithTheSameEventId()
     {
-        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] x")) };
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [t] $SNAP")) };
         using var scanner = NewScanner(runner);
         await scanner.ScanAsync(Change(Real("m.bin", "m"), Sha256Hex("m")), CancellationToken.None);
 
@@ -541,7 +630,7 @@ public sealed class AgentYaraScannerTests : IDisposable
     [Fact]
     public async Task RestoredEvents_GoBeforeNewerOnes()
     {
-        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [] x")) };
+        var runner = new FakeRunner { Handler = (_, _) => Task.FromResult(Out("R1 [] $SNAP")) };
         using var scanner = NewScanner(runner);
         scanner.RestoreEvents([new AgentEventDto { EventId = "old" }]);
         await scanner.ScanAsync(Change(Real("n.bin", "n"), Sha256Hex("n")), CancellationToken.None);
@@ -564,7 +653,7 @@ public sealed class AgentYaraScannerTests : IDisposable
                 seenArg = args[^1];
                 seenContent = File.ReadAllText(seenArg);
                 File.WriteAllText(file, "content B");   // the live file changes while yara runs
-                return Task.FromResult(Out("R1 [] x"));
+                return Task.FromResult(Out("R1 [] $SNAP"));
             }
         };
         using var scanner = NewScanner(runner);

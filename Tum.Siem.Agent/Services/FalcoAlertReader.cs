@@ -22,6 +22,7 @@ public sealed class FalcoAlertReader
     public const string EventName = "FALCO.ALERT";
     private const int MaxMessageChars = 4096;
     private const int MaxFieldValueChars = 512;
+    private const int MaxHeaderCharsKept = 1024;
 
     /// <summary>Falco priorities, most severe first; the index is the rank used for filtering.</summary>
     private static readonly string[] Priorities =
@@ -42,6 +43,7 @@ public sealed class FalcoAlertReader
     private readonly Func<DateTimeOffset> _clock;
     private long _windowStartSecond = long.MinValue;
     private int _windowCount;
+    private long _oversized;
     private long _reportedOversized;
     private long _reportedMalformed;
     private long _reportedRateLimited;
@@ -65,7 +67,7 @@ public sealed class FalcoAlertReader
         }
 
         _filePath = Path.GetFullPath(alertFilePath.Trim());
-        _tailer = new LogFileTailer([_filePath], startAtEndOnFirstSeen: true);
+        _tailer = new LogFileTailer([_filePath], startAtEndOnFirstSeen: true, discardOversizedLines: true);
         _minimumRank = rank;
         _maxLineBytes = Math.Clamp(maxLineBytes, 1, AgentOptions.MaxFalcoLineBytes);
         _maxEventsPerSecond = Math.Max(1, maxEventsPerSecond);
@@ -73,7 +75,7 @@ public sealed class FalcoAlertReader
     }
 
     /// <summary>Alert lines skipped for exceeding the byte limit.</summary>
-    public long OversizedLines { get; private set; }
+    public long OversizedLines => _oversized + _tailer.OversizedLinesDiscarded;
 
     /// <summary>Lines skipped because they were not a Falco JSON alert.</summary>
     public long MalformedLines { get; private set; }
@@ -142,7 +144,7 @@ public sealed class FalcoAlertReader
     {
         if (Encoding.UTF8.GetByteCount(line) > _maxLineBytes)
         {
-            OversizedLines++;
+            _oversized++;
             return null;
         }
 
@@ -219,6 +221,7 @@ public sealed class FalcoAlertReader
 
         var message = new StringBuilder();
         message.Append("[falco] ").Append(alert.Rule.Trim()).Append(" (").Append(Priorities[rank]).Append(')');
+        int headerLength = Math.Min(message.Length, MaxHeaderCharsKept);
         if (!string.IsNullOrWhiteSpace(alert.Output))
         {
             message.Append(": ").Append(alert.Output.Trim());
@@ -235,28 +238,33 @@ public sealed class FalcoAlertReader
             }
         }
 
+        // Tags, source and hostname come last but are kept: the output and fields before them are cut first.
+        var tags = new StringBuilder();
+        var origin = new StringBuilder();
         if (alert.Tags is { Count: > 0 })
         {
             // MITRE ids (T1059) and tactic tags (mitre_execution) pass through untouched.
-            message.Append(" | tags=").Append(string.Join(',', alert.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim())));
+            tags.Append(" | tags=").Append(string.Join(',', alert.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim())));
         }
 
         if (!string.IsNullOrWhiteSpace(alert.Source))
         {
-            message.Append(" | source=").Append(alert.Source.Trim());
+            origin.Append(" | source=").Append(Cap(alert.Source.Trim()));
         }
 
         if (!string.IsNullOrWhiteSpace(alert.Hostname))
         {
-            message.Append(" | hostname=").Append(alert.Hostname.Trim());
+            origin.Append(" | hostname=").Append(Cap(alert.Hostname.Trim()));
         }
 
-        string text2 = message.Length > MaxMessageChars ? message.ToString(0, MaxMessageChars) : message.ToString();
+        tags.Length = Math.Min(tags.Length, MaxMessageChars - origin.Length - headerLength);
+        message.Length = Math.Min(message.Length, MaxMessageChars - origin.Length - tags.Length);
+        message.Append(tags).Append(origin);
         return new AgentEventDto
         {
             EventName = EventName,
             Severity = MapSeverity(rank),
-            Message = text2,
+            Message = message.ToString(),
             SourcePath = sourcePath,
             Category = "SecurityThreat",
             TimestampUtc = ParseTime(alert.Time),
@@ -317,9 +325,10 @@ public sealed class FalcoAlertReader
             return null;
         }
 
-        text = text.Trim();
-        return text.Length > MaxFieldValueChars ? text[..MaxFieldValueChars] : text;
+        return Cap(text.Trim());
     }
+
+    private static string Cap(string text) => text.Length > MaxFieldValueChars ? text[..MaxFieldValueChars] : text;
 }
 
 /// <summary>The parts of a Falco JSON alert the agent reads.</summary>
