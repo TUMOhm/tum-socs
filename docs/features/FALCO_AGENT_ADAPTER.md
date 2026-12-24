@@ -32,7 +32,7 @@ Off by default, Linux only (ignored elsewhere). In the agent `appsettings.json`:
 | `falcoEnabled` | `false` | Turn the adapter on. |
 | `falcoAlertFilePath` | none | The `file_output` path above. Required when enabled. |
 | `falcoMinimumPriority` | `Notice` | Drop alerts less severe than this Falco priority. |
-| `falcoMaxLineBytes` | `16384` | Skip longer lines (clamped to 1 KiB to 64 KiB). |
+| `falcoMaxLineBytes` | `16384` | Skip longer lines, whole and counted once (clamped to 1 KiB to 64 KiB). |
 | `falcoMaxEventsPerSecond` | `100` | Drop alerts beyond this many per second (clamped to 1 to 10000). |
 
 The agent starts at the end of the file, so alerts written before it started are not replayed.

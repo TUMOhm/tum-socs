@@ -2,11 +2,11 @@
 # Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 # Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-id: suricata-eve-alert-informational
+id: suricata-eve-alert-info-misc
 version: "1.0.0"
 vendor: OISF
-name: Suricata EVE Alerts (informational categories)
-description: Suricata EVE alert records whose classification is informational (Not Suspicious Traffic, Generic Protocol Command Decode, Unknown Traffic, Misc activity). Kept at Information level whatever the rule severity, to limit alert fatigue.
+name: Suricata EVE Alerts (Misc activity)
+description: Suricata EVE alert records classified as Misc activity. Kept at Information level whatever the rule severity, to limit alert fatigue.
 priority: 28
 format: Suricata-EVE-JSON
 event_name: IDS.ALERT
@@ -20,11 +20,9 @@ logsource:
 
 match:
   literals:
-    - '"category":"Not Suspicious Traffic","severity":'
-    - '"category":"Generic Protocol Command Decode","severity":'
-    - '"category":"Unknown Traffic","severity":'
+    - '"event_type":"alert"'
     - '"category":"Misc activity","severity":'
-  condition: any
+  condition: all
 
 parse:
   primitive: json

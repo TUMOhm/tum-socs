@@ -415,10 +415,29 @@ public static class Program
             using var shutdownCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
 
-            // One flush sends at most MaxBatchSize YARA matches; keep going until the buffer is empty, the deadline passes or a send fails.
-            while (delivered && yara is not null && yara.PendingEventCount > 0)
+            // One flush sends at most MaxBatchSize FIM changes and YARA matches; keep going until both buffers are empty, the deadline passes or a send fails.
+            // Only the in-memory FIM and YARA buffers are drained here: polling logs again could block past the deadline.
+            while (delivered)
             {
-                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
+                IReadOnlyList<AgentEventDto> yaraBatch = yara?.DrainEvents(options.MaxBatchSize) ?? [];
+                List<AgentEventDto> batch = [.. fim.DrainEvents(options.MaxBatchSize).Select(e => e.ToAgentEvent()), .. yaraBatch];
+                if (batch.Count == 0)
+                {
+                    break;
+                }
+
+                delivered = false;
+                try
+                {
+                    delivered = await SendInBatchesAsync(client, batch, options.MaxBatchSize, shutdownCts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!delivered)
+                    {
+                        yara?.RestoreEvents(yaraBatch);
+                    }
+                }
             }
         }
         catch

@@ -153,6 +153,103 @@ public sealed class FalcoAlertReaderTests : IDisposable
     }
 
     [Fact]
+    public void ALineOverTheTailerLimit_IsSkippedWholeAndCountedOnce_AcrossPolls()
+    {
+        const int limit = 64 * 1024;
+        FalcoAlertReader reader = NewReader(maxLine: limit);
+        string exact = Alert() + new string(' ', limit - System.Text.Encoding.UTF8.GetByteCount(Alert()));
+        File.AppendAllText(_file, exact + "\r\n");                               // exactly the limit, CR LF
+        Append(Alert(rule: "too long") + new string(' ', limit));                 // a valid alert, then padding
+        Assert.Single(reader.PollNewEvents());
+        Assert.Equal(1, reader.OversizedLines);
+
+        File.AppendAllText(_file, new string('x', 3 * limit));                    // no LF yet
+        Assert.Empty(reader.PollNewEvents());
+        File.AppendAllText(_file, new string('x', limit) + Alert(rule: "suffix"));
+        Assert.Empty(reader.PollNewEvents());
+        Append("", Alert(rule: "next"));
+
+        Assert.Contains("next", Assert.Single(reader.PollNewEvents()).Message, StringComparison.Ordinal);
+        Assert.Equal(2, reader.OversizedLines);
+        Assert.Equal(0, reader.MalformedLines);
+    }
+
+    [Fact]
+    public void ALineOneByteOverTheTailerLimit_IsDiscardedByTheTailer()
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        Append(new string('x', (64 * 1024) + 1), "next");
+
+        Assert.Equal("next", Assert.Single(tailer.PollNewLines()).Line);
+        Assert.Equal(1, tailer.OversizedLinesDiscarded);
+    }
+
+    [Theory]
+    [InlineData(20 * 1024 * 1024, 1)]   // one huge line
+    [InlineData(70 * 1024, 200)]        // many lines, each just over the limit
+    public void APollOverAnOversizedBacklog_IsBounded_AndTheNextPollsResume(int lineLength, int lines)
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        string line = new('x', lineLength);
+        for (int i = 0; i < lines; i++)
+        {
+            Append(line);
+        }
+
+        Append("next");
+
+        Assert.Empty(tailer.PollNewLines());
+        Assert.InRange(tailer.GetTrackedOffset(_file), 1, 4 * 1024 * 1024);
+
+        TailedLogLine? found = null;
+        for (int poll = 0; poll < 20 && found is null; poll++)
+        {
+            found = tailer.PollNewLines().SingleOrDefault();
+        }
+
+        Assert.Equal("next", found?.Line);
+        Assert.Equal(lines, tailer.OversizedLinesDiscarded);
+    }
+
+    [Fact]
+    public void AFileReplacedWhileALineIsBeingDiscarded_IsReadFromItsStart()
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        File.WriteAllText(_file, new string('x', 70 * 1024));   // still being written: no LF yet
+        Assert.Empty(tailer.PollNewLines());
+        Assert.Equal(1, tailer.OversizedLinesDiscarded);
+
+        // Same first 256 bytes and longer than the tracked offset, so only the bytes before the offset differ.
+        string[] lines = [new string('x', 300), .. Enumerable.Range(0, 100).Select(i => new string('y', 1000) + i)];
+        File.WriteAllText(_file, string.Join("\n", lines) + "\n");
+
+        Assert.Equal(lines, tailer.PollNewLines().Select(l => l.Line));
+    }
+
+    [Fact]
+    public void LongTags_UseTheSpaceBeforeTheOutput_AndKeepSourceAndHostname()
+    {
+        AgentEventDto? dto = FalcoAlertReader.ParseAlert(
+            "{\"rule\":\"r\",\"priority\":\"Warning\",\"output\":\"" + new string('o', 5000) + "\",\"tags\":[\"" + new string('t', 2050) +
+            "\",\"T1059\"],\"source\":\"syscall\",\"hostname\":\"node-1\"}", _file);
+
+        Assert.Equal(4096, dto!.Message.Length);
+        Assert.StartsWith("[falco] r (Warning)", dto.Message, StringComparison.Ordinal);
+        Assert.EndsWith(",T1059 | source=syscall | hostname=node-1", dto.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ALongOutput_DoesNotCutOffTheTagsSourceOrHostname()
+    {
+        AgentEventDto? dto = FalcoAlertReader.ParseAlert(
+            "{\"rule\":\"r\",\"priority\":\"Warning\",\"output\":\"" + new string('o', 5000) +
+            "\",\"tags\":[\"T1059\"],\"source\":\"syscall\",\"hostname\":\"node-1\"}", _file);
+
+        Assert.Equal(4096, dto!.Message.Length);
+        Assert.EndsWith(" | tags=T1059 | source=syscall | hostname=node-1", dto.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AlertsBelowTheMinimumPriority_AreDropped()
     {
         FalcoAlertReader reader = NewReader(minimum: "Warning");

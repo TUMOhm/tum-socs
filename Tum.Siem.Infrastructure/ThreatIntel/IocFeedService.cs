@@ -62,9 +62,10 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
         foreach (var feed in options.Feeds ?? [])
         {
             string name = feed?.Name?.Trim() ?? string.Empty;
-            if (feed == null || name.Length is 0 or > 64 || !names.Add(name)
+            if (feed == null || name.Length is 0 or > 64
                 || !Uri.TryCreate(feed.Url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")
-                || !Enum.IsDefined(feed.Format))
+                || !Enum.IsDefined(feed.Format)
+                || !names.Add(name))   // last, so an invalid feed does not reserve its name
             {
                 logger.LogWarning("Ignoring IOC feed #{Index}: it needs a unique Name (up to 64 characters), an absolute http(s) Url and a known Format.", valid.Count + 1);
                 continue;
@@ -86,7 +87,7 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
         try
         {
             if (feed.Format == IocFeedFormat.MispJson && !string.IsNullOrEmpty(feed.ApiKey)
-                && !feed.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                && !(Uri.TryCreate(feed.Url, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps))
             {
                 throw new InvalidDataException("A feed with an ApiKey must use an https Url; no request was sent.");
             }
@@ -239,7 +240,13 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
         }
 
         CheckHost(entry.ClientIp, nameof(TumLogEntry.ClientIp));
-        CheckHost(entry.RequestPath, nameof(TumLogEntry.RequestPath));
+        // RequestPath can also hold a file path (agent events), so a host is read only from a full URL or a proxy CONNECT target.
+        if (entry.RequestPath?.Contains("://", StringComparison.Ordinal) == true
+            || string.Equals(entry.HttpMethod, "CONNECT", StringComparison.OrdinalIgnoreCase))
+        {
+            CheckHost(entry.RequestPath, nameof(TumLogEntry.RequestPath));
+        }
+
         foreach (string field in IpFields)
         {
             CheckHost(TumLogAttributes.Get(entry, field), field);

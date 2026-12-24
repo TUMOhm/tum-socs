@@ -1,4 +1,4 @@
-# Threat-Intelligence IOC Feed Matcher (`IMPLEMENTED`, off by default)
+# Threat-Intelligence IOC Feed Matcher (`PARTIAL`, off by default)
 
 - **Governance Baseline:** [RFC-DOCS-001](../RFC-DOCS-001.md) · **Code References:** `Tum.Siem.Infrastructure/ThreatIntel/` (`IocFeedService.cs`, `IocFeedParser.cs`, `IocSnapshot.cs`), `IIocMatcher.cs`, `IocOptions.cs`, `IocFeedsController.cs`, `EventIngestionPipeline.cs`
 - **Tests:** `tests/Tum.Log.Tests/ThreatIntel/IocFeedTests.cs`, `IocPipelineAndApiTests.cs` (fixtures in `tests/Tum.Log.Tests/Fixtures/ThreatIntel/`)

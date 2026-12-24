@@ -117,7 +117,7 @@ public sealed class S3WormArchiveTargetTests : IDisposable
         var result = new List<string>();
         for (int d = 0; d < days.Length; d++)
         {
-            string path = Path.Combine(ledgerDir, $"tumlog_{days[d]:yyyyMMdd}.jsonl");
+            string path = Path.Combine(ledgerDir, LedgerFileOrder.FileNameFor(days[d].ToDateTime(TimeOnly.MinValue)));
             File.WriteAllLines(path, allLines.Skip(d * entriesPerDay).Take(entriesPerDay));
             result.Add(path);
         }
