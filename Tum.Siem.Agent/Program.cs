@@ -416,9 +416,22 @@ public static class Program
             bool delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
 
             // One flush sends at most MaxBatchSize YARA matches; keep going until the buffer is empty, the deadline passes or a send fails.
+            // Only YARA is drained here: polling the other sources again could block past the deadline.
             while (delivered && yara is not null && yara.PendingEventCount > 0)
             {
-                delivered = await FlushPendingEventsAsync(fim, tailer, winEvtReader, journaldReader, client, options, shutdownCts.Token, yara, falcoReader).ConfigureAwait(false);
+                IReadOnlyList<AgentEventDto> batch = yara.DrainEvents(options.MaxBatchSize);
+                delivered = false;
+                try
+                {
+                    delivered = await SendInBatchesAsync(client, [.. batch], options.MaxBatchSize, shutdownCts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!delivered)
+                    {
+                        yara.RestoreEvents(batch);
+                    }
+                }
             }
         }
         catch

@@ -150,6 +150,8 @@ public sealed class IocFeedTests
     [InlineData("256.1.1.1", false)]
     [InlineData("::ffff:203.0.113.7", true)]
     [InlineData("2001:DB8::1%eth0", true)]
+    [InlineData("192.0.2.1%eth0", false)]
+    [InlineData("192.0.2.1%a:b", false)]
     public void Ip_Normalisation_Is_Strict(string raw, bool valid)
         => Assert.Equal(valid, IocNormalizer.TryNormalizeIp(raw, out _));
 
@@ -270,6 +272,27 @@ public sealed class IocFeedTests
             Feed("OK", IocFeedFormat.FeodoIpBlocklist));   // duplicate name
 
         Assert.Equal("ok", Assert.Single(svc.GetStatus()).Name);
+    }
+
+    [Fact]
+    public void An_Invalid_Feed_Does_Not_Reserve_Its_Name()
+    {
+        var svc = Service(new StubHandler(_ => Ok("")),
+            new IocFeedOptions { Name = "feed-a", Url = "not a url", Enabled = true },
+            Feed("FEED-A", IocFeedFormat.FeodoIpBlocklist));
+
+        Assert.Equal("FEED-A", Assert.Single(svc.GetStatus()).Name);
+    }
+
+    [Fact]
+    public void A_Misp_String_That_Cannot_Be_Decoded_Is_One_Malformed_Record()
+    {
+        var r = IocFeedParser.Parse(IocFeedFormat.MispJson,
+            "{\"response\":{\"Attribute\":[{\"type\":\"domain\",\"value\":\"\\uD800\"},{\"type\":\"ip-dst\",\"value\":\"203.0.113.7\"}]}}");
+
+        Assert.Null(r.Error);
+        Assert.Equal(1, r.Malformed);
+        Assert.True(r.Snapshot.Contains(IocType.Ip, "203.0.113.7"));
     }
 
     [Fact]
@@ -425,6 +448,8 @@ public sealed class IocFeedTests
     [Theory]
     [InlineData("http://misp.internal.test/events/restSearch", false)]
     [InlineData("https://misp.internal.test/events/restSearch", true)]
+    [InlineData(" HTTPS://misp.internal.test/events/restSearch", true)]
+    [InlineData(" http://misp.internal.test/events/restSearch", false)]
     public async Task A_Misp_Api_Key_Is_Only_Sent_Over_Https(string url, bool sent)
     {
         var handler = new StubHandler(_ => Ok(Fixture("misp-restsearch.json")));
@@ -509,30 +534,37 @@ public sealed class IocFeedTests
         Assert.Contains("larger than", svc1.GetStatus()[0].LastError);
 
         // No Content-Length (chunked): the cap is enforced as the body is read.
-        var streamed = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new EndlessContent() });
+        var body = new EndlessStream();
+        var streamed = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(body) });
         var svc2 = Service(streamed, feed);
         Assert.False(await svc2.SyncAsync(feed));
         Assert.Contains("larger than", svc2.GetStatus()[0].LastError);
         Assert.True(svc2.GetStatus()[0].IndicatorCounts.Values.All(c => c == 0));
+        Assert.InRange(body.BytesRead, IocFeedService.MaxResponseBytes + 1, IocFeedService.MaxResponseBytes + (1 << 20));   // stopped within one buffer
     }
 
-    private sealed class EndlessContent : HttpContent
+    /// <summary>A never-ending body that counts what was read; StreamContent hands it to the service unbuffered.</summary>
+    private sealed class EndlessStream : Stream
     {
-        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
+        public long BytesRead { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count)
         {
-            var chunk = new byte[1 << 20];
-            Array.Fill(chunk, (byte)'\n');
-            for (int i = 0; i < 200; i++)
-            {
-                await stream.WriteAsync(chunk);
-            }
+            Assert.True(BytesRead < 2 * IocFeedService.MaxResponseBytes, "The service kept reading past the size cap.");
+            buffer.AsSpan(offset, count).Fill((byte)'\n');
+            BytesRead += count;
+            return count;
         }
 
-        protected override bool TryComputeLength(out long length)
-        {
-            length = 0;
-            return false;
-        }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     // ----- matching -----
@@ -623,6 +655,27 @@ public sealed class IocFeedTests
         Assert.Empty(svc.Match(Event(attributes: ("SHA256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85"))));   // 63 chars
         Assert.Empty(svc.Match(new TumLogEntry { ClientIp = "", Attributes = null }));
     }
+
+    [Fact]
+    public async Task A_File_Path_In_RequestPath_Is_Not_Read_As_A_Host()
+    {
+        var svc = await LoadedAsync();
+
+        Assert.Empty(svc.Match(Event(path: "malware.test/file.log")));
+        var connect = Event(path: "malware.test:443");
+        connect.HttpMethod = "CONNECT";   // a proxy log's tunnel target has no scheme
+        Assert.Contains(svc.Match(connect), m => m.Feed == "urlhaus");
+    }
+
+    [Theory]
+    [InlineData("[2001:db8::2]:443", "2001:db8::2")]
+    [InlineData("[2001:db8::2]", "2001:db8::2")]
+    [InlineData("2001:db8::2", "2001:db8::2")]
+    [InlineData("example.test:443", "example.test")]
+    [InlineData("[2001:db8::2", null)]
+    [InlineData("[2001:db8::2]x", null)]
+    public void Host_Of_A_Bare_Host_Handles_Brackets_And_Ports(string raw, string? expected)
+        => Assert.Equal(expected, IocNormalizer.HostOf(raw));
 
     [Fact]
     public void Nothing_Matches_Before_A_First_Sync()

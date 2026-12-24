@@ -54,8 +54,11 @@ public sealed class YaraProcessRunner : IYaraProcessRunner
             return new YaraRunResult(false, -1, string.Empty, ex.Message, false);
         }
 
-        Task<string> stdout = process.StandardOutput.ReadToEndAsync(CancellationToken.None); // ends when the process exits or is killed
-        Task<string> stderr = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        // Process.Dispose leaves readers the caller has accessed open, so they are disposed here.
+        using StreamReader stdoutReader = process.StandardOutput;
+        using StreamReader stderrReader = process.StandardError;
+        Task<string> stdout = stdoutReader.ReadToEndAsync(CancellationToken.None); // ends when the process exits or is killed
+        Task<string> stderr = stderrReader.ReadToEndAsync(CancellationToken.None);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(timeout);
         try
@@ -73,6 +76,8 @@ public sealed class YaraProcessRunner : IYaraProcessRunner
                 // Already exited.
             }
 
+            // Let the reads end with the killed process before the readers are disposed.
+            await Task.WhenAny(Task.WhenAll(stdout, stderr), Task.Delay(TimeSpan.FromSeconds(1), CancellationToken.None)).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             return new YaraRunResult(true, -1, string.Empty, string.Empty, true);
         }
@@ -533,7 +538,9 @@ public sealed class YaraFimScanner : IDisposable
             return false;
         }
 
-        IReadOnlyList<YaraMatch> matches = YaraOutputParser.Parse(result.Stdout);
+        // yara's console module also writes to stdout; a real match line ends with the path that was scanned.
+        // (-q would silence it, but older yara releases reject that flag.)
+        List<YaraMatch> matches = YaraOutputParser.Parse(result.Stdout).Where(m => m.Path == snapshotPath).ToList();
         if (matches.Count == 0)
         {
             return true;
@@ -549,10 +556,14 @@ public sealed class YaraFimScanner : IDisposable
         return true;
     }
 
+    // The server keeps at most this many of each (AgentIngestController.MaxYaraRules / MaxYaraTags).
+    private const int MaxEventRules = 32;
+    private const int MaxEventTags = 64;
+
     private static AgentEventDto BuildEvent(FimChangeEvent change, string sha256, IReadOnlyList<YaraMatch> matches)
     {
-        string[] rules = matches.Select(m => m.Rule).Distinct(StringComparer.Ordinal).ToArray();
-        string[] tags = matches.SelectMany(m => m.Tags).Distinct(StringComparer.Ordinal).ToArray();
+        string[] rules = matches.Select(m => m.Rule).Distinct(StringComparer.Ordinal).Take(MaxEventRules).ToArray();
+        string[] tags = matches.SelectMany(m => m.Tags).Distinct(StringComparer.Ordinal).Take(MaxEventTags).ToArray();
         return new AgentEventDto
         {
             EventName = MatchEventName,

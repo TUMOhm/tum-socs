@@ -153,6 +153,39 @@ public sealed class FalcoAlertReaderTests : IDisposable
     }
 
     [Fact]
+    public void ALineOverTheTailerLimit_IsSkippedWholeAndCountedOnce_AcrossPolls()
+    {
+        const int limit = 64 * 1024;
+        FalcoAlertReader reader = NewReader(maxLine: limit);
+        string exact = Alert() + new string(' ', limit - System.Text.Encoding.UTF8.GetByteCount(Alert()));
+        File.AppendAllText(_file, exact + "\r\n");                               // exactly the limit, CR LF
+        Append(Alert(rule: "too long") + new string(' ', limit));                 // a valid alert, then padding
+        Assert.Single(reader.PollNewEvents());
+        Assert.Equal(1, reader.OversizedLines);
+
+        File.AppendAllText(_file, new string('x', 3 * limit));                    // no LF yet
+        Assert.Empty(reader.PollNewEvents());
+        File.AppendAllText(_file, new string('x', limit) + Alert(rule: "suffix"));
+        Assert.Empty(reader.PollNewEvents());
+        Append("", Alert(rule: "next"));
+
+        Assert.Contains("next", Assert.Single(reader.PollNewEvents()).Message, StringComparison.Ordinal);
+        Assert.Equal(2, reader.OversizedLines);
+        Assert.Equal(0, reader.MalformedLines);
+    }
+
+    [Fact]
+    public void ALongOutput_DoesNotCutOffTheTagsSourceOrHostname()
+    {
+        AgentEventDto? dto = FalcoAlertReader.ParseAlert(
+            "{\"rule\":\"r\",\"priority\":\"Warning\",\"output\":\"" + new string('o', 5000) +
+            "\",\"tags\":[\"T1059\"],\"source\":\"syscall\",\"hostname\":\"node-1\"}", _file);
+
+        Assert.Equal(4096, dto!.Message.Length);
+        Assert.EndsWith(" | tags=T1059 | source=syscall | hostname=node-1", dto.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AlertsBelowTheMinimumPriority_AreDropped()
     {
         FalcoAlertReader reader = NewReader(minimum: "Warning");

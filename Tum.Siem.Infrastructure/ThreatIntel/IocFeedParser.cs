@@ -107,7 +107,19 @@ public static class IocFeedParser
                     continue;
                 }
 
-                switch (AddMispAttribute(builder, type.GetString()!, value.GetString()!))
+                string typeText, valueText;
+                try
+                {
+                    typeText = type.GetString()!;
+                    valueText = value.GetString()!;
+                }
+                catch (InvalidOperationException)
+                {
+                    malformed++;   // e.g. an unpaired surrogate escape, which only fails when the string is decoded
+                    continue;
+                }
+
+                switch (AddMispAttribute(builder, typeText, valueText))
                 {
                     case LineResult.Malformed: malformed++; break;
                     case LineResult.Unsupported: unsupported++; break;

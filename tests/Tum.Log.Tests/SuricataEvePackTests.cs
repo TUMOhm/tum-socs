@@ -24,7 +24,8 @@ public sealed class SuricataEvePackTests
 {
     private static readonly string[] PackIds =
     [
-        "suricata-eve-alert-informational", "suricata-eve-alert-high", "suricata-eve-alert-low",
+        "suricata-eve-alert-info-not-suspicious", "suricata-eve-alert-info-protocol-decode",
+        "suricata-eve-alert-info-unknown", "suricata-eve-alert-info-misc", "suricata-eve-alert-high", "suricata-eve-alert-low",
         "suricata-eve-alert", "suricata-eve-dns", "suricata-eve-http", "suricata-eve-tls", "suricata-eve-flow",
     ];
 
@@ -107,15 +108,15 @@ public sealed class SuricataEvePackTests
     }
 
     [Theory]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    public void InformationalCategories_StayInformationWhateverTheRuleSeverity(int lineIndex)
+    [InlineData(3, "not-suspicious")]
+    [InlineData(4, "protocol-decode")]
+    [InlineData(5, "unknown")]
+    public void InformationalCategories_StayInformationWhateverTheRuleSeverity(int lineIndex, string pack)
     {
         // Lines 3 (sev 3, Not Suspicious Traffic), 4 (sev 1, Generic Protocol Command Decode), 5 (sev 2, Unknown Traffic).
         DecodedLogResult r = Pipeline().Decode(Lines()[lineIndex]);
 
-        Assert.Equal("Pack:suricata-eve-alert-informational", r.DecoderName);
+        Assert.Equal("Pack:suricata-eve-alert-info-" + pack, r.DecoderName);
         Assert.Equal("Information", r.Severity);
         Assert.Equal(LogCategory.AuditTrail, r.Category);
         Assert.True(r.ExtractedFields.ContainsKey("alert_severity"));
@@ -210,6 +211,7 @@ public sealed class SuricataEvePackTests
     [InlineData("{\"event_type\":\"login\",\"timestamp\":\"2026-12-01T10:00:00Z\",\"src_ip\":\"192.0.2.1\",\"user\":\"alice\"}")]
     [InlineData("{\"timestamp\":\"2026-12-01T10:00:00Z\",\"src_ip\":\"192.0.2.1\",\"dest_ip\":\"198.51.100.1\",\"message\":\"no event type\"}")]
     [InlineData("{\"event_type\":\"stats\",\"timestamp\":\"2026-12-01T10:00:00.000001+0700\",\"stats\":{\"uptime\":120}}")]
+    [InlineData("{\"category\":\"Unknown Traffic\",\"severity\":1}")]
     [InlineData("{\"category\":\"Unknown Traffic\",\"kind\":\"asset\",\"severity\":1}")]
     [InlineData("{\"event_type\":\"alert\",\"timestamp\":\"2026-12-01T10:00:00.000001+0700\",\"src_ip\":\"192.0.2.1\"")]
     [InlineData("{\"event_type\":\"dns\",")]

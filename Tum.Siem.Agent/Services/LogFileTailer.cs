@@ -25,6 +25,9 @@ public sealed class LogFileTailer
         public byte[]? PrefixSha256 { get; set; }
         public bool Initialized { get; set; }
 
+        /// <summary>Inside an oversized line whose remaining bytes are skipped up to the next LF, across polls.</summary>
+        public bool Discarding { get; set; }
+
         public TailFileState(string fullPath)
         {
             FullPath = fullPath;
@@ -36,12 +39,17 @@ public sealed class LogFileTailer
 
     private readonly Dictionary<string, TailFileState> _states = new(PathComparer);
     private readonly bool _startAtEndOnFirstSeen;
+    private readonly bool _discardOversizedLines;
     private readonly object _lock = new();
 
-    public LogFileTailer(IEnumerable<string> logFilePaths, bool startAtEndOnFirstSeen = false)
+    /// <param name="logFilePaths">Files to tail.</param>
+    /// <param name="startAtEndOnFirstSeen">Skip what a file already holds when it is first seen.</param>
+    /// <param name="discardOversizedLines">Drop a line over 64 KiB whole (counted once) instead of returning it in fragments.</param>
+    public LogFileTailer(IEnumerable<string> logFilePaths, bool startAtEndOnFirstSeen = false, bool discardOversizedLines = false)
     {
         ArgumentNullException.ThrowIfNull(logFilePaths);
         _startAtEndOnFirstSeen = startAtEndOnFirstSeen;
+        _discardOversizedLines = discardOversizedLines;
 
         foreach (string rawPath in logFilePaths)
         {
@@ -57,6 +65,9 @@ public sealed class LogFileTailer
             }
         }
     }
+
+    /// <summary>Lines dropped whole for being over 64 KiB; stays 0 unless oversized lines are discarded.</summary>
+    public long OversizedLinesDiscarded { get; private set; }
 
     /// <summary>
     /// Returns the currently tracked byte offset for a configured log file.
@@ -103,6 +114,7 @@ public sealed class LogFileTailer
             state.ByteOffset = 0;
             state.PrefixLength = 0;
             state.PrefixSha256 = null;
+            state.Discarding = false;
             state.Initialized = true;
             return;
         }
@@ -146,6 +158,7 @@ public sealed class LogFileTailer
                 state.ByteOffset = 0;
                 state.PrefixLength = 0;
                 state.PrefixSha256 = null;
+                state.Discarding = false;
             }
 
             if (currentLength <= state.ByteOffset)
@@ -172,7 +185,7 @@ public sealed class LogFileTailer
         }
     }
 
-    private static void ReadLinesExactOffset(
+    private void ReadLinesExactOffset(
         FileStream stream,
         TailFileState state,
         int maxLines,
@@ -194,6 +207,14 @@ public sealed class LogFileTailer
             for (int i = 0; i < bytesRead; i++)
             {
                 byte b = chunk[i];
+                if (state.Discarding)
+                {
+                    lineStartOffset = chunkStartPos + i + 1;
+                    state.ByteOffset = lineStartOffset;
+                    state.Discarding = b != (byte)'\n';
+                    continue;
+                }
+
                 if (b == (byte)'\n')
                 {
                     int payloadCount = lineBuffer.Count;
@@ -231,7 +252,19 @@ public sealed class LogFileTailer
                 else
                 {
                     lineBuffer.Add(b);
-                    if (lineBuffer.Count >= MaxSingleLineBytes)
+                    if (_discardOversizedLines)
+                    {
+                        // One byte of slack: a line of exactly the limit may still end in CR LF.
+                        if (lineBuffer.Count > MaxSingleLineBytes + 1)
+                        {
+                            lineBuffer.Clear();
+                            lineStartOffset = chunkStartPos + i + 1;
+                            state.ByteOffset = lineStartOffset;
+                            state.Discarding = true;
+                            OversizedLinesDiscarded++;
+                        }
+                    }
+                    else if (lineBuffer.Count >= MaxSingleLineBytes)
                     {
                         string text = Encoding.UTF8.GetString(lineBuffer.ToArray());
                         long nextOffset = chunkStartPos + i + 1;

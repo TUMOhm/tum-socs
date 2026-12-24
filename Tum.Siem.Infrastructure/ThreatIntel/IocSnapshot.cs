@@ -24,8 +24,9 @@ public static class IocNormalizer
             return false;
         }
 
+        // Only IPv6 has zones; an IPv4 literal with one fails the digits-and-dots check below.
         int zone = s.IndexOf('%');
-        if (zone >= 0)
+        if (zone > 0 && s.AsSpan(0, zone).Contains(':'))
         {
             s = s[..zone];
         }
@@ -128,6 +129,13 @@ public static class IocNormalizer
         if (end >= 0)
         {
             s = s[..end];
+        }
+
+        if (s[0] == '[')
+        {
+            // "[2001:db8::1]" or "[2001:db8::1]:443"
+            int close = s.IndexOf(']');
+            return close > 1 && (close == s.Length - 1 || s[close + 1] == ':') ? s[1..close] : null;
         }
 
         int colon = s.IndexOf(':');
