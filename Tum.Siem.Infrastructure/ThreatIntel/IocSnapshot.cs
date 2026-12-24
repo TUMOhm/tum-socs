@@ -138,9 +138,15 @@ public static class IocNormalizer
 
         if (s[0] == '[')
         {
-            // "[2001:db8::1]" or "[2001:db8::1]:443"
+            // "[2001:db8::1]" or "[2001:db8::1]:443"; only an IPv6 literal may be in brackets.
             int close = s.IndexOf(']');
-            return close > 1 && (close == s.Length - 1 || s[close + 1] == ':') ? s[1..close] : null;
+            if (close < 0 || (close < s.Length - 1 && s[close + 1] != ':'))
+            {
+                return null;
+            }
+
+            string literal = s[1..close];
+            return literal.Contains(':') && TryNormalizeIp(literal, out _) ? literal : null;
         }
 
         int colon = s.IndexOf(':');

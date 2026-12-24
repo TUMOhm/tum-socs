@@ -49,7 +49,7 @@ The pack format maps a field to a value but has no value translation and no drop
 | `suricata-eve-alert-low` (30) | `alert.severity` 3 | `Information` | `SecurityThreat` |
 | `suricata-eve-alert` (31) | any other alert: severity 2, 4 or more, or none | `Warning` | `SecurityThreat` |
 
-**Upgrading an override:** the four `suricata-eve-alert-info-*` packs replace the single pack `suricata-eve-alert-informational`. A user pack saved under the old id is no longer an override: it loads as a separate pack, and at priority 28 the new packs are tried first, so its custom level or mappings stop applying. Copy the customisation to the new ids you need, then delete the old pack.
+**Upgrading an override:** the four `suricata-eve-alert-info-*` packs replace the single pack `suricata-eve-alert-informational`. A user pack saved under the old id is no longer an override: it loads as a separate pack, and at priority 28 the new packs are tried first, so its custom level or mappings stop applying. Copy the customisation to the new ids you need, then delete the old pack. Decoder Studio stores at most 128 local packs, so check first that there are enough free slots for the new ones. Each save takes effect on its own: if the old pack has to go first to make room, its categories use the built-in defaults until the new packs are saved.
 
 The numeric severity is always kept in the `alert_severity` attribute. `dns`, `http`, `tls` and `flow` records are `Information` / `AuditTrail`.
 

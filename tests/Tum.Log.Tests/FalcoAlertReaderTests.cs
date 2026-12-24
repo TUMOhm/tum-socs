@@ -199,7 +199,7 @@ public sealed class FalcoAlertReaderTests : IDisposable
         Append("next");
 
         Assert.Empty(tailer.PollNewLines());
-        Assert.InRange(tailer.GetTrackedOffset(_file), 1, 5 * 1024 * 1024);
+        Assert.InRange(tailer.GetTrackedOffset(_file), 1, 4 * 1024 * 1024);
 
         TailedLogLine? found = null;
         for (int poll = 0; poll < 20 && found is null; poll++)
@@ -209,6 +209,21 @@ public sealed class FalcoAlertReaderTests : IDisposable
 
         Assert.Equal("next", found?.Line);
         Assert.Equal(lines, tailer.OversizedLinesDiscarded);
+    }
+
+    [Fact]
+    public void AFileReplacedWhileALineIsBeingDiscarded_IsReadFromItsStart()
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        File.WriteAllText(_file, new string('x', 70 * 1024));   // still being written: no LF yet
+        Assert.Empty(tailer.PollNewLines());
+        Assert.Equal(1, tailer.OversizedLinesDiscarded);
+
+        // Same first 256 bytes and longer than the tracked offset, so only the bytes before the offset differ.
+        string[] lines = [new string('x', 300), .. Enumerable.Range(0, 100).Select(i => new string('y', 1000) + i)];
+        File.WriteAllText(_file, string.Join("\n", lines) + "\n");
+
+        Assert.Equal(lines, tailer.PollNewLines().Select(l => l.Line));
     }
 
     [Fact]

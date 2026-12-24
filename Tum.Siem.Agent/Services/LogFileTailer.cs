@@ -31,6 +31,12 @@ public sealed class LogFileTailer
         /// <summary>Inside an oversized line whose remaining bytes are skipped up to the next LF, across polls.</summary>
         public bool Discarding { get; set; }
 
+        /// <summary>
+        /// Hash of the bytes just before <see cref="ByteOffset"/> when a poll ended while discarding. It tells a replaced
+        /// file from the old one when both start the same; null means there is nothing to compare.
+        /// </summary>
+        public byte[]? DiscardTailSha256 { get; set; }
+
         public TailFileState(string fullPath)
         {
             FullPath = fullPath;
@@ -149,11 +155,18 @@ public sealed class LogFileTailer
             // Detect replacement/rotation where the new file is already >= previous byte offset
             if (!rotated && state.ByteOffset > 0 && state.PrefixSha256 != null && state.PrefixLength > 0)
             {
-                byte[]? currentPrefixHash = ComputePrefixHash(stream, state.PrefixLength);
+                byte[]? currentPrefixHash = ComputeHash(stream, 0, state.PrefixLength);
                 if (currentPrefixHash == null || !currentPrefixHash.AsSpan().SequenceEqual(state.PrefixSha256))
                 {
                     rotated = true;
                 }
+            }
+
+            // A replaced file with the same prefix must not have its first line skipped as the rest of the old one.
+            if (!rotated && state.Discarding && state.DiscardTailSha256 != null)
+            {
+                byte[]? tailHash = ComputeHash(stream, state.ByteOffset - FingerprintWindowBytes, FingerprintWindowBytes);
+                rotated = tailHash == null || !tailHash.AsSpan().SequenceEqual(state.DiscardTailSha256);
             }
 
             if (rotated)
@@ -176,7 +189,12 @@ public sealed class LogFileTailer
             }
 
             stream.Seek(state.ByteOffset, SeekOrigin.Begin);
+            state.DiscardTailSha256 = null;   // stale as soon as the offset moves, also when the read throws
             ReadLinesExactOffset(stream, state, remainingBudget, results);
+            if (state.Discarding)
+            {
+                state.DiscardTailSha256 = ComputeHash(stream, state.ByteOffset - FingerprintWindowBytes, FingerprintWindowBytes);
+            }
         }
         catch (IOException)
         {
@@ -306,7 +324,7 @@ public sealed class LogFileTailer
             return;
         }
 
-        byte[]? hash = ComputePrefixHash(stream, prefixLen);
+        byte[]? hash = ComputeHash(stream, 0, prefixLen);
         if (hash != null)
         {
             state.PrefixLength = prefixLen;
@@ -314,9 +332,9 @@ public sealed class LogFileTailer
         }
     }
 
-    private static byte[]? ComputePrefixHash(FileStream stream, int length)
+    private static byte[]? ComputeHash(FileStream stream, long start, int length)
     {
-        if (stream.Length < length || length <= 0)
+        if (start < 0 || length <= 0 || stream.Length < start + length)
         {
             return null;
         }
@@ -324,7 +342,7 @@ public sealed class LogFileTailer
         long savedPos = stream.Position;
         try
         {
-            stream.Seek(0, SeekOrigin.Begin);
+            stream.Seek(start, SeekOrigin.Begin);
             byte[] buffer = new byte[length];
             int totalRead = 0;
             while (totalRead < length)
