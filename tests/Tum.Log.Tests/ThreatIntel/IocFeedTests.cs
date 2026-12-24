@@ -652,6 +652,7 @@ public sealed class IocFeedTests
         Assert.Empty(svc.Match(Event(attributes: (TumLogAttributes.Hostname, "notevil.example.com"))));
         Assert.Empty(svc.Match(Event(attributes: (TumLogAttributes.Hostname, "WIN-WORKSTATION01"))));
         Assert.Empty(svc.Match(Event(path: "/index.html")));
+        Assert.Empty(svc.Match(Event(attributes: ("Url", "/index.html"))));
         Assert.Empty(svc.Match(Event(attributes: ("SHA256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b85"))));   // 63 chars
         Assert.Empty(svc.Match(new TumLogEntry { ClientIp = "", Attributes = null }));
     }
@@ -673,6 +674,8 @@ public sealed class IocFeedTests
     [InlineData("2001:db8::2", "2001:db8::2")]
     [InlineData("example.test:443", "example.test")]
     [InlineData("[2001:db8::2", null)]
+    [InlineData("/index.html", null)]
+    [InlineData("?q=1", null)]
     [InlineData("[2001:db8::2]x", null)]
     public void Host_Of_A_Bare_Host_Handles_Brackets_And_Ports(string raw, string? expected)
         => Assert.Equal(expected, IocNormalizer.HostOf(raw));

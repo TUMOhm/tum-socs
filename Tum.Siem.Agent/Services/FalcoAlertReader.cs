@@ -22,7 +22,7 @@ public sealed class FalcoAlertReader
     public const string EventName = "FALCO.ALERT";
     private const int MaxMessageChars = 4096;
     private const int MaxFieldValueChars = 512;
-    private const int MaxTrailerChars = 2048;
+    private const int MaxHeaderCharsKept = 1024;
 
     /// <summary>Falco priorities, most severe first; the index is the rank used for filtering.</summary>
     private static readonly string[] Priorities =
@@ -221,6 +221,7 @@ public sealed class FalcoAlertReader
 
         var message = new StringBuilder();
         message.Append("[falco] ").Append(alert.Rule.Trim()).Append(" (").Append(Priorities[rank]).Append(')');
+        int headerLength = Math.Min(message.Length, MaxHeaderCharsKept);
         if (!string.IsNullOrWhiteSpace(alert.Output))
         {
             message.Append(": ").Append(alert.Output.Trim());
@@ -237,27 +238,28 @@ public sealed class FalcoAlertReader
             }
         }
 
-        // Tags, source and hostname come last but are kept: only the text before them is cut to fit the message limit.
-        var trailer = new StringBuilder();
+        // Tags, source and hostname come last but are kept: the output and fields before them are cut first.
+        var tags = new StringBuilder();
+        var origin = new StringBuilder();
         if (alert.Tags is { Count: > 0 })
         {
             // MITRE ids (T1059) and tactic tags (mitre_execution) pass through untouched.
-            trailer.Append(" | tags=").Append(string.Join(',', alert.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim())));
+            tags.Append(" | tags=").Append(string.Join(',', alert.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim())));
         }
 
         if (!string.IsNullOrWhiteSpace(alert.Source))
         {
-            trailer.Append(" | source=").Append(alert.Source.Trim());
+            origin.Append(" | source=").Append(Cap(alert.Source.Trim()));
         }
 
         if (!string.IsNullOrWhiteSpace(alert.Hostname))
         {
-            trailer.Append(" | hostname=").Append(alert.Hostname.Trim());
+            origin.Append(" | hostname=").Append(Cap(alert.Hostname.Trim()));
         }
 
-        trailer.Length = Math.Min(trailer.Length, MaxTrailerChars);
-        message.Length = Math.Min(message.Length, MaxMessageChars - trailer.Length);
-        message.Append(trailer);
+        tags.Length = Math.Min(tags.Length, MaxMessageChars - origin.Length - headerLength);
+        message.Length = Math.Min(message.Length, MaxMessageChars - origin.Length - tags.Length);
+        message.Append(tags).Append(origin);
         return new AgentEventDto
         {
             EventName = EventName,
@@ -323,9 +325,10 @@ public sealed class FalcoAlertReader
             return null;
         }
 
-        text = text.Trim();
-        return text.Length > MaxFieldValueChars ? text[..MaxFieldValueChars] : text;
+        return Cap(text.Trim());
     }
+
+    private static string Cap(string text) => text.Length > MaxFieldValueChars ? text[..MaxFieldValueChars] : text;
 }
 
 /// <summary>The parts of a Falco JSON alert the agent reads.</summary>

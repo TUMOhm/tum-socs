@@ -17,6 +17,9 @@ public sealed class LogFileTailer
     private const int FingerprintWindowBytes = 256;
     private const int MaxSingleLineBytes = 64 * 1024;
 
+    /// <summary>Discarded lines do not count towards maxLines, so a discarding poll is bounded by bytes read as well.</summary>
+    private const int MaxBytesPerDiscardingPoll = 4 * 1024 * 1024;
+
     private sealed class TailFileState
     {
         public string FullPath { get; }
@@ -194,8 +197,10 @@ public sealed class LogFileTailer
         var lineBuffer = new List<byte>(256);
         byte[] chunk = new byte[4096];
         long lineStartOffset = state.ByteOffset;
+        long readLimit = _discardOversizedLines ? stream.Position + MaxBytesPerDiscardingPoll : long.MaxValue;
 
-        while (results.Count < maxLines)
+        // Stopping early is safe: ByteOffset is at a line start, or inside a line that is still being discarded.
+        while (results.Count < maxLines && stream.Position < readLimit)
         {
             long chunkStartPos = stream.Position;
             int bytesRead = stream.Read(chunk, 0, chunk.Length);
@@ -254,8 +259,8 @@ public sealed class LogFileTailer
                     lineBuffer.Add(b);
                     if (_discardOversizedLines)
                     {
-                        // One byte of slack: a line of exactly the limit may still end in CR LF.
-                        if (lineBuffer.Count > MaxSingleLineBytes + 1)
+                        // A line of exactly the limit may still end in CR LF, so one extra byte is allowed when it is CR.
+                        if (lineBuffer.Count > MaxSingleLineBytes + (b == (byte)'\r' ? 1 : 0))
                         {
                             lineBuffer.Clear();
                             lineStartOffset = chunkStartPos + i + 1;

@@ -168,6 +168,16 @@ public sealed class AgentYaraScannerTests : IDisposable
     }
 
     [Fact]
+    public async Task AMatchIsKept_WhenTheDirectoryIsGarbledByTheConsoleCodePage()
+    {
+        var runner = new FakeRunner { Handler = (args, _) => Task.FromResult(Out("R1 [a] C:\\Users\\????\\Temp\\" + Path.GetFileName(args[^1]))) };
+        using var scanner = NewScanner(runner);
+        await scanner.ScanAsync(Change(Real("g.bin")), CancellationToken.None);
+
+        Assert.Equal(["R1"], Assert.Single(scanner.DrainEvents()).YaraRules);
+    }
+
+    [Fact]
     public async Task RulesAndTags_AreBoundedInTheEventAndItsMessage()
     {
         string stdout = string.Concat(Enumerable.Range(0, 70).Select(i => $"Rule{i} [tag{i}] $SNAP\n"));
@@ -494,6 +504,32 @@ public sealed class AgentYaraScannerTests : IDisposable
 
         Assert.Equal(3, handler.Bodies.Count(b => b.Contains("FIM.YARA_MATCH", StringComparison.Ordinal)));
         Assert.Single(handler.Bodies, b => b.Contains("line-", StringComparison.Ordinal));   // one poll, one line
+    }
+
+    [Fact]
+    public async Task Shutdown_SendsEveryQueuedFimChange_NotOnlyOneBatch()
+    {
+        string watched = Path.Combine(_dir, "watched");
+        Directory.CreateDirectory(watched);
+        var handler = new CaptureHandler();
+        AgentOptions opts = Options();
+        opts.MaxBatchSize = 1;
+        using var fim = new FileIntegrityMonitor([watched], 1024, 50, false);
+        fim.BuildBaseline();
+        foreach (string n in new[] { "a.txt", "b.txt", "c.txt" })
+        {
+            File.WriteAllText(Path.Combine(watched, n), n);
+        }
+
+        Assert.Equal(3, fim.ScanForChanges().Count);   // also queues them
+        using var client = new SiemServerClient(opts, handler);
+
+        await Tum.Siem.Agent.Program.ShutdownAsync(fim, new LogFileTailer([]), null, null, client, opts, null);
+
+        foreach (string n in new[] { "a.txt", "b.txt", "c.txt" })
+        {
+            Assert.Contains(handler.Bodies, b => b.Contains(n, StringComparison.Ordinal));
+        }
     }
 
     [Fact]

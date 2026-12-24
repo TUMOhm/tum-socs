@@ -175,6 +175,55 @@ public sealed class FalcoAlertReaderTests : IDisposable
     }
 
     [Fact]
+    public void ALineOneByteOverTheTailerLimit_IsDiscardedByTheTailer()
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        Append(new string('x', (64 * 1024) + 1), "next");
+
+        Assert.Equal("next", Assert.Single(tailer.PollNewLines()).Line);
+        Assert.Equal(1, tailer.OversizedLinesDiscarded);
+    }
+
+    [Theory]
+    [InlineData(20 * 1024 * 1024, 1)]   // one huge line
+    [InlineData(70 * 1024, 200)]        // many lines, each just over the limit
+    public void APollOverAnOversizedBacklog_IsBounded_AndTheNextPollsResume(int lineLength, int lines)
+    {
+        var tailer = new LogFileTailer([_file], discardOversizedLines: true);
+        string line = new('x', lineLength);
+        for (int i = 0; i < lines; i++)
+        {
+            Append(line);
+        }
+
+        Append("next");
+
+        Assert.Empty(tailer.PollNewLines());
+        Assert.InRange(tailer.GetTrackedOffset(_file), 1, 5 * 1024 * 1024);
+
+        TailedLogLine? found = null;
+        for (int poll = 0; poll < 20 && found is null; poll++)
+        {
+            found = tailer.PollNewLines().SingleOrDefault();
+        }
+
+        Assert.Equal("next", found?.Line);
+        Assert.Equal(lines, tailer.OversizedLinesDiscarded);
+    }
+
+    [Fact]
+    public void LongTags_UseTheSpaceBeforeTheOutput_AndKeepSourceAndHostname()
+    {
+        AgentEventDto? dto = FalcoAlertReader.ParseAlert(
+            "{\"rule\":\"r\",\"priority\":\"Warning\",\"output\":\"" + new string('o', 5000) + "\",\"tags\":[\"" + new string('t', 2050) +
+            "\",\"T1059\"],\"source\":\"syscall\",\"hostname\":\"node-1\"}", _file);
+
+        Assert.Equal(4096, dto!.Message.Length);
+        Assert.StartsWith("[falco] r (Warning)", dto.Message, StringComparison.Ordinal);
+        Assert.EndsWith(",T1059 | source=syscall | hostname=node-1", dto.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ALongOutput_DoesNotCutOffTheTagsSourceOrHostname()
     {
         AgentEventDto? dto = FalcoAlertReader.ParseAlert(

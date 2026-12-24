@@ -131,6 +131,11 @@ public static class IocNormalizer
             s = s[..end];
         }
 
+        if (s.Length == 0)
+        {
+            return null;   // only a path or query, e.g. "/index.html"
+        }
+
         if (s[0] == '[')
         {
             // "[2001:db8::1]" or "[2001:db8::1]:443"

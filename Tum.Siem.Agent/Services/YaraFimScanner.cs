@@ -538,9 +538,10 @@ public sealed class YaraFimScanner : IDisposable
             return false;
         }
 
-        // yara's console module also writes to stdout; a real match line ends with the path that was scanned.
+        // yara's console module also writes to stdout; a real match line ends with the path that was scanned. Only the
+        // random ASCII file name is compared, because the directory can be garbled by the console code page.
         // (-q would silence it, but older yara releases reject that flag.)
-        List<YaraMatch> matches = YaraOutputParser.Parse(result.Stdout).Where(m => m.Path == snapshotPath).ToList();
+        List<YaraMatch> matches = YaraOutputParser.Parse(result.Stdout).Where(m => m.Path.EndsWith(Path.GetFileName(snapshotPath), StringComparison.Ordinal)).ToList();
         if (matches.Count == 0)
         {
             return true;
