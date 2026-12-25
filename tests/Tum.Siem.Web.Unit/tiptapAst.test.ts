@@ -100,4 +100,36 @@ describe('tiptapAst pure HTML-to-AST parser & sanitizer', () => {
     const unclosedTag = importHtmlToTiptapAst('<p>tail<broken');
     assert.ok(extractPlainText(unclosedTag).includes('tail'));
   });
+
+  /** Compact form of a tree: type(children), text in quotes. */
+  const shape = (n: { type: string; text?: string; content?: unknown[] }): string =>
+    n.type === 'text' ? JSON.stringify(n.text) : `${n.type}(${(n.content ?? []).map((c) => shape(c as never)).join(' ')})`;
+  const imported = (html: string) => importHtmlToTiptapAst(html).content.map(shape).join(' ');
+
+  it('keeps the text of blocks inside list items, table cells and quotes', () => {
+    assert.equal(imported('<ul><li><p>Alpha</p></li><li>Beta</li></ul>'), 'bulletList(listItem(paragraph("Alpha")) listItem(paragraph("Beta")))');
+    assert.equal(imported('<table><tr><td><p>Cell</p></td></tr></table>'), 'table(tableRow(tableCell(paragraph("Cell"))))');
+    assert.equal(imported('<blockquote><p>a</p><p>b</p></blockquote>'), 'blockquote(paragraph("a") paragraph("b"))');
+  });
+
+  it('nests lists, also when the inner list is placed directly in the outer one', () => {
+    const nested = 'bulletList(listItem(paragraph("a") bulletList(listItem(paragraph("b")))))';
+    assert.equal(imported('<ul><li>a<ul><li>b</li></ul></li></ul>'), nested);
+    assert.equal(imported('<ul><li>a</li><ul><li>b</li></ul></ul>'), nested);
+  });
+
+  it('keeps a paragraph whole around a span', () => {
+    assert.equal(imported('<p>x <span>y</span> z</p>'), 'paragraph("x " "y" " z")');
+  });
+
+  it("keeps text around '<' and '>' and ignores '>' inside an attribute", () => {
+    assert.equal(imported('<p>5 < 6 and 7 > 3</p>'), 'paragraph("5 < 6 and 7 > 3")');
+    const link = importHtmlToTiptapAst('<a title="a>b" data-href="https://no.example" href="https://a.co">L</a>').content[0].content?.[0];
+    assert.equal(link?.text, 'L');
+    assert.equal(link?.marks?.[0].attrs?.href, 'https://a.co');
+  });
+
+  it('does not overflow the stack on deeply nested input', () => {
+    assert.ok(importHtmlToTiptapAst('<ul><li>'.repeat(20000) + 'x').content.length > 0);
+  });
 });

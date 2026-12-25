@@ -234,7 +234,7 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         var emailRun = await (await client.PostAsync($"/api/reports/center/schedules/{emailSchedule!.ScheduleId}/run", null)).Content.ReadFromJsonAsync<ReportDeliveryRunDto>();
         Assert.Equal(ReportDeliveryStatuses.Skipped, emailRun!.Status);
 
-        // Update to S3/Archive channel -> Sent (writes JSON artifact into _archiveDir!)
+        // Update to S3/Archive channel -> Sent (writes the rendered report into _archiveDir!)
         var updateRes = await client.PutAsJsonAsync($"/api/reports/center/schedules/{emailSchedule.ScheduleId}", new SaveReportScheduleRequest
         {
             TemplateId = created.TemplateId,
@@ -298,7 +298,7 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         Assert.NotEmpty(reloadedSvc.ListSchedules());
         Assert.NotEmpty(reloadedSvc.ListDeliveryRuns());
 
-        // S3 configured target -> skipped with S3 worker message
+        // S3 configured but unreachable target -> failed, never reported as sent
         var s3Svc = new ReportsCenterService(
             Options.Create(new SiemServerOptions { StorageDirectory = Path.Combine(_dir, "svc-s3") }),
             persona,
@@ -306,7 +306,7 @@ public sealed class ReportsCenterTests : IAsyncLifetime
             {
                 S3 = new Tum.Trust.Security.Infrastructure.Logging.S3WormArchiveOptions
                 {
-                    Endpoint = "http://localhost:9000",
+                    Endpoint = "http://127.0.0.1:1",
                     BucketName = "siem-test",
                     AccessKeyId = "test-key",
                     SecretAccessKey = "test-secret"
@@ -321,7 +321,7 @@ public sealed class ReportsCenterTests : IAsyncLifetime
             S3Prefix = "reports/monthly"
         }, "admin");
         var s3Run = await s3Svc.RunScheduleNowAsync(s3Sch.ScheduleId, "admin");
-        Assert.Equal(ReportDeliveryStatuses.Skipped, s3Run.Status);
+        Assert.Equal(ReportDeliveryStatuses.Failed, s3Run.Status);
 
         // Invalid S3 prefix (..)
         await Assert.ThrowsAsync<ArgumentException>(() => s3Svc.CreateScheduleAsync(new SaveReportScheduleRequest

@@ -399,16 +399,6 @@ public static class DependencyInjection
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         services.AddSingleton<IKevPrioritizerService, KevPrioritizerService>();
         services.AddSingleton<IPersonaReportService, PersonaReportService>();
-        services.AddSingleton<IReportsCenterService>(sp => new ReportsCenterService(
-            sp.GetRequiredService<IOptions<SiemServerOptions>>(),
-            sp.GetRequiredService<IPersonaReportService>(),
-            sp.GetService<IControlPlaneStore>(),
-            sp.GetService<ITamperProofLogStorage>(),
-            sp.GetService<IAlertChannelManagerService>(),
-            sp.GetService<ISmtpDeliveryClient>(),
-            sp.GetService<IOptions<WormArchiveOptions>>(),
-            sp.GetService<TimeProvider>(),
-            sp.GetRequiredService<ILogger<ReportsCenterService>>()));
         services.AddHostedService<KevSyncBackgroundService>();
 
         // Threat-intel IOC feeds (MISP, abuse.ch): off unless Siem:Ioc:Enabled and the feed's own Enabled are set.
@@ -515,6 +505,33 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
                 TenantStore(sp, tenant),
                 sp.GetService<IOptions<ExternalNotificationOptions>>())));
+        // Report templates, schedules and recipients per tenant: own directory, own store, own archive prefix.
+        ReportsCenterService ReportsCenter(IServiceProvider sp, IOptions<SiemServerOptions> options, IControlPlaneStore? store, string tenant)
+            => new(
+                options,
+                sp.GetRequiredService<IPersonaReportService>(),
+                store,
+                sp.GetService<ITamperProofLogStorage>(),
+                sp.GetService<IAlertChannelManagerService>(),
+                sp.GetService<ISmtpDeliveryClient>(),
+                sp.GetService<IOptions<WormArchiveOptions>>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<ReportsCenterService>>(),
+                tenant);
+        services.AddSingleton<IReportsCenterService>(sp => Tenanted<IReportsCenterService>(sp,
+            ReportsCenter(sp, sp.GetRequiredService<IOptions<SiemServerOptions>>(), sp.GetService<IControlPlaneStore>(), Tum.Siem.Domain.Entities.Identity.TenantIds.Default),
+            tenant =>
+            {
+                // The directory is how the schedule worker finds this tenant again after a restart.
+                Directory.CreateDirectory(TenantDir(tenant));
+                return ReportsCenter(sp, Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }), TenantStore(sp, tenant), tenant);
+            }));
+        services.AddHostedService(sp => new ReportScheduleWorker(
+            sp.GetRequiredService<IReportsCenterService>(),
+            () => tenancyEnabled
+                ? IncidentSlaMonitor.PersistedTenantIds(storageDirectory)
+                : [Tum.Siem.Domain.Entities.Identity.TenantIds.Default],
+            sp.GetRequiredService<ILogger<ReportScheduleWorker>>()));
         // Shared release manifest provider: caches a successful load forever and retries failed loads at most once per 60s.
         services.AddSingleton(sp => new AgentReleaseManifestProvider(
             () => AgentReleaseManifest.Load(

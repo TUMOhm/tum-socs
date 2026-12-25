@@ -3,12 +3,16 @@
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -18,21 +22,23 @@ using Tum.Siem.Application.Contracts.Persistence;
 using Tum.Siem.Application.Ports.Operations;
 using Tum.Siem.Application.Ports.Persistence;
 using Tum.Siem.Domain.Configuration;
+using Tum.Siem.Domain.Entities.Identity;
 using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Infrastructure.Persistence;
 using Tum.Siem.Infrastructure.Serialization;
 using Tum.Trust.Security.Core.Interfaces.Logging;
 using Tum.Trust.Security.Core.Models.Logging;
+using Tum.Trust.Security.Infrastructure.Logging;
 
 namespace Tum.Siem.Infrastructure.Operations;
 
 /// <summary>
-/// Single-tenant Reports Center service (TS-270 OSS scope) managing Tiptap JSON AST templates,
-/// scheduled Email/S3 delivery configurations, and WORM-audited delivery runs.
+/// Reports Center service managing Tiptap JSON AST templates, scheduled Email/S3 delivery, and WORM-audited
+/// delivery runs. One instance serves one tenant and must be called inside that tenant's scope.
 /// Uses <see cref="IControlPlaneStore"/> when PostgreSQL is configured, or <see cref="JsonFileStoreHelper"/>
 /// standalone JSON files under <see cref="SiemServerOptions.StorageDirectory"/>.
 /// </summary>
-public sealed class ReportsCenterService : IReportsCenterService
+public sealed partial class ReportsCenterService : IReportsCenterService
 {
     private const string TemplatesFileName = "reports_center_templates.json";
     private const string SchedulesFileName = "reports_center_schedules.json";
@@ -40,6 +46,9 @@ public sealed class ReportsCenterService : IReportsCenterService
     private const int MaxCustomTemplates = 100;
     private const int MaxSchedules = 50;
     private const int MaxDeliveryRunsRetained = 200;
+    private const int MaxRecipients = 20;
+    private const int MaxPendingAuditEntries = 1000;
+    private static readonly TimeSpan AuditTimeout = TimeSpan.FromSeconds(5);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -60,9 +69,15 @@ public sealed class ReportsCenterService : IReportsCenterService
     private readonly ILogger<ReportsCenterService> _logger;
     private readonly object _lock = new();
 
-    private readonly List<ReportTemplateDto> _templates = new();
-    private readonly List<ReportScheduleDto> _schedules = new();
-    private readonly List<ReportDeliveryRunDto> _deliveries = new();
+    private readonly string _tenantId;
+    private readonly HttpClient? _s3HttpClient;
+    private readonly ConcurrentQueue<TumLogEntry> _pendingAudit = new();
+
+    // Replaced as a whole, and only after the new state is stored, so memory never shows a change that was not saved.
+    private List<ReportTemplateDto> _templates = new();
+    private List<ReportScheduleDto> _schedules = new();
+    private List<ReportDeliveryRunDto> _deliveries = new();
+    private bool _loaded;
 
     public ReportsCenterService(
         IOptions<SiemServerOptions> serverOptions,
@@ -73,7 +88,9 @@ public sealed class ReportsCenterService : IReportsCenterService
         ISmtpDeliveryClient? smtpClient = null,
         IOptions<WormArchiveOptions>? wormArchiveOptions = null,
         TimeProvider? timeProvider = null,
-        ILogger<ReportsCenterService>? logger = null)
+        ILogger<ReportsCenterService>? logger = null,
+        string tenantId = TenantIds.Default,
+        HttpClient? s3HttpClient = null)
     {
         var opts = serverOptions?.Value ?? new SiemServerOptions();
         string storageDir = Path.IsPathRooted(opts.StorageDirectory)
@@ -91,14 +108,15 @@ public sealed class ReportsCenterService : IReportsCenterService
         _wormArchiveOptions = wormArchiveOptions?.Value ?? new WormArchiveOptions();
         _time = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<ReportsCenterService>.Instance;
-
-        LoadAndSeed();
+        _tenantId = tenantId;
+        _s3HttpClient = s3HttpClient;
     }
 
     public Task<ReportsCenterOverviewDto> GetOverviewAsync(CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             var overview = new ReportsCenterOverviewDto
             {
                 Templates = _templates.OrderByDescending(t => t.IsBuiltIn).ThenByDescending(t => t.UpdatedAtUtc).ToList(),
@@ -117,6 +135,7 @@ public sealed class ReportsCenterService : IReportsCenterService
     {
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             return _templates.OrderByDescending(t => t.IsBuiltIn).ThenByDescending(t => t.UpdatedAtUtc).ToList();
         }
     }
@@ -126,6 +145,7 @@ public sealed class ReportsCenterService : IReportsCenterService
         if (string.IsNullOrWhiteSpace(templateId)) return null;
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             return _templates.FirstOrDefault(t => string.Equals(t.TemplateId, templateId, StringComparison.Ordinal));
         }
     }
@@ -154,15 +174,15 @@ public sealed class ReportsCenterService : IReportsCenterService
 
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             if (_templates.Count(t => !t.IsBuiltIn) >= MaxCustomTemplates)
             {
                 throw new InvalidOperationException($"Maximum custom report template limit ({MaxCustomTemplates}) reached.");
             }
-            _templates.Add(created);
-            PersistTemplateNoLock(created);
+            SaveTemplateNoLock(created);
         }
 
-        await AppendAuditAsync("REPORT.TEMPLATE.CREATED", actor, $"Created report template '{created.TemplateId}' ({created.Name})", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.TEMPLATE.CREATED", actor, $"Created report template '{created.TemplateId}' ({created.Name})").ConfigureAwait(false);
         return created;
     }
 
@@ -177,10 +197,16 @@ public sealed class ReportsCenterService : IReportsCenterService
 
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             int idx = _templates.FindIndex(t => string.Equals(t.TemplateId, templateId, StringComparison.Ordinal));
             if (idx < 0) return null;
 
             var existing = _templates[idx];
+            if (existing.IsBuiltIn)
+            {
+                throw new InvalidOperationException("Built-in report templates cannot be changed; save a copy instead.");
+            }
+
             updated = new ReportTemplateDto
             {
                 TemplateId = existing.TemplateId,
@@ -195,11 +221,10 @@ public sealed class ReportsCenterService : IReportsCenterService
                 CreatedAtUtc = existing.CreatedAtUtc,
                 UpdatedAtUtc = now
             };
-            _templates[idx] = updated;
-            PersistTemplateNoLock(updated);
+            SaveTemplateNoLock(updated);
         }
 
-        await AppendAuditAsync("REPORT.TEMPLATE.UPDATED", actor, $"Updated report template '{updated.TemplateId}' ({updated.Name})", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.TEMPLATE.UPDATED", actor, $"Updated report template '{updated.TemplateId}' ({updated.Name})").ConfigureAwait(false);
         return updated;
     }
 
@@ -210,6 +235,7 @@ public sealed class ReportsCenterService : IReportsCenterService
 
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             var existing = _templates.FirstOrDefault(t => string.Equals(t.TemplateId, templateId, StringComparison.Ordinal));
             if (existing is null) return false;
             if (existing.IsBuiltIn)
@@ -217,18 +243,25 @@ public sealed class ReportsCenterService : IReportsCenterService
                 throw new InvalidOperationException("Built-in report templates cannot be deleted.");
             }
 
-            _templates.Remove(existing);
+            var usedBy = _schedules.Where(s => string.Equals(s.TemplateId, templateId, StringComparison.Ordinal)).Select(s => $"'{s.Name}'").ToList();
+            if (usedBy.Count > 0)
+            {
+                throw new InvalidOperationException($"This template is used by {usedBy.Count} schedule(s): {string.Join(", ", usedBy)}. Delete or change them first.");
+            }
+
+            var remaining = _templates.Where(t => !ReferenceEquals(t, existing)).ToList();
             if (_store != null)
             {
                 _store.DeleteReportTemplate(templateId);
             }
             else
             {
-                SaveTemplatesFileNoLock();
+                SaveFile(_templatesPath, remaining);
             }
+            _templates = remaining;
         }
 
-        await AppendAuditAsync("REPORT.TEMPLATE.DELETED", actor, $"Deleted report template '{templateId}'", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.TEMPLATE.DELETED", actor, $"Deleted report template '{templateId}'").ConfigureAwait(false);
         return true;
     }
 
@@ -236,6 +269,7 @@ public sealed class ReportsCenterService : IReportsCenterService
     {
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             return _schedules.OrderByDescending(s => s.UpdatedAtUtc).ToList();
         }
     }
@@ -251,6 +285,7 @@ public sealed class ReportsCenterService : IReportsCenterService
         ReportScheduleDto created;
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             EnsureTemplateExistsNoLock(request.TemplateId);
             if (_schedules.Count >= MaxSchedules)
             {
@@ -263,24 +298,23 @@ public sealed class ReportsCenterService : IReportsCenterService
                 TemplateId = request.TemplateId.Trim(),
                 Name = request.Name.Trim(),
                 Frequency = request.Frequency.Trim().ToLowerInvariant(),
-                DayOfWeek = request.DayOfWeek,
-                DayOfMonth = request.DayOfMonth,
+                DayOfWeek = NormalizeDayOfWeek(request),
+                DayOfMonth = NormalizeDayOfMonth(request),
                 HourUtc = Math.Clamp(request.HourUtc, 0, 23),
                 MinuteUtc = Math.Clamp(request.MinuteUtc, 0, 59),
                 Enabled = request.Enabled,
                 DeliveryChannel = request.DeliveryChannel.Trim().ToLowerInvariant(),
                 EmailRecipients = recipients,
                 S3Prefix = SanitizeS3Prefix(request.S3Prefix),
-                NextRunAtUtc = ComputeNextRunUtc(now, request),
+                NextRunAtUtc = request.Enabled ? ComputeNextRunUtc(now, request) : null,
                 CreatedBy = actor,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             };
-            _schedules.Add(created);
-            PersistScheduleNoLock(created);
+            SaveScheduleNoLock(created);
         }
 
-        await AppendAuditAsync("REPORT.SCHEDULE.CREATED", actor, $"Created report schedule '{created.ScheduleId}' ({created.Name}, channel={created.DeliveryChannel})", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.SCHEDULE.CREATED", actor, $"Created report schedule '{created.ScheduleId}' ({created.Name}, channel={created.DeliveryChannel})").ConfigureAwait(false);
         return created;
     }
 
@@ -295,6 +329,7 @@ public sealed class ReportsCenterService : IReportsCenterService
 
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             EnsureTemplateExistsNoLock(request.TemplateId);
             int idx = _schedules.FindIndex(s => string.Equals(s.ScheduleId, scheduleId, StringComparison.Ordinal));
             if (idx < 0) return null;
@@ -306,8 +341,8 @@ public sealed class ReportsCenterService : IReportsCenterService
                 TemplateId = request.TemplateId.Trim(),
                 Name = request.Name.Trim(),
                 Frequency = request.Frequency.Trim().ToLowerInvariant(),
-                DayOfWeek = request.DayOfWeek,
-                DayOfMonth = request.DayOfMonth,
+                DayOfWeek = NormalizeDayOfWeek(request),
+                DayOfMonth = NormalizeDayOfMonth(request),
                 HourUtc = Math.Clamp(request.HourUtc, 0, 23),
                 MinuteUtc = Math.Clamp(request.MinuteUtc, 0, 59),
                 Enabled = request.Enabled,
@@ -315,17 +350,16 @@ public sealed class ReportsCenterService : IReportsCenterService
                 EmailRecipients = recipients,
                 S3Prefix = SanitizeS3Prefix(request.S3Prefix),
                 LastRunAtUtc = existing.LastRunAtUtc,
-                NextRunAtUtc = ComputeNextRunUtc(now, request),
+                NextRunAtUtc = request.Enabled ? ComputeNextRunUtc(now, request) : null,
                 LastStatus = existing.LastStatus,
                 CreatedBy = existing.CreatedBy,
                 CreatedAtUtc = existing.CreatedAtUtc,
                 UpdatedAtUtc = now
             };
-            _schedules[idx] = updated;
-            PersistScheduleNoLock(updated);
+            SaveScheduleNoLock(updated);
         }
 
-        await AppendAuditAsync("REPORT.SCHEDULE.UPDATED", actor, $"Updated report schedule '{updated.ScheduleId}' ({updated.Name})", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.SCHEDULE.UPDATED", actor, $"Updated report schedule '{updated.ScheduleId}' ({updated.Name})").ConfigureAwait(false);
         return updated;
     }
 
@@ -336,177 +370,217 @@ public sealed class ReportsCenterService : IReportsCenterService
 
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             var existing = _schedules.FirstOrDefault(s => string.Equals(s.ScheduleId, scheduleId, StringComparison.Ordinal));
             if (existing is null) return false;
-            _schedules.Remove(existing);
+            var remaining = _schedules.Where(s => !ReferenceEquals(s, existing)).ToList();
             if (_store != null)
             {
                 _store.DeleteReportSchedule(scheduleId);
             }
             else
             {
-                SaveSchedulesFileNoLock();
+                SaveFile(_schedulesPath, remaining);
             }
+            _schedules = remaining;
         }
 
-        await AppendAuditAsync("REPORT.SCHEDULE.DELETED", actor, $"Deleted report schedule '{scheduleId}'", cancellationToken).ConfigureAwait(false);
+        await AppendAuditAsync("REPORT.SCHEDULE.DELETED", actor, $"Deleted report schedule '{scheduleId}'").ConfigureAwait(false);
         return true;
     }
 
     public async Task<ReportDeliveryRunDto> RunScheduleNowAsync(string scheduleId, string actorUsername, CancellationToken cancellationToken = default)
+        => (await ExecuteScheduleAsync(scheduleId, NormalizeActor(actorUsername), dueAtUtc: null, cancellationToken).ConfigureAwait(false))!;
+
+    public async Task<int> RunDueSchedulesAsync(CancellationToken cancellationToken = default)
     {
-        string actor = NormalizeActor(actorUsername);
+        await FlushPendingAuditAsync().ConfigureAwait(false);
+
+        DateTimeOffset now = _time.GetUtcNow();
+        List<string> due;
+        lock (_lock)
+        {
+            EnsureLoadedNoLock();
+            due = _schedules.Where(s => s.Enabled && s.NextRunAtUtc <= now).OrderBy(s => s.NextRunAtUtc).Select(s => s.ScheduleId).ToList();
+        }
+
+        int executed = 0;
+        foreach (string scheduleId in due)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (await ExecuteScheduleAsync(scheduleId, "scheduler", now, cancellationToken).ConfigureAwait(false) != null) executed++;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // One schedule that cannot be run must not hold back the others.
+                _logger.LogError(ex, "Scheduled report '{ScheduleId}' could not be run.", scheduleId);
+            }
+        }
+        return executed;
+    }
+
+    /// <summary>
+    /// Runs one schedule. The attempt is stored before anything is sent: if it cannot be recorded, nothing goes out.
+    /// With <paramref name="dueAtUtc"/> the schedule is first moved to its next occurrence, so a crash while sending
+    /// skips that delivery instead of repeating it; null when it is no longer due.
+    /// </summary>
+    // ponytail: the due check is per process, like the rest of this in-memory state; claim the row in SQL before running several replicas.
+    private async Task<ReportDeliveryRunDto?> ExecuteScheduleAsync(string scheduleId, string actor, DateTimeOffset? dueAtUtc, CancellationToken cancellationToken)
+    {
         ReportScheduleDto schedule;
         ReportTemplateDto template;
+        ReportDeliveryRunDto run;
+        DateTimeOffset now = _time.GetUtcNow();
 
         lock (_lock)
         {
-            schedule = _schedules.FirstOrDefault(s => string.Equals(s.ScheduleId, scheduleId, StringComparison.Ordinal))
-                ?? throw new KeyNotFoundException($"Report schedule '{scheduleId}' was not found.");
+            EnsureLoadedNoLock();
+            var found = _schedules.FirstOrDefault(s => string.Equals(s.ScheduleId, scheduleId, StringComparison.Ordinal));
+            if (dueAtUtc is { } due)
+            {
+                if (found is not { Enabled: true } || !(found.NextRunAtUtc <= due)) return null;
+                found = found with { NextRunAtUtc = ComputeNextRunUtc(now, found.Frequency, found.DayOfWeek, found.DayOfMonth, found.HourUtc, found.MinuteUtc) };
+                SaveScheduleNoLock(found);
+            }
+
+            schedule = found ?? throw new KeyNotFoundException($"Report schedule '{scheduleId}' was not found.");
             template = _templates.FirstOrDefault(t => string.Equals(t.TemplateId, schedule.TemplateId, StringComparison.Ordinal))
                 ?? throw new KeyNotFoundException($"Report template '{schedule.TemplateId}' was not found.");
+
+            run = new ReportDeliveryRunDto
+            {
+                RunId = $"run-{Guid.NewGuid():N}"[..16],
+                ScheduleId = schedule.ScheduleId,
+                TemplateId = template.TemplateId,
+                DeliveryChannel = schedule.DeliveryChannel,
+                Status = ReportDeliveryStatuses.Queued,
+                Summary = "Delivery started.",
+                TriggeredBy = actor,
+                ExecutedAtUtc = now
+            };
+            SaveDeliveryRunNoLock(run);
         }
 
-        var telemetry = await _personaReports.BuildAsync(template.WindowDays, cancellationToken).ConfigureAwait(false);
-        DateTimeOffset now = _time.GetUtcNow();
         string status;
         string summary;
         string? artifactLocation = null;
-
-        if (string.Equals(schedule.DeliveryChannel, ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase))
+        try
         {
-            var smtpChannel = FindSmtpChannel();
-            if (smtpChannel is null || string.IsNullOrWhiteSpace(smtpChannel.SmtpHost) || _smtpClient is null)
+            (status, summary, artifactLocation) = await DeliverAsync(schedule, template, run, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            status = ReportDeliveryStatuses.Failed;
+            summary = "Delivery was interrupted; it may not have been completed.";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Report delivery failed for '{ScheduleId}'.", schedule.ScheduleId);
+            status = ReportDeliveryStatuses.Failed;
+            summary = $"Delivery failed: {ex.Message}";
+        }
+
+        run = run with { Status = status, Summary = summary, ArtifactLocation = artifactLocation };
+        lock (_lock)
+        {
+            try
             {
-                status = ReportDeliveryStatuses.Skipped;
-                summary = "No enabled SMTP Email alert channel is configured.";
-            }
-            else if (schedule.EmailRecipients.Count == 0)
-            {
-                status = ReportDeliveryStatuses.Skipped;
-                summary = "No email recipients configured on this schedule.";
-            }
-            else
-            {
-                try
+                SaveDeliveryRunNoLock(run);
+
+                // The schedule may have been edited or deleted while this run was sending: change only the run's own fields.
+                var current = _schedules.FirstOrDefault(s => string.Equals(s.ScheduleId, schedule.ScheduleId, StringComparison.Ordinal));
+                if (current != null)
                 {
-                    string subject = $"[TUM-OpenSIEM] {template.Name} ({template.WindowDays}d)";
-                    string body = BuildPlainTextReportSummary(template, telemetry);
-                    string fromAddress = string.IsNullOrWhiteSpace(smtpChannel.SmtpFromAddress)
-                        ? "tum-siem@localhost"
-                        : smtpChannel.SmtpFromAddress;
-                    await _smtpClient.SendAsync(
-                        smtpChannel.SmtpHost,
-                        smtpChannel.SmtpPort ?? 587,
-                        smtpChannel.SmtpUseTls,
-                        smtpChannel.SmtpUsername,
-                        smtpChannel.SmtpPassword,
-                        fromAddress,
-                        schedule.EmailRecipients,
-                        subject,
-                        body,
-                        cancellationToken).ConfigureAwait(false);
-                    status = ReportDeliveryStatuses.Sent;
-                    summary = $"Delivered '{template.Name}' to {schedule.EmailRecipients.Count} recipient(s) via SMTP.";
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning(ex, "Scheduled report email delivery failed for '{ScheduleId}'.", schedule.ScheduleId);
-                    status = ReportDeliveryStatuses.Failed;
-                    summary = $"SMTP delivery failed: {ex.Message}";
+                    SaveScheduleNoLock(current with { LastRunAtUtc = now, LastStatus = status });
                 }
             }
+            catch (Exception ex)
+            {
+                // The report may already be out. Failing the call here would invite a retry that sends it twice.
+                _logger.LogError(ex, "The outcome of report delivery '{RunId}' ({Status}) could not be stored.", run.RunId, status);
+                run = run with { Summary = $"{summary} The outcome could not be saved to the delivery history." };
+            }
+        }
+
+        await AppendAuditAsync("REPORT.DELIVERY.EXECUTED", actor, $"Executed report schedule '{schedule.ScheduleId}' run={run.RunId} status={status}").ConfigureAwait(false);
+        return run;
+    }
+
+    private async Task<(string Status, string Summary, string? ArtifactLocation)> DeliverAsync(
+        ReportScheduleDto schedule, ReportTemplateDto template, ReportDeliveryRunDto run, CancellationToken cancellationToken)
+    {
+        bool email = string.Equals(schedule.DeliveryChannel, ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase);
+        var smtpChannel = email ? FindSmtpChannel() : null;
+        if (email && (smtpChannel is null || _smtpClient is null))
+        {
+            return (ReportDeliveryStatuses.Skipped, "No enabled SMTP Email alert channel is configured.", null);
+        }
+        if (email && schedule.EmailRecipients.Count == 0)
+        {
+            return (ReportDeliveryStatuses.Skipped, "No email recipients configured on this schedule.", null);
+        }
+        if (!email && !_wormArchiveOptions.IsConfigured)
+        {
+            return (ReportDeliveryStatuses.Skipped, "Archive / S3 export target is not configured (Siem:WormArchive).", null);
+        }
+
+        // Rendered once: every channel delivers exactly this text.
+        var telemetry = await _personaReports.BuildAsync(template.WindowDays, cancellationToken).ConfigureAwait(false);
+        string report = ReportDocumentRenderer.RenderPlainText(template, telemetry);
+
+        if (email)
+        {
+            await _smtpClient!.SendAsync(
+                smtpChannel!.SmtpHost!,
+                smtpChannel.SmtpPort ?? 587,
+                smtpChannel.SmtpUseTls,
+                smtpChannel.SmtpUsername,
+                smtpChannel.SmtpPassword,
+                string.IsNullOrWhiteSpace(smtpChannel.SmtpFromAddress) ? "tum-siem@localhost" : smtpChannel.SmtpFromAddress,
+                schedule.EmailRecipients,
+                $"[TUM-OpenSIEM] {template.Name} ({template.WindowDays}d)",
+                report,
+                cancellationToken).ConfigureAwait(false);
+            return (ReportDeliveryStatuses.Sent, $"Delivered '{template.Name}' to {schedule.EmailRecipients.Count} recipient(s) via SMTP.", null);
+        }
+
+        // Checked again here: the stored prefix decides where the server writes.
+        string prefix = SanitizeS3Prefix(schedule.S3Prefix);
+        string fileName = string.Create(CultureInfo.InvariantCulture, $"{template.TemplateId}_{run.ExecutedAtUtc:yyyyMMddTHHmmssZ}_{run.RunId}.txt");
+        byte[] payload = Encoding.UTF8.GetBytes(report);
+        string location;
+        if (_wormArchiveOptions.S3 is { IsConfigured: true } s3)
+        {
+            using var target = new S3WormArchiveTarget(s3, _s3HttpClient, tenantId: _tenantId, timeProvider: _time);
+            location = await target.PutObjectAsync($"{prefix}/{fileName}", payload, "text/plain", cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            if (!_wormArchiveOptions.IsConfigured)
-            {
-                status = ReportDeliveryStatuses.Skipped;
-                summary = "Archive / S3 export target is not configured (Siem:WormArchive).";
-            }
-            else if (!string.IsNullOrWhiteSpace(_wormArchiveOptions.ArchiveDirectory) && _wormArchiveOptions.S3 is not { IsConfigured: true })
-            {
-                try
-                {
-                    string prefix = string.IsNullOrWhiteSpace(schedule.S3Prefix) ? "reports" : schedule.S3Prefix;
-                    string outDir = Path.Combine(_wormArchiveOptions.ArchiveDirectory, prefix.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(outDir);
-                    string fileName = $"{template.TemplateId}_{now:yyyyMMddTHHmmssZ}.json";
-                    string fullPath = Path.Combine(outDir, fileName);
-                    string payload = AotJson.Serialize(template, JsonOptions);
-                    await File.WriteAllTextAsync(fullPath, payload, Encoding.UTF8, cancellationToken).ConfigureAwait(false);
-                    status = ReportDeliveryStatuses.Sent;
-                    artifactLocation = fullPath;
-                    summary = $"Archived report JSON AST to '{fullPath}'.";
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning(ex, "Scheduled report archive export failed for '{ScheduleId}'.", schedule.ScheduleId);
-                    status = ReportDeliveryStatuses.Failed;
-                    summary = $"Archive export failed: {ex.Message}";
-                }
-            }
-            else
-            {
-                status = ReportDeliveryStatuses.Skipped;
-                summary = $"S3 target '{_wormArchiveOptions.S3?.BucketName}' requires background S3 archive worker for scheduled object upload.";
-            }
+            location = await WriteArchiveFileAsync(prefix, fileName, payload, cancellationToken).ConfigureAwait(false);
+        }
+        return (ReportDeliveryStatuses.Sent, $"Archived report to '{location}'.", location);
+    }
+
+    private async Task<string> WriteArchiveFileAsync(string prefix, string fileName, byte[] payload, CancellationToken cancellationToken)
+    {
+        string root = Path.GetFullPath(_wormArchiveOptions.ArchiveDirectory!);
+        if (_tenantId != TenantIds.Default)
+        {
+            root = Path.Combine(root, "tenants", _tenantId);
         }
 
-        var run = new ReportDeliveryRunDto
+        string fullPath = Path.GetFullPath(Path.Combine(root, prefix, fileName));
+        if (!fullPath.StartsWith(Path.TrimEndingDirectorySeparator(root) + Path.DirectorySeparatorChar, StringComparison.Ordinal))
         {
-            RunId = $"run-{Guid.NewGuid():N}"[..16],
-            ScheduleId = schedule.ScheduleId,
-            TemplateId = template.TemplateId,
-            DeliveryChannel = schedule.DeliveryChannel,
-            Status = status,
-            Summary = summary,
-            ArtifactLocation = artifactLocation,
-            TriggeredBy = actor,
-            ExecutedAtUtc = now
-        };
-
-        lock (_lock)
-        {
-            _deliveries.Insert(0, run);
-            if (_deliveries.Count > MaxDeliveryRunsRetained)
-            {
-                _deliveries.RemoveRange(MaxDeliveryRunsRetained, _deliveries.Count - MaxDeliveryRunsRetained);
-            }
-
-            int idx = _schedules.FindIndex(s => string.Equals(s.ScheduleId, schedule.ScheduleId, StringComparison.Ordinal));
-            if (idx >= 0)
-            {
-                var updatedSchedule = new ReportScheduleDto
-                {
-                    ScheduleId = schedule.ScheduleId,
-                    TemplateId = schedule.TemplateId,
-                    Name = schedule.Name,
-                    Frequency = schedule.Frequency,
-                    DayOfWeek = schedule.DayOfWeek,
-                    DayOfMonth = schedule.DayOfMonth,
-                    HourUtc = schedule.HourUtc,
-                    MinuteUtc = schedule.MinuteUtc,
-                    Enabled = schedule.Enabled,
-                    DeliveryChannel = schedule.DeliveryChannel,
-                    EmailRecipients = schedule.EmailRecipients,
-                    S3Prefix = schedule.S3Prefix,
-                    LastRunAtUtc = now,
-                    NextRunAtUtc = schedule.NextRunAtUtc,
-                    LastStatus = status,
-                    CreatedBy = schedule.CreatedBy,
-                    CreatedAtUtc = schedule.CreatedAtUtc,
-                    UpdatedAtUtc = now
-                };
-                _schedules[idx] = updatedSchedule;
-                PersistScheduleNoLock(updatedSchedule);
-            }
-
-            PersistDeliveryRunNoLock(run);
+            throw new InvalidOperationException("The report path is outside the archive directory.");
         }
 
-        await AppendAuditAsync("REPORT.DELIVERY.EXECUTED", actor, $"Executed report schedule '{schedule.ScheduleId}' status={status}", cancellationToken).ConfigureAwait(false);
-        return run;
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        await using var file = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        await file.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
+        return fullPath;
     }
 
     public IReadOnlyList<ReportDeliveryRunDto> ListDeliveryRuns(int limit = 50)
@@ -514,109 +588,123 @@ public sealed class ReportsCenterService : IReportsCenterService
         int bounded = Math.Clamp(limit, 1, 200);
         lock (_lock)
         {
+            EnsureLoadedNoLock();
             return _deliveries.OrderByDescending(d => d.ExecutedAtUtc).Take(bounded).ToList();
         }
     }
 
-    private void LoadAndSeed()
+    /// <summary>
+    /// Loads the stored state once. A failed load throws and is tried again on the next call: treating it as an empty
+    /// store would seed the built-in templates over the user's own.
+    /// </summary>
+    private void EnsureLoadedNoLock()
     {
-        lock (_lock)
+        if (_loaded) return;
+
+        var templates = new List<ReportTemplateDto>();
+        var schedules = new List<ReportScheduleDto>();
+        var deliveries = new List<ReportDeliveryRunDto>();
+        var storedIds = new HashSet<string>(StringComparer.Ordinal);
+        if (_store != null)
         {
-            if (_store != null)
+            foreach (var rec in _store.LoadReportTemplates())
             {
-                foreach (var rec in _store.LoadReportTemplates())
+                storedIds.Add(rec.TemplateId);
+                TiptapDocumentAst? doc = null;
+                try
                 {
-                    TiptapDocumentAst? doc = null;
-                    try
-                    {
-                        doc = AotJson.Deserialize<TiptapDocumentAst>(rec.DocumentJson, JsonOptions);
-                    }
-                    catch (JsonException)
-                    {
-                        doc = null;
-                    }
-
-                    if (doc != null)
-                    {
-                        _templates.Add(new ReportTemplateDto
-                        {
-                            TemplateId = rec.TemplateId,
-                            Name = rec.Name,
-                            Description = rec.Description,
-                            Audience = rec.Audience,
-                            FontPreset = rec.FontPreset,
-                            WindowDays = rec.WindowDays,
-                            Document = doc,
-                            IsBuiltIn = rec.IsBuiltIn,
-                            CreatedBy = rec.CreatedBy,
-                            CreatedAtUtc = rec.CreatedAtUtc,
-                            UpdatedAtUtc = rec.UpdatedAtUtc
-                        });
-                    }
+                    doc = AotJson.Deserialize<TiptapDocumentAst>(rec.DocumentJson, JsonOptions);
+                }
+                catch (JsonException ex)
+                {
+                    _logger.LogError(ex, "Report template '{TemplateId}' has an unreadable document and is not listed.", rec.TemplateId);
                 }
 
-                foreach (var sch in _store.LoadReportSchedules())
+                if (doc != null)
                 {
-                    _schedules.Add(new ReportScheduleDto
+                    templates.Add(new ReportTemplateDto
                     {
-                        ScheduleId = sch.ScheduleId,
-                        TemplateId = sch.TemplateId,
-                        Name = sch.Name,
-                        Frequency = sch.Frequency,
-                        DayOfWeek = sch.DayOfWeek,
-                        DayOfMonth = sch.DayOfMonth,
-                        HourUtc = sch.HourUtc,
-                        MinuteUtc = sch.MinuteUtc,
-                        Enabled = sch.Enabled,
-                        DeliveryChannel = sch.DeliveryChannel,
-                        EmailRecipients = sch.EmailRecipients,
-                        S3Prefix = sch.S3Prefix,
-                        LastRunAtUtc = sch.LastRunAtUtc,
-                        NextRunAtUtc = sch.NextRunAtUtc,
-                        LastStatus = sch.LastStatus,
-                        CreatedBy = sch.CreatedBy,
-                        CreatedAtUtc = sch.CreatedAtUtc,
-                        UpdatedAtUtc = sch.UpdatedAtUtc
-                    });
-                }
-
-                foreach (var run in _store.LoadRecentReportDeliveryRuns(MaxDeliveryRunsRetained))
-                {
-                    _deliveries.Add(new ReportDeliveryRunDto
-                    {
-                        RunId = run.RunId,
-                        ScheduleId = run.ScheduleId,
-                        TemplateId = run.TemplateId,
-                        DeliveryChannel = run.DeliveryChannel,
-                        Status = run.Status,
-                        Summary = run.Summary,
-                        ArtifactLocation = run.ArtifactLocation,
-                        TriggeredBy = run.TriggeredBy,
-                        ExecutedAtUtc = run.ExecutedAtUtc
+                        TemplateId = rec.TemplateId,
+                        Name = rec.Name,
+                        Description = rec.Description,
+                        Audience = rec.Audience,
+                        FontPreset = rec.FontPreset,
+                        WindowDays = rec.WindowDays,
+                        Document = doc,
+                        IsBuiltIn = rec.IsBuiltIn,
+                        CreatedBy = rec.CreatedBy,
+                        CreatedAtUtc = rec.CreatedAtUtc,
+                        UpdatedAtUtc = rec.UpdatedAtUtc
                     });
                 }
             }
-            else
+
+            foreach (var sch in _store.LoadReportSchedules())
             {
-                JsonFileStoreHelper.TryLoadList(_templatesPath, json => AotJson.Deserialize<List<ReportTemplateDto>>(json, JsonOptions), _templates, _logger);
-                JsonFileStoreHelper.TryLoadList(_schedulesPath, json => AotJson.Deserialize<List<ReportScheduleDto>>(json, JsonOptions), _schedules, _logger);
-                JsonFileStoreHelper.TryLoadList(_deliveriesPath, json => AotJson.Deserialize<List<ReportDeliveryRunDto>>(json, JsonOptions), _deliveries, _logger);
+                schedules.Add(new ReportScheduleDto
+                {
+                    ScheduleId = sch.ScheduleId,
+                    TemplateId = sch.TemplateId,
+                    Name = sch.Name,
+                    Frequency = sch.Frequency,
+                    DayOfWeek = sch.DayOfWeek,
+                    DayOfMonth = sch.DayOfMonth,
+                    HourUtc = sch.HourUtc,
+                    MinuteUtc = sch.MinuteUtc,
+                    Enabled = sch.Enabled,
+                    DeliveryChannel = sch.DeliveryChannel,
+                    EmailRecipients = sch.EmailRecipients,
+                    S3Prefix = sch.S3Prefix,
+                    LastRunAtUtc = sch.LastRunAtUtc,
+                    NextRunAtUtc = sch.NextRunAtUtc,
+                    LastStatus = sch.LastStatus,
+                    CreatedBy = sch.CreatedBy,
+                    CreatedAtUtc = sch.CreatedAtUtc,
+                    UpdatedAtUtc = sch.UpdatedAtUtc
+                });
             }
 
-            if (_templates.Count == 0)
+            foreach (var run in _store.LoadRecentReportDeliveryRuns(MaxDeliveryRunsRetained))
             {
-                DateTimeOffset now = _time.GetUtcNow();
-                foreach (var seed in BuildBuiltInTemplates(now))
+                deliveries.Add(new ReportDeliveryRunDto
                 {
-                    _templates.Add(seed);
-                    PersistTemplateNoLock(seed);
-                }
+                    RunId = run.RunId,
+                    ScheduleId = run.ScheduleId,
+                    TemplateId = run.TemplateId,
+                    DeliveryChannel = run.DeliveryChannel,
+                    Status = run.Status,
+                    Summary = run.Summary,
+                    ArtifactLocation = run.ArtifactLocation,
+                    TriggeredBy = run.TriggeredBy,
+                    ExecutedAtUtc = run.ExecutedAtUtc
+                });
             }
         }
+        else
+        {
+            bool ok = JsonFileStoreHelper.TryLoadList(_templatesPath, json => AotJson.Deserialize<List<ReportTemplateDto>>(json, JsonOptions), templates, _logger)
+                & JsonFileStoreHelper.TryLoadList(_schedulesPath, json => AotJson.Deserialize<List<ReportScheduleDto>>(json, JsonOptions), schedules, _logger)
+                & JsonFileStoreHelper.TryLoadList(_deliveriesPath, json => AotJson.Deserialize<List<ReportDeliveryRunDto>>(json, JsonOptions), deliveries, _logger);
+            if (!ok)
+            {
+                throw new IOException("The Reports Center store could not be read; refusing to overwrite it.");
+            }
+            storedIds.UnionWith(templates.Select(t => t.TemplateId));
+        }
+
+        _templates = templates;
+        _schedules = schedules;
+        _deliveries = deliveries;
+        foreach (var builtIn in BuildBuiltInTemplates(_time.GetUtcNow()).Where(t => !storedIds.Contains(t.TemplateId)))
+        {
+            SaveTemplateNoLock(builtIn);
+        }
+        _loaded = true;
     }
 
-    private void PersistTemplateNoLock(ReportTemplateDto dto)
+    private void SaveTemplateNoLock(ReportTemplateDto dto)
     {
+        var next = Upserted(_templates, dto, t => t.TemplateId);
         if (_store != null)
         {
             _store.UpsertReportTemplate(new ControlPlaneReportTemplateRecord
@@ -636,12 +724,14 @@ public sealed class ReportsCenterService : IReportsCenterService
         }
         else
         {
-            SaveTemplatesFileNoLock();
+            SaveFile(_templatesPath, next);
         }
+        _templates = next;
     }
 
-    private void PersistScheduleNoLock(ReportScheduleDto dto)
+    private void SaveScheduleNoLock(ReportScheduleDto dto)
     {
+        var next = Upserted(_schedules, dto, s => s.ScheduleId);
         if (_store != null)
         {
             _store.UpsertReportSchedule(new ControlPlaneReportScheduleRecord
@@ -668,15 +758,21 @@ public sealed class ReportsCenterService : IReportsCenterService
         }
         else
         {
-            SaveSchedulesFileNoLock();
+            SaveFile(_schedulesPath, next);
         }
+        _schedules = next;
     }
 
-    private void PersistDeliveryRunNoLock(ReportDeliveryRunDto dto)
+    private void SaveDeliveryRunNoLock(ReportDeliveryRunDto dto)
     {
+        var next = Upserted(_deliveries, dto, r => r.RunId);
+        if (next.Count > MaxDeliveryRunsRetained)
+        {
+            next = next.OrderByDescending(r => r.ExecutedAtUtc).Take(MaxDeliveryRunsRetained).ToList();
+        }
         if (_store != null)
         {
-            _store.AppendReportDeliveryRun(new ControlPlaneReportDeliveryRunRecord
+            _store.UpsertReportDeliveryRun(new ControlPlaneReportDeliveryRunRecord
             {
                 RunId = dto.RunId,
                 ScheduleId = dto.ScheduleId,
@@ -691,15 +787,22 @@ public sealed class ReportsCenterService : IReportsCenterService
         }
         else
         {
-            JsonFileStoreHelper.SaveAtomic(_deliveriesPath, _deliveries, list => AotJson.Serialize(list, JsonOptions));
+            SaveFile(_deliveriesPath, next);
         }
+        _deliveries = next;
     }
 
-    private void SaveTemplatesFileNoLock()
-        => JsonFileStoreHelper.SaveAtomic(_templatesPath, _templates, list => AotJson.Serialize(list, JsonOptions));
+    private static void SaveFile<T>(string path, List<T> records)
+        => JsonFileStoreHelper.SaveAtomic(path, records, list => AotJson.Serialize(list, JsonOptions));
 
-    private void SaveSchedulesFileNoLock()
-        => JsonFileStoreHelper.SaveAtomic(_schedulesPath, _schedules, list => AotJson.Serialize(list, JsonOptions));
+    private static List<T> Upserted<T>(List<T> source, T item, Func<T, string> id)
+    {
+        var next = new List<T>(source);
+        int idx = next.FindIndex(x => string.Equals(id(x), id(item), StringComparison.Ordinal));
+        if (idx >= 0) next[idx] = item;
+        else next.Add(item);
+        return next;
+    }
 
     private void EnsureTemplateExistsNoLock(string? templateId)
     {
@@ -745,6 +848,15 @@ public sealed class ReportsCenterService : IReportsCenterService
             throw new ArgumentException($"Unsupported deliveryChannel '{request.DeliveryChannel}'.");
         }
 
+        if (request.DayOfWeek is < 0 or > 6)
+        {
+            throw new ArgumentException("dayOfWeek must be between 0 (Sunday) and 6 (Saturday).");
+        }
+        if (request.DayOfMonth is < 1 or > 31)
+        {
+            throw new ArgumentException("dayOfMonth must be between 1 and 31.");
+        }
+
         var recipients = new List<string>();
         foreach (string raw in request.EmailRecipients ?? Enumerable.Empty<string>())
         {
@@ -755,7 +867,11 @@ public sealed class ReportsCenterService : IReportsCenterService
                 throw new ArgumentException($"Invalid email recipient '{trimmed}'.");
             }
             recipients.Add(trimmed);
-            if (recipients.Count >= 20) break;
+        }
+
+        if (recipients.Count > MaxRecipients)
+        {
+            throw new ArgumentException($"A schedule can have at most {MaxRecipients} email recipients, got {recipients.Count}.");
         }
 
         if (channel == ReportDeliveryChannels.Email && recipients.Count == 0)
@@ -766,15 +882,22 @@ public sealed class ReportsCenterService : IReportsCenterService
         return recipients;
     }
 
-    private static string? SanitizeS3Prefix(string? raw)
+    [GeneratedRegex(@"\A[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex SafePrefix();
+
+    /// <summary>
+    /// Accepts only plain folder names separated by '/': no drive, UNC, backslash or dot segments. "tenants" is where the
+    /// archive keeps the other tenants' files.
+    /// </summary>
+    private static string SanitizeS3Prefix(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return "reports";
-        string cleaned = raw.Trim().Trim('/');
-        if (cleaned.Contains("..", StringComparison.Ordinal) || cleaned.Length > 200)
+        string cleaned = (raw ?? string.Empty).Trim().Trim('/');
+        if (cleaned.Length == 0) return "reports";
+        if (cleaned.Length > 200 || !SafePrefix().IsMatch(cleaned) || string.Equals(cleaned.Split('/')[0], "tenants", StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException("Invalid S3 prefix.");
+            throw new ArgumentException("Invalid S3 / archive prefix. Use folder names made of letters, digits, '.', '_' and '-', separated by '/'.");
         }
-        return cleaned.Length == 0 ? "reports" : cleaned;
+        return cleaned;
     }
 
     private static string NormalizeAudience(string? raw)
@@ -786,27 +909,36 @@ public sealed class ReportsCenterService : IReportsCenterService
     private static string NormalizeActor(string? actor)
         => string.IsNullOrWhiteSpace(actor) ? "system" : actor.Trim();
 
-    private static DateTimeOffset ComputeNextRunUtc(DateTimeOffset now, SaveReportScheduleRequest request)
-    {
-        int hour = Math.Clamp(request.HourUtc, 0, 23);
-        int minute = Math.Clamp(request.MinuteUtc, 0, 59);
-        var today = new DateTimeOffset(now.Year, now.Month, now.Day, hour, minute, 0, TimeSpan.Zero);
-        return today > now ? today : today.AddDays(1);
-    }
+    private static int? NormalizeDayOfWeek(SaveReportScheduleRequest request)
+        => IsFrequency(request.Frequency, ReportScheduleFrequencies.Weekly) ? request.DayOfWeek ?? (int)DayOfWeek.Monday : null;
 
-    private static string BuildPlainTextReportSummary(ReportTemplateDto template, PersonaReportResponse telemetry)
+    private static int? NormalizeDayOfMonth(SaveReportScheduleRequest request)
+        => IsFrequency(request.Frequency, ReportScheduleFrequencies.Monthly) ? request.DayOfMonth ?? 1 : null;
+
+    private static bool IsFrequency(string raw, string frequency)
+        => string.Equals(raw.Trim(), frequency, StringComparison.OrdinalIgnoreCase);
+
+    private static DateTimeOffset ComputeNextRunUtc(DateTimeOffset now, SaveReportScheduleRequest request)
+        => ComputeNextRunUtc(now, request.Frequency, request.DayOfWeek, request.DayOfMonth, Math.Clamp(request.HourUtc, 0, 23), Math.Clamp(request.MinuteUtc, 0, 59));
+
+    /// <summary>The first occurrence after <paramref name="now"/>. A month without the chosen day uses its last day.</summary>
+    internal static DateTimeOffset ComputeNextRunUtc(DateTimeOffset now, string frequency, int? dayOfWeek, int? dayOfMonth, int hour, int minute)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine($"TUM-OpenSIEM Report: {template.Name}");
-        sb.AppendLine($"Generated UTC: {telemetry.GeneratedAtUtc:O} | Window: {telemetry.WindowDays} days");
-        sb.AppendLine();
-        sb.AppendLine(telemetry.Executive.Headline);
-        sb.AppendLine();
-        foreach (var kpi in telemetry.Executive.Kpis)
+        now = now.ToUniversalTime();
+        var today = new DateTimeOffset(now.Year, now.Month, now.Day, hour, minute, 0, TimeSpan.Zero);
+        if (IsFrequency(frequency, ReportScheduleFrequencies.Weekly))
         {
-            sb.AppendLine($"- {kpi.Label}: {kpi.Display} [{kpi.Status.ToUpperInvariant()}] — {kpi.Meaning}");
+            var next = today.AddDays(((dayOfWeek ?? (int)DayOfWeek.Monday) - (int)today.DayOfWeek + 7) % 7);
+            return next > now ? next : next.AddDays(7);
         }
-        return sb.ToString();
+        if (IsFrequency(frequency, ReportScheduleFrequencies.Monthly))
+        {
+            DateTimeOffset InMonth(DateTimeOffset first) => first.AddDays(Math.Min(dayOfMonth ?? 1, DateTime.DaysInMonth(first.Year, first.Month)) - 1);
+            var firstOfMonth = today.AddDays(1 - today.Day);
+            var next = InMonth(firstOfMonth);
+            return next > now ? next : InMonth(firstOfMonth.AddMonths(1));
+        }
+        return today > now ? today : today.AddDays(1);
     }
 
     private DispatchableAlertChannel? FindSmtpChannel()
@@ -816,27 +948,58 @@ public sealed class ReportsCenterService : IReportsCenterService
             .FirstOrDefault(c => string.Equals(c.Type, "email", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(c.SmtpHost));
     }
 
-    private async Task AppendAuditAsync(string eventName, string actor, string message, CancellationToken cancellationToken)
+    /// <summary>
+    /// Writes the audit entry for a change that is already saved. It does not follow the request's cancellation (a closed
+    /// tab must not lose the entry), and an entry that could not be written is kept and tried again.
+    /// </summary>
+    // ponytail: pending entries live in memory, so a crash before the retry loses them; store them if that matters.
+    private async Task AppendAuditAsync(string eventName, string actor, string message)
     {
         if (_wormLedger is null) return;
+        await FlushPendingAuditAsync().ConfigureAwait(false);
+
+        var entry = new TumLogEntry
+        {
+            EventName = eventName,
+            StandardAction = eventName,
+            Severity = "Info",
+            Category = LogCategory.AuditTrail,
+            UserId = actor,
+            PayloadSanitized = message,
+            TimestampUtc = _time.GetUtcNow()
+        };
+        if (await TryWriteAuditAsync(entry).ConfigureAwait(false)) return;
+
+        if (_pendingAudit.Count >= MaxPendingAuditEntries)
+        {
+            _logger.LogCritical("Audit entry {EventName} by {Actor} is lost: {Pending} entries are already waiting.", eventName, actor, _pendingAudit.Count);
+            return;
+        }
+        _pendingAudit.Enqueue(entry);
+    }
+
+    private async Task FlushPendingAuditAsync()
+    {
+        while (_pendingAudit.TryDequeue(out var entry))
+        {
+            if (await TryWriteAuditAsync(entry).ConfigureAwait(false)) continue;
+            _pendingAudit.Enqueue(entry);
+            return;
+        }
+    }
+
+    private async Task<bool> TryWriteAuditAsync(TumLogEntry entry)
+    {
         try
         {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(5));
-            await _wormLedger.AppendEntryAsync(new TumLogEntry
-            {
-                EventName = eventName,
-                StandardAction = eventName,
-                Severity = "Info",
-                Category = LogCategory.AuditTrail,
-                UserId = actor,
-                PayloadSanitized = message,
-                TimestampUtc = _time.GetUtcNow()
-            }, cts.Token).ConfigureAwait(false);
+            using var cts = new CancellationTokenSource(AuditTimeout);
+            await _wormLedger!.AppendEntryAsync(entry, cts.Token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to append WORM audit entry for {EventName}.", eventName);
+            _logger.LogError(ex, "The audit entry for {EventName} could not be written; it will be tried again.", entry.EventName);
+            return false;
         }
     }
 

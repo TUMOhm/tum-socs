@@ -134,6 +134,6 @@ public interface IControlPlaneStore
     void UpsertReportSchedule(ControlPlaneReportScheduleRecord schedule) { }
     bool DeleteReportSchedule(string scheduleId) => false;
 
-    void AppendReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run) { }
+    void UpsertReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run) { }
     IReadOnlyList<ControlPlaneReportDeliveryRunRecord> LoadRecentReportDeliveryRuns(int limit = 50) => Array.Empty<ControlPlaneReportDeliveryRunRecord>();
 }

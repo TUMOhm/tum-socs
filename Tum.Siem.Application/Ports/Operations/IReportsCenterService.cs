@@ -10,7 +10,7 @@ using Tum.Siem.Domain.Entities.Operations;
 namespace Tum.Siem.Application.Ports.Operations;
 
 /// <summary>
-/// Single-tenant Reports Center service managing Tiptap JSON AST templates,
+/// Reports Center service managing Tiptap JSON AST templates,
 /// scheduled Email/S3 delivery configurations, and delivery audit runs.
 /// </summary>
 public interface IReportsCenterService
@@ -26,5 +26,8 @@ public interface IReportsCenterService
     Task<ReportScheduleDto?> UpdateScheduleAsync(string scheduleId, SaveReportScheduleRequest request, string actorUsername, CancellationToken cancellationToken = default);
     Task<bool> DeleteScheduleAsync(string scheduleId, string actorUsername, CancellationToken cancellationToken = default);
     Task<ReportDeliveryRunDto> RunScheduleNowAsync(string scheduleId, string actorUsername, CancellationToken cancellationToken = default);
+
+    /// <summary>Runs every enabled schedule whose next run time has passed. Returns how many were run.</summary>
+    Task<int> RunDueSchedulesAsync(CancellationToken cancellationToken = default);
     IReadOnlyList<ReportDeliveryRunDto> ListDeliveryRuns(int limit = 50);
 }

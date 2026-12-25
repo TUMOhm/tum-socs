@@ -1968,7 +1968,7 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
         return cmd.ExecuteNonQuery() > 0;
     }
 
-    public void AppendReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run)
+    public void UpsertReportDeliveryRun(ControlPlaneReportDeliveryRunRecord run)
     {
         ArgumentNullException.ThrowIfNull(run);
         using var conn = OpenStoreConnection();
@@ -1979,7 +1979,11 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
             )
             VALUES (
                 @run_id, @schedule_id, @template_id, @delivery_channel, @status, @summary, @artifact_location, @triggered_by, @executed_at_utc
-            );
+            )
+            ON CONFLICT (run_id) DO UPDATE SET
+                status = EXCLUDED.status,
+                summary = EXCLUDED.summary,
+                artifact_location = EXCLUDED.artifact_location;
             """;
         cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
         cmd.Parameters.AddWithValue("run_id", run.RunId);

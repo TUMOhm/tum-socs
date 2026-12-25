@@ -130,7 +130,7 @@ public sealed class SaveReportTemplateRequest
     public TiptapDocumentAst Document { get; set; } = new();
 }
 
-public sealed class ReportScheduleDto
+public sealed record ReportScheduleDto
 {
     public string ScheduleId { get; set; } = string.Empty;
     public string TemplateId { get; set; } = string.Empty;
@@ -167,7 +167,7 @@ public sealed class SaveReportScheduleRequest
     public string? S3Prefix { get; set; }
 }
 
-public sealed class ReportDeliveryRunDto
+public sealed record ReportDeliveryRunDto
 {
     public string RunId { get; set; } = string.Empty;
     public string ScheduleId { get; set; } = string.Empty;

@@ -118,6 +118,12 @@ public static class TiptapAstValidator
             throw new ArgumentException($"Text node exceeds maximum length of {MaxTextLength} characters.");
         }
 
+        // The editor refuses a whole document over one empty text node and then shows a blank page.
+        if (string.Equals(node.Type, "text", StringComparison.Ordinal) && string.IsNullOrEmpty(node.Text))
+        {
+            throw new ArgumentException("Text nodes must not be empty.");
+        }
+
         ValidateAttrs(node);
 
         if (node.Marks is not null)

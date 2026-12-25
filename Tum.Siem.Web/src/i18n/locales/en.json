@@ -1491,5 +1491,11 @@
   "otDriftOnboardingEventsNote": "Supported eventName values: OT.TELEMETRY.SAMPLE, OT.COMMAND.WRITE, OT.SETPOINT.CHANGE, OT.DOOR.STATE.",
   "otDriftOnboardingApiNote": "This view queries GET /api/ot/drift/alerts and GET /api/ot/drift/baselines after ingestion via POST /api/logs/ingest.",
   "otDriftCopySnippet": "Copy curl command",
-  "otDriftCopied": "Copied"
+  "otDriftCopied": "Copied",
+  "reportsCenterSaveAsCopy": "Save as copy",
+  "reportsCenterCopyName": "{name} (copy)",
+  "reportsCenterTelemetryFailed": "The {days}-day figures could not be loaded, so printing is off.",
+  "reportsCenterDayOfWeek": "Day",
+  "reportsCenterDayOfMonth": "Day of month",
+  "reportsCenterNextRun": "Next Run"
 }

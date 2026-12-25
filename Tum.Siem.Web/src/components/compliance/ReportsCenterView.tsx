@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Node, mergeAttributes } from '@tiptap/core';
 import {
   useEditor,
@@ -78,6 +78,17 @@ const FONT_LABELS: Record<ReportFontPreset, string> = {
   prompt: 'Prompt (TH/EN)',
   system: 'System Sans',
 };
+
+function upsertBy<T>(items: T[], item: T, id: (x: T) => string): T[] {
+  const at = items.findIndex((x) => id(x) === id(item));
+  return at < 0 ? [...items, item] : items.map((x, i) => (i === at ? item : x));
+}
+
+/** Weekday names, Sunday first, in the console's language. */
+function weekdayNames(lang: Language): string[] {
+  const format = new Intl.DateTimeFormat(lang === 'th' ? 'th-TH' : 'en-GB', { weekday: 'long', timeZone: 'UTC' });
+  return Array.from({ length: 7 }, (_, day) => format.format(new Date(Date.UTC(2023, 0, 1 + day))));
+}
 
 const KpiMapContext = createContext<Record<string, PersonaReportKpi>>({});
 
@@ -186,7 +197,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   const t = tr(lang);
   const [mode, setMode] = useState<WorkspaceMode>('compose');
   const [days, setDays] = useState<number>(30);
-  const [telemetry, setTelemetry] = useState<PersonaReport | null>(null);
+  const [telemetryResult, setTelemetryResult] = useState<{ days: number; report?: PersonaReport; error?: string } | null>(null);
   const [overview, setOverview] = useState<ReportsCenterOverview | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -209,6 +220,8 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   const [scheduleName, setScheduleName] = useState<string>('');
   const [scheduleTemplateId, setScheduleTemplateId] = useState<string>('');
   const [scheduleFrequency, setScheduleFrequency] = useState<ReportScheduleFrequency>('weekly');
+  const [scheduleDayOfWeek, setScheduleDayOfWeek] = useState<number>(1);
+  const [scheduleDayOfMonth, setScheduleDayOfMonth] = useState<number>(1);
   const [scheduleHourUtc, setScheduleHourUtc] = useState<number>(8);
   const [scheduleMinuteUtc, setScheduleMinuteUtc] = useState<number>(0);
   const [scheduleChannel, setScheduleChannel] = useState<ReportDeliveryChannel>('email');
@@ -216,6 +229,14 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   const [scheduleS3Prefix, setScheduleS3Prefix] = useState<string>('reports');
   const [savingSchedule, setSavingSchedule] = useState<boolean>(false);
   const [runningScheduleId, setRunningScheduleId] = useState<string | null>(null);
+
+  /** Counts how often another document was put in the editor, so a slow save can tell that the user moved on. */
+  const documentEpoch = useRef(0);
+
+  // Only a report built for the selected period is shown and printable; an older one must not pass for this one.
+  const telemetryLoading = telemetryResult?.days !== days;
+  const telemetry = telemetryLoading ? null : (telemetryResult?.report ?? null);
+  const telemetryError = telemetryLoading ? null : (telemetryResult?.error ?? null);
 
   const editor = useEditor({
     injectCSS: false,
@@ -239,6 +260,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   }, [editor, canWrite]);
 
   const applyTemplateToEditor = (tpl: ReportTemplate) => {
+    documentEpoch.current++;
     setSelectedTemplateId(tpl.templateId);
     setTemplateName(tpl.name);
     setTemplateDesc(tpl.description);
@@ -255,12 +277,8 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const [repRes, centerRes] = await Promise.allSettled([
-            complianceApi.getPersonaReport(30),
-            reportsCenterApi.getOverview(),
-          ]);
+          const [centerRes] = await Promise.allSettled([reportsCenterApi.getOverview()]);
           if (!live) return;
-          if (repRes.status === 'fulfilled') setTelemetry(repRes.value);
           if (centerRes.status === 'fulfilled') {
             setOverview(centerRes.value);
             if (centerRes.value.templates.length > 0) {
@@ -295,11 +313,11 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     let live = true;
     complianceApi
       .getPersonaReport(days)
-      .then((r) => {
-        if (live) setTelemetry(r);
+      .then((report) => {
+        if (live) setTelemetryResult({ days, report });
       })
-      .catch(() => {
-        // handled by loadAll if needed
+      .catch((err) => {
+        if (live) setTelemetryResult({ days, error: err instanceof Error ? err.message : 'Unable to build the report' });
       });
     return () => {
       live = false;
@@ -330,6 +348,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   };
 
   const handleNewBlankTemplate = () => {
+    documentEpoch.current++;
     setSelectedTemplateId('');
     setTemplateName(t.reportsCenterUntitledTemplate);
     setTemplateDesc('');
@@ -340,7 +359,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         type: 'doc',
         content: [
           { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: t.reportsCenterUntitledTemplate }] },
-          { type: 'paragraph', content: [{ type: 'text', text: '' }] },
+          { type: 'paragraph' },
         ],
       });
     }
@@ -351,24 +370,32 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     setSavingTemplate(true);
     setNotice(null);
     setError(null);
+    const epoch = documentEpoch.current;
+    const typedName = templateName.trim() || t.reportsCenterUntitledTemplate;
+    // Built-in templates cannot be changed: saving one creates the user's own copy.
+    const name =
+      activeTemplate?.isBuiltIn && typedName === activeTemplate.name ? fmt(t.reportsCenterCopyName, { name: typedName }) : typedName;
     try {
-      const docJson = editor.getJSON() as unknown as TiptapDocumentAst;
       const payload = {
-        name: templateName.trim() || t.reportsCenterUntitledTemplate,
+        name,
         description: templateDesc.trim(),
         audience: templateAudience,
         fontPreset,
         windowDays: days,
-        document: docJson,
+        document: editor.getJSON() as unknown as TiptapDocumentAst,
       };
 
-      const saved = selectedTemplateId
-        ? await reportsCenterApi.updateTemplate(selectedTemplateId, payload)
-        : await reportsCenterApi.createTemplate(payload);
+      const saved =
+        selectedTemplateId && !activeTemplate?.isBuiltIn
+          ? await reportsCenterApi.updateTemplate(selectedTemplateId, payload)
+          : await reportsCenterApi.createTemplate(payload);
 
-      const nextOverview = await reportsCenterApi.getOverview();
-      setOverview(nextOverview);
-      applyTemplateToEditor(saved);
+      setOverview((prev) => prev && { ...prev, templates: upsertBy(prev.templates, saved, (tpl) => tpl.templateId) });
+      // The editor may hold newer edits, or another template by now: never load the saved version back into it.
+      if (documentEpoch.current === epoch) {
+        setSelectedTemplateId(saved.templateId);
+        setTemplateName((current) => (current === templateName ? saved.name : current));
+      }
       setNotice(fmt(t.reportsCenterSavedTemplate, { name: saved.name }));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save template');
@@ -383,10 +410,11 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     setNotice(null);
     try {
       await reportsCenterApi.deleteTemplate(selectedTemplateId);
-      const nextOverview = await reportsCenterApi.getOverview();
-      setOverview(nextOverview);
-      if (nextOverview.templates.length > 0) {
-        applyTemplateToEditor(nextOverview.templates[0]);
+      const remaining = (overview?.templates ?? []).filter((tpl) => tpl.templateId !== selectedTemplateId);
+      setOverview((prev) => prev && { ...prev, templates: prev.templates.filter((tpl) => tpl.templateId !== selectedTemplateId) });
+      setScheduleTemplateId((current) => (current === selectedTemplateId ? '' : current));
+      if (remaining.length > 0) {
+        applyTemplateToEditor(remaining[0]);
       } else {
         handleNewBlankTemplate();
       }
@@ -420,6 +448,8 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         templateId: scheduleTemplateId || selectedTemplateId || overview?.templates[0]?.templateId || '',
         name: scheduleName.trim(),
         frequency: scheduleFrequency,
+        dayOfWeek: scheduleFrequency === 'weekly' ? scheduleDayOfWeek : null,
+        dayOfMonth: scheduleFrequency === 'monthly' ? scheduleDayOfMonth : null,
         hourUtc: scheduleHourUtc,
         minuteUtc: scheduleMinuteUtc,
         enabled: true,
@@ -427,8 +457,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         emailRecipients: recipients,
         s3Prefix: scheduleS3Prefix.trim() || 'reports',
       });
-      const nextOverview = await reportsCenterApi.getOverview();
-      setOverview(nextOverview);
+      setOverview((prev) => prev && { ...prev, schedules: upsertBy(prev.schedules, created, (sch) => sch.scheduleId) });
       setScheduleName('');
       setScheduleRecipientsText('');
       setNotice(fmt(t.reportsCenterScheduleCreated, { name: created.name }));
@@ -443,7 +472,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     if (!canWrite) return;
     setError(null);
     try {
-      await reportsCenterApi.updateSchedule(sch.scheduleId, {
+      const updated = await reportsCenterApi.updateSchedule(sch.scheduleId, {
         templateId: sch.templateId,
         name: sch.name,
         frequency: sch.frequency,
@@ -456,7 +485,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         emailRecipients: sch.emailRecipients,
         s3Prefix: sch.s3Prefix,
       });
-      setOverview(await reportsCenterApi.getOverview());
+      setOverview((prev) => prev && { ...prev, schedules: upsertBy(prev.schedules, updated, (x) => x.scheduleId) });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update schedule');
     }
@@ -467,7 +496,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     setError(null);
     try {
       await reportsCenterApi.deleteSchedule(scheduleId);
-      setOverview(await reportsCenterApi.getOverview());
+      setOverview((prev) => prev && { ...prev, schedules: prev.schedules.filter((sch) => sch.scheduleId !== scheduleId) });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete schedule');
     }
@@ -480,7 +509,16 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     setNotice(null);
     try {
       const run: ReportDeliveryRun = await reportsCenterApi.runScheduleNow(scheduleId);
-      setOverview(await reportsCenterApi.getOverview());
+      setOverview(
+        (prev) =>
+          prev && {
+            ...prev,
+            recentDeliveries: [run, ...prev.recentDeliveries],
+            schedules: prev.schedules.map((sch) =>
+              sch.scheduleId === scheduleId ? { ...sch, lastStatus: run.status, lastRunAtUtc: run.executedAtUtc } : sch
+            ),
+          }
+      );
       setNotice(`${run.status.toUpperCase()}: ${run.summary}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run schedule');
@@ -489,6 +527,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     }
   };
 
+  const weekdays = useMemo(() => weekdayNames(lang), [lang]);
   const fontClass = FONT_CLASS_MAP[fontPreset] ?? 'report-font-sarabun';
 
   return (
@@ -565,8 +604,9 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
 
             <button
               type="button"
+              disabled={!telemetry}
               onClick={() => window.print()}
-              className="px-2.5 py-1 text-xs rounded-[3px] border border-[var(--border-strong)] flex items-center gap-1.5 hover:border-[var(--accent-dispatch)]"
+              className="px-2.5 py-1 text-xs rounded-[3px] border border-[var(--border-strong)] disabled:opacity-40 flex items-center gap-1.5 hover:border-[var(--accent-dispatch)]"
             >
               <Printer className="w-3.5 h-3.5" />
               {t.personaReportPanelPrintPDF}
@@ -584,7 +624,12 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
             {notice}
           </div>
         )}
-        {loading && !overview && (
+        {telemetryError && (
+          <div role="alert" className="px-3 py-2 text-xs rounded-[3px] border border-[var(--state-critical-border)] bg-[var(--state-critical-tint)] text-[var(--state-critical)] print:hidden">
+            {fmt(t.reportsCenterTelemetryFailed, { days })} {telemetryError}
+          </div>
+        )}
+        {((loading && !overview) || telemetryLoading) && (
           <p role="status" className="text-xs text-[var(--ink-muted)]">
             {fmt(t.personaReportPanelBuildingTheDayReport, { days })}
           </p>
@@ -667,7 +712,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
                     className="px-2.5 py-1.5 text-xs rounded-[3px] border border-[var(--accent-dispatch)] text-[var(--accent-dispatch)] flex items-center gap-1 disabled:opacity-50"
                   >
                     <Save className="w-3.5 h-3.5" />
-                    {savingTemplate ? t.reportsCenterSaving : t.reportsCenterSaveTemplate}
+                    {savingTemplate ? t.reportsCenterSaving : activeTemplate?.isBuiltIn ? t.reportsCenterSaveAsCopy : t.reportsCenterSaveTemplate}
                   </button>
                   {selectedTemplateId && !activeTemplate?.isBuiltIn && (
                     <button
@@ -887,6 +932,35 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
                 </label>
 
                 <div className="flex gap-2">
+                  {scheduleFrequency === 'weekly' && (
+                    <label className="flex flex-col gap-1 flex-1">
+                      <span className="text-[var(--ink-secondary)]">{t.reportsCenterDayOfWeek}</span>
+                      <select
+                        value={scheduleDayOfWeek}
+                        onChange={(e) => setScheduleDayOfWeek(Number(e.target.value))}
+                        className="px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px]"
+                      >
+                        {weekdays.map((name, day) => (
+                          <option key={day} value={day}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {scheduleFrequency === 'monthly' && (
+                    <label className="flex flex-col gap-1 flex-1">
+                      <span className="text-[var(--ink-secondary)]">{t.reportsCenterDayOfMonth}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={31}
+                        value={scheduleDayOfMonth}
+                        onChange={(e) => setScheduleDayOfMonth(Number(e.target.value))}
+                        className="px-2 py-1.5 bg-[var(--bg-surface)] border border-[var(--border-strong)] rounded-[3px]"
+                      />
+                    </label>
+                  )}
                   <label className="flex flex-col gap-1 flex-1">
                     <span className="text-[var(--ink-secondary)]">UTC Hour</span>
                     <input
@@ -968,6 +1042,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
                     <th className="p-2.5">{t.reportsCenterScheduleName}</th>
                     <th className="p-2.5">{t.reportsCenterFrequency}</th>
                     <th className="p-2.5">{t.reportsCenterDeliveryChannel}</th>
+                    <th className="p-2.5">{t.reportsCenterNextRun}</th>
                     <th className="p-2.5">{t.reportsCenterLastStatus}</th>
                     {canWrite && <th className="p-2.5 text-right">{t.reportsCenterActions}</th>}
                   </tr>
@@ -975,7 +1050,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
                 <tbody>
                   {(overview?.schedules ?? []).length === 0 && (
                     <tr>
-                      <td colSpan={canWrite ? 5 : 4} className="p-3 text-[var(--ink-muted)]">
+                      <td colSpan={canWrite ? 6 : 5} className="p-3 text-[var(--ink-muted)]">
                         {t.reportsCenterNoSchedules}
                       </td>
                     </tr>
@@ -984,13 +1059,16 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
                     <tr key={sch.scheduleId} className="border-t border-[var(--border-hairline)]">
                       <td className="p-2.5 font-semibold text-[var(--ink-primary)]">{sch.name}</td>
                       <td className="p-2.5">
-                        {sch.frequency} @ {String(sch.hourUtc).padStart(2, '0')}:{String(sch.minuteUtc).padStart(2, '0')} UTC
+                        {sch.frequency}
+                        {sch.frequency === 'weekly' && ` (${weekdays[sch.dayOfWeek ?? 1]})`}
+                        {sch.frequency === 'monthly' && ` (${sch.dayOfMonth ?? 1})`} @ {String(sch.hourUtc).padStart(2, '0')}:{String(sch.minuteUtc).padStart(2, '0')} UTC
                       </td>
                       <td className="p-2.5">
                         {sch.deliveryChannel === 'email'
                           ? `Email (${sch.emailRecipients.join(', ')})`
                           : `S3 (${sch.s3Prefix ?? 'reports'})`}
                       </td>
+                      <td className="p-2.5">{sch.enabled && sch.nextRunAtUtc ? formatTimestamp(sch.nextRunAtUtc) : '\u2014'}</td>
                       <td className="p-2.5">{sch.lastStatus ?? 'pending'}</td>
                       {canWrite && (
                         <td className="p-2.5 text-right space-x-1.5 whitespace-nowrap">
@@ -1064,6 +1142,10 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         {/* MODE 3: VERIFIED TELEMETRY APPENDIX */}
         {mode === 'telemetry' && telemetry && (
           <div className="space-y-4">
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">
+              {t.personaReportPanelBoardExecutive} {'\u00B7'} {fmt(t.personaReportPanelDays, { days: telemetry.windowDays })}
+            </h4>
+            <p className="text-sm font-semibold">{telemetry.executive.headline}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
               {telemetry.executive.kpis.map((k) => (
                 <div key={k.key} className="dispatch-well p-3 space-y-1">
@@ -1077,6 +1159,43 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
               ))}
             </div>
 
+            <ul className="list-disc pl-5 text-sm space-y-1">
+              {telemetry.executive.brief.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <div>
+              <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{t.personaReportPanelDecisionAsk}</h4>
+              <ol className="list-decimal pl-5 text-sm space-y-1">
+                {telemetry.executive.decisionsRequired.map((decision) => (
+                  <li key={decision}>{decision}</li>
+                ))}
+              </ol>
+            </div>
+
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{t.personaReportPanelITInfraOps}</h4>
+            <ul className="dispatch-well divide-y divide-[var(--border-hairline)]">
+              {telemetry.itOps.assets.length === 0 && (
+                <li className="px-3 py-2 text-xs text-[var(--ink-muted)]">{t.personaReportPanelNoUrgentFixes}</li>
+              )}
+              {telemetry.itOps.assets.map((asset) => (
+                <li key={asset.hostname} className="px-3 py-2.5 text-xs space-y-1">
+                  <div className="flex flex-wrap gap-2 items-center">
+                    <span className="font-semibold text-[var(--ink-primary)]">{asset.hostname}</span>
+                    <span className="stamp">{asset.businessArea}</span>
+                    {asset.overdue && <span className="stamp stamp-critical">{t.personaReportPanelOverdue}</span>}
+                    <span className="text-[var(--ink-muted)]">{asset.businessImpact}</span>
+                  </div>
+                  <ul className="list-disc pl-5 font-tabular">
+                    {asset.checklist.map((step) => (
+                      <li key={step}>{step}</li>
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+
+            <h4 className="text-xs font-semibold text-[var(--ink-secondary)]">{t.personaReportPanelSOCAuditorAppendix}</h4>
             <div className="space-y-1.5 text-xs">
               <p className="font-semibold text-[var(--ink-secondary)]">
                 {t.personaReportPanelWORMChain}

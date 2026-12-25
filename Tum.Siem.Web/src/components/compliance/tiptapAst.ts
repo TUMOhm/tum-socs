@@ -39,6 +39,16 @@ export interface TiptapDocumentAst {
 const SAFE_URI_RE = /^(https?:\/\/|mailto:|\/(?!\/))/i;
 const STRIPPED_CONTAINER_TAGS = new Set(['script', 'style', 'iframe', 'object', 'svg', 'noscript']);
 const INLINE_MARK_TAGS = new Set(['strong', 'b', 'em', 'i', 'u', 's', 'del', 'code', 'a']);
+/** Tags that end the current paragraph. Any other unknown tag is inline: it is dropped and its text stays in place. */
+const BLOCK_TAGS = new Set([
+  'p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'address', 'form',
+  'fieldset', 'dl', 'dt', 'dd', 'details', 'summary', 'html', 'head', 'title', 'body', 'center', 'caption', 'li', 'thead',
+  'tbody', 'tfoot', 'tr', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'table',
+]);
+/** Containers nested deeper than this are flattened (the server rejects such documents anyway). */
+const MAX_CONTAINER_DEPTH = 12;
+const TAG_START_RE = /<(?:\/?[a-zA-Z]|[!?])/g;
+const HREF_RE = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 
 export function sanitizeLinkHref(href: string | null | undefined): string | null {
   if (!href) return null;
@@ -81,24 +91,24 @@ function decodeHtmlEntities(input: string): string {
 }
 
 function extractHrefAttr(rawTagBody: string): string | null {
-  const lower = rawTagBody.toLowerCase();
-  const idx = lower.indexOf('href');
-  if (idx < 0) return null;
-  let pos = idx + 4;
-  while (pos < rawTagBody.length && /\s/.test(rawTagBody[pos])) pos++;
-  if (rawTagBody[pos] !== '=') return null;
-  pos++;
-  while (pos < rawTagBody.length && /\s/.test(rawTagBody[pos])) pos++;
-  if (pos >= rawTagBody.length) return null;
+  const match = HREF_RE.exec(rawTagBody);
+  return match ? decodeHtmlEntities(match[1] ?? match[2] ?? match[3] ?? '') : null;
+}
 
-  const quote = rawTagBody[pos];
-  if (quote === '"' || quote === "'") {
-    const end = rawTagBody.indexOf(quote, pos + 1);
-    return end > pos ? decodeHtmlEntities(rawTagBody.slice(pos + 1, end)) : null;
+/** Index of the '>' that ends the tag opened at `lt`, ignoring any '>' inside a quoted attribute value; -1 if none. */
+function findTagEnd(html: string, lt: number): number {
+  let afterEquals = false;
+  for (let i = lt + 1; i < html.length; i++) {
+    const c = html[i];
+    if (c === '>') return i;
+    if (afterEquals && (c === '"' || c === "'")) {
+      const close = html.indexOf(c, i + 1);
+      if (close > 0) i = close;
+    }
+    if (c === '=') afterEquals = true;
+    else if (!/\s/.test(c)) afterEquals = false;
   }
-  let end = pos;
-  while (end < rawTagBody.length && !/[\s>]/.test(rawTagBody[end])) end++;
-  return decodeHtmlEntities(rawTagBody.slice(pos, end));
+  return -1;
 }
 
 type HtmlToken =
@@ -112,7 +122,9 @@ function tokenizeHtml(rawHtml: string): HtmlToken[] {
   const len = rawHtml.length;
 
   while (i < len) {
-    const lt = rawHtml.indexOf('<', i);
+    // A '<' that no tag name follows ("5 < 6") is text.
+    TAG_START_RE.lastIndex = i;
+    const lt = TAG_START_RE.exec(rawHtml)?.index ?? -1;
     if (lt < 0) {
       const tail = decodeHtmlEntities(rawHtml.slice(i));
       if (tail.length > 0) tokens.push({ kind: 'text', text: tail });
@@ -130,7 +142,7 @@ function tokenizeHtml(rawHtml: string): HtmlToken[] {
       continue;
     }
 
-    const gt = rawHtml.indexOf('>', lt + 1);
+    const gt = findTagEnd(rawHtml, lt);
     if (gt < 0) {
       const tail = decodeHtmlEntities(rawHtml.slice(lt));
       if (tail.length > 0) tokens.push({ kind: 'text', text: tail });
@@ -209,203 +221,184 @@ function makeMarkForTag(tag: string, href: string | null): TiptapMarkAst | null 
  */
 export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
   const tokens = tokenizeHtml(rawHtml ?? '');
-  const blocks: TiptapNodeAst[] = [];
+  /** One entry per open container: true for a token that ends it. */
+  const enclosing: ((tok: HtmlToken) => boolean)[] = [];
+  const openMarks: { tag: string; mark: TiptapMarkAst | null }[] = [];
   let idx = 0;
+  let listDepth = 0;
 
-  const parseInlineUntil = (stopTags: Set<string>): TiptapNodeAst[] => {
-    const inline: TiptapNodeAst[] = [];
-    const markStack: { tag: string; mark: TiptapMarkAst | null }[] = [];
+  const isOpen = (tok: HtmlToken | undefined, ...tags: string[]) => tok?.kind === 'open' && tags.includes(tok.tag);
+  const isClose = (tok: HtmlToken | undefined, ...tags: string[]) => tok?.kind === 'close' && tags.includes(tok.tag);
+  const isBlank = (tok: HtmlToken) => tok.kind === 'text' && tok.text.trim() === '';
+  const endsEnclosing = (tok: HtmlToken) => enclosing.some((ends) => ends(tok));
 
-    const activeMarks = (): TiptapMarkAst[] =>
-      markStack.map((m) => m.mark).filter((m): m is TiptapMarkAst => m !== null);
-
-    while (idx < tokens.length) {
-      const tok = tokens[idx];
-      if (tok.kind === 'close') {
-        if (stopTags.has(tok.tag)) {
-          idx++;
-          break;
-        }
-        if (INLINE_MARK_TAGS.has(tok.tag)) {
-          for (let k = markStack.length - 1; k >= 0; k--) {
-            if (markStack[k].tag === tok.tag) {
-              markStack.splice(k, 1);
-              break;
-            }
-          }
-          idx++;
-          continue;
-        }
-        break;
-      }
-
-      if (tok.kind === 'open') {
-        if (tok.tag === 'br') {
-          inline.push({ type: 'hardBreak' });
-          idx++;
-          continue;
-        }
-        if (INLINE_MARK_TAGS.has(tok.tag)) {
-          if (!tok.selfClosing) {
-            markStack.push({ tag: tok.tag, mark: makeMarkForTag(tok.tag, tok.href) });
-          }
-          idx++;
-          continue;
-        }
-        if (tok.tag === 'span') {
-          idx++;
-          continue;
-        }
-        break;
-      }
-
-      const marks = activeMarks();
-      inline.push(marks.length > 0 ? { type: 'text', text: tok.text, marks } : { type: 'text', text: tok.text });
-      idx++;
-    }
-    return inline;
+  const activeMarks = (): TiptapMarkAst[] => {
+    const byType = new Map<string, TiptapMarkAst>();
+    for (const { mark } of openMarks) if (mark) byType.set(mark.type, mark);
+    return [...byType.values()];
   };
 
-  const parseList = (listTag: 'ul' | 'ol'): TiptapNodeAst => {
+  /** Parses the content of a container up to (not including) the token that ends it or one of its ancestors. */
+  const parseContainer = (ends: (tok: HtmlToken) => boolean): TiptapNodeAst[] => {
+    enclosing.push(ends);
+    const marksBefore = openMarks.length;
+    const blocks = parseBlocks();
+    openMarks.length = Math.min(openMarks.length, marksBefore);
+    enclosing.pop();
+    return blocks;
+  };
+
+  const parseListItem = (): TiptapNodeAst => {
+    const content = parseContainer((tok) => isOpen(tok, 'li') || isClose(tok, 'li', 'ul', 'ol'));
+    // The editor's schema wants every list item to start with a paragraph.
+    if (content[0]?.type !== 'paragraph') content.unshift({ type: 'paragraph', content: [] });
+    return { type: 'listItem', content };
+  };
+
+  const parseList = (listTag: string): TiptapNodeAst | null => {
     const items: TiptapNodeAst[] = [];
+    listDepth++;
     while (idx < tokens.length) {
       const tok = tokens[idx];
-      if (tok.kind === 'close' && tok.tag === listTag) {
+      if (isClose(tok, listTag)) {
         idx++;
         break;
       }
-      if (tok.kind === 'open' && tok.tag === 'li') {
+      if (isOpen(tok, 'li')) {
         idx++;
-        const content = parseInlineUntil(new Set(['li', listTag]));
-        items.push({ type: 'listItem', content: [{ type: 'paragraph', content }] });
-        continue;
+        items.push(parseListItem());
+      } else if (endsEnclosing(tok) && !isClose(tok, 'li')) {
+        break;
+      } else if (tok.kind === 'open' && (tok.tag === 'ul' || tok.tag === 'ol') && listDepth < MAX_CONTAINER_DEPTH) {
+        // A list placed directly in a list (Google Docs, Word) belongs to the item before it.
+        idx++;
+        const nested = parseList(tok.tag);
+        if (nested && items.length > 0) items[items.length - 1].content?.push(nested);
+        else if (nested) items.push({ type: 'listItem', content: [{ type: 'paragraph', content: [] }, nested] });
+      } else if (tok.kind === 'close' || isBlank(tok) || BLOCK_TAGS.has(tok.kind === 'open' ? tok.tag : '')) {
+        idx++;
+      } else {
+        items.push(parseListItem());
       }
-      idx++;
     }
-    return { type: listTag === 'ul' ? 'bulletList' : 'orderedList', content: items };
+    listDepth--;
+    return items.length > 0 ? { type: listTag === 'ul' ? 'bulletList' : 'orderedList', content: items } : null;
   };
 
-  const parseTable = (): TiptapNodeAst => {
-    const rows: TiptapNodeAst[] = [];
+  /** Returns the table, preceded by any text that was in it but outside a cell (a caption). */
+  const parseTable = (): TiptapNodeAst[] => {
+    const outside: TiptapNodeAst[] = [];
+    const rows: TiptapNodeAst[][] = [];
     while (idx < tokens.length) {
       const tok = tokens[idx];
-      if (tok.kind === 'close' && tok.tag === 'table') {
+      if (isClose(tok, 'table')) {
         idx++;
         break;
       }
-      if (tok.kind === 'open' && tok.tag === 'tr') {
+      if (isOpen(tok, 'tr')) {
         idx++;
-        const cells: TiptapNodeAst[] = [];
-        while (idx < tokens.length) {
-          const cellTok = tokens[idx];
-          if (cellTok.kind === 'close' && (cellTok.tag === 'tr' || cellTok.tag === 'table')) {
-            if (cellTok.tag === 'tr') idx++;
-            break;
-          }
-          if (cellTok.kind === 'open' && (cellTok.tag === 'th' || cellTok.tag === 'td')) {
-            const cellTag = cellTok.tag;
-            idx++;
-            const cellContent = parseInlineUntil(new Set([cellTag, 'tr', 'table']));
-            cells.push({
-              type: cellTag === 'th' ? 'tableHeader' : 'tableCell',
-              content: [{ type: 'paragraph', content: cellContent }],
-            });
-            continue;
-          }
-          idx++;
-        }
-        if (cells.length > 0) rows.push({ type: 'tableRow', content: cells });
-        continue;
+        rows.push([]);
+      } else if (tok.kind === 'open' && (tok.tag === 'td' || tok.tag === 'th')) {
+        idx++;
+        const content = parseContainer((t) => isOpen(t, 'td', 'th', 'tr') || isClose(t, 'td', 'th', 'tr', 'table'));
+        if (rows.length === 0) rows.push([]);
+        rows[rows.length - 1].push({
+          type: tok.tag === 'th' ? 'tableHeader' : 'tableCell',
+          content: content.length > 0 ? content : [{ type: 'paragraph', content: [] }],
+        });
+      } else if (tok.kind === 'close' && ['td', 'th', 'tr', 'thead', 'tbody', 'tfoot', 'caption'].includes(tok.tag)) {
+        idx++;
+      } else if (endsEnclosing(tok)) {
+        break;
+      } else if (tok.kind === 'close' || isBlank(tok) || ['thead', 'tbody', 'tfoot', 'colgroup', 'col', 'caption'].includes(tok.kind === 'open' ? tok.tag : '')) {
+        idx++;
+      } else {
+        outside.push(...parseContainer((t) => isOpen(t, 'td', 'th', 'tr', 'thead', 'tbody') || isClose(t, 'caption', 'table')));
       }
-      idx++;
     }
-    return { type: 'table', content: rows };
+    const content = rows.filter((cells) => cells.length > 0).map((cells) => ({ type: 'tableRow', content: cells }));
+    return content.length > 0 ? [...outside, { type: 'table', content }] : outside;
   };
 
-  while (idx < tokens.length) {
-    const tok = tokens[idx];
-    if (tok.kind === 'text') {
-      const trimmed = tok.text.trim();
-      if (trimmed.length > 0) {
-        blocks.push({ type: 'paragraph', content: [{ type: 'text', text: trimmed }] });
-      }
-      idx++;
-      continue;
+  const parseCodeBlock = (): TiptapNodeAst => {
+    let text = '';
+    while (idx < tokens.length) {
+      const tok = tokens[idx++];
+      if (isClose(tok, 'pre')) break;
+      if (tok.kind === 'text') text += tok.text;
+      else if (isOpen(tok, 'br')) text += '\n';
     }
+    return { type: 'codeBlock', content: text ? [{ type: 'text', text }] : [] };
+  };
 
-    if (tok.kind === 'close') {
-      idx++;
-      continue;
-    }
+  const parseBlocks = (): TiptapNodeAst[] => {
+    const blocks: TiptapNodeAst[] = [];
+    let inline: TiptapNodeAst[] = [];
+    /** The <p> or heading being filled; null while loose text would start a paragraph of its own. */
+    let current: TiptapNodeAst | null = null;
 
-    const tag = tok.tag;
-    if (tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5' || tag === 'h6') {
-      idx++;
-      const content = parseInlineUntil(new Set([tag]));
-      blocks.push({ type: 'heading', attrs: { level: Number(tag.slice(1)) }, content });
-      continue;
-    }
+    const flush = () => {
+      const first = inline[0];
+      if (first?.type === 'text') first.text = first.text?.trimStart();
+      const last = inline[inline.length - 1];
+      if (last?.type === 'text') last.text = last.text?.trimEnd();
+      const content = inline.filter((n) => n.type !== 'text' || n.text);
+      if (current || content.length > 0) blocks.push({ ...(current ?? { type: 'paragraph' }), content });
+      inline = [];
+      current = null;
+    };
 
-    if (tag === 'p') {
+    while (idx < tokens.length) {
+      const tok = tokens[idx];
+      if (endsEnclosing(tok)) break;
       idx++;
-      const content = parseInlineUntil(new Set(['p']));
-      blocks.push({ type: 'paragraph', content });
-      continue;
-    }
 
-    if (tag === 'hr') {
-      idx++;
-      blocks.push({ type: 'horizontalRule' });
-      continue;
-    }
-
-    if (tag === 'blockquote') {
-      idx++;
-      const content = parseInlineUntil(new Set(['blockquote']));
-      blocks.push({ type: 'blockquote', content: [{ type: 'paragraph', content }] });
-      continue;
-    }
-
-    if (tag === 'pre') {
-      idx++;
-      const parts: string[] = [];
-      while (idx < tokens.length) {
-        const inner = tokens[idx];
-        if (inner.kind === 'close' && inner.tag === 'pre') {
-          idx++;
-          break;
+      if (tok.kind === 'text') {
+        const text = tok.text.replace(/\s+/g, ' ');
+        const marks = activeMarks();
+        inline.push(marks.length > 0 ? { type: 'text', text, marks } : { type: 'text', text });
+      } else if (INLINE_MARK_TAGS.has(tok.tag)) {
+        if (tok.kind === 'open') {
+          if (!tok.selfClosing) openMarks.push({ tag: tok.tag, mark: makeMarkForTag(tok.tag, tok.href) });
+        } else {
+          const at = openMarks.map((m) => m.tag).lastIndexOf(tok.tag);
+          if (at >= 0) openMarks.splice(at, 1);
         }
-        if (inner.kind === 'text') parts.push(inner.text);
-        idx++;
+      } else if (tok.kind === 'close') {
+        if (BLOCK_TAGS.has(tok.tag)) flush();
+      } else if (tok.tag === 'br') {
+        inline.push({ type: 'hardBreak' });
+      } else if (tok.tag === 'hr') {
+        flush();
+        blocks.push({ type: 'horizontalRule' });
+      } else if (tok.tag === 'pre') {
+        flush();
+        blocks.push(parseCodeBlock());
+      } else if (BLOCK_TAGS.has(tok.tag)) {
+        flush();
+        if (/^h[1-6]$/.test(tok.tag)) {
+          current = { type: 'heading', attrs: { level: Number(tok.tag.slice(1)) } };
+        } else if (tok.tag === 'p') {
+          current = { type: 'paragraph' };
+        } else if (enclosing.length < MAX_CONTAINER_DEPTH) {
+          if (tok.tag === 'blockquote') {
+            const content = parseContainer((t) => isClose(t, 'blockquote'));
+            if (isClose(tokens[idx], 'blockquote')) idx++;
+            if (content.length > 0) blocks.push({ type: 'blockquote', content });
+          } else if (tok.tag === 'ul' || tok.tag === 'ol') {
+            const list = parseList(tok.tag);
+            if (list) blocks.push(list);
+          } else if (tok.tag === 'table') {
+            blocks.push(...parseTable());
+          }
+        }
       }
-      const text = parts.join('');
-      blocks.push({ type: 'codeBlock', content: text ? [{ type: 'text', text }] : [] });
-      continue;
     }
+    flush();
+    return blocks;
+  };
 
-    if (tag === 'ul' || tag === 'ol') {
-      idx++;
-      const listNode = parseList(tag);
-      if (listNode.content && listNode.content.length > 0) blocks.push(listNode);
-      continue;
-    }
-
-    if (tag === 'table') {
-      idx++;
-      const tableNode = parseTable();
-      if (tableNode.content && tableNode.content.length > 0) blocks.push(tableNode);
-      continue;
-    }
-
-    if (INLINE_MARK_TAGS.has(tag) || tag === 'br' || tag === 'span') {
-      const inline = parseInlineUntil(new Set(['p', 'div', 'section']));
-      if (inline.length > 0) blocks.push({ type: 'paragraph', content: inline });
-      continue;
-    }
-
-    idx++;
-  }
-
+  const blocks = parseBlocks();
   return {
     type: 'doc',
     content: blocks.length > 0 ? blocks : [{ type: 'paragraph', content: [] }],

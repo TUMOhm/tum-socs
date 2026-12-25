@@ -16,7 +16,7 @@ using Tum.Siem.Domain.Entities.Operations;
 namespace Tum.Siem.Server.Controllers;
 
 /// <summary>
-/// Reports Center API (TS-270 OSS scope): Tiptap JSON AST templates, scheduled Email/S3 delivery,
+/// Reports Center API: Tiptap JSON AST templates, scheduled Email/S3 delivery,
 /// and delivery run history. Enforces strict server-side AST allowlist validation.
 /// </summary>
 [ApiController]
@@ -25,9 +25,33 @@ namespace Tum.Siem.Server.Controllers;
 public sealed class ReportsCenterController : ControllerBase
 {
     private readonly IReportsCenterService _reportsCenter;
+    private readonly IAuthorizationService _authorization;
 
-    public ReportsCenterController(IReportsCenterService reportsCenter)
-        => _reportsCenter = reportsCenter ?? throw new ArgumentNullException(nameof(reportsCenter));
+    public ReportsCenterController(IReportsCenterService reportsCenter, IAuthorizationService authorization)
+    {
+        _reportsCenter = reportsCenter ?? throw new ArgumentNullException(nameof(reportsCenter));
+        _authorization = authorization ?? throw new ArgumentNullException(nameof(authorization));
+    }
+
+    /// <summary>
+    /// Choosing who receives mail from the alert channel's SMTP account needs the same permission as editing that channel.
+    /// Null when allowed.
+    /// </summary>
+    private async Task<IActionResult?> RefuseEmailRecipientsAsync(SaveReportScheduleRequest request)
+    {
+        if (!string.Equals(request.DeliveryChannel?.Trim(), ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase)
+            || (await _authorization.AuthorizeAsync(User, SiemPermissions.AlertsManage).ConfigureAwait(false)).Succeeded)
+        {
+            return null;
+        }
+
+        return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+        {
+            Title = "Email delivery not allowed",
+            Detail = $"Setting email recipients requires the '{SiemPermissions.AlertsManage}' permission.",
+            Status = StatusCodes.Status403Forbidden
+        });
+    }
 
     [Authorize(Policy = SiemPermissions.ComplianceRead)]
     [HttpGet("overview")]
@@ -90,6 +114,10 @@ public sealed class ReportsCenterController : ControllerBase
         {
             return BadRequest(new ProblemDetails { Title = "Invalid report template", Detail = ex.Message, Status = StatusCodes.Status400BadRequest });
         }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new ProblemDetails { Title = "Cannot change built-in template", Detail = ex.Message, Status = StatusCodes.Status400BadRequest });
+        }
     }
 
     [Authorize(Policy = SiemPermissions.ComplianceWrite)]
@@ -107,7 +135,7 @@ public sealed class ReportsCenterController : ControllerBase
         }
         catch (InvalidOperationException ex)
         {
-            return BadRequest(new ProblemDetails { Title = "Cannot delete built-in template", Detail = ex.Message, Status = StatusCodes.Status400BadRequest });
+            return BadRequest(new ProblemDetails { Title = "Cannot delete report template", Detail = ex.Message, Status = StatusCodes.Status400BadRequest });
         }
     }
 
@@ -120,9 +148,12 @@ public sealed class ReportsCenterController : ControllerBase
     [Authorize(Policy = SiemPermissions.ComplianceWrite)]
     [HttpPost("schedules")]
     [ProducesResponseType(typeof(ReportScheduleDto), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateSchedule([FromBody] SaveReportScheduleRequest request, CancellationToken cancellationToken = default)
     {
+        if (await RefuseEmailRecipientsAsync(request).ConfigureAwait(false) is { } refused) return refused;
+
         try
         {
             string actor = User.Identity?.Name ?? "system";
@@ -142,10 +173,13 @@ public sealed class ReportsCenterController : ControllerBase
     [Authorize(Policy = SiemPermissions.ComplianceWrite)]
     [HttpPut("schedules/{scheduleId}")]
     [ProducesResponseType(typeof(ReportScheduleDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSchedule(string scheduleId, [FromBody] SaveReportScheduleRequest request, CancellationToken cancellationToken = default)
     {
+        if (await RefuseEmailRecipientsAsync(request).ConfigureAwait(false) is { } refused) return refused;
+
         try
         {
             string actor = User.Identity?.Name ?? "system";
