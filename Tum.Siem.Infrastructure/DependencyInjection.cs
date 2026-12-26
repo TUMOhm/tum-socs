@@ -889,7 +889,8 @@ public static class DependencyInjection
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
         services.AddSingleton<IAlertDeduplicationService, AlertDeduplicationService>();
-        services.TryAddSingleton<ISmtpDeliveryClient, SystemNetSmtpDeliveryClient>();
+        // The options type itself is not registered, so the client must be given the bound value or it runs without AllowedHosts.
+        services.TryAddSingleton<ISmtpDeliveryClient>(sp => new SystemNetSmtpDeliveryClient(sp.GetService<IOptions<ExternalNotificationOptions>>()?.Value));
         services.AddSingleton<IExternalNotificationService>(sp => new ExternalNotificationService(
             sp.GetRequiredService<IAlertChannelManagerService>(),
             sp.GetRequiredService<IHttpClientFactory>(),

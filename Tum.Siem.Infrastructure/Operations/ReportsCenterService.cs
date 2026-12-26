@@ -10,6 +10,7 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Mail;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -423,8 +424,8 @@ public sealed partial class ReportsCenterService : IReportsCenterService
 
     /// <summary>
     /// Runs one schedule. The attempt is stored before anything is sent: if it cannot be recorded, nothing goes out.
-    /// With <paramref name="dueAtUtc"/> the schedule is first moved to its next occurrence, so a crash while sending
-    /// skips that delivery instead of repeating it; null when it is no longer due.
+    /// With <paramref name="dueAtUtc"/> the schedule is moved to its next occurrence after the attempt is stored and before
+    /// it is sent: a crash while sending leaves a queued run instead of a repeated delivery. Null when it is no longer due.
     /// </summary>
     // ponytail: the due check is per process, like the rest of this in-memory state; claim the row in SQL before running several replicas.
     private async Task<ReportDeliveryRunDto?> ExecuteScheduleAsync(string scheduleId, string actor, DateTimeOffset? dueAtUtc, CancellationToken cancellationToken)
@@ -434,15 +435,18 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         ReportDeliveryRunDto run;
         DateTimeOffset now = _time.GetUtcNow();
 
+        string runKey = Guid.NewGuid().ToString("N");
+
         lock (_lock)
         {
             EnsureLoadedNoLock();
             var found = _schedules.FirstOrDefault(s => string.Equals(s.ScheduleId, scheduleId, StringComparison.Ordinal));
             if (dueAtUtc is { } due)
             {
-                if (found is not { Enabled: true } || !(found.NextRunAtUtc <= due)) return null;
-                found = found with { NextRunAtUtc = ComputeNextRunUtc(now, found.Frequency, found.DayOfWeek, found.DayOfMonth, found.HourUtc, found.MinuteUtc) };
-                SaveScheduleNoLock(found);
+                if (found is not { Enabled: true, NextRunAtUtc: { } occurrence } || occurrence > due) return null;
+
+                // One id per occurrence: trying it again after a failed save updates the same history row.
+                runKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{scheduleId}|{occurrence.UtcTicks}")))).ToLowerInvariant();
             }
 
             schedule = found ?? throw new KeyNotFoundException($"Report schedule '{scheduleId}' was not found.");
@@ -451,7 +455,7 @@ public sealed partial class ReportsCenterService : IReportsCenterService
 
             run = new ReportDeliveryRunDto
             {
-                RunId = $"run-{Guid.NewGuid():N}"[..16],
+                RunId = $"run-{runKey}"[..16],
                 ScheduleId = schedule.ScheduleId,
                 TemplateId = template.TemplateId,
                 DeliveryChannel = schedule.DeliveryChannel,
@@ -461,6 +465,11 @@ public sealed partial class ReportsCenterService : IReportsCenterService
                 ExecutedAtUtc = now
             };
             SaveDeliveryRunNoLock(run);
+            if (dueAtUtc is not null)
+            {
+                // Only now: if either save fails, the schedule is still due and is tried again.
+                SaveScheduleNoLock(schedule with { NextRunAtUtc = ComputeNextRunUtc(now, schedule.Frequency, schedule.DayOfWeek, schedule.DayOfMonth, schedule.HourUtc, schedule.MinuteUtc) });
+            }
         }
 
         string status;
@@ -565,7 +574,8 @@ public sealed partial class ReportsCenterService : IReportsCenterService
 
     private async Task<string> WriteArchiveFileAsync(string prefix, string fileName, byte[] payload, CancellationToken cancellationToken)
     {
-        string root = Path.GetFullPath(_wormArchiveOptions.ArchiveDirectory!);
+        string archiveRoot = Path.GetFullPath(_wormArchiveOptions.ArchiveDirectory!);
+        string root = archiveRoot;
         if (_tenantId != TenantIds.Default)
         {
             root = Path.Combine(root, "tenants", _tenantId);
@@ -577,7 +587,15 @@ public sealed partial class ReportsCenterService : IReportsCenterService
             throw new InvalidOperationException("The report path is outside the archive directory.");
         }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        // The archive directory itself may be a link, but nothing below it: a link there could lead outside or to another tenant.
+        string directory = Path.GetDirectoryName(fullPath)!;
+        string expected = Path.Combine(DirectoryWormArchiveTarget.ResolveFilesystemPath(archiveRoot), Path.GetRelativePath(archiveRoot, directory));
+        if (!string.Equals(expected, DirectoryWormArchiveTarget.ResolveFilesystemPath(directory), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("The report path goes through a link inside the archive directory.");
+        }
+
+        Directory.CreateDirectory(directory);
         await using var file = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         await file.WriteAsync(payload, cancellationToken).ConfigureAwait(false);
         return fullPath;

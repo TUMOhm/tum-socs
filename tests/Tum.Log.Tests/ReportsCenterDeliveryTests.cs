@@ -45,8 +45,12 @@ public sealed class ReportsCenterDeliveryTests : IDisposable
     private string TemplatesFile => Path.Combine(StoreDir, "reports_center_templates.json");
     private string SchedulesFile => Path.Combine(StoreDir, "reports_center_schedules.json");
 
+    private readonly List<string> _links = [];
+
     public void Dispose()
     {
+        // Links first, and only the links: a recursive delete is refused at a junction on Windows.
+        foreach (string link in _links) Directory.Delete(link);
         try { Directory.Delete(_root, true); } catch (IOException) { }
     }
 
@@ -234,6 +238,76 @@ public sealed class ReportsCenterDeliveryTests : IDisposable
         Assert.Empty(_smtp.Sent);
     }
 
+    [Theory]
+    [InlineData("reports_center_deliveries.json")]
+    [InlineData("reports_center_schedules.json")]
+    public async Task Due_Run_That_Cannot_Be_Recorded_Stays_Due_And_Is_Sent_Once_After_Recovery(string blocked)
+    {
+        var svc = Service();
+        await svc.CreateScheduleAsync(Email(), "admin");
+        _clock.Now = _clock.Now.AddHours(3);
+        string file = Path.Combine(StoreDir, blocked);
+        string? saved = File.Exists(file) ? await File.ReadAllTextAsync(file) : null;
+        BlockFile(file);
+        Assert.Equal(0, await svc.RunDueSchedulesAsync());
+        Assert.Empty(_smtp.Sent);
+
+        // A restarted server finds it still due too.
+        Directory.Delete(file);
+        if (saved != null) await File.WriteAllTextAsync(file, saved);
+        svc = Service();
+        Assert.Equal(1, await svc.RunDueSchedulesAsync());
+        Assert.Equal(0, await svc.RunDueSchedulesAsync());
+        Assert.Single(_smtp.Sent);
+        Assert.Equal("sent", Assert.Single(svc.ListDeliveryRuns()).Status);
+    }
+
+    [Theory]
+    [InlineData(TenantIds.Default, "reports")]
+    [InlineData("acme", "tenants/acme")]
+    public async Task Archive_Does_Not_Follow_A_Link_Below_Its_Directory(string tenant, string linked)
+    {
+        string outside = Path.Combine(_root, "outside");
+        string link = Path.Combine(ArchiveDir, linked);
+        Directory.CreateDirectory(outside);
+        Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+        Link(link, outside);
+        var svc = Service(tenant: tenant);
+        var schedule = await svc.CreateScheduleAsync(Archive(), "admin");
+        Assert.Equal("failed", (await svc.RunScheduleNowAsync(schedule.ScheduleId, "admin")).Status);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+    }
+
+    [Fact]
+    public async Task Archive_Directory_Itself_May_Be_A_Link()
+    {
+        string real = Path.Combine(_root, "real");
+        Directory.CreateDirectory(real);
+        Link(ArchiveDir, real);
+        var svc = Service();
+        var schedule = await svc.CreateScheduleAsync(Archive(), "admin");
+        Assert.Equal("sent", (await svc.RunScheduleNowAsync(schedule.ScheduleId, "admin")).Status);
+        Assert.Single(Directory.GetFiles(real, "*.txt", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task Registered_Smtp_Client_Enforces_The_Configured_Allowed_Hosts()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Siem:StorageDirectory"] = StoreDir,
+            [ExternalNotificationOptions.SectionName + ":AllowedHosts:0"] = "allowed.invalid"
+        }).Build();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<IConfiguration>(configuration);
+        services.AddSiemInfrastructure(configuration);
+        await using var provider = services.BuildServiceProvider();
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => provider.GetRequiredService<ISmtpDeliveryClient>()
+            .SendAsync("other.invalid", 587, true, null, null, "a@example.co.th", ["b@example.co.th"], "s", "b", default));
+        Assert.Contains("AllowedHosts", error.Message);
+    }
+
     [Fact]
     public async Task Outcome_That_Cannot_Be_Stored_Still_Reports_The_Email_As_Sent()
     {
@@ -333,6 +407,19 @@ public sealed class ReportsCenterDeliveryTests : IDisposable
 
         var allowed = new ReportsCenterController(svc, new Permissions(true)) { ControllerContext = controller.ControllerContext };
         Assert.IsType<OkObjectResult>(await allowed.CreateSchedule(Email()));
+
+        // What it says and when it goes out need it too, but only for email.
+        var tpl = await svc.CreateTemplateAsync(Template(Node("paragraph")), "admin");
+        Assert.IsType<OkObjectResult>(await controller.UpdateTemplate(tpl.TemplateId, Template(Node("paragraph"))));
+        var disabled = Email(tpl.TemplateId); disabled.Enabled = false;
+        var mail = await svc.CreateScheduleAsync(disabled, "admin");
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await controller.UpdateTemplate(tpl.TemplateId, Template(Node("paragraph")))).StatusCode);
+        Assert.Equal(403, Assert.IsType<ObjectResult>(await controller.RunScheduleNow(mail.ScheduleId)).StatusCode);
+        Assert.Empty(_smtp.Sent);
+        Assert.IsType<OkObjectResult>(await controller.RunScheduleNow(created.ScheduleId));
+        Assert.IsType<NotFoundResult>(await controller.RunScheduleNow("missing"));
+        Assert.IsType<OkObjectResult>(await allowed.UpdateTemplate(tpl.TemplateId, Template(Node("paragraph"))));
+        Assert.IsType<OkObjectResult>(await allowed.RunScheduleNow(mail.ScheduleId));
     }
 
     [Fact]
@@ -391,6 +478,21 @@ public sealed class ReportsCenterDeliveryTests : IDisposable
     {
         File.Delete(path);
         Directory.CreateDirectory(path);
+    }
+
+    /// <summary>A junction on Windows, where a symbolic link needs extra rights.</summary>
+    private void Link(string link, string target)
+    {
+        _links.Add(link);
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateSymbolicLink(link, target);
+            return;
+        }
+
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link.Replace('/', '\\')}\" \"{target}\"") { CreateNoWindow = true, RedirectStandardOutput = true })!;
+        process.WaitForExit();
+        Assert.Equal(0, process.ExitCode);
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider

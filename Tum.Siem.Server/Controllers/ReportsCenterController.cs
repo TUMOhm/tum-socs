@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -34,12 +35,12 @@ public sealed class ReportsCenterController : ControllerBase
     }
 
     /// <summary>
-    /// Choosing who receives mail from the alert channel's SMTP account needs the same permission as editing that channel.
-    /// Null when allowed.
+    /// Choosing who receives mail from the alert channel's SMTP account, what it says or when it goes out needs the same
+    /// permission as editing that channel. Null when allowed.
     /// </summary>
-    private async Task<IActionResult?> RefuseEmailRecipientsAsync(SaveReportScheduleRequest request)
+    private async Task<IActionResult?> RefuseEmailAsync(bool sendsEmail)
     {
-        if (!string.Equals(request.DeliveryChannel?.Trim(), ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase)
+        if (!sendsEmail
             || (await _authorization.AuthorizeAsync(User, SiemPermissions.AlertsManage).ConfigureAwait(false)).Succeeded)
         {
             return null;
@@ -48,10 +49,13 @@ public sealed class ReportsCenterController : ControllerBase
         return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
         {
             Title = "Email delivery not allowed",
-            Detail = $"Setting email recipients requires the '{SiemPermissions.AlertsManage}' permission.",
+            Detail = $"Changing or running an email report requires the '{SiemPermissions.AlertsManage}' permission.",
             Status = StatusCodes.Status403Forbidden
         });
     }
+
+    private static bool IsEmail(string? channel)
+        => string.Equals(channel?.Trim(), ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase);
 
     [Authorize(Policy = SiemPermissions.ComplianceRead)]
     [HttpGet("overview")]
@@ -100,10 +104,14 @@ public sealed class ReportsCenterController : ControllerBase
     [Authorize(Policy = SiemPermissions.ComplianceWrite)]
     [HttpPut("templates/{templateId}")]
     [ProducesResponseType(typeof(ReportTemplateDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateTemplate(string templateId, [FromBody] SaveReportTemplateRequest request, CancellationToken cancellationToken = default)
     {
+        bool emailed = _reportsCenter.ListSchedules().Any(s => s.TemplateId == templateId && IsEmail(s.DeliveryChannel));
+        if (await RefuseEmailAsync(emailed).ConfigureAwait(false) is { } refused) return refused;
+
         try
         {
             string actor = User.Identity?.Name ?? "system";
@@ -152,7 +160,7 @@ public sealed class ReportsCenterController : ControllerBase
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<IActionResult> CreateSchedule([FromBody] SaveReportScheduleRequest request, CancellationToken cancellationToken = default)
     {
-        if (await RefuseEmailRecipientsAsync(request).ConfigureAwait(false) is { } refused) return refused;
+        if (await RefuseEmailAsync(IsEmail(request.DeliveryChannel)).ConfigureAwait(false) is { } refused) return refused;
 
         try
         {
@@ -178,7 +186,7 @@ public sealed class ReportsCenterController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSchedule(string scheduleId, [FromBody] SaveReportScheduleRequest request, CancellationToken cancellationToken = default)
     {
-        if (await RefuseEmailRecipientsAsync(request).ConfigureAwait(false) is { } refused) return refused;
+        if (await RefuseEmailAsync(IsEmail(request.DeliveryChannel)).ConfigureAwait(false) is { } refused) return refused;
 
         try
         {
@@ -206,9 +214,13 @@ public sealed class ReportsCenterController : ControllerBase
     [Authorize(Policy = SiemPermissions.ComplianceWrite)]
     [HttpPost("schedules/{scheduleId}/run")]
     [ProducesResponseType(typeof(ReportDeliveryRunDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> RunScheduleNow(string scheduleId, CancellationToken cancellationToken = default)
     {
+        bool emailed = _reportsCenter.ListSchedules().Any(s => s.ScheduleId == scheduleId && IsEmail(s.DeliveryChannel));
+        if (await RefuseEmailAsync(emailed).ConfigureAwait(false) is { } refused) return refused;
+
         try
         {
             string actor = User.Identity?.Name ?? "system";
