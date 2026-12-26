@@ -424,6 +424,28 @@ namespace Tum.Trust.Security.Tests
 
             Assert.False(xmlDecoder.TryDecode(billionLaughs, out var blResult));
             Assert.Null(blResult);
+
+            // Deeply nested XML beyond MaxXmlNestingDepth must fail closed
+            var deepOpen = new System.Text.StringBuilder("<Event><System><EventID>4624</EventID></System><EventData>");
+            var deepClose = new System.Text.StringBuilder("</EventData></Event>");
+            for (int i = 0; i < 20; i++)
+            {
+                deepOpen.Append("<N>");
+                deepClose.Insert(0, "</N>");
+            }
+            Assert.False(xmlDecoder.TryDecode(deepOpen.ToString() + deepClose.ToString(), out var deepResult));
+            Assert.Null(deepResult);
+        }
+
+        [Fact]
+        public void OidcFederation_ComputeOpaqueIdentifier_DoesNotExposeRawUsername()
+        {
+            string id1 = Tum.Siem.Infrastructure.Identity.OidcFederationService.ComputeOpaqueIdentifier("alice.smith@corp.example");
+            string id2 = Tum.Siem.Infrastructure.Identity.OidcFederationService.ComputeOpaqueIdentifier("alice.smith@corp.example");
+            Assert.Equal(id1, id2);
+            Assert.StartsWith("sha256:", id1, StringComparison.Ordinal);
+            Assert.DoesNotContain("alice", id1, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("none", Tum.Siem.Infrastructure.Identity.OidcFederationService.ComputeOpaqueIdentifier("   "));
         }
 
         [Fact]

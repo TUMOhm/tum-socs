@@ -46,11 +46,22 @@ public sealed class SigmaRegexProbeTimingTests
         Assert.Equal("UnsafeRegex", result.SkipCode);
     }
 
-    [Fact]
-    public void CatastrophicPattern_IsStillRejected()
+    [Theory]
+    [InlineData("(a|aa)+$")]
+    [InlineData("(a+)+")]
+    public void CatastrophicPattern_IsStillRejected(string pattern)
     {
-        var result = SigmaRuleCompatibilityValidator.ValidateRegexSafety("(a|aa)+$");
+        var result = SigmaRuleCompatibilityValidator.ValidateRegexSafety(pattern);
         Assert.False(result.IsAccepted);
         Assert.Equal("UnsafeRegex", result.SkipCode);
+    }
+
+    [Theory]
+    [InlineData(@"[\]a-z]{1,3}?(foo|bar)+[0-9]{1,1}")]
+    [InlineData(@"a\{1,bad\}b{2,}c+?\d")]
+    public void BenignComplexPattern_IsAccepted(string pattern)
+    {
+        var result = SigmaRuleCompatibilityValidator.ValidateRegexSafety(pattern);
+        Assert.True(result.IsAccepted, result.Reason);
     }
 }

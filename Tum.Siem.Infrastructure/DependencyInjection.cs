@@ -395,6 +395,8 @@ public static class DependencyInjection
         services.AddHostedService<SoarSlaMonitor>();
         services.AddHttpClient(OidcFederationService.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
+        services.AddHttpClient(CloudConnectorsService.HttpClientName)
+            .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         services.AddHttpClient(KevPrioritizerService.HttpClientName)
             .ConfigurePrimaryHttpMessageHandler(() => OutboundHttpSecurity.CreateSsrfProtectedHandler());
         services.AddSingleton<IKevPrioritizerService, KevPrioritizerService>();
@@ -709,14 +711,16 @@ public static class DependencyInjection
                 sp.GetRequiredService<IOptions<SiemServerOptions>>(),
                 sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
                 sp.GetService<ITumPiiSanitizer>(),
-                sp.GetService<TimeProvider>()),
+                sp.GetService<TimeProvider>(),
+                Tum.Siem.Infrastructure.Security.SecretProtector.Create(configuration, storageDirectory)),
             tenant => new CloudConnectorsService(
                 sp.GetRequiredService<IHttpClientFactory>(),
                 sp.GetRequiredService<ITamperProofLogStorage>(),
                 Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }),
                 sp.GetRequiredService<ILogger<CloudConnectorsService>>(),
                 sp.GetService<ITumPiiSanitizer>(),
-                sp.GetService<TimeProvider>())));
+                sp.GetService<TimeProvider>(),
+                Tum.Siem.Infrastructure.Security.SecretProtector.Create(configuration, storageDirectory))));
         services.AddSingleton<IReadOnlyApiKeyService>(sp => new ReadOnlyApiKeyService(
             sp.GetRequiredService<IOptions<SiemServerOptions>>(),
             sp.GetRequiredService<ILogger<ReadOnlyApiKeyService>>(),
