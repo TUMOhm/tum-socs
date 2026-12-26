@@ -138,11 +138,14 @@ Full capability matrix: **[`docs/FEATURES.md`](docs/FEATURES.md)**
 ```bash
 git clone https://github.com/TUMOhm/tum-socs.git
 cd tum-socs
+cp .env.example .env
+# Edit .env (or export CLICKHOUSE_PASSWORD and TUM_ADMIN_PASSWORD) with strong passwords
 export CLICKHOUSE_PASSWORD="your-strong-clickhouse-password"
+export TUM_ADMIN_PASSWORD="your-strong-admin-password"
 docker compose up -d
 ```
 
-- **Web Console & API:** `http://localhost:5200`
+- **Web Console & API:** `http://localhost:5200` (initial bootstrap username: `admin`, password from `TUM_ADMIN_PASSWORD`)
 - **Syslog Receiver:** Host port `514` (UDP/TCP) forwarded to container port `5514`
 - **Offline Ledger Maintenance** *(stop the server first and mount a persistent backup volume)*:
   ```bash

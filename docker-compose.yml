@@ -6,6 +6,7 @@
 #
 # Required environment variables (set in .env or shell before running):
 #   CLICKHOUSE_PASSWORD=<strong-password>
+#   TUM_ADMIN_PASSWORD=<strong-admin-password>  # seeds initial 'admin' user
 # ==============================================================================
 
 networks:
@@ -84,6 +85,7 @@ services:
       - Siem__Storage__ClickHouse__Password=${CLICKHOUSE_PASSWORD:?Set CLICKHOUSE_PASSWORD in .env or environment}
       - Siem__Storage__ClickHouse__AllowInsecureTransport=true  # plain HTTP stays inside the private tum-mesh network
       - Siem__CorsOrigins__0=${SIEM_CORS_ORIGIN:-http://localhost:5200}
+      - TUM_ADMIN_PASSWORD=${TUM_ADMIN_PASSWORD:?Set TUM_ADMIN_PASSWORD in .env or environment}
       - TUM_RISK_THRESHOLD=70.0
       - TUM_DEFENSE_MODE=ActiveMitigation
       - TZ=Asia/Bangkok

@@ -15,9 +15,12 @@ echo " TUM-OpenSIEM Enterprise Appliance Launcher"
 echo "=========================================================="
 
 if command -v docker >/dev/null 2>&1; then
-    if [[ -z "${CLICKHOUSE_PASSWORD:-}" ]] && [[ ! -f "$REPO_ROOT/.env" ]]; then
-        echo "[ERROR] CLICKHOUSE_PASSWORD is not set and $REPO_ROOT/.env does not exist." >&2
-        exit 1
+    if [[ ! -f "$REPO_ROOT/.env" ]]; then
+        if [[ -z "${CLICKHOUSE_PASSWORD:-}" ]] || [[ -z "${TUM_ADMIN_PASSWORD:-}" ]]; then
+            echo "[ERROR] CLICKHOUSE_PASSWORD and TUM_ADMIN_PASSWORD must be set when $REPO_ROOT/.env does not exist." >&2
+            echo "        Copy .env.example to .env and set strong passwords, or export both variables." >&2
+            exit 1
+        fi
     fi
 
     echo "[INFO] Docker detected. Starting services from $REPO_ROOT/docker-compose.yml..."
@@ -26,7 +29,7 @@ if command -v docker >/dev/null 2>&1; then
     echo "=========================================================="
     echo " [SUCCESS] TUM-OpenSIEM Appliance Stack is Running!"
     echo "=========================================================="
-    echo " - Web HUD / REST API   : http://localhost:5200"
+    echo " - Web HUD / REST API   : http://localhost:5200 (login: admin)"
     echo " - Syslog Ingestion     : udp://localhost:514 / tcp://localhost:514 (container :5514)"
     echo " - ClickHouse HTTP Query: http://localhost:8123"
     echo " - ClickHouse Native    : tcp://localhost:9000"

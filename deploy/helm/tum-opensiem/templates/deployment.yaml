@@ -115,6 +115,18 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.auth.existingSecret | quote }}
                   key: {{ .Values.auth.signingKeyKey | default "signing-key" | quote }}
+            - name: TUM_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.existingSecret | quote }}
+                  key: {{ .Values.auth.adminPasswordKey | default "admin-password" | quote }}
+                  optional: true
+            {{- else }}
+            - name: TUM_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ printf "%s-secrets" (include "tum-opensiem.fullname" .) }}
+                  key: {{ .Values.auth.adminPasswordKey | default "admin-password" | quote }}
             {{- end }}
             {{- if and .Values.controlPlane .Values.controlPlane.existingSecret }}
             - name: ConnectionStrings__AppDatabase

@@ -123,6 +123,10 @@ siemConfig:
 auth:
   existingSecret: ""
   signingKeyKey: "signing-key"
+  # Initial 'admin' bootstrap password. When neither auth.existingSecret nor auth.adminPassword is set,
+  # secret.yaml generates a random 24-character password on initial install and preserves it across upgrades.
+  adminPassword: ""
+  adminPasswordKey: "admin-password"
 
 controlPlane:
   existingSecret: ""

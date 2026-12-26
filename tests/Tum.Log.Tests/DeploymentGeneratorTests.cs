@@ -123,7 +123,7 @@ public class DeploymentGeneratorTests
     {
         var defaultBundle = _service.GenerateBundle(new DeploymentConfigDto { Tier = ArchitectureTier.SingleNodeLab });
         var defaultCompose = Assert.Single(defaultBundle.Files, f => f.Path == "docker-compose.yml").Content;
-        Assert.Contains("TUM_NTP_SERVER_HOST=pool.ntp.org", defaultCompose, StringComparison.Ordinal);
+        Assert.Contains("Siem__NtpServerHost=pool.ntp.org", defaultCompose, StringComparison.Ordinal);
         Assert.Contains("TZ=UTC", defaultCompose, StringComparison.Ordinal);
 
         var customBundle = _service.GenerateBundle(new DeploymentConfigDto
@@ -133,8 +133,45 @@ public class DeploymentGeneratorTests
             TimeZone = "Europe/Berlin"
         });
         var customCompose = Assert.Single(customBundle.Files, f => f.Path == "docker-compose.enterprise.yml").Content;
-        Assert.Contains("TUM_NTP_SERVER_HOST=0.pool.ntp.org,1.pool.ntp.org", customCompose, StringComparison.Ordinal);
+        Assert.Contains("Siem__NtpServerHost=0.pool.ntp.org,1.pool.ntp.org", customCompose, StringComparison.Ordinal);
         Assert.Contains("TZ=Europe/Berlin", customCompose, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(ArchitectureTier.SingleNodeLab, "docker-compose.yml")]
+    [InlineData(ArchitectureTier.EnterpriseCluster, "docker-compose.enterprise.yml")]
+    public void GenerateBundle_Compose_Uses_NonRoot_Ports_Runtime_EnvVars_And_LedgerPermissions(ArchitectureTier tier, string composePath)
+    {
+        var bundle = _service.GenerateBundle(new DeploymentConfigDto
+        {
+            Tier = tier,
+            SyslogUdpPort = 514,
+            SyslogTcpPort = 514,
+            WormRetentionDays = 120,
+            ClickHousePassword = "UnitTestClickHousePass2026"
+        });
+
+        var compose = Assert.Single(bundle.Files, f => f.Path == composePath).Content;
+        Assert.Contains("514:5514/udp", compose, StringComparison.Ordinal);
+        Assert.Contains("514:5514/tcp", compose, StringComparison.Ordinal);
+        Assert.DoesNotContain("514:514/udp", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Syslog__UdpPort=5514", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Syslog__TcpPort=5514", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Storage__ClickHouse__Database=tum_siem", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Storage__ClickHouse__Username=tum_admin", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Storage__ClickHouse__Password=UnitTestClickHousePass2026", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__Storage__ClickHouse__AllowInsecureTransport=true", compose, StringComparison.Ordinal);
+        Assert.Contains("Siem__WormRetentionDays=120", compose, StringComparison.Ordinal);
+        Assert.Contains("TUM_ADMIN_PASSWORD=", compose, StringComparison.Ordinal);
+        Assert.Contains("ledger-permissions:", compose, StringComparison.Ordinal);
+        Assert.Contains("condition: service_completed_successfully", compose, StringComparison.Ordinal);
+
+        if (tier == ArchitectureTier.SingleNodeLab)
+        {
+            var envFile = Assert.Single(bundle.Files, f => f.Path == ".env").Content;
+            Assert.Contains("TUM_ADMIN_PASSWORD=", envFile, StringComparison.Ordinal);
+        }
     }
 
     [Theory]
