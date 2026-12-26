@@ -132,4 +132,19 @@ describe('tiptapAst pure HTML-to-AST parser & sanitizer', () => {
   it('does not overflow the stack on deeply nested input', () => {
     assert.ok(importHtmlToTiptapAst('<ul><li>'.repeat(20000) + 'x').content.length > 0);
   });
+
+  it('keeps 7 nested lists with a text leaf within depth 16 and flattens deeper nesting', () => {
+    const maxDepth = (node: { content?: unknown[] | null }, depth = 0): number =>
+      node.content && node.content.length > 0
+        ? Math.max(...node.content.map((c) => maxDepth(c as { content?: unknown[] | null }, depth + 1)))
+        : depth;
+
+    const seven = importHtmlToTiptapAst('<ul><li>'.repeat(7) + 'leaf' + '</li></ul>'.repeat(7));
+    assert.ok(extractPlainText(seven).includes('leaf'));
+    assert.equal(maxDepth(seven), 16);
+
+    const ten = importHtmlToTiptapAst('<ul><li>'.repeat(10) + 'deep' + '</li></ul>'.repeat(10));
+    assert.ok(extractPlainText(ten).includes('deep'));
+    assert.ok(maxDepth(ten) <= 16);
+  });
 });

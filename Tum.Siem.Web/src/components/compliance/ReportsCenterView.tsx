@@ -199,6 +199,19 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
   const [days, setDays] = useState<number>(30);
   const [telemetryResult, setTelemetryResult] = useState<{ days: number; report?: PersonaReport; error?: string } | null>(null);
   const [overview, setOverview] = useState<ReportsCenterOverview | null>(null);
+  const overviewRef = useRef<ReportsCenterOverview | null>(null);
+  useEffect(() => {
+    overviewRef.current = overview;
+  }, [overview]);
+  const recoverOverviewIfNull = async () => {
+    if (overviewRef.current !== null) return;
+    try {
+      const fresh = await reportsCenterApi.getOverview();
+      setOverview((curr) => curr ?? fresh);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh reports overview');
+    }
+  };
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -390,13 +403,14 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
           ? await reportsCenterApi.updateTemplate(selectedTemplateId, payload)
           : await reportsCenterApi.createTemplate(payload);
 
-      setOverview((prev) => prev && { ...prev, templates: upsertBy(prev.templates, saved, (tpl) => tpl.templateId) });
       // The editor may hold newer edits, or another template by now: never load the saved version back into it.
       if (documentEpoch.current === epoch) {
         setSelectedTemplateId(saved.templateId);
         setTemplateName((current) => (current === templateName ? saved.name : current));
       }
+      setOverview((prev) => prev && { ...prev, templates: upsertBy(prev.templates, saved, (tpl) => tpl.templateId) });
       setNotice(fmt(t.reportsCenterSavedTemplate, { name: saved.name }));
+      await recoverOverviewIfNull();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save template');
     } finally {
@@ -461,6 +475,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
       setScheduleName('');
       setScheduleRecipientsText('');
       setNotice(fmt(t.reportsCenterScheduleCreated, { name: created.name }));
+      await recoverOverviewIfNull();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create schedule');
     } finally {
@@ -485,7 +500,15 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
         emailRecipients: sch.emailRecipients,
         s3Prefix: sch.s3Prefix,
       });
-      setOverview((prev) => prev && { ...prev, schedules: upsertBy(prev.schedules, updated, (x) => x.scheduleId) });
+      setOverview((prev) =>
+        prev && {
+          ...prev,
+          schedules: prev.schedules.some((x) => x.scheduleId === updated.scheduleId)
+            ? prev.schedules.map((x) => (x.scheduleId === updated.scheduleId ? updated : x))
+            : prev.schedules,
+        }
+      );
+      await recoverOverviewIfNull();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update schedule');
     }
@@ -497,6 +520,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
     try {
       await reportsCenterApi.deleteSchedule(scheduleId);
       setOverview((prev) => prev && { ...prev, schedules: prev.schedules.filter((sch) => sch.scheduleId !== scheduleId) });
+      await recoverOverviewIfNull();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete schedule');
     }
@@ -520,6 +544,7 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
           }
       );
       setNotice(`${run.status.toUpperCase()}: ${run.summary}`);
+      await recoverOverviewIfNull();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to run schedule');
     } finally {

@@ -574,7 +574,10 @@ public sealed partial class ReportsCenterService : IReportsCenterService
 
     private async Task<string> WriteArchiveFileAsync(string prefix, string fileName, byte[] payload, CancellationToken cancellationToken)
     {
-        string archiveRoot = Path.GetFullPath(_wormArchiveOptions.ArchiveDirectory!);
+        string rawArchiveDir = _wormArchiveOptions.ArchiveDirectory!;
+        string archiveRoot = Path.IsPathRooted(rawArchiveDir)
+            ? Path.GetFullPath(rawArchiveDir)
+            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, rawArchiveDir));
         string root = archiveRoot;
         if (_tenantId != TenantIds.Default)
         {

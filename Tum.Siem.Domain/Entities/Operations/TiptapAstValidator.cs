@@ -86,11 +86,11 @@ public static class TiptapAstValidator
         int nodeCount = 1;
         foreach (var child in document.Content)
         {
-            ValidateNode(child, depth: 1, ref nodeCount);
+            ValidateNode(child, parentType: "doc", depth: 1, ref nodeCount);
         }
     }
 
-    private static void ValidateNode(TiptapNodeAst? node, int depth, ref int nodeCount)
+    private static void ValidateNode(TiptapNodeAst? node, string parentType, int depth, ref int nodeCount)
     {
         if (node is null)
         {
@@ -111,6 +111,13 @@ public static class TiptapAstValidator
         if (string.IsNullOrWhiteSpace(node.Type) || !AllowedNodes.Contains(node.Type) || string.Equals(node.Type, "doc", StringComparison.Ordinal))
         {
             throw new ArgumentException($"Disallowed or unknown Tiptap node type '{node.Type}'.");
+        }
+
+        if (string.Equals(node.Type, "kpiChip", StringComparison.Ordinal)
+            && (string.Equals(parentType, "paragraph", StringComparison.Ordinal)
+                || string.Equals(parentType, "heading", StringComparison.Ordinal)))
+        {
+            throw new ArgumentException($"kpiChip node cannot be placed inside '{parentType}'.");
         }
 
         if (node.Text is { Length: > MaxTextLength })
@@ -138,7 +145,7 @@ public static class TiptapAstValidator
         {
             foreach (var child in node.Content)
             {
-                ValidateNode(child, depth + 1, ref nodeCount);
+                ValidateNode(child, node.Type, depth + 1, ref nodeCount);
             }
         }
     }

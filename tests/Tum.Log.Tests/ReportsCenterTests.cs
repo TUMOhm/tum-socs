@@ -134,6 +134,8 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "tableCell", Attrs = new TiptapNodeAttrs { Rowspan = 0 } }] }));
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "paragraph", Attrs = new TiptapNodeAttrs { TextAlign = "justify" } }] }));
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "kpiChip" }] }));
+        Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "paragraph", Content = [new TiptapNodeAst { Type = "kpiChip", Attrs = new TiptapNodeAttrs { KpiKey = "serious-alerts", WindowDays = 30 } }] }] }));
+        Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "heading", Attrs = new TiptapNodeAttrs { Level = 2 }, Content = [new TiptapNodeAst { Type = "kpiChip", Attrs = new TiptapNodeAttrs { KpiKey = "serious-alerts", WindowDays = 30 } }] }] }));
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "kpiChip", Attrs = new TiptapNodeAttrs { KpiKey = "unknown" } }] }));
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "kpiChip", Attrs = new TiptapNodeAttrs { KpiKey = "serious-alerts", WindowDays = 999 } }] }));
         Assert.Throws<ArgumentException>(() => TiptapAstValidator.ValidateOrThrow(new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "fontPreset", Attrs = new TiptapNodeAttrs { FontPreset = "comic-sans" } }] }));
@@ -361,6 +363,9 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         var schRow = PostgresControlPlaneStore.ReadReportSchedule(new FakeDataRecord(
             "sch-1", "tpl-1", "Weekly", "weekly", 1, null, 8, 0, true, "email", "[\"a@b.com\"]", "reports", now, now, "sent", "admin", now, now));
         Assert.Single(schRow.EmailRecipients);
+
+        Assert.Throws<ControlPlanePersistenceException>(() => PostgresControlPlaneStore.ReadReportSchedule(new FakeDataRecord(
+            "sch-bad", "tpl-1", "Weekly", "weekly", 1, null, 8, 0, true, "email", "{not-json", "reports", now, now, "sent", "admin", now, now)));
 
         var runRow = PostgresControlPlaneStore.ReadReportDeliveryRun(new FakeDataRecord(
             "run-1", "sch-1", "tpl-1", "email", "sent", "ok", null, "admin", now));

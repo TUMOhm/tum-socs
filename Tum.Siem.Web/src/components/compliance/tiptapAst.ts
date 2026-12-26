@@ -45,8 +45,8 @@ const BLOCK_TAGS = new Set([
   'fieldset', 'dl', 'dt', 'dd', 'details', 'summary', 'html', 'head', 'title', 'body', 'center', 'caption', 'li', 'thead',
   'tbody', 'tfoot', 'tr', 'td', 'th', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'table',
 ]);
-/** Containers nested deeper than this are flattened (the server rejects such documents anyway). */
-const MAX_CONTAINER_DEPTH = 12;
+/** Maximum AST depth accepted by the server validator (doc children start at depth 1). */
+const MAX_CONTAINER_DEPTH = 16;
 const TAG_START_RE = /<(?:\/?[a-zA-Z]|[!?])/g;
 const HREF_RE = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 
@@ -120,6 +120,7 @@ function tokenizeHtml(rawHtml: string): HtmlToken[] {
   const tokens: HtmlToken[] = [];
   let i = 0;
   const len = rawHtml.length;
+  let lowerHtml: string | null = null;
 
   while (i < len) {
     // A '<' that no tag name follows ("5 < 6") is text.
@@ -166,11 +167,12 @@ function tokenizeHtml(rawHtml: string): HtmlToken[] {
     if (!tag) continue;
 
     if (STRIPPED_CONTAINER_TAGS.has(tag) && !selfClosing) {
+      lowerHtml ??= rawHtml.toLowerCase();
       const closeMarker = `</${tag}`;
       let searchPos = i;
       let closed = false;
       while (searchPos < len) {
-        const nextIdx = rawHtml.toLowerCase().indexOf(closeMarker, searchPos);
+        const nextIdx = lowerHtml.indexOf(closeMarker, searchPos);
         if (nextIdx < 0) break;
         const closeGt = rawHtml.indexOf('>', nextIdx + closeMarker.length);
         if (closeGt >= 0) {
@@ -225,7 +227,8 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
   const enclosing: ((tok: HtmlToken) => boolean)[] = [];
   const openMarks: { tag: string; mark: TiptapMarkAst | null }[] = [];
   let idx = 0;
-  let listDepth = 0;
+  // Counts every emitted AST node depth from doc (0) so paragraph/text leaves never exceed MAX_CONTAINER_DEPTH (16).
+  let astDepth = 0;
 
   const isOpen = (tok: HtmlToken | undefined, ...tags: string[]) => tok?.kind === 'open' && tags.includes(tok.tag);
   const isClose = (tok: HtmlToken | undefined, ...tags: string[]) => tok?.kind === 'close' && tags.includes(tok.tag);
@@ -249,7 +252,9 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
   };
 
   const parseListItem = (): TiptapNodeAst => {
+    astDepth++;
     const content = parseContainer((tok) => isOpen(tok, 'li') || isClose(tok, 'li', 'ul', 'ol'));
+    astDepth--;
     // The editor's schema wants every list item to start with a paragraph.
     if (content[0]?.type !== 'paragraph') content.unshift({ type: 'paragraph', content: [] });
     return { type: 'listItem', content };
@@ -257,7 +262,7 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
 
   const parseList = (listTag: string): TiptapNodeAst | null => {
     const items: TiptapNodeAst[] = [];
-    listDepth++;
+    astDepth++;
     while (idx < tokens.length) {
       const tok = tokens[idx];
       if (isClose(tok, listTag)) {
@@ -269,19 +274,24 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
         items.push(parseListItem());
       } else if (endsEnclosing(tok) && !isClose(tok, 'li')) {
         break;
-      } else if (tok.kind === 'open' && (tok.tag === 'ul' || tok.tag === 'ol') && listDepth < MAX_CONTAINER_DEPTH) {
+      } else if (tok.kind === 'open' && (tok.tag === 'ul' || tok.tag === 'ol')) {
         // A list placed directly in a list (Google Docs, Word) belongs to the item before it.
+        // Nest only when listItem + nested list + listItem + paragraph + text stays within MAX_CONTAINER_DEPTH.
         idx++;
-        const nested = parseList(tok.tag);
-        if (nested && items.length > 0) items[items.length - 1].content?.push(nested);
-        else if (nested) items.push({ type: 'listItem', content: [{ type: 'paragraph', content: [] }, nested] });
+        if (astDepth + 5 <= MAX_CONTAINER_DEPTH) {
+          astDepth++;
+          const nested = parseList(tok.tag);
+          astDepth--;
+          if (nested && items.length > 0) items[items.length - 1].content?.push(nested);
+          else if (nested) items.push({ type: 'listItem', content: [{ type: 'paragraph', content: [] }, nested] });
+        }
       } else if (tok.kind === 'close' || isBlank(tok) || BLOCK_TAGS.has(tok.kind === 'open' ? tok.tag : '')) {
         idx++;
       } else {
         items.push(parseListItem());
       }
     }
-    listDepth--;
+    astDepth--;
     return items.length > 0 ? { type: listTag === 'ul' ? 'bulletList' : 'orderedList', content: items } : null;
   };
 
@@ -289,6 +299,7 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
   const parseTable = (): TiptapNodeAst[] => {
     const outside: TiptapNodeAst[] = [];
     const rows: TiptapNodeAst[][] = [];
+    astDepth += 2; // table + tableRow
     while (idx < tokens.length) {
       const tok = tokens[idx];
       if (isClose(tok, 'table')) {
@@ -300,7 +311,9 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
         rows.push([]);
       } else if (tok.kind === 'open' && (tok.tag === 'td' || tok.tag === 'th')) {
         idx++;
+        astDepth++; // tableCell / tableHeader
         const content = parseContainer((t) => isOpen(t, 'td', 'th', 'tr') || isClose(t, 'td', 'th', 'tr', 'table'));
+        astDepth--;
         if (rows.length === 0) rows.push([]);
         rows[rows.length - 1].push({
           type: tok.tag === 'th' ? 'tableHeader' : 'tableCell',
@@ -316,6 +329,7 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
         outside.push(...parseContainer((t) => isOpen(t, 'td', 'th', 'tr', 'thead', 'tbody') || isClose(t, 'caption', 'table')));
       }
     }
+    astDepth -= 2;
     const content = rows.filter((cells) => cells.length > 0).map((cells) => ({ type: 'tableRow', content: cells }));
     return content.length > 0 ? [...outside, { type: 'table', content }] : outside;
   };
@@ -380,17 +394,17 @@ export function importHtmlToTiptapAst(rawHtml: string): TiptapDocumentAst {
           current = { type: 'heading', attrs: { level: Number(tok.tag.slice(1)) } };
         } else if (tok.tag === 'p') {
           current = { type: 'paragraph' };
-        } else if (enclosing.length < MAX_CONTAINER_DEPTH) {
-          if (tok.tag === 'blockquote') {
-            const content = parseContainer((t) => isClose(t, 'blockquote'));
-            if (isClose(tokens[idx], 'blockquote')) idx++;
-            if (content.length > 0) blocks.push({ type: 'blockquote', content });
-          } else if (tok.tag === 'ul' || tok.tag === 'ol') {
-            const list = parseList(tok.tag);
-            if (list) blocks.push(list);
-          } else if (tok.tag === 'table') {
-            blocks.push(...parseTable());
-          }
+        } else if (tok.tag === 'blockquote' && astDepth + 3 <= MAX_CONTAINER_DEPTH) {
+          astDepth++;
+          const content = parseContainer((t) => isClose(t, 'blockquote'));
+          astDepth--;
+          if (isClose(tokens[idx], 'blockquote')) idx++;
+          if (content.length > 0) blocks.push({ type: 'blockquote', content });
+        } else if ((tok.tag === 'ul' || tok.tag === 'ol') && astDepth + 4 <= MAX_CONTAINER_DEPTH) {
+          const list = parseList(tok.tag);
+          if (list) blocks.push(list);
+        } else if (tok.tag === 'table' && astDepth + 5 <= MAX_CONTAINER_DEPTH) {
+          blocks.push(...parseTable());
         }
       }
     }
