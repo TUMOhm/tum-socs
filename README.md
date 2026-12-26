@@ -155,6 +155,8 @@ docker compose up -d
 
 ### Option 2 — Local Build & Verification (.NET 8 SDK)
 
+`global.json` pins `.NET SDK 8.0.428` (`rollForward: latestPatch`, runtime `8.0.34`), the final .NET 8 baseline following `.NET 8.0` EOL on `2026-11-10` while a future `.NET 10 LTS` migration is planned.
+
 ```bash
 dotnet build Tum.Socs.sln
 dotnet test Tum.Socs.sln --configuration Release

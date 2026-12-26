@@ -8,7 +8,7 @@
 
 | Component | Version / Technology | Source Reference |
 | :--- | :--- | :--- |
-| **.NET SDK Baseline** | `.NET 8.0` (`rollForward: latestFeature`) | `global.json` |
+| **.NET SDK Baseline** | `.NET 8.0.428` (`rollForward: latestPatch`) | `global.json` |
 | **Server Framework** | ASP.NET Core 8.0 Web API | `Tum.Siem.Server/Tum.Siem.Server.csproj` |
 | **Control-Plane DB Driver** | PostgreSQL via `Npgsql` `8.0.6` (with atomic JSON fallback) | `Tum.Siem.Infrastructure/Tum.Siem.Infrastructure.csproj` |
 | **Embedded Analytics Driver** | `DuckDB.NET.Data.Full` `1.5.6.1` (`PARTIAL`, opt-in in `Tum.Log`) | `Tum.Log/Tum.Log.csproj` |

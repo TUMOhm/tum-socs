@@ -8,10 +8,12 @@
 
 | Tool | Required Version | Verification Command |
 | :--- | :--- | :--- |
-| **.NET SDK** | `.NET 8.0` (`global.json` pins `8.0.x`, `rollForward: latestFeature`) | `dotnet --version` |
+| **.NET SDK** | `.NET 8.0.428` (`global.json` pins `8.0.428`, `rollForward: latestPatch`) | `dotnet --version` |
 | **Node.js & npm** | Node `>= 22.12.0` (`^20.19.0 \|\| >=22.12.0` required by Vite 8 / `@vitejs/plugin-react`; CI uses Node `22`) | `node --version` |
 | **Git** | `2.40+` | `git --version` |
 | **Docker & Compose** *(optional)* | Docker `24+` with Compose v2 (required for ClickHouse / container stack) | `docker compose version` |
+
+> **Note:** `.NET 8.0` reached EOL on `2026-11-10`; SDK `8.0.428` (runtime `8.0.34`) is the final .NET 8 baseline used while a future `.NET 10 LTS` migration is planned.
 
 ---
 
