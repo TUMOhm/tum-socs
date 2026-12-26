@@ -187,7 +187,7 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         return created;
     }
 
-    public async Task<ReportTemplateDto?> UpdateTemplateAsync(string templateId, SaveReportTemplateRequest request, string actorUsername, CancellationToken cancellationToken = default)
+    public async Task<ReportTemplateDto?> UpdateTemplateAsync(string templateId, SaveReportTemplateRequest request, string actorUsername, CancellationToken cancellationToken = default, bool allowEmailDelivery = true)
     {
         ArgumentNullException.ThrowIfNull(request);
         ValidateTemplateRequest(request);
@@ -201,6 +201,11 @@ public sealed partial class ReportsCenterService : IReportsCenterService
             EnsureLoadedNoLock();
             int idx = _templates.FindIndex(t => string.Equals(t.TemplateId, templateId, StringComparison.Ordinal));
             if (idx < 0) return null;
+
+            if (!allowEmailDelivery && _schedules.Any(s => string.Equals(s.TemplateId, templateId, StringComparison.Ordinal) && IsEmailChannel(s.DeliveryChannel)))
+            {
+                throw new UnauthorizedAccessException("Updating a template referenced by an email schedule requires the 'alerts:manage' permission.");
+            }
 
             var existing = _templates[idx];
             if (existing.IsBuiltIn)
@@ -319,7 +324,7 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         return created;
     }
 
-    public async Task<ReportScheduleDto?> UpdateScheduleAsync(string scheduleId, SaveReportScheduleRequest request, string actorUsername, CancellationToken cancellationToken = default)
+    public async Task<ReportScheduleDto?> UpdateScheduleAsync(string scheduleId, SaveReportScheduleRequest request, string actorUsername, CancellationToken cancellationToken = default, bool allowEmailDelivery = true)
     {
         ArgumentNullException.ThrowIfNull(request);
         List<string> recipients = ValidateScheduleRequest(request);
@@ -336,6 +341,10 @@ public sealed partial class ReportsCenterService : IReportsCenterService
             if (idx < 0) return null;
 
             var existing = _schedules[idx];
+            if (!allowEmailDelivery && (IsEmailChannel(existing.DeliveryChannel) || IsEmailChannel(request.DeliveryChannel)))
+            {
+                throw new UnauthorizedAccessException("Updating an email report schedule requires the 'alerts:manage' permission.");
+            }
             updated = new ReportScheduleDto
             {
                 ScheduleId = existing.ScheduleId,
@@ -390,8 +399,8 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         return true;
     }
 
-    public async Task<ReportDeliveryRunDto> RunScheduleNowAsync(string scheduleId, string actorUsername, CancellationToken cancellationToken = default)
-        => (await ExecuteScheduleAsync(scheduleId, NormalizeActor(actorUsername), dueAtUtc: null, cancellationToken).ConfigureAwait(false))!;
+    public async Task<ReportDeliveryRunDto> RunScheduleNowAsync(string scheduleId, string actorUsername, CancellationToken cancellationToken = default, bool allowEmailDelivery = true)
+        => (await ExecuteScheduleAsync(scheduleId, NormalizeActor(actorUsername), dueAtUtc: null, cancellationToken, allowEmailDelivery).ConfigureAwait(false))!;
 
     public async Task<int> RunDueSchedulesAsync(CancellationToken cancellationToken = default)
     {
@@ -428,7 +437,7 @@ public sealed partial class ReportsCenterService : IReportsCenterService
     /// it is sent: a crash while sending leaves a queued run instead of a repeated delivery. Null when it is no longer due.
     /// </summary>
     // ponytail: the due check is per process, like the rest of this in-memory state; claim the row in SQL before running several replicas.
-    private async Task<ReportDeliveryRunDto?> ExecuteScheduleAsync(string scheduleId, string actor, DateTimeOffset? dueAtUtc, CancellationToken cancellationToken)
+    private async Task<ReportDeliveryRunDto?> ExecuteScheduleAsync(string scheduleId, string actor, DateTimeOffset? dueAtUtc, CancellationToken cancellationToken, bool allowEmailDelivery = true)
     {
         ReportScheduleDto schedule;
         ReportTemplateDto template;
@@ -450,6 +459,10 @@ public sealed partial class ReportsCenterService : IReportsCenterService
             }
 
             schedule = found ?? throw new KeyNotFoundException($"Report schedule '{scheduleId}' was not found.");
+            if (!allowEmailDelivery && IsEmailChannel(schedule.DeliveryChannel))
+            {
+                throw new UnauthorizedAccessException("Running an email report schedule requires the 'alerts:manage' permission.");
+            }
             template = _templates.FirstOrDefault(t => string.Equals(t.TemplateId, schedule.TemplateId, StringComparison.Ordinal))
                 ?? throw new KeyNotFoundException($"Report template '{schedule.TemplateId}' was not found.");
 
@@ -703,10 +716,10 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         }
         else
         {
-            bool ok = JsonFileStoreHelper.TryLoadList(_templatesPath, json => AotJson.Deserialize<List<ReportTemplateDto>>(json, JsonOptions), templates, _logger)
-                & JsonFileStoreHelper.TryLoadList(_schedulesPath, json => AotJson.Deserialize<List<ReportScheduleDto>>(json, JsonOptions), schedules, _logger)
-                & JsonFileStoreHelper.TryLoadList(_deliveriesPath, json => AotJson.Deserialize<List<ReportDeliveryRunDto>>(json, JsonOptions), deliveries, _logger);
-            if (!ok)
+            bool templatesOk = JsonFileStoreHelper.TryLoadList(_templatesPath, json => AotJson.Deserialize<List<ReportTemplateDto>>(json, JsonOptions), templates, _logger);
+            bool schedulesOk = JsonFileStoreHelper.TryLoadList(_schedulesPath, json => AotJson.Deserialize<List<ReportScheduleDto>>(json, JsonOptions), schedules, _logger);
+            bool deliveriesOk = JsonFileStoreHelper.TryLoadList(_deliveriesPath, json => AotJson.Deserialize<List<ReportDeliveryRunDto>>(json, JsonOptions), deliveries, _logger);
+            if (!(templatesOk && schedulesOk && deliveriesOk))
             {
                 throw new IOException("The Reports Center store could not be read; refusing to overwrite it.");
             }
@@ -926,6 +939,9 @@ public sealed partial class ReportsCenterService : IReportsCenterService
         string trimmed = (raw ?? string.Empty).Trim().ToLowerInvariant();
         return ReportAudiences.All.Contains(trimmed, StringComparer.Ordinal) ? trimmed : ReportAudiences.Custom;
     }
+
+    private static bool IsEmailChannel(string? channel)
+        => string.Equals(channel?.Trim(), ReportDeliveryChannels.Email, StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeActor(string? actor)
         => string.IsNullOrWhiteSpace(actor) ? "system" : actor.Trim();

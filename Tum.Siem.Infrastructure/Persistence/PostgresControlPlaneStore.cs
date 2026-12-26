@@ -2001,7 +2001,8 @@ public sealed class PostgresControlPlaneStore : IControlPlaneStore, IDisposable,
                 ON CONFLICT (run_id) DO UPDATE SET
                     status = EXCLUDED.status,
                     summary = EXCLUDED.summary,
-                    artifact_location = EXCLUDED.artifact_location;
+                    artifact_location = EXCLUDED.artifact_location,
+                    executed_at_utc = EXCLUDED.executed_at_utc;
                 """;
             cmd.CommandTimeout = DefaultCommandTimeoutSeconds;
             cmd.Parameters.AddWithValue("run_id", run.RunId);

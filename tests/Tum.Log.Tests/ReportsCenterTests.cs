@@ -372,6 +372,71 @@ public sealed class ReportsCenterTests : IAsyncLifetime
         Assert.Equal("run-1", runRow.RunId);
     }
 
+    [Fact]
+    public async Task Email_Authorization_Is_Enforced_Under_Lock_Including_Email_To_Archive_Downgrade()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), $"reports_email_auth_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var svc = new ReportsCenterService(
+                Options.Create(new SiemServerOptions { StorageDirectory = tempDir }),
+                _app!.Services.GetRequiredService<IPersonaReportService>());
+
+            var tpl = await svc.CreateTemplateAsync(new SaveReportTemplateRequest
+            {
+                Name = "Board Email",
+                FontPreset = ReportFontPresets.Sarabun,
+                WindowDays = 30,
+                Document = new TiptapDocumentAst { Type = "doc", Content = [new TiptapNodeAst { Type = "paragraph", Content = [new TiptapNodeAst { Type = "text", Text = "ok" }] }] }
+            }, "admin");
+
+            var sch = await svc.CreateScheduleAsync(new SaveReportScheduleRequest
+            {
+                TemplateId = tpl.TemplateId,
+                Name = "Weekly Mail",
+                Frequency = ReportScheduleFrequencies.Weekly,
+                HourUtc = 8,
+                MinuteUtc = 0,
+                Enabled = true,
+                DeliveryChannel = ReportDeliveryChannels.Email,
+                EmailRecipients = ["ciso@example.com"]
+            }, "admin");
+
+            // Caller without AlertsManage cannot downgrade an existing email schedule to S3/archive.
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => svc.UpdateScheduleAsync(sch.ScheduleId, new SaveReportScheduleRequest
+            {
+                TemplateId = tpl.TemplateId,
+                Name = "Weekly Mail",
+                Frequency = ReportScheduleFrequencies.Weekly,
+                HourUtc = 8,
+                MinuteUtc = 0,
+                Enabled = true,
+                DeliveryChannel = ReportDeliveryChannels.S3,
+                S3Prefix = "reports"
+            }, "compliance-only", allowEmailDelivery: false));
+
+            var unchanged = Assert.Single(svc.ListSchedules(), s => s.ScheduleId == sch.ScheduleId);
+            Assert.Equal(ReportDeliveryChannels.Email, unchanged.DeliveryChannel);
+
+            // Caller without AlertsManage cannot modify a template used by an email schedule.
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => svc.UpdateTemplateAsync(tpl.TemplateId, new SaveReportTemplateRequest
+            {
+                Name = "Tampered",
+                FontPreset = ReportFontPresets.Sarabun,
+                WindowDays = 30,
+                Document = tpl.Document
+            }, "compliance-only", allowEmailDelivery: false));
+
+            // Caller without AlertsManage cannot run an email schedule manually.
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => svc.RunScheduleNowAsync(sch.ScheduleId, "compliance-only", allowEmailDelivery: false));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
     private static async Task<string> LoginAsync(HttpClient client, string username, string password)
     {
         var res = await client.PostAsJsonAsync("/api/auth/login", new LoginRequest { Username = username, Password = password });

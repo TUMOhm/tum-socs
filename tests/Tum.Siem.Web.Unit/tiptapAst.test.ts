@@ -130,7 +130,12 @@ describe('tiptapAst pure HTML-to-AST parser & sanitizer', () => {
   });
 
   it('does not overflow the stack on deeply nested input', () => {
-    assert.ok(importHtmlToTiptapAst('<ul><li>'.repeat(20000) + 'x').content.length > 0);
+    assert.throws(() => importHtmlToTiptapAst('<ul><li>'.repeat(20000) + 'x'), /maximum document size/);
+  });
+
+  it('rejects oversized HTML input and excessive AST node counts', () => {
+    assert.throws(() => importHtmlToTiptapAst('a'.repeat(200_001)), /maximum size/);
+    assert.throws(() => importHtmlToTiptapAst('<p>x</p>'.repeat(1100)), /maximum document size/);
   });
 
   it('keeps 7 nested lists with a text leaf within depth 16 and flattens deeper nesting', () => {

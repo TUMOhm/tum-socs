@@ -38,20 +38,25 @@ public sealed class ReportsCenterController : ControllerBase
     /// Choosing who receives mail from the alert channel's SMTP account, what it says or when it goes out needs the same
     /// permission as editing that channel. Null when allowed.
     /// </summary>
+    private Task<bool> CanManageEmailAsync()
+        => _authorization.AuthorizeAsync(User, SiemPermissions.AlertsManage).ContinueWith(static t => t.Result.Succeeded, TaskScheduler.Default);
+
+    private ObjectResult ForbiddenEmail(string? detail = null)
+        => StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+        {
+            Title = "Email delivery not allowed",
+            Detail = detail ?? $"Changing or running an email report requires the '{SiemPermissions.AlertsManage}' permission.",
+            Status = StatusCodes.Status403Forbidden
+        });
+
     private async Task<IActionResult?> RefuseEmailAsync(bool sendsEmail)
     {
-        if (!sendsEmail
-            || (await _authorization.AuthorizeAsync(User, SiemPermissions.AlertsManage).ConfigureAwait(false)).Succeeded)
+        if (!sendsEmail || await CanManageEmailAsync().ConfigureAwait(false))
         {
             return null;
         }
 
-        return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
-        {
-            Title = "Email delivery not allowed",
-            Detail = $"Changing or running an email report requires the '{SiemPermissions.AlertsManage}' permission.",
-            Status = StatusCodes.Status403Forbidden
-        });
+        return ForbiddenEmail();
     }
 
     private static bool IsEmail(string? channel)
@@ -109,14 +114,17 @@ public sealed class ReportsCenterController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateTemplate(string templateId, [FromBody] SaveReportTemplateRequest request, CancellationToken cancellationToken = default)
     {
-        bool emailed = _reportsCenter.ListSchedules().Any(s => s.TemplateId == templateId && IsEmail(s.DeliveryChannel));
-        if (await RefuseEmailAsync(emailed).ConfigureAwait(false) is { } refused) return refused;
+        bool allowEmail = await CanManageEmailAsync().ConfigureAwait(false);
 
         try
         {
             string actor = User.Identity?.Name ?? "system";
-            var updated = await _reportsCenter.UpdateTemplateAsync(templateId, request, actor, cancellationToken).ConfigureAwait(false);
+            var updated = await _reportsCenter.UpdateTemplateAsync(templateId, request, actor, cancellationToken, allowEmail).ConfigureAwait(false);
             return updated is null ? NotFound() : Ok(updated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ForbiddenEmail(ex.Message);
         }
         catch (ArgumentException ex)
         {
@@ -186,13 +194,17 @@ public sealed class ReportsCenterController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> UpdateSchedule(string scheduleId, [FromBody] SaveReportScheduleRequest request, CancellationToken cancellationToken = default)
     {
-        if (await RefuseEmailAsync(IsEmail(request.DeliveryChannel)).ConfigureAwait(false) is { } refused) return refused;
+        bool allowEmail = await CanManageEmailAsync().ConfigureAwait(false);
 
         try
         {
             string actor = User.Identity?.Name ?? "system";
-            var updated = await _reportsCenter.UpdateScheduleAsync(scheduleId, request, actor, cancellationToken).ConfigureAwait(false);
+            var updated = await _reportsCenter.UpdateScheduleAsync(scheduleId, request, actor, cancellationToken, allowEmail).ConfigureAwait(false);
             return updated is null ? NotFound() : Ok(updated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ForbiddenEmail(ex.Message);
         }
         catch (ArgumentException ex)
         {
@@ -218,14 +230,17 @@ public sealed class ReportsCenterController : ControllerBase
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> RunScheduleNow(string scheduleId, CancellationToken cancellationToken = default)
     {
-        bool emailed = _reportsCenter.ListSchedules().Any(s => s.ScheduleId == scheduleId && IsEmail(s.DeliveryChannel));
-        if (await RefuseEmailAsync(emailed).ConfigureAwait(false) is { } refused) return refused;
+        bool allowEmail = await CanManageEmailAsync().ConfigureAwait(false);
 
         try
         {
             string actor = User.Identity?.Name ?? "system";
-            var run = await _reportsCenter.RunScheduleNowAsync(scheduleId, actor, cancellationToken).ConfigureAwait(false);
+            var run = await _reportsCenter.RunScheduleNowAsync(scheduleId, actor, cancellationToken, allowEmail).ConfigureAwait(false);
             return Ok(run);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ForbiddenEmail(ex.Message);
         }
         catch (KeyNotFoundException)
         {

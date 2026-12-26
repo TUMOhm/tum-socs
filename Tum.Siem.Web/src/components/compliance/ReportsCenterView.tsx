@@ -440,11 +440,16 @@ export const ReportsCenterView: React.FC<ReportsCenterViewProps> = ({ lang, canW
 
   const handleImportHtmlAst = () => {
     if (!editor || !rawHtmlInput.trim()) return;
-    const ast = importHtmlToTiptapAst(rawHtmlInput);
-    editor.commands.setContent(ast as unknown as JSONContent);
-    setRawHtmlInput('');
-    setShowImportModal(false);
-    setNotice(t.reportsCenterImportedHtmlSuccess);
+    setError(null);
+    try {
+      const ast = importHtmlToTiptapAst(rawHtmlInput);
+      editor.commands.setContent(ast as unknown as JSONContent);
+      setRawHtmlInput('');
+      setShowImportModal(false);
+      setNotice(t.reportsCenterImportedHtmlSuccess);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Imported HTML exceeds allowed limits');
+    }
   };
 
   const handleCreateSchedule = async (e: React.FormEvent) => {

@@ -59,7 +59,7 @@ public static class TiptapAstValidator
         "detections-in-force"
     };
 
-    private static readonly IReadOnlySet<string> AllowedTextAligns = new HashSet<string>(StringComparer.Ordinal)
+    private static readonly HashSet<string> AllowedTextAligns = new(StringComparer.Ordinal)
     {
         "left",
         "center",
@@ -242,7 +242,7 @@ public static class TiptapAstValidator
             }
         }
 
-        if (trimmed.StartsWith("/", StringComparison.Ordinal) && !trimmed.StartsWith("//", StringComparison.Ordinal))
+        if (trimmed.StartsWith('/') && !trimmed.StartsWith("//", StringComparison.Ordinal))
         {
             return true;
         }
