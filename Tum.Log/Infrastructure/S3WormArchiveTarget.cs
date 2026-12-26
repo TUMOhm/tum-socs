@@ -176,6 +176,35 @@ namespace Tum.Trust.Security.Infrastructure.Logging
             return $"s3://{_options.BucketName}/{manifestKey}";
         }
 
+        /// <summary>
+        /// Uploads one standalone object below this target's (tenant) prefix, with the same Object Lock retention as an
+        /// archive bundle, and returns its <c>s3://</c> location.
+        /// </summary>
+        public async Task<string> PutObjectAsync(string relativeKey, byte[] payload, string contentType, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(payload);
+            if (string.IsNullOrWhiteSpace(relativeKey) || relativeKey.Contains('\\', StringComparison.Ordinal) ||
+                relativeKey.Split('/').Any(static part => part.Length == 0 || part is "." or ".."))
+            {
+                throw new ArgumentException($"Unsafe object key '{relativeKey}'.", nameof(relativeKey));
+            }
+
+            string objectKey = BuildBundlePrefix(relativeKey);
+            byte[] sha256 = SHA256.HashData(payload);
+            DateTimeOffset? retainUntilUtc = _options.ObjectLockMode != S3ObjectLockMode.None && _options.ObjectLockRetentionDays > 0
+                ? _time.GetUtcNow().AddDays(_options.ObjectLockRetentionDays)
+                : null;
+            await PutBytesObjectAsync(
+                objectKey,
+                payload,
+                contentType,
+                Convert.ToHexString(sha256).ToLowerInvariant(),
+                Convert.ToBase64String(sha256),
+                retainUntilUtc,
+                cancellationToken).ConfigureAwait(false);
+            return $"s3://{_options.BucketName}/{objectKey}";
+        }
+
         public async Task<IReadOnlyList<WormArchiveManifest>> ListManifestsAsync(CancellationToken cancellationToken = default)
         {
             string listPrefix = string.IsNullOrEmpty(_effectivePrefix) ? string.Empty : _effectivePrefix + "/";

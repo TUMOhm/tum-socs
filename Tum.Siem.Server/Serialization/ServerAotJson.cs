@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Mvc;
 using Tum.Siem.Application.Contracts.Detection;
 using Tum.Siem.Application.Contracts.Operations;
 using Tum.Siem.Domain.Entities.Identity;
+using Tum.Siem.Domain.Entities.Operations;
 using Tum.Siem.Server.Controllers;
 
 namespace Tum.Siem.Server.Serialization;

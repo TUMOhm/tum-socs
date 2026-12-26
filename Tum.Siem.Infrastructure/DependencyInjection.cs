@@ -505,6 +505,33 @@ public static class DependencyInjection
                 sp.GetRequiredService<ILogger<AlertChannelManagerService>>(),
                 TenantStore(sp, tenant),
                 sp.GetService<IOptions<ExternalNotificationOptions>>())));
+        // Report templates, schedules and recipients per tenant: own directory, own store, own archive prefix.
+        ReportsCenterService ReportsCenter(IServiceProvider sp, IOptions<SiemServerOptions> options, IControlPlaneStore? store, string tenant)
+            => new(
+                options,
+                sp.GetRequiredService<IPersonaReportService>(),
+                store,
+                sp.GetService<ITamperProofLogStorage>(),
+                sp.GetService<IAlertChannelManagerService>(),
+                sp.GetService<ISmtpDeliveryClient>(),
+                sp.GetService<IOptions<WormArchiveOptions>>(),
+                sp.GetService<TimeProvider>(),
+                sp.GetRequiredService<ILogger<ReportsCenterService>>(),
+                tenant);
+        services.AddSingleton<IReportsCenterService>(sp => Tenanted<IReportsCenterService>(sp,
+            ReportsCenter(sp, sp.GetRequiredService<IOptions<SiemServerOptions>>(), sp.GetService<IControlPlaneStore>(), Tum.Siem.Domain.Entities.Identity.TenantIds.Default),
+            tenant =>
+            {
+                // The directory is how the schedule worker finds this tenant again after a restart.
+                Directory.CreateDirectory(TenantDir(tenant));
+                return ReportsCenter(sp, Options.Create(new SiemServerOptions { StorageDirectory = TenantDir(tenant) }), TenantStore(sp, tenant), tenant);
+            }));
+        services.AddHostedService(sp => new ReportScheduleWorker(
+            sp.GetRequiredService<IReportsCenterService>(),
+            () => tenancyEnabled
+                ? IncidentSlaMonitor.PersistedTenantIds(storageDirectory)
+                : [Tum.Siem.Domain.Entities.Identity.TenantIds.Default],
+            sp.GetRequiredService<ILogger<ReportScheduleWorker>>()));
         // Shared release manifest provider: caches a successful load forever and retries failed loads at most once per 60s.
         services.AddSingleton(sp => new AgentReleaseManifestProvider(
             () => AgentReleaseManifest.Load(
@@ -862,7 +889,8 @@ public static class DependencyInjection
 
         // SIEM self-defense: silent-sensor tamper alerts, and alert-storm clustering in front of the dispatcher.
         services.AddSingleton<IAlertDeduplicationService, AlertDeduplicationService>();
-        services.TryAddSingleton<ISmtpDeliveryClient, SystemNetSmtpDeliveryClient>();
+        // The options type itself is not registered, so the client must be given the bound value or it runs without AllowedHosts.
+        services.TryAddSingleton<ISmtpDeliveryClient>(sp => new SystemNetSmtpDeliveryClient(sp.GetService<IOptions<ExternalNotificationOptions>>()?.Value));
         services.AddSingleton<IExternalNotificationService>(sp => new ExternalNotificationService(
             sp.GetRequiredService<IAlertChannelManagerService>(),
             sp.GetRequiredService<IHttpClientFactory>(),
