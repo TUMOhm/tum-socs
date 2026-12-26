@@ -1,7 +1,7 @@
 {
   "name": "tum-siem-web",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "TUM-OpenSIEM Sovereign Cyber Defense & Hallmark Console",
   "author": "Pasit Boonpanase & Patchanon Wongtangton",
   "license": "AGPL-3.0-or-later",

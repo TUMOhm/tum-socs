@@ -6,6 +6,32 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [2.1.0] - 2026-12-26
+
+### Added
+- **Detection, Decoders & Threat Intelligence:**
+  - Added 33 built-in declarative YAML/JSON decoder packs (`decoder-packs/`), **Decoder Studio** (`DecoderStudioController` / `DecoderStudioView`), and Suricata EVE JSON decoder support (verified on synthetic fixtures unless live-validated in production environments).
+  - Expanded Sigma engine to 38 built-in rules (`rules/`), adaptive logsource routing (`Hybrid` / logsource index / Aho-Corasick prefilter), Sigma rule group toggles, `1 of` / `all of` / `N of` quantifiers, dynamic `Attributes` fallback, external Sigma rule loader, and Sigma Test & Explain dry-run tracing.
+  - Added MISP / abuse.ch IOC feed matcher (`IocFeedService`), Falco eBPF alert adapter, YARA FIM agent scanner, and opt-in allowlist-only OS posture & socket collectors in `Tum.Siem.Agent` (with synthetic/test-double verification).
+- **Telemetry, Receivers & Storage:**
+  - Added OTLP HTTP/gRPC log receiver, SNMP trap receiver, and NetFlow v5/v9/IPFIX collector.
+  - Added scoped read-only telemetry query API, JSON export, Global Threat Map with offline GeoIP, and Grafana Infinity dashboard presets.
+  - Added ClickHouse TTL modification (`MODIFY TTL`), query pushdown optimizations, S3-compatible WORM archive export & DR drill tooling, and opt-in OT Hygiene visibility toggle.
+- **Operations, Reporting & Identity:**
+  - Redesigned Reports Center with Tiptap JSON AST rendering, Thai preset fonts, and scheduled Email/S3 delivery.
+  - Added external notification channels, alert deduplication/suppression, one-liner agent installer with signed release manifest, and unified `2.1.0` release versioning across `.NET`, `Tum.Siem.Web`, Helm, Docker, and offline bundle manifests.
+  - Added `CODE_OF_CONDUCT.md` enforcement contact referencing `SECURITY.md`, plus OSSF Scorecard and Dependabot CI workflows.
+
+### Changed
+- **Security Hardening & Isolation:**
+  - Hardened RBAC, Sigma group DoA enforcement, tenant isolation across Compliance/SOAR/OIDC/Auth, OIDC signing key ACLs, and PII/secret redaction at ingestion and AI egress boundaries.
+  - Hardened outbound HTTP SSRF/token protections (`CloudConnectors` and AI/OIDC clients), ZIP/syslog/query DoS bounds, and parameterized ClickHouse queries.
+  - Resolved first-run admin bootstrap lockout, Helm upgrade secret/PVC handling, and Web Console CSP (`style-src 'self'`) compatibility.
+- **SDK & Build Baseline:**
+  - Standardized `.NET 8.0 LTS` SDK baseline on `8.0.428` (`global.json`) and updated `Dockerfile` metadata to accurately reflect OSS AGPLv3 licensing.
+
+---
+
 ## [2.0.0] - 2026-11-29
 
 ### Added

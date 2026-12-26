@@ -37,6 +37,10 @@ Community leaders will follow these Community Impact Guidelines in determining t
 3. **Temporary Ban:** A temporary ban from any sort of interaction or public communication.
 4. **Permanent Ban:** A permanent ban from any sort of public interaction within the community.
 
+## Enforcement
+
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers for investigation and review at **`security@tum.trust`** (see [`SECURITY.md`](SECURITY.md)). All complaints will be reviewed and investigated promptly and fairly, and community leaders are obligated to respect the privacy and security of the reporter.
+
 ## Attribution
 
 This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org), version 2.1.
