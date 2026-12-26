@@ -239,6 +239,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
   }, []);
 
   const handleToggleGroup = async (group: string, enabled: boolean) => {
+    if (!canWriteRules) return;
     setTogglingGroup(group);
     try {
       await operationsApi.toggleSigmaRuleGroup(group, enabled);
@@ -252,20 +253,29 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
   useEffect(() => {
     let active = true;
-    Promise.all([
-      siemApi.getSigmaRulesSummary(),
-      operationsApi.getSigmaRuleGroups().catch(() => [] as SigmaRuleGroupSummary[]),
-    ])
-      .then(([data, groups]) => {
+    siemApi
+      .getSigmaRulesSummary()
+      .then((data) => {
         if (!active) return;
         setRulesSummary(data);
-        setRuleGroups(groups);
         setSummaryError(null);
       })
       .catch((err) => {
         if (!active) return;
         setSummaryError(err instanceof Error ? err.message : 'Unable to fetch detection rules summary');
       });
+
+    operationsApi
+      .getSigmaRuleGroups()
+      .then((groups) => {
+        if (!active) return;
+        setRuleGroups(groups);
+      })
+      .catch(() => {
+        if (!active) return;
+        setRuleGroups([]);
+      });
+
     return () => {
       active = false;
     };
@@ -611,6 +621,21 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
               <div className="flex flex-wrap items-center gap-1.5">
                 {ruleGroups.map((g) => {
                   const allEnabled = g.totalRules > 0 && g.enabledRules === g.totalRules;
+                  const label = `${g.group.toUpperCase()} (${g.enabledRules}/${g.totalRules})`;
+                  if (!canWriteRules) {
+                    return (
+                      <span
+                        key={g.group}
+                        className={`px-2 py-0.5 rounded-[3px] border text-[11px] font-medium ${
+                          allEnabled
+                            ? 'bg-[var(--accent-dispatch)]/15 border-[var(--accent-dispatch)] text-[var(--ink-primary)]'
+                            : 'bg-[var(--bg-well)] border-[var(--border-hairline)] text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {label}
+                      </span>
+                    );
+                  }
                   return (
                     <button
                       key={g.group}
@@ -623,7 +648,7 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
                           : 'bg-[var(--bg-well)] border-[var(--border-hairline)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                       }`}
                     >
-                      {g.group.toUpperCase()} ({g.enabledRules}/{g.totalRules})
+                      {label}
                     </button>
                   );
                 })}

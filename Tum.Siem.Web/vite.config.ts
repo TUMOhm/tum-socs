@@ -38,6 +38,10 @@ export default defineConfig({
         changeOrigin: true,
         secure: false,
       },
+      '/range': {
+        target: 'http://localhost:5040',
+        changeOrigin: true,
+      },
     },
   },
   build: {
