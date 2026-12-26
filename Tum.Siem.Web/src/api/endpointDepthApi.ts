@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi.ts';
+import { authorizedFetch } from './oidcApi.ts';
 import type { AgentItem } from './operationsApi';
 
 export interface KevUrgentItem {
@@ -230,11 +230,6 @@ export interface DeployAgentWizardResponse {
   steps: DeployWizardStep[];
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const origin =
     typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin
@@ -245,13 +240,7 @@ export async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> 
     throw new Error('Blocked non-API request path');
   }
   const safeUrl = `${parsed.pathname}${parsed.search}`;
-  const res = await fetch(safeUrl, {
-    ...init,
-    headers: {
-      ...(init?.headers ?? {}),
-      ...getAuthHeader(),
-    },
-  });
+  const res = await authorizedFetch(safeUrl, init);
   if (!res.ok) {
     let detail = `HTTP ${res.status}: ${res.statusText}`;
     try {

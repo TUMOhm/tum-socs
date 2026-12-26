@@ -112,6 +112,15 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
     }
   };
 
+  const clearActionResultAndReload = async (id: string) => {
+    setActionResult((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    await loadConnectors().catch(() => undefined);
+  };
+
   const handleTest = async (id: string) => {
     if (!canOperate) return;
     setBusyId(id);
@@ -121,7 +130,9 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
       setActionResult((prev) => ({ ...prev, [id]: res }));
       await loadConnectors();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Connectivity test failed');
+      const msg = err instanceof Error ? err.message : 'Connectivity test failed';
+      await clearActionResultAndReload(id);
+      setError(msg);
     } finally {
       setBusyId(null);
     }
@@ -136,7 +147,9 @@ export const CloudIntegrationsView: React.FC<CloudIntegrationsViewProps> = ({ la
       setActionResult((prev) => ({ ...prev, [id]: res }));
       await loadConnectors();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sync failed');
+      const msg = err instanceof Error ? err.message : 'Sync failed';
+      await clearActionResultAndReload(id);
+      setError(msg);
     } finally {
       setBusyId(null);
     }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi';
+import { authorizedFetch } from './oidcApi.ts';
 
 export interface WebAuditEventItem {
   eventId: string;
@@ -75,11 +75,6 @@ export interface WebAuditQueryParams {
   offset?: number;
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 function buildQueryString(params: WebAuditQueryParams): string {
   const sp = new URLSearchParams();
   if (params.username?.trim()) sp.set('username', params.username.trim());
@@ -97,9 +92,7 @@ function buildQueryString(params: WebAuditQueryParams): string {
 
 export const auditApi = {
   async queryWebAudit(params: WebAuditQueryParams = {}): Promise<WebAuditQueryResponse> {
-    const res = await fetch(`/api/audit/web${buildQueryString(params)}`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`/api/audit/web${buildQueryString(params)}`);
     if (!res.ok) {
       throw new Error(`Failed loading web audit log (HTTP ${res.status})`);
     }
@@ -109,9 +102,7 @@ export const auditApi = {
   async downloadWebAuditExport(format: 'csv' | 'json', params: WebAuditQueryParams = {}): Promise<void> {
     const sp = new URLSearchParams(buildQueryString(params).replace(/^\?/, ''));
     sp.set('format', format);
-    const res = await fetch(`/api/audit/web/export?${sp.toString()}`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`/api/audit/web/export?${sp.toString()}`);
     if (!res.ok) {
       throw new Error(`Failed exporting web audit log (HTTP ${res.status})`);
     }

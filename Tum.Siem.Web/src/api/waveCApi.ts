@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi';
+import { authorizedFetch } from './oidcApi.ts';
 
 export interface ComplianceControlCheck {
   controlId: string;
@@ -78,54 +78,58 @@ export interface CloudConnectorSyncResult {
   sampleItems: string[];
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  return token ? { Authorization: `Bearer ${token}` } : {};
+async function parseErrorDetail(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return (
+    (typeof body.detail === 'string' && body.detail) ||
+    (typeof body.title === 'string' && body.title) ||
+    (typeof body.message === 'string' && body.message) ||
+    `HTTP ${res.status}: ${res.statusText}`
+  );
 }
 
 export const waveCApi = {
   async getComplianceFrameworks(): Promise<MultiFrameworkComplianceResponse> {
-    const res = await fetch('/api/compliance/frameworks', {
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const res = await authorizedFetch('/api/compliance/frameworks');
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
     return (await res.json()) as MultiFrameworkComplianceResponse;
   },
 
   async getConnectors(): Promise<CloudConnectorItem[]> {
-    const res = await fetch('/api/integrations/connectors', {
-      headers: { ...getAuthHeader() },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+    const res = await authorizedFetch('/api/integrations/connectors');
+    if (!res.ok) throw new Error(await parseErrorDetail(res));
     return (await res.json()) as CloudConnectorItem[];
   },
 
   async updateConnector(connectorId: string, payload: UpdateCloudConnectorRequest): Promise<CloudConnectorItem> {
-    const res = await fetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}`, {
+    const res = await authorizedFetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
-      const body = await res.json().catch(() => ({})) as Record<string, unknown>;
-      throw new Error((body.detail as string) || (body.title as string) || `HTTP ${res.status}`);
+      throw new Error(await parseErrorDetail(res));
     }
     return (await res.json()) as CloudConnectorItem;
   },
 
   async testConnector(connectorId: string): Promise<CloudConnectorSyncResult> {
-    const res = await fetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}/test`, {
+    const res = await authorizedFetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}/test`, {
       method: 'POST',
-      headers: { ...getAuthHeader() },
     });
+    if (!res.ok) {
+      throw new Error(await parseErrorDetail(res));
+    }
     return (await res.json()) as CloudConnectorSyncResult;
   },
 
   async syncConnector(connectorId: string): Promise<CloudConnectorSyncResult> {
-    const res = await fetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}/sync`, {
+    const res = await authorizedFetch(`/api/integrations/connectors/${encodeURIComponent(connectorId)}/sync`, {
       method: 'POST',
-      headers: { ...getAuthHeader() },
     });
+    if (!res.ok) {
+      throw new Error(await parseErrorDetail(res));
+    }
     return (await res.json()) as CloudConnectorSyncResult;
   },
 };

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Users,
   Bell,
@@ -127,6 +127,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const isTh = lang === 'th';
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
+  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createModalRef = useRef<HTMLDivElement>(null);
+  const wasCreateModalOpenRef = useRef(false);
 
   const canManageUsers = hasAnyPermission(user, [
     PERMISSIONS.USERS_READ,
@@ -266,6 +269,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [editingUser]);
+
+  // Manage focus trap, Escape key, and focus restoration for Create User modal
+  useEffect(() => {
+    if (!showCreateUserModal) {
+      if (wasCreateModalOpenRef.current) {
+        wasCreateModalOpenRef.current = false;
+        createTriggerRef.current?.focus();
+      }
+      return;
+    }
+
+    wasCreateModalOpenRef.current = true;
+    const modalEl = createModalRef.current;
+    const focusableSelector =
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+    if (modalEl) {
+      const firstFocusable = modalEl.querySelector<HTMLElement>(focusableSelector);
+      (firstFocusable ?? modalEl).focus();
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (!creatingUser) {
+          setShowCreateUserModal(false);
+        }
+        return;
+      }
+      if (e.key === 'Tab' && modalEl) {
+        const focusables = Array.from(modalEl.querySelectorAll<HTMLElement>(focusableSelector));
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showCreateUserModal, creatingUser]);
 
   // ============================================================================
   // Alert Channels State
@@ -409,9 +460,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNewUsername('');
       setNewFullName('');
       setNewPassword('');
-      setNewPermissions(getPresetForRole(newRole));
+      setNewRole('SOCAnalyst');
+      setNewDepartment('Security Operations');
+      setNewPermissions(getPresetForRole('SOCAnalyst'));
       setNewGroupIds([]);
+      setShowNewPassword(false);
       setShowCreateMatrix(false);
+      setShowCreateUserModal(false);
       setUserNotice({
         type: 'success',
         text: tr(lang).settingsUserAccountAndGranularRBACPermissions,
@@ -1022,6 +1077,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </h2>
                     <div className="flex items-center gap-2">
                       <button
+                        ref={createTriggerRef}
                         type="button"
                         onClick={() => setShowCreateUserModal(true)}
                         className="px-3 py-1.5 rounded-[3px] bg-[var(--accent-dispatch)] hover:opacity-90 text-[var(--bg-ground)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
@@ -1291,7 +1347,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {/* Create User Modal (with Role Preset + Collapsible Permission Matrix) */}
                 {showCreateUserModal && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+                  <div
+                    ref={createModalRef}
+                    tabIndex={-1}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={tr(lang).settingsCreateUserAccount}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+                  >
                     <section className="w-full max-w-[95vw] xl:max-w-6xl max-h-[90vh] overflow-y-auto dispatch-surface shadow-2xl min-w-0">
                       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
                         <div className="flex items-center gap-2">
@@ -1302,8 +1365,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         </div>
                         <button
                           type="button"
+                          disabled={creatingUser}
                           onClick={() => setShowCreateUserModal(false)}
-                          className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--ink-secondary)] cursor-pointer"
+                          className="p-1 rounded hover:bg-[var(--bg-elevated)] text-[var(--ink-secondary)] cursor-pointer disabled:opacity-40"
                           aria-label="Close"
                         >
                           <X className="w-4 h-4" />
@@ -1454,7 +1518,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                       {showCreateMatrix && (
                         <div className="mt-3">
-                          {permissionGroups.length > 0 && (
+                          {/* Permission Group Memberships inside Edit Modal */}
+              {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">
                     {tr(lang).settingsPermissionGroupMembershipsAddRemove}
@@ -1641,6 +1706,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </label>
               )}
 
+              {/* Permission Group Memberships inside Edit Modal */}
               {permissionGroups.length > 0 && (
                 <div className="p-3 rounded-[3px] bg-[var(--bg-rail)] border border-[var(--border-hairline)]">
                   <div className="text-[11px] font-semibold text-[var(--ink-primary)] mb-2">

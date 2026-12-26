@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
-import { TOKEN_STORAGE_KEY } from './oidcApi';
+import { authorizedFetch } from './oidcApi.ts';
 
 export interface ThreatTimelineBucket {
   bucketLabel: string;
@@ -150,15 +150,8 @@ export interface HuntRunRecord {
   auditPersisted?: boolean;
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, {
-    headers: { ...getAuthHeader() },
-  });
+  const res = await authorizedFetch(url);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${res.statusText}`);
   }
@@ -194,9 +187,8 @@ export const waveBApi = {
 
   runHunt: async (template: string, fromUtc: string, toUtc: string): Promise<HuntRunRecord> => {
     const sp = new URLSearchParams({ fromUtc, toUtc });
-    const res = await fetch(`/api/hunting/autonomous/${encodeURIComponent(template)}/run?${sp.toString()}`, {
+    const res = await authorizedFetch(`/api/hunting/autonomous/${encodeURIComponent(template)}/run?${sp.toString()}`, {
       method: 'POST',
-      headers: { ...getAuthHeader() },
     });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${res.statusText}`);

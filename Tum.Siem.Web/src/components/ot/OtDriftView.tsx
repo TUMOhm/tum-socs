@@ -4,7 +4,7 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, Check, Copy, Factory, RefreshCw, RotateCcw } from 'lucide-react';
-import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
+import { authorizedFetch } from '../../api/oidcApi';
 import { fmt, tr, type Language } from '../../i18n/translations';
 import type { UserProfile } from '../../types/auth';
 import { shouldShowOtOnboarding } from '../../utils/otVisibility';
@@ -38,8 +38,7 @@ const KIND_LABELS: Record<string, { en: string; th: string }> = {
 };
 
 async function call<T>(url: string, method = 'GET'): Promise<T> {
-  const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-  const res = await fetch(url, { method, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const res = await authorizedFetch(url, { method });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${res.statusText}`);
   }

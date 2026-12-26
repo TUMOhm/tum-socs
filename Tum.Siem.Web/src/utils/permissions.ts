@@ -537,6 +537,12 @@ export const PERMISSION_MATRIX_ROWS: readonly PermissionMatrixRow[] = [
     operate: PERMISSIONS.DECODERS_READ,
   },
   {
+    resourceKey: 'purple',
+    titleTh: 'กฎจาก AI & Purple Team',
+    titleEn: 'AI & Purple-Synthesized Rules',
+    operate: PERMISSIONS.PURPLE_OPERATE,
+  },
+  {
     resourceKey: 'posture',
     titleTh: 'SCA & สแกนช่องโหว่ CVE',
     titleEn: 'SCA Posture & CVE',

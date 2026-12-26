@@ -38,18 +38,23 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
 
   const fetchStatus = async () => {
     try {
-      const res = await fetch('http://localhost:5040/range/status');
-      if (res.ok) {
+      const res = await fetch('/range/status');
+      const contentType = res.headers.get('content-type') ?? '';
+      if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         setStatus(data);
         setRangeError(null);
       } else {
         setStatus(null);
-        setRangeError(`HTTP ${res.status}: ${res.statusText}`);
+        setRangeError(
+          res.ok
+            ? 'Cyber Range orchestrator not mounted on same-origin /range'
+            : `HTTP ${res.status}: ${res.statusText}`
+        );
       }
     } catch (err: unknown) {
       setStatus(null);
-      setRangeError(err instanceof Error ? err.message : 'Orchestrator unreachable on :5040');
+      setRangeError(err instanceof Error ? err.message : 'Cyber Range orchestrator unreachable on /range');
     }
   };
 
@@ -72,7 +77,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
   const handleTriggerAttack = async () => {
     setLoadingAction('attack');
     try {
-      const res = await fetch('http://localhost:5040/range/attack', { method: 'POST' });
+      const res = await fetch('/range/attack', { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       const data = await res.json();
       setLogs((prev) => [
         `[${new Date().toLocaleTimeString()}] [ALERT] APT ATTACK WAVE INJECTED (5 STAGES):`,
@@ -94,7 +100,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
   const handleTriggerTraffic = async () => {
     setLoadingAction('traffic');
     try {
-      const res = await fetch('http://localhost:5040/range/traffic', { method: 'POST' });
+      const res = await fetch('/range/traffic', { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       await res.json();
       setLogs((prev) => [
         `[${new Date().toLocaleTimeString()}] [TRANSACTION] LEGITIMATE BUSINESS TRAFFIC:`,
@@ -118,7 +125,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
     const isRunning = status?.layers.adversary.active ?? false;
     try {
       const endpoint = isRunning ? '/range/continuous/stop' : '/range/continuous/start';
-      const res = await fetch(`http://localhost:5040${endpoint}`, { method: 'POST' });
+      const res = await fetch(endpoint, { method: 'POST' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       await res.json();
       setLogs((prev) => [
         `[${new Date().toLocaleTimeString()}] [SYSTEM] Continuous Range Loop ${isRunning ? 'STOPPED' : 'STARTED (Every 2.5s)'}`,
@@ -183,7 +191,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
                 {tr(lang).cyberRangeModalMultiLayerCyberRange}
               </h3>
               <span className={`stamp ${isOnline ? 'stamp-verified' : 'stamp-critical'}`}>
-                {isOnline ? 'ORCHESTRATOR ONLINE' : 'DISCONNECTED (:5040)'}
+                {isOnline ? 'ORCHESTRATOR ONLINE' : 'UNAVAILABLE (/range)'}
               </span>
             </div>
             <p className="text-xs text-[var(--ink-secondary)] mt-0.5">
@@ -203,7 +211,7 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
         <div className="p-5 overflow-y-auto space-y-5 flex-1 text-xs">
           {!isOnline && (
             <div className="p-3 rounded-[2px] bg-[var(--state-critical-tint)] border border-[var(--state-critical-border)] text-[var(--state-critical)] font-tabular">
-              Cyber Range Orchestrator offline on http://localhost:5040 ({rangeError || 'Connection refused'}).
+              Cyber Range Orchestrator unavailable on /range ({rangeError || 'Connection refused'}). Actions are disabled until a same-origin /range proxy is active.
             </div>
           )}
 
@@ -260,8 +268,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
             <button
               type="button"
               onClick={handleTriggerAttack}
-              disabled={loadingAction === 'attack'}
-              className="px-3.5 py-2 rounded-[3px] bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-white text-[var(--state-critical)] border border-[var(--state-critical-border)] font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+              disabled={!isOnline || loadingAction === 'attack'}
+              className="px-3.5 py-2 rounded-[3px] bg-[var(--state-critical-tint)] hover:bg-[var(--state-critical)] hover:text-white text-[var(--state-critical)] border border-[var(--state-critical-border)] font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Zap className="w-3.5 h-3.5" />
               <span>
@@ -274,8 +282,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
             <button
               type="button"
               onClick={handleTriggerTraffic}
-              disabled={loadingAction === 'traffic'}
-              className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] font-medium text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+              disabled={!isOnline || loadingAction === 'traffic'}
+              className="px-3.5 py-2 rounded-[3px] bg-[var(--bg-elevated)] hover:bg-[var(--border-hairline)] text-[var(--ink-primary)] border border-[var(--border-strong)] font-medium text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Lock className="w-3.5 h-3.5 text-[var(--state-verified)]" />
               <span>
@@ -288,8 +296,8 @@ export const CyberRangeModal: React.FC<CyberRangeModalProps> = ({ isOpen, onClos
             <button
               type="button"
               onClick={handleToggleContinuous}
-              disabled={loadingAction === 'toggle'}
-              className={`px-3.5 py-2 rounded-[3px] font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 ${
+              disabled={!isOnline || loadingAction === 'toggle'}
+              className={`px-3.5 py-2 rounded-[3px] font-semibold text-xs flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                 isContinuous
                   ? 'bg-[var(--state-critical)] text-white'
                   : 'bg-[var(--accent-dispatch)] hover:bg-[var(--accent-dispatch-hover)] text-[var(--accent-dispatch-ink)]'

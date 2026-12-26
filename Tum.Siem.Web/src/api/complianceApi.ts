@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Pasit Boonpanase and Patchanon Wongtangton. All rights reserved.
 // Licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-or-later). See LICENSE in the project root for license information.
 
+import { authorizedFetch } from './oidcApi.ts';
+
 export interface PdpaRulePolicy {
   key: string;
   nameTh: string;
@@ -115,11 +117,6 @@ export interface PersonaReport {
   };
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = localStorage.getItem('tum_siem_token');
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
 async function handleJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let detail = `HTTP ${res.status}: ${res.statusText}`;
@@ -138,47 +135,42 @@ async function handleJson<T>(res: Response): Promise<T> {
 
 export const complianceApi = {
   async getPersonaReport(days = 30): Promise<PersonaReport> {
-    const res = await fetch(`/api/reports/persona?days=${days}`, { headers: { ...getAuthHeader() } });
+    const res = await authorizedFetch(`/api/reports/persona?days=${days}`);
     return handleJson<PersonaReport>(res);
   },
 
   async getPolicy(): Promise<CompliancePolicyState> {
-    const res = await fetch('/api/compliance/policy', {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch('/api/compliance/policy');
     return handleJson<CompliancePolicyState>(res);
   },
 
   async updatePolicy(payload: UpdateCompliancePolicyPayload): Promise<CompliancePolicyState> {
-    const res = await fetch('/api/compliance/policy', {
+    const res = await authorizedFetch('/api/compliance/policy', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
     return handleJson<CompliancePolicyState>(res);
   },
 
   async testPdpa(text: string): Promise<PdpaTestResult> {
-    const res = await fetch('/api/compliance/pdpa/test', {
+    const res = await authorizedFetch('/api/compliance/pdpa/test', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
     });
     return handleJson<PdpaTestResult>(res);
   },
 
   async verifyWorm(): Promise<WormVerifyResult> {
-    const res = await fetch('/api/compliance/worm/verify', {
+    const res = await authorizedFetch('/api/compliance/worm/verify', {
       method: 'POST',
-      headers: { ...getAuthHeader() },
     });
     return handleJson<WormVerifyResult>(res);
   },
 
   async getRedactedEvents(limit = 25): Promise<RedactedEventSummary[]> {
-    const res = await fetch(`/api/compliance/pdpa/events?limit=${limit}`, {
-      headers: { ...getAuthHeader() },
-    });
+    const res = await authorizedFetch(`/api/compliance/pdpa/events?limit=${limit}`);
     return handleJson<RedactedEventSummary[]>(res);
   },
 };
