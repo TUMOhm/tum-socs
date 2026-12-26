@@ -243,6 +243,120 @@ detection:
         }
 
         [Fact]
+        public void SigmaController_ToggleRuleGroup_EnforcesPurpleOperateDoaGate()
+        {
+            string storageDir = CreateTempDirectory("sigma_group_doa");
+
+            try
+            {
+                var sigmaEngine = new SigmaRuleEngine();
+                var options = Options.Create(new SiemServerOptions
+                {
+                    StorageDirectory = storageDir,
+                    RulesDirectory = "nonexistent_dir_for_group_doa_test"
+                });
+                var loader = new SigmaRuleLoaderService(sigmaEngine, options, NullLogger<SigmaRuleLoaderService>.Instance);
+
+                string customRulesDir = Path.Combine(storageDir, "custom_rules");
+                Directory.CreateDirectory(customRulesDir);
+
+                File.WriteAllText(Path.Combine(customRulesDir, "group-doa-std-001.yml"), @"
+title: Standard Windows Rule
+id: group-doa-std-001
+level: medium
+logsource:
+  product: windows
+detection:
+  selection:
+    EventName: 'PROCESS.CREATE'
+  condition: selection
+");
+                File.WriteAllText(Path.Combine(customRulesDir, "group-doa-ai-001.yml"), $@"
+title: AI Suggested Windows Rule
+id: group-doa-ai-001
+level: medium
+tags:
+  - {SigmaRuleLoaderService.AiSuggestedTag}
+logsource:
+  product: windows
+detection:
+  selection:
+    EventName: 'PROCESS.CREATE'
+  condition: selection
+");
+                File.WriteAllText(Path.Combine(customRulesDir, "group-doa-purple-001.yml"), $@"
+title: Purple Synthesized Windows Rule
+id: group-doa-purple-001
+level: high
+tags:
+  - {PurpleRuleSynthesisService.SynthesizedTag}
+logsource:
+  product: windows
+detection:
+  selection:
+    EventName: 'PROCESS.CREATE'
+  condition: selection
+");
+
+                loader.LoadAllRules();
+
+                // Disable all three first so we can verify group enable behavior
+                Assert.True(loader.SetRuleEnabled("group-doa-std-001", false));
+                Assert.True(loader.SetRuleEnabled("group-doa-ai-001", false));
+                Assert.True(loader.SetRuleEnabled("group-doa-purple-001", false));
+
+                var controller = new SigmaController(sigmaEngine, loader, new TumPiiSanitizer(), new DynamicRiskEngine());
+
+                // 1. Caller with only rules:write (using canonical SiemPermissions.ClaimType) enables only standard rule
+                controller.ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [
+                            new Claim(SiemPermissions.ClaimType, SiemPermissions.RulesWrite)
+                        ], "TestAuth"))
+                    }
+                };
+
+                var writerResult = Assert.IsType<OkObjectResult>(
+                    controller.ToggleRuleGroup("windows", new ToggleSigmaRuleRequest { Enabled = true }));
+                var writerResp = Assert.IsType<ToggleSigmaRuleGroupResponse>(writerResult.Value);
+                Assert.Equal(1, writerResp.UpdatedCount);
+                Assert.True(sigmaEngine.GetRules().Single(r => r.Id == "group-doa-std-001").Enabled);
+                Assert.False(sigmaEngine.GetRules().Single(r => r.Id == "group-doa-ai-001").Enabled);
+                Assert.False(sigmaEngine.GetRules().Single(r => r.Id == "group-doa-purple-001").Enabled);
+
+                // 2. Caller with rules:write + purple:operate enables AI-suggested & purple-synthesized rules too
+                controller.ControllerContext = new ControllerContext
+                {
+                    HttpContext = new DefaultHttpContext
+                    {
+                        User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [
+                            new Claim(SiemPermissions.ClaimType, SiemPermissions.RulesWrite),
+                            new Claim(SiemPermissions.ClaimType, SiemPermissions.PurpleOperate)
+                        ], "TestAuth"))
+                    }
+                };
+
+                var purpleResult = Assert.IsType<OkObjectResult>(
+                    controller.ToggleRuleGroup("windows", new ToggleSigmaRuleRequest { Enabled = true }));
+                var purpleResp = Assert.IsType<ToggleSigmaRuleGroupResponse>(purpleResult.Value);
+                Assert.Equal(3, purpleResp.UpdatedCount);
+                Assert.True(sigmaEngine.GetRules().Single(r => r.Id == "group-doa-ai-001").Enabled);
+                Assert.True(sigmaEngine.GetRules().Single(r => r.Id == "group-doa-purple-001").Enabled);
+            }
+            finally
+            {
+                if (Directory.Exists(storageDir))
+                {
+                    Directory.Delete(storageDir, recursive: true);
+                }
+            }
+        }
+
+        [Fact]
         public void SigmaController_ToggleAndLogSandboxTest_MatchesActiveRulesRedactsPiiAndNeverWritesWorm()
         {
             string storageDir = CreateTempDirectory("sigma_sandbox_storage");

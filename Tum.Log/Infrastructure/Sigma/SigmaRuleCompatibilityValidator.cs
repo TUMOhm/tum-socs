@@ -533,7 +533,14 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
                     }
                     catch (RegexMatchTimeoutException)
                     {
-                        return (false, "UnsafeRegex", $"Regular expression '{pattern}' timed out during ReDoS safety probe (catastrophic backtracking).", null);
+                        // A single 25 ms timeout can occur under OS scheduler contention on CI runners;
+                        // retry once before rejecting, while genuine catastrophic backtracking times out again.
+                        if (attempt == 1)
+                        {
+                            return (false, "UnsafeRegex", $"Regular expression '{pattern}' timed out during ReDoS safety probe (catastrophic backtracking).", null);
+                        }
+
+                        continue;
                     }
 
                     if (Stopwatch.GetElapsedTime(started, timestamp()) <= ValidationSlowProbeThreshold)

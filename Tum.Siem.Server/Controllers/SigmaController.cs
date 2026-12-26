@@ -681,16 +681,17 @@ public sealed class SigmaController : ControllerBase
             .Where(r => string.Equals(ResolveRuleGroup(r), normalizedGroup, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        bool hasPurpleOperate = User.HasClaim(c =>
-            c.Type == "perm" && string.Equals(c.Value, SiemPermissions.PurpleOperate, StringComparison.OrdinalIgnoreCase));
+        bool hasPurpleOperate = User?.HasClaim(c =>
+            string.Equals(c.Type, SiemPermissions.ClaimType, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(c.Value, SiemPermissions.PurpleOperate, StringComparison.OrdinalIgnoreCase)) ?? false;
 
         int updatedCount = 0;
         foreach (var rule in targets)
         {
             if (request.Enabled
                 && !hasPurpleOperate
-                && (rule.Tags.Contains("ai-suggested", StringComparer.OrdinalIgnoreCase)
-                    || rule.Tags.Contains("purple-synthesized", StringComparer.OrdinalIgnoreCase)))
+                && (rule.Tags.Contains(SigmaRuleLoaderService.AiSuggestedTag, StringComparer.OrdinalIgnoreCase)
+                    || rule.Tags.Contains(PurpleRuleSynthesisService.SynthesizedTag, StringComparer.OrdinalIgnoreCase)))
             {
                 continue;
             }

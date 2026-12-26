@@ -589,9 +589,9 @@ public sealed class OidcFederationService : IOidcFederationService
         OAuth2TokenResponse localTokens = _oidcProvider.IssueTokensForFederatedUser(user, issuerBaseUrl);
 
         _logger.LogInformation(
-            "Federated {Protocol} login succeeded for external user '{Username}' mapped to role '{Role}' via provider '{Provider}'.",
+            "Federated {Protocol} login succeeded for subject '{SubjectHash}' mapped to role '{Role}' via provider '{Provider}'.",
             pending.Discovery.UseOidcDiscovery ? "OIDC" : "OAuth2",
-            user.Username,
+            ComputeOpaqueIdentifier(user.Username),
             user.Role,
             pending.ProviderName);
 
@@ -676,6 +676,17 @@ public sealed class OidcFederationService : IOidcFederationService
         }
 
         return false;
+    }
+
+    internal static string ComputeOpaqueIdentifier(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return "none";
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(value.Trim()));
+        return "sha256:" + Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }
 
     internal static string? MaskSecret(string? secret)

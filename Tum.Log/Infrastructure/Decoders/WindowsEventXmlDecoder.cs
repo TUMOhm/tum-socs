@@ -27,10 +27,13 @@ namespace Tum.Log.Infrastructure.Decoders
 
         private static readonly string[] Formats = ["Windows-EventXml"];
 
+        private const int MaxXmlNestingDepth = 16;
+
         private static readonly XmlReaderSettings SecureXmlSettings = new()
         {
             DtdProcessing = DtdProcessing.Prohibit,
             XmlResolver = null,
+            ConformanceLevel = ConformanceLevel.Document,
             MaxCharactersFromEntities = 1024,
             MaxCharactersInDocument = 65536,
             IgnoreComments = true,
@@ -60,6 +63,12 @@ namespace Tum.Log.Infrastructure.Decoders
 
             ReadOnlySpan<char> trimmed = rawLog.AsSpan().Trim();
             if (trimmed.IsEmpty || trimmed[0] != '<')
+            {
+                return false;
+            }
+
+            if (trimmed.IndexOf("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                trimmed.IndexOf("<!ENTITY", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 return false;
             }
@@ -103,6 +112,11 @@ namespace Tum.Log.Infrastructure.Decoders
                 while ((!advance && !reader.EOF) || reader.Read())
                 {
                     advance = true;
+
+                    if (reader.Depth > MaxXmlNestingDepth)
+                    {
+                        return false;
+                    }
 
                     if (reader.NodeType == XmlNodeType.Element)
                     {

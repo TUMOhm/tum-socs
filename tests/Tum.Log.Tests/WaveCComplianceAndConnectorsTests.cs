@@ -354,4 +354,144 @@ public sealed class WaveCComplianceAndConnectorsTests
 
         Assert.Equal(expected, Tum.Siem.Infrastructure.Operations.CryptoPosture.OsFipsModeEnabled(_ => flag));
     }
+
+    [Fact]
+    public async Task CloudConnectors_Should_EncryptAccessTokenAtRest_And_MigrateLegacyPlaintext()
+    {
+        string dir = CreateTempDir("wave_c_connectors_crypto");
+        try
+        {
+            var worm = new TamperProofLogChain(new TumLogOptions { StorageDirectory = dir });
+            const string secretToken = "ghp_super_secret_token_987654";
+
+            using var handler = new StubConnectorHandler(req =>
+            {
+                Assert.Equal(secretToken, req.Headers.Authorization?.Parameter);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("[]", Encoding.UTF8, "application/json")
+                };
+            });
+            using var client = new HttpClient(handler);
+
+            var svc = new CloudConnectorsService(
+                client,
+                worm,
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<CloudConnectorsService>.Instance);
+
+            svc.UpdateConnector("github-audit", new UpdateCloudConnectorRequest
+            {
+                Enabled = true,
+                EndpointUrl = "https://api.github.com",
+                TargetScope = "tum-sec",
+                AccessToken = secretToken
+            });
+
+            string configPath = Path.Combine(dir, "cloud_connectors_config.json");
+            string rawJson = File.ReadAllText(configPath, Encoding.UTF8);
+            Assert.DoesNotContain(secretToken, rawJson, StringComparison.Ordinal);
+            Assert.Contains("v1:", rawJson, StringComparison.Ordinal);
+
+            // Reload from disk with a fresh service instance: token decrypts transparently
+            var reloaded = new CloudConnectorsService(
+                client,
+                worm,
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<CloudConnectorsService>.Instance);
+            var sync = await reloaded.SyncConnectorAsync("github-audit");
+            Assert.True(sync.Success);
+
+            // Legacy plaintext file is accepted on load and immediately re-encrypted on disk
+            string legacyJson = """
+                {
+                  "github-audit": {
+                    "connectorId": "github-audit",
+                    "displayName": "GitHub Enterprise / Org Audit Log",
+                    "category": "DevSecOps",
+                    "description": "Legacy",
+                    "enabled": true,
+                    "endpointUrl": "https://api.github.com",
+                    "targetScope": "tum-sec",
+                    "accessToken": "ghp_super_secret_token_987654",
+                    "status": "Configured"
+                  }
+                }
+                """;
+            File.WriteAllText(configPath, legacyJson, Encoding.UTF8);
+            var migrated = new CloudConnectorsService(
+                client,
+                worm,
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<CloudConnectorsService>.Instance);
+            var migratedSync = await migrated.SyncConnectorAsync("github-audit");
+            Assert.True(migratedSync.Success);
+            string upgradedJson = File.ReadAllText(configPath, Encoding.UTF8);
+            Assert.DoesNotContain(secretToken, upgradedJson, StringComparison.Ordinal);
+            Assert.Contains("v1:", upgradedJson, StringComparison.Ordinal);
+
+            // Corrupted/tampered v1: ciphertext fails closed
+            string tamperedJson = upgradedJson.Replace("\"v1:", "\"v1:AAAA", StringComparison.Ordinal);
+            File.WriteAllText(configPath, tamperedJson, Encoding.UTF8);
+            var tampered = new CloudConnectorsService(
+                client,
+                worm,
+                Options.Create(new SiemServerOptions { StorageDirectory = dir }),
+                NullLogger<CloudConnectorsService>.Instance);
+            var gh = tampered.GetConnectors().Single(c => c.ConnectorId == "github-audit");
+            Assert.False(gh.HasAccessToken);
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CloudConnectors_NamedHttpClient_BlocksSsrfMetadataAndRedirects()
+    {
+        string dir = CreateTempDir("wave_c_connectors_ssrf");
+        try
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Siem:StorageDirectory"] = dir
+            }).Build();
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddSingleton<IConfiguration>(configuration);
+            services.AddSiemInfrastructure(configuration);
+            await using var provider = services.BuildServiceProvider();
+
+            var factory = provider.GetRequiredService<IHttpClientFactory>();
+            using var client = factory.CreateClient(CloudConnectorsService.HttpClientName);
+
+            // 1. Metadata IP blocked at connect time
+            await Assert.ThrowsAsync<HttpRequestException>(() =>
+                client.GetAsync("http://169.254.169.254/latest/meta-data/"));
+
+            // 2. HTTP redirects are NOT followed (AllowAutoRedirect = false)
+            using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            var acceptTask = Task.Run(async () =>
+            {
+                using var sock = await listener.AcceptTcpClientAsync();
+                using var stream = sock.GetStream();
+                byte[] buf = new byte[1024];
+                _ = await stream.ReadAsync(buf);
+                byte[] resp = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(resp);
+            });
+
+            var response = await client.GetAsync($"http://127.0.0.1:{port}/redirect");
+            Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+            await acceptTask;
+        }
+        finally
+        {
+            CleanupDir(dir);
+        }
+    }
 }

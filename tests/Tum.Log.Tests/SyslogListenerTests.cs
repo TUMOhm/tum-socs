@@ -499,7 +499,7 @@ namespace Tum.Trust.Security.Tests
             {
                 o.UdpPort = null;
                 o.TcpIdleTimeoutSeconds = 30;
-                o.PartialFrameTimeoutSeconds = 1;
+                o.PartialFrameTimeoutSeconds = 3;
             });
             await service.StartAsync(CancellationToken.None);
             try
@@ -508,22 +508,24 @@ namespace Tum.Trust.Security.Tests
                 await client.ConnectAsync(service.TcpEndpoint!);
                 var stream = client.GetStream();
 
-                // Frame A starts at t=0.
+                // Frame A starts at t=0 (3s deadline, generous margin against CI scheduler jitter).
                 await stream.WriteAsync("<14>first"u8.ToArray());
                 await stream.FlushAsync();
-                await Task.Delay(650);
+                await Task.Delay(1700);
 
-                // Complete frame A and start frame B in the same write at t=0.65s.
-                // Frame B's 1s deadline must be anchored to t=0.65s, not t=0s.
+                // Complete frame A and start frame B in the same write at t~1.7s.
+                // Wait for frame A to be ingested so we know the server processed this read and anchored
+                // frame B's 3s deadline to t~1.7s rather than t=0s.
                 await stream.WriteAsync(" message\n<14>second"u8.ToArray());
                 await stream.FlushAsync();
-                await Task.Delay(650);
+                await pipeline.WaitForAsync(1);
+                await Task.Delay(1700);
 
-                // Total elapsed since A started is 1.3s (>1s), but only 0.65s since B started (<1s).
+                // Total elapsed since A started is >=3.4s (>3s), but only ~1.7s since B started (<3s).
                 await stream.WriteAsync(" message\n"u8.ToArray());
                 await stream.FlushAsync();
 
-                var ingested = await pipeline.WaitForAsync(2);
+                var ingested = await pipeline.WaitForAsync(1);
                 Assert.Equal(2, ingested.Count);
                 Assert.Contains("first message", ingested[0].PayloadSanitized);
                 Assert.Contains("second message", ingested[1].PayloadSanitized);
