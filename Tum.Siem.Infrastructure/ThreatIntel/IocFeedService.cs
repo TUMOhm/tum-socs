@@ -33,6 +33,7 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
     private static readonly string[] IpFields = [TumLogAttributes.DestinationIp, "SourceIp", "src_ip", "dst_ip"];
     private static readonly string[] HostFields = [TumLogAttributes.Hostname, "DestinationHostname", "QueryName", "Domain", "Url", "url"];
     private static readonly string[] HashFields = ["SHA256", "SHA1", "MD5", "FileHash", "Hash", "Hashes", "sha256", "sha1", "md5"];
+    private static readonly char[] HashSeparators = [',', ';', ' '];
 
     private sealed record FeedState(IocSnapshot Snapshot, DateTimeOffset? LastSyncUtc, string? LastError);
 
@@ -265,7 +266,7 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
             }
 
             // A hash field holds one hash, or Sysmon's "SHA1=..,MD5=..,SHA256=.." list.
-            foreach (string token in text.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries))
+            foreach (string token in text.Split(HashSeparators, StringSplitOptions.RemoveEmptyEntries))
             {
                 string candidate = token[(token.IndexOf('=') + 1)..];
                 if (!IocNormalizer.TryNormalizeHash(candidate, out string hash, out var type))
