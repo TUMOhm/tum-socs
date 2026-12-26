@@ -14,6 +14,7 @@ namespace Tum.Siem.Agent.Services;
 /// </summary>
 public sealed class LogFileTailer
 {
+    public const int DefaultMaxPendingRetryEvents = 4096;
     private const int FingerprintWindowBytes = 256;
     private const int MaxSingleLineBytes = 64 * 1024;
 
@@ -47,18 +48,26 @@ public sealed class LogFileTailer
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
     private readonly Dictionary<string, TailFileState> _states = new(PathComparer);
+    private readonly Queue<AgentEventDto> _pendingRetryEvents = new();
     private readonly bool _startAtEndOnFirstSeen;
     private readonly bool _discardOversizedLines;
+    private readonly int _maxPendingRetryEvents;
     private readonly object _lock = new();
 
     /// <param name="logFilePaths">Files to tail.</param>
     /// <param name="startAtEndOnFirstSeen">Skip what a file already holds when it is first seen.</param>
     /// <param name="discardOversizedLines">Drop a line over 64 KiB whole (counted once) instead of returning it in fragments.</param>
-    public LogFileTailer(IEnumerable<string> logFilePaths, bool startAtEndOnFirstSeen = false, bool discardOversizedLines = false)
+    /// <param name="maxPendingRetryEvents">Maximum number of undelivered events retained for retry (FIFO).</param>
+    public LogFileTailer(
+        IEnumerable<string> logFilePaths,
+        bool startAtEndOnFirstSeen = false,
+        bool discardOversizedLines = false,
+        int maxPendingRetryEvents = DefaultMaxPendingRetryEvents)
     {
         ArgumentNullException.ThrowIfNull(logFilePaths);
         _startAtEndOnFirstSeen = startAtEndOnFirstSeen;
         _discardOversizedLines = discardOversizedLines;
+        _maxPendingRetryEvents = Math.Max(1, maxPendingRetryEvents);
 
         foreach (string rawPath in logFilePaths)
         {
@@ -73,6 +82,58 @@ public sealed class LogFileTailer
                 _states[fullPath] = new TailFileState(fullPath);
             }
         }
+    }
+
+    /// <summary>Number of undelivered tailed log events queued for retry.</summary>
+    public int PendingRetryEventCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _pendingRetryEvents.Count;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Restores undelivered tailed log events (preserving original <see cref="AgentEventDto.EventId"/> values)
+    /// into a bounded FIFO retry queue so they are drained on the next flush without unbounded memory growth.
+    /// </summary>
+    public void RestoreEvents(IReadOnlyList<AgentEventDto>? events)
+    {
+        if (events is null || events.Count == 0)
+        {
+            return;
+        }
+
+        lock (_lock)
+        {
+            foreach (AgentEventDto ev in events)
+            {
+                _pendingRetryEvents.Enqueue(ev);
+                while (_pendingRetryEvents.Count > _maxPendingRetryEvents)
+                {
+                    _pendingRetryEvents.Dequeue();
+                }
+            }
+        }
+    }
+
+    /// <summary>Drains up to <paramref name="maxCount"/> previously undelivered events from the FIFO retry queue.</summary>
+    public IReadOnlyList<AgentEventDto> DrainRetryEvents(int maxCount = 200)
+    {
+        int limit = Math.Max(1, maxCount);
+        var drained = new List<AgentEventDto>();
+        lock (_lock)
+        {
+            while (drained.Count < limit && _pendingRetryEvents.Count > 0)
+            {
+                drained.Add(_pendingRetryEvents.Dequeue());
+            }
+        }
+
+        return drained;
     }
 
     /// <summary>Lines dropped whole for being over 64 KiB; stays 0 unless oversized lines are discarded.</summary>

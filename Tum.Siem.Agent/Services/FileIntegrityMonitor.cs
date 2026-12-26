@@ -18,6 +18,7 @@ public sealed class FileIntegrityMonitor : IDisposable
 
     public const int DefaultMaxFilesPerScan = 50_000;
     public const int DefaultMaxDirectoriesPerScan = 10_000;
+    public const int DefaultMaxPendingRetryEvents = 4096;
 
     private static readonly StringComparer PathComparer =
         OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -27,14 +28,17 @@ public sealed class FileIntegrityMonitor : IDisposable
     private readonly TimeSpan _debounceWindow;
     private readonly bool _includeSubdirectories;
     private readonly int _maxFilesPerScan;
+    private readonly int _maxPendingRetryEvents;
     private readonly CancellationTokenSource _disposeCts = new();
 
     private readonly ConcurrentDictionary<string, FileBaselineEntry> _baseline = new(PathComparer);
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _pendingDebounces = new(PathComparer);
     private readonly ConcurrentQueue<FimChangeEvent> _eventQueue = new();
+    private readonly Queue<AgentEventDto> _pendingRetryEvents = new();
     private readonly List<FileSystemWatcher> _watchers = new();
     private readonly object _lifecycleLock = new();
     private readonly object _baselineMutationLock = new();
+    private readonly object _retryLock = new();
 
     private bool _started;
     private bool _disposed;
@@ -50,7 +54,8 @@ public sealed class FileIntegrityMonitor : IDisposable
         long maxFileSizeBytes = 64L * 1024 * 1024,
         int debounceMilliseconds = 250,
         bool includeSubdirectories = true,
-        int maxFilesPerScan = DefaultMaxFilesPerScan)
+        int maxFilesPerScan = DefaultMaxFilesPerScan,
+        int maxPendingRetryEvents = DefaultMaxPendingRetryEvents)
     {
         ArgumentNullException.ThrowIfNull(monitoredPaths);
         if (maxFileSizeBytes <= 0)
@@ -72,6 +77,18 @@ public sealed class FileIntegrityMonitor : IDisposable
         _debounceWindow = TimeSpan.FromMilliseconds(Math.Max(0, debounceMilliseconds));
         _includeSubdirectories = includeSubdirectories;
         _maxFilesPerScan = maxFilesPerScan;
+        _maxPendingRetryEvents = Math.Max(1, maxPendingRetryEvents);
+    }
+
+    public int PendingRetryEventCount
+    {
+        get
+        {
+            lock (_retryLock)
+            {
+                return _pendingRetryEvents.Count;
+            }
+        }
     }
 
     public int BaselineFileCount => _baseline.Count;
@@ -339,6 +356,48 @@ public sealed class FileIntegrityMonitor : IDisposable
         }
 
         return detected;
+    }
+
+    /// <summary>
+    /// Restores undelivered FIM events (preserving original <see cref="AgentEventDto.EventId"/> values)
+    /// into a bounded FIFO retry queue so they are drained on the next flush without unbounded memory growth.
+    /// </summary>
+    public void RestoreEvents(IReadOnlyList<AgentEventDto>? events)
+    {
+        if (events is null || events.Count == 0)
+        {
+            return;
+        }
+
+        lock (_retryLock)
+        {
+            foreach (AgentEventDto ev in events)
+            {
+                _pendingRetryEvents.Enqueue(ev);
+                while (_pendingRetryEvents.Count > _maxPendingRetryEvents)
+                {
+                    _pendingRetryEvents.Dequeue();
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Drains up to <paramref name="maxCount"/> previously undelivered FIM events from the FIFO retry queue.
+    /// </summary>
+    public IReadOnlyList<AgentEventDto> DrainRetryEvents(int maxCount = 100)
+    {
+        int limit = Math.Max(1, maxCount);
+        var drained = new List<AgentEventDto>();
+        lock (_retryLock)
+        {
+            while (drained.Count < limit && _pendingRetryEvents.Count > 0)
+            {
+                drained.Add(_pendingRetryEvents.Dequeue());
+            }
+        }
+
+        return drained;
     }
 
     /// <summary>

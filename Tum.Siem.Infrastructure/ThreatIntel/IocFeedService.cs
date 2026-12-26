@@ -31,7 +31,7 @@ public sealed class IocFeedService : IIocMatcher, IIocFeedStatusView
 
     // Event fields read for each indicator kind. The decoders write Sigma-style names; the lookup is case-insensitive.
     private static readonly string[] IpFields = [TumLogAttributes.DestinationIp, "SourceIp", "src_ip", "dst_ip"];
-    private static readonly string[] HostFields = [TumLogAttributes.Hostname, "DestinationHostname", "QueryName", "Domain", "Url", "url"];
+    private static readonly string[] HostFields = [TumLogAttributes.Hostname, "DestinationHostname", "QueryName", "Domain", "Url", "url", "dns_query", "http_host", "tls_sni"];
     private static readonly string[] HashFields = ["SHA256", "SHA1", "MD5", "FileHash", "Hash", "Hashes", "sha256", "sha1", "md5"];
     private static readonly char[] HashSeparators = [',', ';', ' '];
 

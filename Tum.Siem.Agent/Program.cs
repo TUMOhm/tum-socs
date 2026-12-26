@@ -474,20 +474,32 @@ public static class Program
     {
         var pending = new List<AgentEventDto>();
 
-        IReadOnlyList<FimChangeEvent> fimEvents = fim.DrainEvents(options.MaxBatchSize);
-        foreach (FimChangeEvent fimEvent in fimEvents)
+        IReadOnlyList<AgentEventDto> fimRetryEvents = fim.DrainRetryEvents(options.MaxBatchSize);
+        var fimEvents = new List<AgentEventDto>(fimRetryEvents.Count);
+        fimEvents.AddRange(fimRetryEvents);
+        if (fimEvents.Count < options.MaxBatchSize)
         {
-            pending.Add(fimEvent.ToAgentEvent());
+            foreach (FimChangeEvent fimEvent in fim.DrainEvents(options.MaxBatchSize - fimEvents.Count))
+            {
+                fimEvents.Add(fimEvent.ToAgentEvent());
+            }
         }
+        pending.AddRange(fimEvents);
 
         IReadOnlyList<AgentEventDto> yaraEvents = yara is not null ? yara.DrainEvents(options.MaxBatchSize) : [];
         pending.AddRange(yaraEvents);
 
-        IReadOnlyList<TailedLogLine> logLines = tailer.PollNewLines(options.LogTailMaxLinesPerPoll);
-        foreach (TailedLogLine line in logLines)
+        IReadOnlyList<AgentEventDto> tailerRetryEvents = tailer.DrainRetryEvents(options.LogTailMaxLinesPerPoll);
+        var logEvents = new List<AgentEventDto>(tailerRetryEvents.Count);
+        logEvents.AddRange(tailerRetryEvents);
+        if (logEvents.Count < options.LogTailMaxLinesPerPoll)
         {
-            pending.Add(line.ToAgentEvent());
+            foreach (TailedLogLine line in tailer.PollNewLines(options.LogTailMaxLinesPerPoll - logEvents.Count))
+            {
+                logEvents.Add(line.ToAgentEvent());
+            }
         }
+        pending.AddRange(logEvents);
 
         if (winEvtReader is not null)
         {
@@ -499,13 +511,13 @@ public static class Program
             pending.AddRange(journaldReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
         }
 
-        if (falcoReader is not null)
+        IReadOnlyList<AgentEventDto> falcoEvents = falcoReader is not null
+            ? falcoReader.PollNewEvents(options.LogTailMaxLinesPerPoll)
+            : [];
+        pending.AddRange(falcoEvents);
+        if (falcoReader?.TakeDropReport() is { } dropReport)
         {
-            pending.AddRange(falcoReader.PollNewEvents(options.LogTailMaxLinesPerPoll));
-            if (falcoReader.TakeDropReport() is { } dropReport)
-            {
-                await Console.Error.WriteLineAsync(dropReport).ConfigureAwait(false);
-            }
+            await Console.Error.WriteLineAsync(dropReport).ConfigureAwait(false);
         }
 
         IReadOnlyList<AgentEventDto> socketEvents = socketCollector is not null
@@ -537,8 +549,11 @@ public static class Program
             {
                 if (!sentOk)
                 {
-                    // Keep undelivered YARA matches, socket events, and posture events (same EventIds) for the next flush.
+                    // Keep undelivered events (same EventIds) in bounded FIFO retry queues for the next flush.
+                    fim.RestoreEvents(fimEvents);
                     yara?.RestoreEvents(yaraEvents);
+                    tailer.RestoreEvents(logEvents);
+                    falcoReader?.RestoreEvents(falcoEvents);
                     socketCollector?.RestoreEvents(socketEvents);
                     postureCollector?.RestoreEvents(postureEvents);
                 }

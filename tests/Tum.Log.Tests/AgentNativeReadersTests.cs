@@ -5,7 +5,9 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using Tum.Siem.Agent.Configuration;
+using Tum.Siem.Agent.Models;
 using Tum.Siem.Agent.Services;
 using Xunit;
 
@@ -590,5 +592,159 @@ public class AgentNativeReadersTests
             listener.Stop();
             Directory.Delete(tempDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task FlushPendingEventsAsync_RetainsAndDrains_Fim_Tailer_And_Falco_Events_WithoutDuplicateEventIds()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "tum_flush_retry_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string fimDir = Path.Combine(tempDir, "fim");
+        Directory.CreateDirectory(fimDir);
+        string fimFile = Path.Combine(fimDir, "config.txt");
+        string logFile = Path.Combine(tempDir, "app.log");
+        string falcoFile = Path.Combine(tempDir, "falco.json");
+        File.WriteAllText(fimFile, "initial");
+        File.WriteAllText(logFile, "");
+        File.WriteAllText(falcoFile, "");
+
+        try
+        {
+            using var fim = new FileIntegrityMonitor([fimDir], 64 * 1024, debounceMilliseconds: 0, includeSubdirectories: false);
+            Assert.Equal(1, fim.BuildBaseline());
+            File.WriteAllText(fimFile, "modified");
+            Assert.Single(fim.ScanForChanges());
+
+            var tailer = new LogFileTailer([logFile], startAtEndOnFirstSeen: false);
+            File.AppendAllText(logFile, "2026-12-07T12:00:00Z INFO line one\n2026-12-07T12:00:01Z WARN line two\n");
+
+            var falcoReader = new FalcoAlertReader(falcoFile, "Warning", 16 * 1024, 100);
+            falcoReader.SeedAtEnd();
+            File.AppendAllText(falcoFile,
+                """{"output":"Shell in container","priority":"Warning","rule":"Terminal shell","time":"2026-12-07T12:00:02.000000000Z","output_fields":{"proc.name":"sh"}}""" + "\n" +
+                """{"output":"Read sensitive file","priority":"Error","rule":"Read shadow","time":"2026-12-07T12:00:03.000000000Z","output_fields":{"proc.name":"cat"}}""" + "\n");
+
+            var opts = new AgentOptions
+            {
+                ServerUrl = "https://siem.example.internal",
+                AgentId = "agent-test",
+                AgentToken = "tok-test",
+                MaxBatchSize = 50,
+                LogTailMaxLinesPerPoll = 50,
+                MaxRetryAttempts = 0,
+            };
+
+            var sentBatches = new List<(bool Succeed, List<string> EventIds, List<string> EventNames)>();
+            bool shouldSucceed = false;
+            using var handler = new CaptureBatchHttpHandler(async req =>
+            {
+                string json = await req.Content!.ReadAsStringAsync();
+                using var doc = JsonDocument.Parse(json);
+                var ids = new List<string>();
+                var names = new List<string>();
+                foreach (JsonElement ev in doc.RootElement.GetProperty("events").EnumerateArray())
+                {
+                    ids.Add(ev.GetProperty("eventId").GetString()!);
+                    names.Add(ev.GetProperty("eventName").GetString()!);
+                }
+                sentBatches.Add((shouldSucceed, ids, names));
+                return shouldSucceed
+                    ? new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("""{"agentId":"agent-test","hostname":"h","ingestedCount":5,"logIds":["1"]}""", Encoding.UTF8, "application/json")
+                    }
+                    : new HttpResponseMessage(HttpStatusCode.InternalServerError);
+            });
+            using var client = new SiemServerClient(opts, handler);
+
+            // 1. Failed flush: all 5 events (1 FIM + 2 Tailer + 2 Falco) must be retained in retry queues
+            bool firstOk = await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+                fim, tailer, null, null, client, opts, CancellationToken.None, falcoReader: falcoReader);
+            Assert.False(firstOk);
+            Assert.Single(sentBatches);
+            Assert.Equal(5, sentBatches[0].EventIds.Count);
+            Assert.Equal(1, fim.PendingRetryEventCount);
+            Assert.Equal(2, tailer.PendingRetryEventCount);
+            Assert.Equal(2, falcoReader.PendingRetryEventCount);
+
+            // 2. Subsequent successful flush: exact same 5 EventIds drained without duplication
+            shouldSucceed = true;
+            bool secondOk = await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+                fim, tailer, null, null, client, opts, CancellationToken.None, falcoReader: falcoReader);
+            Assert.True(secondOk);
+            Assert.Equal(2, sentBatches.Count);
+            Assert.Equal(sentBatches[0].EventIds, sentBatches[1].EventIds);
+            Assert.Equal(5, sentBatches[1].EventIds.Distinct(StringComparer.Ordinal).Count());
+            Assert.Contains("FIM.FILE_MODIFIED", sentBatches[1].EventNames);
+            Assert.Equal(2, sentBatches[1].EventNames.Count(n => n == "AGENT.LOG_LINE"));
+            Assert.Equal(2, sentBatches[1].EventNames.Count(n => n == FalcoAlertReader.EventName));
+            Assert.Equal(0, fim.PendingRetryEventCount);
+            Assert.Equal(0, tailer.PendingRetryEventCount);
+            Assert.Equal(0, falcoReader.PendingRetryEventCount);
+
+            // 3. Third flush: nothing left to send
+            bool thirdOk = await Tum.Siem.Agent.Program.FlushPendingEventsAsync(
+                fim, tailer, null, null, client, opts, CancellationToken.None, falcoReader: falcoReader);
+            Assert.True(thirdOk);
+            Assert.Equal(2, sentBatches.Count);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void RestoreEvents_EnforcesBoundedFifoCap_ForFim_Tailer_And_Falco()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "tum_fifo_cap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string falcoFile = Path.Combine(tempDir, "falco.json");
+        File.WriteAllText(falcoFile, "");
+
+        try
+        {
+            using var fim = new FileIntegrityMonitor([], 1024, 50, false, maxPendingRetryEvents: 3);
+            var tailer = new LogFileTailer([], maxPendingRetryEvents: 3);
+            var falco = new FalcoAlertReader(falcoFile, "Warning", 16 * 1024, 100, maxPendingRetryEvents: 3);
+
+            var events = Enumerable.Range(1, 5)
+                .Select(i => new AgentEventDto { EventId = $"evt-{i}", EventName = "TEST", Message = $"m{i}" })
+                .ToList();
+
+            fim.RestoreEvents(null);
+            fim.RestoreEvents([]);
+            fim.RestoreEvents(events);
+
+            tailer.RestoreEvents(null);
+            tailer.RestoreEvents([]);
+            tailer.RestoreEvents(events);
+
+            falco.RestoreEvents(null);
+            falco.RestoreEvents([]);
+            falco.RestoreEvents(events);
+
+            Assert.Equal(3, fim.PendingRetryEventCount);
+            Assert.Equal(3, tailer.PendingRetryEventCount);
+            Assert.Equal(3, falco.PendingRetryEventCount);
+
+            Assert.Equal(["evt-3", "evt-4", "evt-5"], fim.DrainRetryEvents(10).Select(e => e.EventId));
+            Assert.Equal(["evt-3", "evt-4", "evt-5"], tailer.DrainRetryEvents(10).Select(e => e.EventId));
+            Assert.Equal(["evt-3", "evt-4", "evt-5"], falco.PollNewEvents(10).Select(e => e.EventId));
+
+            Assert.Equal(0, fim.PendingRetryEventCount);
+            Assert.Equal(0, tailer.PendingRetryEventCount);
+            Assert.Equal(0, falco.PendingRetryEventCount);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class CaptureBatchHttpHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => handler(request);
     }
 }

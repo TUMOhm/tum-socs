@@ -705,4 +705,28 @@ public sealed class IocFeedTests
 
         Assert.Equal(new[] { "203.0.113.1", "203.0.113.2" }, svc.Match(entry).Select(m => m.Value).Order());
     }
+
+    [Fact]
+    public async Task Suricata_Eve_Dns_Http_Tls_Domain_Attributes_Trigger_Ioc_Matches()
+    {
+        var svc = await LoadedAsync();
+
+        // Positive: dns_query, http_host (with optional port), tls_sni (with subdomain/trailing dot)
+        Assert.Contains(svc.Match(Event(attributes: ("dns_query", "c2.bad.test"))),
+            m => m is { Feed: "misp", Type: IocType.Domain, Value: "c2.bad.test", Field: "dns_query" });
+        Assert.Contains(svc.Match(Event(attributes: ("dns_query", "sub.evil.example.com"))),
+            m => m is { Feed: "urlhaus", Type: IocType.Domain, Value: "evil.example.com", Field: "dns_query" });
+        Assert.Contains(svc.Match(Event(attributes: ("http_host", "evil.example.com:8080"))),
+            m => m is { Feed: "urlhaus", Type: IocType.Domain, Value: "evil.example.com", Field: "http_host" });
+        Assert.Contains(svc.Match(Event(attributes: ("tls_sni", "a.c2.bad.test."))),
+            m => m is { Feed: "misp", Type: IocType.Domain, Value: "c2.bad.test", Field: "tls_sni" });
+        Assert.Contains(svc.Match(Event(attributes: ("tls_sni", "malware.test"))),
+            m => m is { Feed: "urlhaus", Type: IocType.Domain, Value: "malware.test", Field: "tls_sni" });
+
+        // Negative & boundary: clean domains, lookalikes, and empty/whitespace values must not match
+        Assert.Empty(svc.Match(Event(attributes: ("dns_query", "clean.example.org"))));
+        Assert.Empty(svc.Match(Event(attributes: ("http_host", "notevil.example.com"))));
+        Assert.Empty(svc.Match(Event(attributes: ("tls_sni", ""))));
+        Assert.Empty(svc.Match(Event(attributes: ("tls_sni", "   "))));
+    }
 }
