@@ -13,9 +13,11 @@ Set-Location $repoRoot
 $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
 
 if ($null -ne $dockerCmd) {
-    if ([string]::IsNullOrWhiteSpace($env:CLICKHOUSE_PASSWORD) -and -not (Test-Path (Join-Path $repoRoot ".env"))) {
-        Write-Error "CLICKHOUSE_PASSWORD is not set and no .env file exists at '$repoRoot\.env'. Set CLICKHOUSE_PASSWORD before launching."
-        exit 1
+    if (-not (Test-Path (Join-Path $repoRoot ".env"))) {
+        if ([string]::IsNullOrWhiteSpace($env:CLICKHOUSE_PASSWORD) -or [string]::IsNullOrWhiteSpace($env:TUM_ADMIN_PASSWORD)) {
+            Write-Error "CLICKHOUSE_PASSWORD and TUM_ADMIN_PASSWORD must be set when '$repoRoot\.env' does not exist. Copy .env.example to .env or set both environment variables before launching."
+            exit 1
+        }
     }
 
     Write-Host "[INFO] Docker detected. Starting services from $repoRoot\docker-compose.yml..." -ForegroundColor Cyan
@@ -25,7 +27,7 @@ if ($null -ne $dockerCmd) {
         Write-Host "==========================================================" -ForegroundColor Green
         Write-Host " [SUCCESS] TUM-OpenSIEM Appliance Stack is Running!" -ForegroundColor Green
         Write-Host "==========================================================" -ForegroundColor Green
-        Write-Host " - Web HUD / REST API   : http://localhost:5200" -ForegroundColor Cyan
+        Write-Host " - Web HUD / REST API   : http://localhost:5200 (login: admin)" -ForegroundColor Cyan
         Write-Host " - Syslog Ingestion     : udp://localhost:514 / tcp://localhost:514 (container :5514)" -ForegroundColor Cyan
         Write-Host " - ClickHouse HTTP Query: http://localhost:8123" -ForegroundColor Cyan
         Write-Host " - ClickHouse Native    : tcp://localhost:9000" -ForegroundColor Cyan

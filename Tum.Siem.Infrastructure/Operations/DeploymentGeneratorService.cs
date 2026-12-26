@@ -35,14 +35,16 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
             config.ClickHousePassword = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
         }
 
+        string adminPassword = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+
         ValidateConfig(config);
 
         return config.Tier switch
         {
-            ArchitectureTier.SingleNodeLab => GenerateSingleNodeBundle(config),
-            ArchitectureTier.EnterpriseCluster => GenerateEnterpriseClusterBundle(config),
+            ArchitectureTier.SingleNodeLab => GenerateSingleNodeBundle(config, adminPassword),
+            ArchitectureTier.EnterpriseCluster => GenerateEnterpriseClusterBundle(config, adminPassword),
             ArchitectureTier.NationalFlashCrowd => GenerateNationalFlashCrowdBundle(config),
-            _ => GenerateSingleNodeBundle(config)
+            _ => GenerateSingleNodeBundle(config, adminPassword)
         };
     }
 
@@ -102,7 +104,7 @@ public sealed class DeploymentGeneratorService : IDeploymentGeneratorService
         return memoryStream.ToArray();
     }
 
-    private static DeploymentBundleResponse GenerateSingleNodeBundle(DeploymentConfigDto c)
+    private static DeploymentBundleResponse GenerateSingleNodeBundle(DeploymentConfigDto c, string adminPassword)
     {
         var files = new List<DeploymentFileDto>();
 
@@ -149,6 +151,14 @@ services:
         soft: 262144
         hard: 262144
 
+  ledger-permissions:
+    image: busybox:1.36
+    user: ""0:0""
+    command: [""sh"", ""-c"", ""find /ledger ! -user 1000 -exec chown 1000:1000 {{}} +""]
+    volumes:
+      - tum_worm_storage:/ledger
+    restart: ""no""
+
   tum-siem-appliance:
     image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-appliance
@@ -156,18 +166,23 @@ services:
     networks:
       - tum-mesh
     ports:
-      - ""{c.HttpPort}:5200""         # Hallmark Console Web HUD & REST Ingestion API
-      - ""{c.SyslogUdpPort}:514/udp"" # Syslog RFC 5424/3164 (UDP)
-      - ""{c.SyslogTcpPort}:514/tcp"" # Syslog RFC 5424/3164 (TCP)
+      - ""{c.HttpPort}:5200""          # Web Console & REST Ingestion API
+      - ""{c.SyslogUdpPort}:5514/udp"" # Syslog RFC 5424/3164 mapped to non-root port 5514 (UDP)
+      - ""{c.SyslogTcpPort}:5514/tcp"" # Syslog RFC 5424/3164 mapped to non-root port 5514 (TCP)
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:5200
-      - CLICKHOUSE_ENDPOINT=http://clickhouse:8123
-      - CLICKHOUSE_DATABASE=tum_siem
-      - CLICKHOUSE_USER=tum_admin
-      - CLICKHOUSE_PASSWORD={c.ClickHousePassword}
-      - TUM_WORM_RETENTION_DAYS={c.WormRetentionDays}
-      - TUM_NTP_SERVER_HOST={c.NtpServerHost}
+      - Siem__Syslog__UdpPort=5514
+      - Siem__Syslog__TcpPort=5514
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem
+      - Siem__Storage__ClickHouse__Username=tum_admin
+      - Siem__Storage__ClickHouse__Password={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true
+      - Siem__WormRetentionDays={c.WormRetentionDays}
+      - Siem__NtpServerHost={c.NtpServerHost}
+      - Siem__AlertRiskThreshold=70.0
+      - TUM_ADMIN_PASSWORD=${{TUM_ADMIN_PASSWORD:?Set TUM_ADMIN_PASSWORD in .env or environment}}
       - TUM_RISK_THRESHOLD=70.0
       - TUM_DEFENSE_MODE=ActiveMitigation
       - TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
@@ -175,6 +190,8 @@ services:
       - tum_worm_storage:/app/tum_logs
       - ./rules:/app/rules:ro
     depends_on:
+      ledger-permissions:
+        condition: service_completed_successfully
       clickhouse:
         condition: service_healthy
     healthcheck:
@@ -211,6 +228,7 @@ SIEM_HTTP_PORT={c.HttpPort}
 SIEM_SYSLOG_UDP={c.SyslogUdpPort}
 SIEM_SYSLOG_TCP={c.SyslogTcpPort}
 CLICKHOUSE_PASSWORD={c.ClickHousePassword}
+TUM_ADMIN_PASSWORD={adminPassword}
 WORM_RETENTION_DAYS={c.WormRetentionDays}
 NTP_SERVER={c.NtpServerHost}
 TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
@@ -323,7 +341,7 @@ Access the Web Console at `http://localhost:{c.HttpPort}`.
         };
     }
 
-    private static DeploymentBundleResponse GenerateEnterpriseClusterBundle(DeploymentConfigDto c)
+    private static DeploymentBundleResponse GenerateEnterpriseClusterBundle(DeploymentConfigDto c, string adminPassword)
     {
         var files = new List<DeploymentFileDto>();
 
@@ -411,7 +429,15 @@ services:
     command: redis-server --maxmemory 2gb --maxmemory-policy allkeys-lru --save """"
     restart: unless-stopped
 
-  # 4. OpenSIEM Ingestion Gateway & Hallmark Web Console
+  # 4. OpenSIEM Ingestion Gateway & Web Console
+  ledger-permissions:
+    image: busybox:1.36
+    user: ""0:0""
+    command: [""sh"", ""-c"", ""find /ledger ! -user 1000 -exec chown 1000:1000 {{}} +""]
+    volumes:
+      - tum_worm_storage:/ledger
+    restart: ""no""
+
   tum-siem-gateway:
     image: ghcr.io/tumohm/tum-opensiem:2.0.1
     container_name: tum-siem-gateway
@@ -420,19 +446,23 @@ services:
       - tum-cluster-mesh
     ports:
       - ""{c.HttpPort}:5200""
-      - ""{c.SyslogUdpPort}:514/udp""
-      - ""{c.SyslogTcpPort}:514/tcp""
+      - ""{c.SyslogUdpPort}:5514/udp""
+      - ""{c.SyslogTcpPort}:5514/tcp""
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ASPNETCORE_URLS=http://+:5200
-      - CLICKHOUSE_ENDPOINT=http://clickhouse:8123
-      - CLICKHOUSE_DATABASE=tum_siem
-      - CLICKHOUSE_USER=tum_admin
-      - CLICKHOUSE_PASSWORD={c.ClickHousePassword}
+      - Siem__Syslog__UdpPort=5514
+      - Siem__Syslog__TcpPort=5514
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem
+      - Siem__Storage__ClickHouse__Username=tum_admin
+      - Siem__Storage__ClickHouse__Password={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true
+      - Siem__WormRetentionDays={c.WormRetentionDays}
+      - Siem__NtpServerHost={c.NtpServerHost}
+      - TUM_ADMIN_PASSWORD={adminPassword}
       - KAFKA_BOOTSTRAP_SERVERS=redpanda:9092
       - REDIS_ENDPOINT=redis:6379
-      - TUM_WORM_RETENTION_DAYS={c.WormRetentionDays}
-      - TUM_NTP_SERVER_HOST={c.NtpServerHost}
       - TUM_SURGE_GOVERNOR_ENABLED=true
       - TUM_SURGE_THRESHOLD_EPS=10000
       - TZ={(string.IsNullOrWhiteSpace(c.TimeZone) ? "UTC" : c.TimeZone.Trim())}
@@ -440,6 +470,8 @@ services:
       - tum_worm_storage:/app/tum_logs
       - ./rules:/app/rules:ro
     depends_on:
+      ledger-permissions:
+        condition: service_completed_successfully
       redpanda:
         condition: service_healthy
       clickhouse:
@@ -456,8 +488,11 @@ services:
       - ASPNETCORE_ENVIRONMENT=Production
       - SIEM_ROLE=Worker
       - KAFKA_BOOTSTRAP_SERVERS=redpanda:9092
-      - CLICKHOUSE_ENDPOINT=http://clickhouse:8123
-      - CLICKHOUSE_PASSWORD={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem
+      - Siem__Storage__ClickHouse__Username=tum_admin
+      - Siem__Storage__ClickHouse__Password={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true
     volumes:
       - ./rules:/app/rules:ro
     depends_on:
@@ -475,8 +510,11 @@ services:
       - ASPNETCORE_ENVIRONMENT=Production
       - SIEM_ROLE=Worker
       - KAFKA_BOOTSTRAP_SERVERS=redpanda:9092
-      - CLICKHOUSE_ENDPOINT=http://clickhouse:8123
-      - CLICKHOUSE_PASSWORD={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__Endpoint=http://clickhouse:8123
+      - Siem__Storage__ClickHouse__Database=tum_siem
+      - Siem__Storage__ClickHouse__Username=tum_admin
+      - Siem__Storage__ClickHouse__Password={c.ClickHousePassword}
+      - Siem__Storage__ClickHouse__AllowInsecureTransport=true
     volumes:
       - ./rules:/app/rules:ro
     depends_on:

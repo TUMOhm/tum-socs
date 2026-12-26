@@ -36,3 +36,13 @@ TUM-OpenSIEM Appliance deployed.
   WORM Retention Days : {{ .Values.siemConfig.wormRetentionDays }}
   Auto PII Masking    : {{ .Values.siemConfig.enableAutoPiiMasking }}
   Merkle Chaining     : {{ .Values.siemConfig.enableMerkleChaining }}
+
+5. Initial Administrator Login (username: admin):
+{{- if and .Values.auth .Values.auth.existingSecret }}
+  Password read from existing Secret '{{ .Values.auth.existingSecret }}' (key '{{ .Values.auth.adminPasswordKey | default "admin-password" }}').
+{{- else if and .Values.auth .Values.auth.adminPassword }}
+  Password set from auth.adminPassword.
+{{- else }}
+  Retrieve the generated bootstrap password:
+  kubectl get secret --namespace {{ .Release.Namespace }} {{ include "tum-opensiem.fullname" . }}-secrets -o jsonpath="{.data.{{ .Values.auth.adminPasswordKey | default "admin-password" }}}" | base64 -d; echo
+{{- end }}

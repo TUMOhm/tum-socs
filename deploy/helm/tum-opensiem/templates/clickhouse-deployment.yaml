@@ -8,6 +8,8 @@ metadata:
     app.kubernetes.io/component: clickhouse
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "tum-opensiem.selectorLabels" . | nindent 6 }}
