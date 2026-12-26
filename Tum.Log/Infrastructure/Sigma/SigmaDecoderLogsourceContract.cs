@@ -23,7 +23,20 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             "linux",
             "kubernetes",
             "java",
-            "php"
+            "php",
+            "azure",
+            "checkpoint",
+            "cisco",
+            "crowdstrike",
+            "fortigate",
+            "huawei",
+            "m365",
+            "mikrotik",
+            "paloalto",
+            "sangfor",
+            "sentinelone",
+            "sophos",
+            "suricata"
         };
 
         private static readonly HashSet<string> ServiceSet = new(StringComparer.OrdinalIgnoreCase)
@@ -57,7 +70,22 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             "ocsf-ai",
             "ot-modbus",
             "ot-bacnet",
-            "ot-mqtt"
+            "ot-mqtt",
+            "asa",
+            "auditlogs",
+            "dhcp",
+            "eve",
+            "falcon",
+            "fortios",
+            "mgmt",
+            "ngaf",
+            "signinlogs",
+            "threat",
+            "threat_detection",
+            "threats",
+            "traffic",
+            "usg",
+            "xg"
         };
 
         private static readonly HashSet<string> CategorySet = new(StringComparer.OrdinalIgnoreCase)
@@ -74,7 +102,15 @@ namespace Tum.Trust.Security.Infrastructure.Sigma
             "kubernetes_audit",
             "file_modification",
             "ai_workload",
-            "ot"
+            "ot",
+            "antimalware",
+            "audit",
+            "dhcp",
+            "dns",
+            "edr",
+            "http",
+            "ids",
+            "tls"
         };
 
         /// <summary>Sorted canonical list of <c>logsource.product</c> values emitted by built-in decoders.</summary>

@@ -20,6 +20,7 @@ namespace Tum.Siem.Agent.Services;
 public sealed class FalcoAlertReader
 {
     public const string EventName = "FALCO.ALERT";
+    public const int DefaultMaxPendingRetryEvents = 4096;
     private const int MaxMessageChars = 4096;
     private const int MaxFieldValueChars = 512;
     private const int MaxHeaderCharsKept = 1024;
@@ -40,7 +41,10 @@ public sealed class FalcoAlertReader
     private readonly int _maxLineBytes;
     private readonly int _minimumRank;
     private readonly int _maxEventsPerSecond;
+    private readonly int _maxPendingRetryEvents;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly Queue<AgentEventDto> _pendingRetryEvents = new();
+    private readonly object _retryLock = new();
     private long _windowStartSecond = long.MinValue;
     private int _windowCount;
     private long _oversized;
@@ -53,7 +57,8 @@ public sealed class FalcoAlertReader
         string minimumPriority,
         int maxLineBytes,
         int maxEventsPerSecond,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        int maxPendingRetryEvents = DefaultMaxPendingRetryEvents)
     {
         if (string.IsNullOrWhiteSpace(alertFilePath))
         {
@@ -71,7 +76,20 @@ public sealed class FalcoAlertReader
         _minimumRank = rank;
         _maxLineBytes = Math.Clamp(maxLineBytes, 1, AgentOptions.MaxFalcoLineBytes);
         _maxEventsPerSecond = Math.Max(1, maxEventsPerSecond);
+        _maxPendingRetryEvents = Math.Max(1, maxPendingRetryEvents);
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>Number of undelivered Falco events queued for retry.</summary>
+    public int PendingRetryEventCount
+    {
+        get
+        {
+            lock (_retryLock)
+            {
+                return _pendingRetryEvents.Count;
+            }
+        }
     }
 
     /// <summary>Alert lines skipped for exceeding the byte limit.</summary>
@@ -107,16 +125,53 @@ public sealed class FalcoAlertReader
     /// <summary>Starts at the end of the alert file so alerts from before the agent started are not replayed.</summary>
     public void SeedAtEnd() => _ = _tailer.PollNewLines(1);
 
-    /// <summary>Reads the alerts appended since the last poll.</summary>
+    /// <summary>
+    /// Restores undelivered Falco events (preserving original <see cref="AgentEventDto.EventId"/> values)
+    /// into a bounded FIFO retry queue so they are retried on the next poll without unbounded memory growth.
+    /// </summary>
+    public void RestoreEvents(IReadOnlyList<AgentEventDto>? events)
+    {
+        if (events is null || events.Count == 0)
+        {
+            return;
+        }
+
+        lock (_retryLock)
+        {
+            foreach (AgentEventDto ev in events)
+            {
+                _pendingRetryEvents.Enqueue(ev);
+                while (_pendingRetryEvents.Count > _maxPendingRetryEvents)
+                {
+                    _pendingRetryEvents.Dequeue();
+                }
+            }
+        }
+    }
+
+    /// <summary>Drains previously undelivered events first, then reads new alerts appended since the last poll.</summary>
     public IReadOnlyList<AgentEventDto> PollNewEvents(int maxLines = 200)
     {
+        int limit = Math.Max(1, maxLines);
         var events = new List<AgentEventDto>();
-        foreach (TailedLogLine line in _tailer.PollNewLines(maxLines))
+
+        lock (_retryLock)
         {
-            AgentEventDto? dto = Accept(line.Line);
-            if (dto is not null)
+            while (events.Count < limit && _pendingRetryEvents.Count > 0)
             {
-                events.Add(dto);
+                events.Add(_pendingRetryEvents.Dequeue());
+            }
+        }
+
+        if (events.Count < limit)
+        {
+            foreach (TailedLogLine line in _tailer.PollNewLines(limit - events.Count))
+            {
+                AgentEventDto? dto = Accept(line.Line);
+                if (dto is not null)
+                {
+                    events.Add(dto);
+                }
             }
         }
 

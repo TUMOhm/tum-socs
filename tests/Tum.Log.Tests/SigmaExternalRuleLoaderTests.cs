@@ -3937,6 +3937,43 @@ public sealed class SigmaExternalRuleLoaderTests : IDisposable
         Assert.False(reloaded.Enabled);
     }
 
+    [Fact]
+    public void BuiltInDecoderPacks_AllEmittedLogsourceValuesAreRegisteredInContract()
+    {
+        string repoRoot = FindRepoRoot();
+        string decoderPacksDir = Path.Combine(repoRoot, "decoder-packs");
+        string[] yamlFiles = Directory.GetFiles(decoderPacksDir, "*.yml", SearchOption.AllDirectories);
+        Assert.NotEmpty(yamlFiles);
+
+        var store = new Tum.Log.Infrastructure.Decoders.Packs.DecoderPackStore(
+            Tum.Siem.Domain.Configuration.DecoderPacksOptions.DefaultDirectory,
+            repoRoot);
+        var snapshot = store.Reload();
+
+        Assert.Equal(yamlFiles.Length, store.BuiltInPacks.Count);
+        Assert.Empty(snapshot.Errors);
+
+        foreach (var pack in store.BuiltInPacks)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(pack.LogSource.Product), $"Pack '{pack.Id}' is missing logsource.product.");
+            Assert.False(string.IsNullOrWhiteSpace(pack.LogSource.Service), $"Pack '{pack.Id}' is missing logsource.service.");
+            Assert.Contains(pack.LogSource.Product, SigmaDecoderLogsourceContract.KnownProducts);
+            Assert.Contains(pack.LogSource.Service, SigmaDecoderLogsourceContract.KnownServices);
+            Assert.True(SigmaDecoderLogsourceContract.IsKnownProduct(pack.LogSource.Product));
+            Assert.True(SigmaDecoderLogsourceContract.IsKnownService(pack.LogSource.Service));
+
+            if (!string.IsNullOrWhiteSpace(pack.LogSource.Category))
+            {
+                Assert.Contains(pack.LogSource.Category, SigmaDecoderLogsourceContract.KnownCategories);
+                Assert.True(SigmaDecoderLogsourceContract.IsKnownCategory(pack.LogSource.Category));
+            }
+        }
+
+        Assert.False(SigmaDecoderLogsourceContract.IsKnownProduct("unknown-vendor-xyz"));
+        Assert.False(SigmaDecoderLogsourceContract.IsKnownService("unknown-service-xyz"));
+        Assert.False(SigmaDecoderLogsourceContract.IsKnownCategory("unknown-category-xyz"));
+    }
+
     private sealed class MinimalRuleEngine : ISigmaRuleEngine
     {
         private readonly List<SigmaRule> _rules = new();
