@@ -4,7 +4,7 @@
 
 import React, { useState } from 'react';
 import { formatTimestamp } from '../../utils/dateFormat';
-import { TOKEN_STORAGE_KEY } from '../../api/oidcApi';
+import { authorizedFetch } from '../../api/oidcApi';
 
 import { type Language, tr } from '../../i18n/translations';
 interface SigmaBacktestResult {
@@ -37,10 +37,9 @@ export const SigmaBacktestPanel: React.FC<SigmaBacktestPanelProps> = ({ lang }) 
     setError(null);
     setResult(null);
     try {
-      const token = localStorage.getItem(TOKEN_STORAGE_KEY);
-      const res = await fetch('/api/sigma/backtest', {
+      const res = await authorizedFetch('/api/sigma/backtest', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ yaml, fromUtc: new Date(Date.now() - days * 86_400_000).toISOString() }),
       });
       if (!res.ok) {

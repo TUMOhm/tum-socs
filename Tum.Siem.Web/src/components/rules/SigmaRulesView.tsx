@@ -252,11 +252,14 @@ export const SigmaRulesView: React.FC<SigmaRulesViewProps> = ({ user = null, lan
 
   useEffect(() => {
     let active = true;
-    siemApi
-      .getSigmaRulesSummary()
-      .then((data) => {
+    Promise.all([
+      siemApi.getSigmaRulesSummary(),
+      operationsApi.getSigmaRuleGroups().catch(() => [] as SigmaRuleGroupSummary[]),
+    ])
+      .then(([data, groups]) => {
         if (!active) return;
         setRulesSummary(data);
+        setRuleGroups(groups);
         setSummaryError(null);
       })
       .catch((err) => {

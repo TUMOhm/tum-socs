@@ -267,6 +267,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [editingUser]);
 
+  // Close create user modal on Escape
+  useEffect(() => {
+    if (!showCreateUserModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowCreateUserModal(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [showCreateUserModal]);
+
   // ============================================================================
   // Alert Channels State
   // ============================================================================
@@ -409,9 +419,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNewUsername('');
       setNewFullName('');
       setNewPassword('');
-      setNewPermissions(getPresetForRole(newRole));
+      setNewRole('SOCAnalyst');
+      setNewDepartment('Security Operations');
+      setNewPermissions(getPresetForRole('SOCAnalyst'));
       setNewGroupIds([]);
+      setShowNewPassword(false);
       setShowCreateMatrix(false);
+      setShowCreateUserModal(false);
       setUserNotice({
         type: 'success',
         text: tr(lang).settingsUserAccountAndGranularRBACPermissions,
@@ -1291,7 +1305,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
                 {/* Create User Modal (with Role Preset + Collapsible Permission Matrix) */}
                 {showCreateUserModal && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={tr(lang).settingsCreateUserAccount}
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+                  >
                     <section className="w-full max-w-[95vw] xl:max-w-6xl max-h-[90vh] overflow-y-auto dispatch-surface shadow-2xl min-w-0">
                       <div className="px-4 py-3 border-b border-[var(--border-hairline)] flex items-center justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
                         <div className="flex items-center gap-2">
@@ -1461,7 +1480,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
-                      const checked = editGroupIds.includes(g.groupId);
+                      const checked = newGroupIds.includes(g.groupId);
                       return (
                         <label
                           key={g.groupId}
@@ -1475,7 +1494,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             type="checkbox"
                             checked={checked}
                             onChange={() =>
-                              setEditGroupIds((prev) =>
+                              setNewGroupIds((prev) =>
                                 prev.includes(g.groupId) ? prev.filter((x) => x !== g.groupId) : [...prev, g.groupId]
                               )
                             }
@@ -1648,7 +1667,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {permissionGroups.map((g) => {
-                      const checked = editGroupIds.includes(g.groupId);
+                      const checked = newGroupIds.includes(g.groupId);
                       return (
                         <label
                           key={g.groupId}
@@ -1662,7 +1681,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                             type="checkbox"
                             checked={checked}
                             onChange={() =>
-                              setEditGroupIds((prev) =>
+                              setNewGroupIds((prev) =>
                                 prev.includes(g.groupId) ? prev.filter((x) => x !== g.groupId) : [...prev, g.groupId]
                               )
                             }
