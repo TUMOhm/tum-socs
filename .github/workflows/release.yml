@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version override (without leading v, e.g. 2.0.0)'
+        description: 'Release version override (without leading v, e.g. 2.1.0)'
         required: false
-        default: '2.0.0'
+        default: '2.1.0'
 
 permissions:
   contents: read
@@ -39,7 +39,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ]; then
             RAW_VER="${REF_NAME#v}"
           else
-            RAW_VER="${INPUT_VERSION:-2.0.0}"
+            RAW_VER="${INPUT_VERSION:-2.1.0}"
           fi
           if echo "$RAW_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             IS_PRE="false"
@@ -129,7 +129,7 @@ jobs:
 
           cp -r deploy/helm/tum-opensiem/* release-dist/helm-stage/
           sed -i -E "s|repository: (tum-trust/tum-opensiem\|ghcr\.io/tumohm/tum-opensiem)|repository: ${IMAGE}|g" release-dist/helm-stage/values.yaml
-          sed -i -E "s|tag: \"2\.0\.[0-9]+\"|tag: \"${SEMVER}\"|g" release-dist/helm-stage/values.yaml
+          sed -i -E "s|tag: \"[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\"|tag: \"${SEMVER}\"|g" release-dist/helm-stage/values.yaml
           helm lint release-dist/helm-stage
           helm template tum-opensiem release-dist/helm-stage > /dev/null
           helm package release-dist/helm-stage --version "${SEMVER}" --app-version "${SEMVER}" -d release-dist/assets
@@ -212,6 +212,9 @@ jobs:
           output-file: release-assets/tum-opensiem-${{ needs.build-and-package.outputs.semver }}-image.cdx.json
           upload-artifact: false
           upload-release-assets: false
+
+      - name: Update Checksums for All Release Assets
+        run: (cd release-assets && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt)
 
       - name: Attest Build Provenance for Release Assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

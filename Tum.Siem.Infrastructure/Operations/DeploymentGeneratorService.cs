@@ -160,7 +160,7 @@ services:
     restart: ""no""
 
   tum-siem-appliance:
-    image: ghcr.io/tumohm/tum-opensiem:2.0.1
+    image: ghcr.io/tumohm/tum-opensiem:2.1.0
     container_name: tum-siem-appliance
     hostname: {c.DomainName.Split('.')[0]}
     networks:
@@ -439,7 +439,7 @@ services:
     restart: ""no""
 
   tum-siem-gateway:
-    image: ghcr.io/tumohm/tum-opensiem:2.0.1
+    image: ghcr.io/tumohm/tum-opensiem:2.1.0
     container_name: tum-siem-gateway
     hostname: {c.DomainName.Split('.')[0]}
     networks:
@@ -480,7 +480,7 @@ services:
 
   # 5. Dedicated Ingestion Worker 1 (Scalable Sigma Evaluation Engine)
   tum-siem-worker-1:
-    image: ghcr.io/tumohm/tum-opensiem:2.0.1
+    image: ghcr.io/tumohm/tum-opensiem:2.1.0
     container_name: tum-siem-worker-1
     networks:
       - tum-cluster-mesh
@@ -502,7 +502,7 @@ services:
 
   # 6. Dedicated Ingestion Worker 2 (Scalable Sigma Evaluation Engine)
   tum-siem-worker-2:
-    image: ghcr.io/tumohm/tum-opensiem:2.0.1
+    image: ghcr.io/tumohm/tum-opensiem:2.1.0
     container_name: tum-siem-worker-2
     networks:
       - tum-cluster-mesh
@@ -633,7 +633,7 @@ replicaCount: {Math.Max(4, c.ReplicaCount)}
 
 image:
   repository: ghcr.io/tumohm/tum-opensiem
-  tag: ""2.0.1""
+  tag: ""2.1.0""
   pullPolicy: IfNotPresent
 
 service:

@@ -63,7 +63,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ghcr.io/tumohm/tum-opensiem:2.0.1
+    image: ghcr.io/tumohm/tum-opensiem:2.1.0
     container_name: tum-siem-appliance
     hostname: tum-siem
     networks:
